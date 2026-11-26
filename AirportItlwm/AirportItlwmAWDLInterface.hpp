@@ -425,6 +425,8 @@ private:
     uint8_t fTxPending;              // Pending PSF, data and MI events
     uint32_t fTxMIOffsetUs;
     uint32_t fTxMIBitmap;
+    bool fMIFresh;                  // the MI content changed and has not gone out yet
+    uint64_t fTxMIFirst;            // changed MIs sent at the start of a window
     uint8_t fTxMISlot;
     uint64_t fTxSlotUs;
     uint16_t fTxSeq;                // 802.11 sequence number

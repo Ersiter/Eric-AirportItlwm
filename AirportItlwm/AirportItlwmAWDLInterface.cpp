@@ -2413,8 +2413,8 @@ scheduleTxTimer()
         nextUs = kTxPSFAtUs;
     if ((fTxPending & kTxPendingData) && fTxDataUs < nextUs)
         nextUs = fTxDataUs;
-    if ((fTxPending & kTxPendingMI) && fTxMIOffsetUs < nextUs)
-        nextUs = fTxMIOffsetUs;
+    if ((fTxPending & kTxPendingMI) && (fMIFresh ? 0 : fTxMIOffsetUs) < nextUs)
+        nextUs = fMIFresh ? 0 : fTxMIOffsetUs;
     uint64_t next = nextUs == UINT64_MAX ? fTxEndUs : fTxSlotUs + nextUs;
     if (fTxUnicastMIUs)
         next = MIN(next, fTxUnicastMIUs);
@@ -2444,6 +2444,27 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     }
     that->fTxPollUs = 0;
     uint64_t elapsed = now > that->fTxSlotUs ? now - that->fTxSlotUs : 0;
+    // An announcement whose content changed goes out at the start of the window, before the sync frame; otherwise at
+    // the offset macOS asked for, after it.
+    const bool miFirst = that->fMIFresh;
+    auto announce = [&]() {
+        if (!(that->fTxPending & kTxPendingMI) || elapsed < (that->fMIFresh ? 0 : that->fTxMIOffsetUs))
+            return;
+        int err = 0;
+        if (that->fMITmplLen && (that->fTxMIBitmap & (1U << that->fTxMISlot))) {
+            err = that->sendAWDLFrame(true, that->fTxChan, nullptr, that->fMITmpl, that->fMITmplLen);
+            if (!err && that->fMIFresh) {
+                that->fMIFresh = false;
+                that->fTxMIFirst++;
+            }
+        }
+        if (err == EAGAIN || err == EBUSY || err == ENOBUFS)
+            that->fTxPollUs = now + 1024;
+        else
+            that->fTxPending &= ~kTxPendingMI;
+    };
+    if (miFirst)
+        announce();
     if ((that->fTxPending & kTxPendingPSF) && elapsed >= kTxPSFAtUs) {
         int err = 0;
         if (that->fAfTxMode == 3 && !that->isSyncMaster())
@@ -2455,16 +2476,8 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         else
             that->fTxPending &= ~kTxPendingPSF;
     }
-    if ((that->fTxPending & kTxPendingMI) && elapsed >= that->fTxMIOffsetUs) {
-        int err = 0;
-        if (that->fMITmplLen && (that->fTxMIBitmap & (1U << that->fTxMISlot)))
-            err = that->sendAWDLFrame(true, that->fTxChan, nullptr,
-                that->fMITmpl, that->fMITmplLen);
-        if (err == EAGAIN || err == EBUSY || err == ENOBUFS)
-            that->fTxPollUs = now + 1024;
-        else
-            that->fTxPending &= ~kTxPendingMI;
-    }
+    if (!miFirst)
+        announce();
     if (that->fTxUnicastMIUs && now >= that->fTxUnicastMIUs)
         that->sendPendingUnicastMI(hostUs());
     if ((that->fTxPending & kTxPendingData) && elapsed >= that->fTxDataUs) {
@@ -2949,6 +2962,7 @@ publishTxState()
 {
     setProperty("AWDLTxPSF", fTxPSF, 64);
     setProperty("AWDLTxMI", fTxMI, 64);
+    setProperty("AWDLTxMIFirst", fTxMIFirst, 64);
     setProperty("AWDLTxRefused", fTxRefused, 64);
     setProperty("AWDLTxSkipMode", fTxSkipMode, 64);
     setProperty("AWDLTxLastErr", fTxLastErr, 32);
@@ -3609,6 +3623,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxPending = 0;
     fTxMIOffsetUs = 0;
     fTxMIBitmap = 0;
+    fMIFresh = false;
+    fTxMIFirst = 0;
     fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = 0;
     fTxSeq = 0;
     fMasterChannel = 0;
@@ -4053,6 +4069,7 @@ recordOOB(const void *req, bool autoReq)
     const uint8_t *p;
     memcpy(&len, raw + 40, sizeof(len));
     memcpy(&p, raw + 48, sizeof(p));
+    const uint16_t oldMILen = fMITmplLen;
     char hdr[48 * 2 + 1];
     awdlHex(raw, 48, hdr, sizeof(hdr));
     setProperty(autoReq ? "AWDLTxOOBAutoHdr" : "AWDLTxOOBHdr", hdr);
@@ -4078,6 +4095,8 @@ recordOOB(const void *req, bool autoReq)
     setProperty(autoReq ? "AWDLTxOOBAutoTLVs" : "AWDLTxOOBTLVs", tlvs);
     setProperty(autoReq ? "AWDLTxOOBAutoLen" : "AWDLTxOOBLen", len, 32);
     if (autoReq) {
+        if (oldMILen != len || memcmp(fMITmpl, p, len))
+            fMIFresh = true;
         memcpy(fMITmpl, p, len);
         fMITmplLen = len;
     }
