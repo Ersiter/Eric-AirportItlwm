@@ -470,7 +470,9 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
                         IWM_UCODE_TLV_CAPA_LAR_SUPPORT_V3);
     const bool multiMcc = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
         isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_MULTI_MCC);
-    const bool oem = manual && resp_v3 && multiMcc;
+    const bool oem = manual && resp_v3 && multiMcc &&
+        (readback || !sc->sc_mcc_oem_attempted);
+    const int generation = sc->sc_generation;
     const uint16_t requestedMcc = alpha2[0] << 8 | alpha2[1];
     
     if (sc->sc_device_family == IWM_DEVICE_FAMILY_8000 &&
@@ -483,8 +485,6 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
     if (readback) {
         mcc_cmd.source_id = IWM_MCC_SOURCE_GET_CURRENT;
     } else if (oem) {
-        if (sc->sc_mcc_oem_attempted)
-            return 0;
         mcc_cmd.source_id = IWM_MCC_SOURCE_MCC_API;
         mcc_cmd.key = htole32(0xdeadbee1);
         sc->sc_mcc_oem_attempted = true;
@@ -505,6 +505,10 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
         return err;
     
     pkt = hcmd.resp_pkt;
+    if (generation != sc->sc_generation) {
+        err = ENXIO;
+        goto out;
+    }
     if (!pkt || (pkt->hdr.flags & IWM_CMD_FAILED_MSK)) {
         err = EIO;
         goto out;
@@ -542,12 +546,6 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
     }
 
     if (manual) {
-        if (mcc == 0)
-            mcc = 0x3030;
-        if (mcc == 0x3030 || mcc == 0x5a5a) {
-            sc->sc_fw_mcc_int = htole16(mcc);
-            snprintf(sc->sc_fw_mcc, sizeof(sc->sc_fw_mcc), "%c%c", mcc >> 8, mcc & 0xff);
-        }
         if (oem && !readback) {
             if (status != IWM_MCC_RESP_TEST_MODE_ACTIVE || mcc != requestedMcc) {
                 err = EOPNOTSUPP;
@@ -611,6 +609,8 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
 
 out:
     iwm_free_resp(sc, &hcmd);
+    if (oem && err == EOPNOTSUPP)
+        return iwm_send_update_mcc_cmd(sc, alpha2, true);
     return err;
 }
 
