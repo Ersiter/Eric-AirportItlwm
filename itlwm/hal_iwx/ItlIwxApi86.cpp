@@ -369,6 +369,9 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         sc->sc_scan_next_channel, le16toh(req->scan_params.general_params.flags), bgscan);
     sc->sc_scan_rx_mgmt = 0;
     sc->sc_scan_rx_bad_channel = 0;
+    memset(sc->sc_scan_rx_drop, 0, sizeof(sc->sc_scan_rx_drop));
+    sc->sc_scan_rx_base_badchan = ic->ic_stats.is_rx_badchan;
+    sc->sc_scan_rx_base_mismatch = ic->ic_stats.is_rx_chanmismatch;
     sc->sc_scan_batch_sent = 1;
     sc->sc_scan_batch_pending = 1;
 #ifdef AIRPORT_WCL

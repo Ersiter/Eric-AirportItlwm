@@ -6890,6 +6890,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
 
     if (!(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_CRC_OK)) ||
         !(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
+        if (scanManagement)
+            sc->sc_scan_rx_drop[0]++;
         mbuf_freem(m);
         IC2IFP(ic)->netStat->inputErrors++;
         return; /* drop */
@@ -7021,6 +7023,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     // AWDL discovery uses unprotected vendor actions outside the AP's PMF context.
     if (!awdlUc && !awdlGroup && !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
         iwx_rx_hwdecrypt(sc, m, le16toh(desc->status), &rxi)) {
+        if (scanManagement)
+            sc->sc_scan_rx_drop[1]++;
         mbuf_freem(m);
         return;
     }
@@ -7031,6 +7035,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
      * against it.
      */
     if (!awdlUc && !awdlGroup && iwx_detect_duplicate(sc, m, desc, &rxi)) {
+        if (scanManagement)
+            sc->sc_scan_rx_drop[2]++;
         mbuf_freem(m);
         return;
     }
@@ -17662,6 +17668,20 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         XYLog("scan v17 generation=%u status=%u next=%u rx_mgmt=%u rx_bad_channel=%u\n",
             sc->sc_scan_generation, status, sc->sc_scan_next_channel,
             sc->sc_scan_rx_mgmt, sc->sc_scan_rx_bad_channel);
+#ifdef AIRPORT_WCL
+        {
+            auto sat = [](uint32_t v) { return v > 255 ? 255u : v; };
+            iwx_record_diagnostic(sc, "scan-batch-end", __FUNCTION__, __LINE__, status, sc->sc_scan_rx_mgmt,
+                -1, -1, nullptr,
+                sat(sc->sc_scan_rx_bad_channel) << 16 | sat(sc->sc_scan_rx_drop[0]) << 8 | sat(sc->sc_scan_rx_drop[1]));
+            struct iwx_diagnostic *record =
+                &sc->sc_diagnostics[(__atomic_load_n(&sc->sc_diagnostic_sequence, __ATOMIC_RELAXED) - 1) % 32];
+            record->response_word0 = sat(sc->sc_scan_rx_drop[2]) << 16 |
+                ((ic->ic_stats.is_rx_badchan - sc->sc_scan_rx_base_badchan) & 0xffff);
+            record->response_word1 = ic->ic_stats.is_rx_chanmismatch - sc->sc_scan_rx_base_mismatch;
+            iwx_publish_diagnostics(sc);
+        }
+#endif
         sc->sc_scan_batch_pending = 0;
         bool wclRequestActive = true;
 #ifdef AIRPORT_WCL

@@ -826,6 +826,8 @@ struct iwx_softc {
 	uint8_t sc_scan_uid;
 	uint32_t sc_scan_rx_mgmt;
 	uint32_t sc_scan_rx_bad_channel;
+	uint32_t sc_scan_rx_drop[4];   /* crc/overrun, hw decrypt, duplicate, other */
+	uint32_t sc_scan_rx_base_badchan, sc_scan_rx_base_mismatch;
 	uint8_t sc_scan_batch_sent;
 	uint8_t sc_scan_bgscan;
 	uint8_t sc_scan_mlo;	/* background scan of the other MLD links only */
