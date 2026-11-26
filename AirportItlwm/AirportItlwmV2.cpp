@@ -160,9 +160,6 @@ bool AirportItlwm::init(OSDictionary *properties)
     fLLWNetInfo = fLLWEthInfo = fAWDLNetInfo = fAWDLEthInfo = nullptr;
 #endif
     power_state = 0;
-    pmPolicyMaker = nullptr;
-    enableAwaitingPowerOn = false;
-    enableDeferrals = 0;
     memset(geo_location_cc, 0, sizeof(geo_location_cc));
     return ret;
 }
@@ -683,7 +680,7 @@ IOReturn AirportItlwm::enable(IO80211SkywalkInterface *netif)
     super::enable(netif);
     _fCommandGate->enable();
     if (power_state) {
-        enableAdapterWhenPowered();
+        enableAdapter(bsdInterface);
     }
     return kIOReturnSuccess;
 }
@@ -1418,7 +1415,6 @@ setPOWER(OSObject *object,
             if (fAWDLIf)
                 fAWDLIf->stopForPowerOff();
             fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
-            enableAwaitingPowerOn = false;
             changePowerStateToPriv(kPowerStateOff);
             if (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
                 net80211_ifstats(fHalService->get80211Controller());
@@ -1427,7 +1423,7 @@ setPOWER(OSObject *object,
         } else {
             changePowerStateToPriv(kPowerStateOn);
             if (!isRunning) {
-                enableAdapterWhenPowered();
+                enableAdapter(bsdInterface);
             }
         }
         power_state = (pd->power_state[0]);
@@ -1441,7 +1437,6 @@ setPOWER(OSObject *object,
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) != 0;
         if (pd->power_state[0] == 0) {
-            enableAwaitingPowerOn = false;
             changePowerStateToPriv(1);
             if (isRunning) {
                 net80211_ifstats(fHalService->get80211Controller());
@@ -1450,7 +1445,7 @@ setPOWER(OSObject *object,
         } else {
             changePowerStateToPriv(2);
             if (!isRunning) {
-                enableAdapterWhenPowered();
+                IOReturn status = enableAdapter(bsdInterface);
             }
         }
         power_state = (pd->power_state[0]);
@@ -1685,7 +1680,6 @@ void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOff;
-    enableAwaitingPowerOn = false;
     disableAdapter(bsdInterface);
     pmPolicyMaker->acknowledgeSetPowerState();
 }
@@ -1708,30 +1702,4 @@ void AirportItlwm::setPowerStateOn()
         !(fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
         enableAdapter(bsdInterface);
     pmPolicyMaker->acknowledgeSetPowerState();
-    // Wi-Fi was asked for while the card was still off: start it now that it is powered. The interface has IFF_UP
-    // by then only if an earlier start went through, and ItlIwx::enable returns at once in that case.
-    if (enableAwaitingPowerOn && power_state && bsdInterface != nullptr && fHalService != nullptr) {
-        enableAwaitingPowerOn = false;
-        XYLog("%s: starting the deferred Wi-Fi enable\n", __FUNCTION__);
-        enableAdapter(bsdInterface);
-    }
-}
-
-/*
- * On a full wake macOS can ask for Wi-Fi (setPOWER, or the interface's enable) a few milliseconds before the power
- * manager has powered the card back on. The card then reads all-ones, initialisation fails, and IFF_UP is already
- * set, so nothing started it again until the user toggled Wi-Fi. While the power state is off, remember the request
- * and start the adapter in setPowerStateOn. A power-off or a Wi-Fi-off request in between drops it, so a dark wake
- * never starts Wi-Fi. Before power management is registered there is no power state to wait for.
- */
-void AirportItlwm::enableAdapterWhenPowered()
-{
-    if (pmPolicyMaker && pmPowerState != kPowerStateOn) {
-        enableAwaitingPowerOn = true;
-        setProperty("ItlwmEnableDeferrals", ++enableDeferrals, 32);
-        XYLog("%s: power is off, starting Wi-Fi once it is on\n", __FUNCTION__);
-        return;
-    }
-    enableAwaitingPowerOn = false;
-    enableAdapter(bsdInterface);
 }

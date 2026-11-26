@@ -259,10 +259,6 @@ public:
     thread_call_t powerOffThreadCall;
     UInt32 pmPowerState;
     IOService *pmPolicyMaker;
-    // Wi-Fi was asked for while the card's power was still off; it is started in setPowerStateOn.
-    bool enableAwaitingPowerOn;
-    uint32_t enableDeferrals;
-    void enableAdapterWhenPowered();
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
     static int awdlActionFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi);
