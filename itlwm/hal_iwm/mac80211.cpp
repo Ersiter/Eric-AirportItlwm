@@ -2419,6 +2419,9 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
                     ni->ni_chw == IEEE80211_CHAN_WIDTH_80P80) ?
         group160(station_chan) : 0;
 
+    // The channel the station already transmits on is usable by definition: no regulatory question, no hop.
+    if (chan == station_chan)
+        return true;
     const auto *c = &ic->ic_channels[chan];
     return c->ic_flags && isset(ic->ic_chan_active, chan) &&
         !(c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
