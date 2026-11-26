@@ -134,6 +134,15 @@ if (__builtin_expect(itlwm_log_level > 0, 0))\
     XYLogE(fmt, ##x);\
 }while(0)
 
+// A failure that ends an attach, a firmware start or the driver's start: also written with IOLog. kprintf reaches only a
+// serial console unless the boot argument debug= routes it, so a card that never comes up left nothing in the unified log.
+#define XYLogF(fmt, x...)\
+do\
+{\
+kprintf("%s: " fmt, "itlwm", ##x);\
+IOLog("itlwm: " fmt, ##x);\
+}while(0)
+
 typedef UInt8  u8;
 typedef UInt16 u16;
 typedef UInt32 u32;

@@ -4589,28 +4589,28 @@ iwm_init_hw(struct iwm_softc *sc)
     
     err = iwm_send_tx_ant_cfg(sc, iwm_fw_valid_tx_ant(sc));
     if (err) {
-        XYLogE("%s: could not init tx ant config (error %d)\n",
+        XYLogF("%s: could not init tx ant config (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
     
     err = iwm_send_phy_db_data(sc);
     if (err) {
-        XYLogE("%s: could not init phy db (error %d)\n",
+        XYLogF("%s: could not init phy db (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
     
     err = iwm_send_phy_cfg_cmd(sc);
     if (err) {
-        XYLogE("%s: could not send phy config (error %d)\n",
+        XYLogF("%s: could not send phy config (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
     
     err = iwm_send_bt_init_conf(sc);
     if (err) {
-        XYLogE("%s: could not init bt coex (error %d)\n",
+        XYLogF("%s: could not init bt coex (error %d)\n",
               DEVNAME(sc), err);
         return err;
     }
@@ -4631,7 +4631,7 @@ iwm_init_hw(struct iwm_softc *sc)
     /* Add auxiliary station for scanning */
     err = iwm_add_aux_sta(sc);
     if (err) {
-        XYLogE("%s: could not add aux station (error %d)\n",
+        XYLogF("%s: could not add aux station (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
@@ -4647,7 +4647,7 @@ iwm_init_hw(struct iwm_softc *sc)
         err = iwm_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1,
                                IWM_FW_CTXT_ACTION_ADD, 0);
         if (err) {
-            XYLogE("%s: could not add phy context %d (error %d)\n",
+            XYLogF("%s: could not add phy context %d (error %d)\n",
                   DEVNAME(sc), i, err);
             goto err;
         }
@@ -4660,7 +4660,7 @@ iwm_init_hw(struct iwm_softc *sc)
     
     err = iwm_config_ltr(sc);
     if (err) {
-        XYLogE("%s: PCIe LTR configuration failed (error %d)\n",
+        XYLogF("%s: PCIe LTR configuration failed (error %d)\n",
               DEVNAME(sc), err);
     }
     
@@ -4672,7 +4672,7 @@ iwm_init_hw(struct iwm_softc *sc)
     
     err = iwm_power_update_device(sc);
     if (err) {
-        XYLogE("%s: could not send power command (error %d)\n",
+        XYLogF("%s: could not send power command (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
@@ -4692,7 +4692,7 @@ iwm_init_hw(struct iwm_softc *sc)
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT)) {
         err = iwm_send_update_mcc_cmd(sc, "ZZ");
         if (err) {
-            XYLogE("%s: could not init LAR (error %d)\n",
+            XYLogF("%s: could not init LAR (error %d)\n",
                   DEVNAME(sc), err);
             goto err;
         }
@@ -4704,7 +4704,7 @@ iwm_init_hw(struct iwm_softc *sc)
                 goto err;
             }
             if (err) {
-                XYLogE("%s: firmware did not accept itlwm_cc=%s (error %d)\n",
+                XYLogF("%s: firmware did not accept itlwm_cc=%s (error %d)\n",
                     DEVNAME(sc), overrideMcc, err);
             }
         }
@@ -4713,7 +4713,7 @@ iwm_init_hw(struct iwm_softc *sc)
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_UMAC_SCAN)) {
         err = iwm_config_umac_scan(sc);
         if (err) {
-            XYLogE("%s: could not configure scan (error %d)\n",
+            XYLogF("%s: could not configure scan (error %d)\n",
                   DEVNAME(sc), err);
             goto err;
         }
@@ -4750,7 +4750,7 @@ iwm_init_hw(struct iwm_softc *sc)
     
     err = iwm_disable_beacon_filter(sc);
     if (err) {
-        XYLogE("%s: could not disable beacon filter (error %d)\n",
+        XYLogF("%s: could not disable beacon filter (error %d)\n",
               DEVNAME(sc), err);
         goto err;
     }
@@ -5745,7 +5745,7 @@ iwm_preinit(struct iwm_softc *sc)
     
     /* Print version info and MAC address on first successful fw load. */
     attached = 1;
-    XYLogE("%s: hw rev 0x%x, fw ver %s, address %s\n",
+    XYLogF("%s: hw rev 0x%x, fw ver %s, address %s\n",
           DEVNAME(sc), sc->sc_hw_rev & IWM_CSR_HW_REV_TYPE_MSK,
           sc->sc_fwver, ether_sprintf(sc->sc_nvm.hw_addr));
     
@@ -5767,7 +5767,7 @@ iwm_preinit(struct iwm_softc *sc)
     /* Configure MAC address. */
     err = if_setlladdr(ifp, ic->ic_myaddr);
     if (err)
-        XYLogE("%s: could not set MAC address (error %d)\n",
+        XYLogF("%s: could not set MAC address (error %d)\n",
               DEVNAME(sc), err);
     
     ieee80211_media_init(ifp);
@@ -5819,7 +5819,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     err = pci_get_capability(sc->sc_pct, sc->sc_pcitag,
                              PCI_CAP_PCIEXPRESS, &sc->sc_cap_off, NULL);
     if (err == 0) {
-        XYLogE("%s: PCIe capability structure not found!\n",
+        XYLogF("%s: PCIe capability structure not found!\n",
               DEVNAME(sc));
         return false;
     }
@@ -5841,7 +5841,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     err = pci_mapreg_map(pa, PCI_MAPREG_START, memtype, 0,
                          &sc->sc_st, &sc->sc_sh, NULL, &sc->sc_sz, 0);
     if (err) {
-        XYLogE("%s: can't map mem space\n", DEVNAME(sc));
+        XYLogF("%s: can't map mem space\n", DEVNAME(sc));
         return false;
     }
     
@@ -5849,7 +5849,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         //    if (pci_intr_map_msix(pa, 0, &sc->ih) == 0) {
         sc->sc_msix = 1;
     } else if (pci_intr_map_msi(pa, &sc->ih)) {
-        XYLogE("%s: can't map interrupt\n", DEVNAME(sc));
+        XYLogF("%s: can't map interrupt\n", DEVNAME(sc));
         return false;
     }
     
@@ -5878,7 +5878,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     }
     if (msiIntrIndex == -1) {
         iwm_record_attach_failure("msi-vector", ENXIO);
-        XYLogE("%s: can't find MSI interrupt controller\n", DEVNAME(sc));
+        XYLogF("%s: can't find MSI interrupt controller\n", DEVNAME(sc));
         return false;
     }
 
@@ -5896,7 +5896,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         pa->workloop->addEventSource(sc->sc_ih) : kIOReturnNoMemory;
     if (interruptError != kIOReturnSuccess) {
         iwm_record_attach_failure("msi-event-source", interruptError);
-        XYLogE("%s: can't establish interrupt\n", DEVNAME(sc));
+        XYLogF("%s: can't establish interrupt\n", DEVNAME(sc));
         return false;
     }
     sc->sc_ih->enable();
@@ -6020,7 +6020,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
             sc->non_shared_ant = IWM_ANT_B;
             break;
         default:
-            XYLogE("%s: unknown adapter type\n", DEVNAME(sc));
+            XYLogF("%s: unknown adapter type\n", DEVNAME(sc));
             return false;
     }
     
@@ -6055,7 +6055,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
                            IWM_CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY,
                            25000);
         if (!err) {
-            XYLogE("%s: Failed to wake up the nic\n", DEVNAME(sc));
+            XYLogF("%s: Failed to wake up the nic\n", DEVNAME(sc));
             return false;
         }
         
@@ -6070,7 +6070,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
                 (IWM_SILICON_C_STEP << 2);
             iwm_nic_unlock(sc);
         } else {
-            XYLogE("%s: Failed to lock the nic\n", DEVNAME(sc));
+            XYLogF("%s: Failed to lock the nic\n", DEVNAME(sc));
             return false;
         }
     }
@@ -6255,7 +6255,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         ic->ic_awdl_set_low_latency = iwm_awdl_set_low_latency;
     }
     
-    XYLogE("attach succeed.\n");
+    XYLogF("attach succeed.\n");
     
     return true;
     
@@ -6273,7 +6273,7 @@ fail3:    if (sc->ict_dma.vaddr != NULL)
     
 fail2:    iwm_dma_contig_free(&sc->kw_dma);
 fail1:    iwm_dma_contig_free(&sc->fw_dma);
-    XYLogE("attach failed.\n");
+    XYLogF("attach failed.\n");
     return false;
 }
 

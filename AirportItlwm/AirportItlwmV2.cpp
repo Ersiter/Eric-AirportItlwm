@@ -291,40 +291,40 @@ bool AirportItlwm::start(IOService *provider)
 #if __IO80211_TARGET == __MAC_15_2
 #ifdef ITL_SEQUOIA_24D_ABI
     if (version_major != 24 || version_minor < 2 || version_minor > 3) {
-        XYLogE("macOS 15.2-15.3 ABI required; found Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("macOS 15.2-15.3 ABI required; found Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #else
     if (version_major != 24 || version_minor < 4) {
-        XYLogE("macOS 15.4 or later within macOS 15 required; found Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("macOS 15.4 or later within macOS 15 required; found Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #endif
 #elif defined(ITL_MACOS27)
     if (version_major != 27) {
-        XYLogE("this kext is for macOS 27, not starting on Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("this kext is for macOS 27, not starting on Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #elif __IO80211_TARGET == __MAC_14_4
     // IO80211FamilyV2 changed at 14.4 (Darwin 23.4); the 14.0 target is for 14.0 to 14.3.
     if (version_major != 23 || version_minor < 4) {
-        XYLogE("this kext is for macOS 14.4 to 14, not starting on Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("this kext is for macOS 14.4 to 14, not starting on Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #elif __IO80211_TARGET == __MAC_14_0
     if (version_major != 23 || version_minor >= 4) {
-        XYLogE("this kext is for macOS 14.0 to 14.3, not starting on Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("this kext is for macOS 14.0 to 14.3, not starting on Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #elif __IO80211_TARGET == __MAC_26_0
 #ifdef ITL_TAHOE_25D2140
     if (version_major != 25 || version_minor > 3) {
-        XYLogE("macOS 26.0-26.3 ABI required; found Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("macOS 26.0-26.3 ABI required; found Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #else
     if (version_major != 25 || version_minor < 4) {
-        XYLogE("macOS 26.4 or later within macOS 26 required; found Darwin %d.%d\n", version_major, version_minor);
+        XYLogF("macOS 26.4 or later within macOS 26 required; found Darwin %d.%d\n", version_major, version_minor);
         return false;
     }
 #endif
@@ -378,7 +378,7 @@ bool AirportItlwm::start(IOService *provider)
     const IONetworkMedium *primaryMedium;
     if (!createMediumTables(&primaryMedium) ||
         !setCurrentMedium(primaryMedium) || !setSelectedMedium(primaryMedium)) {
-        XYLogE("setup medium fail\n");
+        XYLogF("setup medium fail\n");
         releaseAll();
         return false;
     }
@@ -403,12 +403,12 @@ bool AirportItlwm::start(IOService *provider)
         const char *blocked = AirportItlwmAWDLInterface::nativeTableMismatch();
         setProperty("AWDLBuildCheck", blocked ? blocked : "verified");
         if (blocked) {
-            XYLogE("AWDL disabled: %s\n", blocked);
+            XYLogF("AWDL disabled: %s\n", blocked);
             fAWDLEnabled = false;
         }
     }
     if (fAWDLEnabled) {
-        XYLogE("experimental AWDL enabled\n");
+        XYLogF("experimental AWDL enabled\n");
         fHalService->get80211Controller()->ic_awdl_action_handler = awdlActionFrameHandler;
         fHalService->get80211Controller()->ic_awdl_data_handler = awdlDataFrameHandler;
         fHalService->get80211Controller()->ic_awdl_umi_ack = awdlUnicastMIAck;
@@ -418,7 +418,7 @@ bool AirportItlwm::start(IOService *provider)
 #endif
 
     if (!fHalService->attach(pciNub)) {
-        XYLogE("attach fail\n");
+        XYLogF("attach fail\n");
         super::stop(pciNub);
         releaseAll();
         return false;
@@ -427,7 +427,7 @@ bool AirportItlwm::start(IOService *provider)
     if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
         // The card's driver has no AirDrop path (cards older than the 9260). Advertising the capability would make
         // macOS build an awdl0 that cannot do anything.
-        XYLogE("AWDL off: no AirDrop support for this card\n");
+        XYLogF("AWDL off: no AirDrop support for this card\n");
         setProperty("AWDLBuildCheck", "blocked: no AirDrop support for this card");
         fAWDLEnabled = false;
         fHalService->get80211Controller()->ic_awdl_action_handler = NULL;
@@ -438,7 +438,7 @@ bool AirportItlwm::start(IOService *provider)
 #endif
     fWatchdogWorkLoop = _fWorkloop;
     if (fWatchdogWorkLoop == NULL) {
-        XYLogE("init watchdog workloop fail\n");
+        XYLogF("init watchdog workloop fail\n");
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -447,7 +447,7 @@ bool AirportItlwm::start(IOService *provider)
     fWatchdogWorkLoop->retain();
     watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
     if (!watchdogTimer) {
-        XYLogE("init watchdog fail\n");
+        XYLogF("init watchdog fail\n");
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -472,7 +472,7 @@ bool AirportItlwm::start(IOService *provider)
 #else
     if (!fNetIf->init(this)) {
 #endif
-        XYLogE("Skywalk interface init fail\n");
+        XYLogF("Skywalk interface init fail\n");
         super::stop(provider);
         releaseAll();
         return false;
@@ -482,20 +482,20 @@ bool AirportItlwm::start(IOService *provider)
 
 #ifndef AIRPORT_WCL
     if (!initCCLogs()) {
-        XYLogE("CCLog init fail\n");
+        XYLogF("CCLog init fail\n");
         super::stop(provider);
         releaseAll();
         return false;
     }
 #endif
     if (!fNetIf->attach(this)) {
-        XYLogE("attach to service fail\n");
+        XYLogF("attach to service fail\n");
         super::stop(provider);
         releaseAll();
         return false;
     }
     if (!attachInterface(fNetIf, this)) {
-        XYLogE("attach to interface fail\n");
+        XYLogF("attach to interface fail\n");
         super::stop(provider);
         releaseAll();
         return false;
@@ -507,14 +507,14 @@ bool AirportItlwm::start(IOService *provider)
                                              true
 #endif
                                              )) {
-        XYLogE("attach to IONetworkController interface fail\n");
+        XYLogF("attach to IONetworkController interface fail\n");
         super::stop(provider);
         releaseAll();
         return false;
     }
     memset(&registInfo, 0, sizeof(registInfo));
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
-        XYLogE("initRegistrationInfo fail\n");
+        XYLogF("initRegistrationInfo fail\n");
         super::stop(provider);
         releaseAll();
         return false;
@@ -539,7 +539,7 @@ bool AirportItlwm::start(IOService *provider)
 
 #else
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
-        XYLogE("initRegistrationInfo fail\n");
+        XYLogF("initRegistrationInfo fail\n");
         super::stop(provider);
         releaseAll();
         return false;
