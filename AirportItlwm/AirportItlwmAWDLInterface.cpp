@@ -9,6 +9,7 @@
 #include "AirportItlwmAWDLInterface.hpp"
 #include "AirportItlwmSkywalkInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/ItlAWDLWindow.hpp>
 #include <netinet/in.h>
 
 #ifdef AIRPORT_WCL
@@ -1629,7 +1630,7 @@ static const uint64_t kPeerReplaceUs = 10000000;
 
 static int64_t floorDiv(int64_t a, int64_t b)
 {
-    return a >= 0 ? a / b : -((-a + b - 1) / b);
+    return ItlAWDL::slotFloor(a, b);
 }
 
 // Channel sequence as in a TLV 18 value (seemoo-lab/owl rx.c): count - 1,
@@ -2072,19 +2073,17 @@ scheduleOwnListen(uint64_t afterUs)
         } else if (peerWindow) {
             // A peer slot can begin anywhere in our slot. Use the overlap with
             // its actual channel rather than listening on the midpoint's channel early.
-            chan = 0;
-            for (int64_t t = MAX(slotStart, (int64_t)from); t < slotStart + slot;) {
-                const int64_t peerSlot = floorDiv(t - peer->refUs, peer->slotUs);
-                const int64_t end = MIN(slotStart + slot, peer->refUs + (peerSlot + 1) * peer->slotUs);
-                const unsigned pc = peerChannelAt(*peer, (uint64_t)t);
-                if (end - t >= 8 * 1024 && pc && (allowHome || pc != home) &&
-                    (!homeOnly || pc == home) && (!listener || pc == listener)) {
-                    chan = (uint8_t)pc;
-                    listenStart = t;
-                    listenEnd = end;
-                    break;
-                }
-                t = end;
+            const auto overlap = ItlAWDL::peerWindow(MAX(slotStart, (int64_t)from),
+                slotStart + slot, peer->refUs, peer->slotUs,
+                [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
+                [&](unsigned pc) {
+                    return (allowHome || pc != home) && (!homeOnly || pc == home) &&
+                        (!listener || pc == listener);
+                });
+            chan = overlap.channel;
+            if (chan) {
+                listenStart = overlap.startUs;
+                listenEnd = overlap.endUs;
             }
         }
         if (!chan || (!allowHome && chan == home) || (listener && chan != listener) ||
