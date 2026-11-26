@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <HAL/ItlCountryBootArg.hpp>
 
 void ItlIwm::
 iwm_free_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring)
@@ -470,8 +471,8 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
                         IWM_UCODE_TLV_CAPA_LAR_SUPPORT_V3);
     const bool multiMcc = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
         isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_MULTI_MCC);
-    const bool oem = manual && resp_v3 && multiMcc &&
-        (readback || !sc->sc_mcc_oem_attempted);
+    const bool oem = manual && (readback ||
+        itlTryOemMcc(multiMcc, resp_v3, sc->sc_mcc_oem_attempted));
     const int generation = sc->sc_generation;
     const uint16_t requestedMcc = alpha2[0] << 8 | alpha2[1];
     

@@ -18459,9 +18459,10 @@ iwx_init_hw(struct iwx_softc *sc)
             goto err;
         }
 
-        const bool oem = isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
+        const bool multiMcc = isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
             isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_LAR_MULTI_MCC);
-        if (hasOverride && (!oem || !sc->sc_mcc_oem_attempted)) {
+        const bool oem = itlTryOemMcc(multiMcc, true, sc->sc_mcc_oem_attempted);
+        if (hasOverride && (oem || memcmp(sc->sc_fw_mcc, overrideMcc, 2) != 0)) {
             const uint8_t source = oem ? IWX_MCC_SOURCE_MCC_API : IWX_MCC_SOURCE_ME;
             err = iwx_send_update_mcc_cmd(sc, overrideMcc, source, true);
             if (oem && !err && generation == sc->sc_generation) {

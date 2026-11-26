@@ -3,6 +3,11 @@
 
 #include <pexpert/pexpert.h>
 
+inline bool itlTryOemMcc(bool supportsSources, bool supportsOemLayout, bool attempted)
+{
+    return supportsSources && supportsOemLayout && !attempted;
+}
+
 inline bool itlReadCountryOverride(char (&country)[3])
 {
     char arg[4] = {};
