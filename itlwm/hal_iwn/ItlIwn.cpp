@@ -40,6 +40,7 @@
 #include "ItlIwn.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLRx.hpp>
+#include <HAL/ItlCountryBootArg.hpp>
 #include <linux/types.h>
 #include <linux/kernel.h>
 #include <FwData.h>
@@ -91,6 +92,13 @@ bool ItlIwn::attach(IOPCIDevice *device)
         detach(device);
         releaseAll();
         return false;
+    }
+    char overrideMcc[3];
+    if (itlReadCountryOverride(overrideMcc)) {
+        char status[96];
+        snprintf(status, sizeof(status),
+            "itlwm_cc=%s not applied: IWN uses its onboard channel table", overrideMcc);
+        device->setProperty("AirportItlwm-CountryOverride", status);
     }
     return true;
 }
