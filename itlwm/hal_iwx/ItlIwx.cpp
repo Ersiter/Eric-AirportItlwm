@@ -6874,6 +6874,16 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     }
     desc = (struct iwx_rx_mpdu_desc *)pktdata;
     iwx_trace_hotspot_rx(sc, desc, desc_size, packet_len);
+    bool scanManagement = false;
+    if (sc->sc_scan_batch_pending && packet_len - desc_size >= sizeof(struct ieee80211_frame) &&
+        le16toh(desc->mpdu_len) >= sizeof(struct ieee80211_frame)) {
+        const uint8_t fc = static_cast<const uint8_t *>(pktdata)[desc_size];
+        const uint8_t type = fc & (IEEE80211_FC0_TYPE_MASK | IEEE80211_FC0_SUBTYPE_MASK);
+        scanManagement = type == (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_BEACON) ||
+            type == (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_PROBE_RESP);
+        if (scanManagement)
+            sc->sc_scan_rx_mgmt++;
+    }
     
     const bool awdlUc = awdl_flags & IWX_AWDL_RX_UNICAST;
     const bool awdlGroup = awdl_flags & IWX_AWDL_RX_GROUP_DATA;
@@ -7050,12 +7060,16 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
                 band = IEEE80211_CHAN_6GHZ;
                 break;
             default:
+                if (scanManagement)
+                    sc->sc_scan_rx_bad_channel++;
                 mbuf_freem(m);
                 return;
             }
         }
         chanidx = ieee80211_ieee2chanidx(ic, channel_number, band);
         if (chanidx == 0) {
+            if (scanManagement)
+                sc->sc_scan_rx_bad_channel++;
             mbuf_freem(m);
             return;
         }
@@ -17638,6 +17652,9 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
 
     
     if (sc->sc_scan_active && sc->sc_scan_batch_pending) {
+        XYLog("scan v17 generation=%u status=%u next=%u rx_mgmt=%u rx_bad_channel=%u\n",
+            sc->sc_scan_generation, status, sc->sc_scan_next_channel,
+            sc->sc_scan_rx_mgmt, sc->sc_scan_rx_bad_channel);
         sc->sc_scan_batch_pending = 0;
         bool wclRequestActive = true;
 #ifdef AIRPORT_WCL

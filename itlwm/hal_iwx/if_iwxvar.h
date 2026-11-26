@@ -822,6 +822,8 @@ struct iwx_softc {
 	uint8_t sc_scan_batch;
 	uint8_t sc_scan_active;
 	uint8_t sc_scan_batch_pending;
+	uint32_t sc_scan_rx_mgmt;
+	uint32_t sc_scan_rx_bad_channel;
 	uint8_t sc_scan_batch_sent;
 	uint8_t sc_scan_bgscan;
 	uint8_t sc_scan_mlo;	/* background scan of the other MLD links only */

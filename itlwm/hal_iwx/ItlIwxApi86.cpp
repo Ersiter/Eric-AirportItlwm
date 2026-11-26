@@ -359,6 +359,15 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     cp->n_aps_override[0] = IWX_SCAN_ADWELL_N_APS_GO_FRIENDLY;
     cp->n_aps_override[1] = IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS;
 
+    unsigned channelsByBand[3] = {};
+    for (unsigned i = 0; i < cp->count; ++i)
+        channelsByBand[le32toh(cp->channel_config[i].flags) >> 30]++;
+    XYLog("scan v17 generation=%u channels 2g=%u 5g=%u 6g=%u next=%u flags=0x%x bg=%d\n",
+        sc->sc_scan_generation, channelsByBand[IWX_PHY_BAND_24],
+        channelsByBand[IWX_PHY_BAND_5], channelsByBand[IWX_PHY_BAND_6],
+        sc->sc_scan_next_channel, le16toh(req->scan_params.general_params.flags), bgscan);
+    sc->sc_scan_rx_mgmt = 0;
+    sc->sc_scan_rx_bad_channel = 0;
     sc->sc_scan_batch_sent = 1;
     sc->sc_scan_batch_pending = 1;
 #ifdef AIRPORT_WCL
