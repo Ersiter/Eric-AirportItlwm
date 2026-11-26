@@ -33,15 +33,16 @@ inline bool itlAWDLBootFlag(const char *single)
     return itlAWDLEnabled() || PE_parse_boot_argn(single, &value, sizeof(value));
 }
 
-// llw0 (Sidecar, Continuity Camera) is off unless -itlawdlllw asks for it: AirDrop does not need it, and its creation
-// path has panicked on every machine that ran it so far.
+// llw0 (Sidecar, Continuity Camera) is off unless -itlawdlllw asks for it. AirDrop does not need it, and since the
+// 11-19..11-21 fixes it has been created reliably; Sidecar and Continuity Camera use it.
 inline bool itlAWDLLlwFlag()
 {
     int value = 0;
     return itlAWDLEnabled() && PE_parse_boot_argn("-itlawdlllw", &value, sizeof(value));
 }
 
-// On BE (MLD), -itlawdlstanding permits the experimental GO listener on primary channel 44.
+// On BE (MLD), -itlawdlstanding permits the experimental standing GO listener, the main engineering goal; off
+// by default until hardware confirms it.
 inline bool itlAWDLStandingFlag()
 {
     int value = 0;

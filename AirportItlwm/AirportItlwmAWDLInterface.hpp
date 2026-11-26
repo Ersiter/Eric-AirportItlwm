@@ -2,8 +2,8 @@
 //  AirportItlwmAWDLInterface.hpp
 //  AirportItlwm
 //
-//  awdl0 for macOS 26 (Tahoe) and macOS 15 (Sequoia): the IO80211AWDLProtocol interface, a host-side
-//  availability-window timeline, listen/transmit on Intel P2P Device dwells and a data path.
+//  awdl0 for macOS 14-27: the IO80211AWDLProtocol interface, a host-side availability-window timeline,
+//  listen/transmit on Intel P2P Device dwells and a data path.
 //  The contract was reverse-engineered from the macOS 26 IO80211Family and AppleBCMWLAN kexts.
 //
 

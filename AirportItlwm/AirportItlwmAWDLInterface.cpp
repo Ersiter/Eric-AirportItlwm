@@ -2,7 +2,7 @@
 //  AirportItlwmAWDLInterface.cpp
 //  AirportItlwm
 //
-//  awdl0 for macOS 26 (Tahoe) and macOS 15 (Sequoia), stage 1: accept and log the AWDL control plane.
+//  awdl0 for macOS 14-27: the AWDL control plane and its data path.
 //
 
 #include "AirportItlwmV2.hpp"
