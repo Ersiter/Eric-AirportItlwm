@@ -281,6 +281,7 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     uint32_t fEncryptionType;
+    uint64_t fDataTxAmsdu;
     uint64_t fDataTxNotCommon;      // data held: peer not on our channel now
     uint64_t fDataTxHeard;          // queued data tried at once because the peer had just been heard
     int startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned);
@@ -356,6 +357,7 @@ private:
     static void txTimerFired(OSObject *owner, IOTimerEventSource *sender);
     void scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs);
     void scheduleTxTimer();
+    uint64_t updatePeerPauses(ieee80211com *ic, uint64_t now);
     int sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
         const uint8_t *payload, size_t payloadLen);
     size_t buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint64_t nowUs,
@@ -403,7 +405,7 @@ public:
     void clearLowLatencyData();
     // 32 overflowed during AirDrop (AWDLDataTxDropFull): data only
     // leaves in the peer's slots, so a burst from the stack has to wait.
-    enum { kDataQueueLen = 256 };
+    enum { kDataQueueLen = 4096, kLowLatencyQueueLen = 256 };
     mbuf_t fDataQ[kDataQueueLen];
     uint64_t fDataQUs[kDataQueueLen];
     unsigned fDataQHead;
@@ -414,15 +416,15 @@ public:
     uint64_t fDataTxDropFull;
     uint64_t fDataTxDeferred;
     uint64_t fDataTxErr;
-    mbuf_t fLowLatencyDataQ[kDataQueueLen];
-    uint64_t fLowLatencyDataQUs[kDataQueueLen];
+    mbuf_t fLowLatencyDataQ[kLowLatencyQueueLen];
+    uint64_t fLowLatencyDataQUs[kLowLatencyQueueLen];
     unsigned fLowLatencyDataQHead;
     unsigned fLowLatencyDataQCount;
     uint16_t fLowLatencySeq;
 private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
-    uint64_t fTxEndUs, fTxDataUs, fTxPollUs;
+    uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs;
     uint8_t fTxPending;              // Pending PSF, data and MI events
     uint32_t fTxMIOffsetUs;
     uint32_t fTxMIBitmap;

@@ -648,6 +648,14 @@ struct iwx_awdl_key {
 
 #include "iwx_be_config.h"
 
+struct iwx_awdl_secondary_peer {
+    uint8_t addr[IEEE80211_ADDR_LEN];
+    bool used, added, remove, paused;
+    int data_qid, mgmt_qid;
+    uint16_t tx_seq;
+    uint64_t last_use_us;
+};
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -958,6 +966,8 @@ struct iwx_softc {
 	uint8_t sc_listener_refitting;
 	bool sc_listener_go;
 	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
+	uint8_t sc_awdl_discovery_context;
+	bool sc_awdl_legacy_protection;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
 	uint64_t sc_awdl_discovery_deadline_us;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
@@ -997,6 +1007,8 @@ struct iwx_softc {
 	int sc_awdl_listener_data_qid; /* group data, listener STA TID 0 */
 	int sc_awdl_mcast_qid; /* group data, multicast STA TID 0 */
 	int sc_awdl_peer_error;
+	bool sc_awdl_peer_paused;
+	struct iwx_awdl_secondary_peer sc_awdl_secondary[2];
 	uint8_t sc_awdl_peer_added;
 	uint8_t sc_awdl_peer_busy;
 	uint8_t sc_awdl_peer_tlc_configured;
@@ -1017,6 +1029,8 @@ struct iwx_softc {
 	LegacyTxBa sc_legacy_tx_ba;
 	uint8_t sc_legacy_tx_ba_target[IEEE80211_ADDR_LEN];
 	uint8_t sc_legacy_tx_ba_token;
+	bool sc_legacy_tx_amsdu_agreed;
+	uint16_t sc_legacy_tx_amsdu_limit;
 	uint16_t sc_legacy_tx_ba_window;
 	uint64_t sc_legacy_tx_ba_retry_us;
 	uint32_t sc_legacy_tx_ba_aggregates;
@@ -1085,6 +1099,7 @@ struct iwx_node {
 #define IWX_P2P_MAC_ID   1
 #define IWX_P2P_PHY_IDX  1
 #define IWX_P2P_STA_ID   3
+#define IWX_AWDL_CH6_MAC_ID 3
 #define IWX_STATION_ID 0
 
 #define IWX_AUX_STA_ID 1
@@ -1098,6 +1113,7 @@ struct iwx_node {
 #define IWX_AWDL_PEER_STA_ID 10
 #define IWX_AWDL_BCAST_STA_ID 11
 #define IWX_AWDL_MCAST_STA_ID 12
+#define IWX_AWDL_SECONDARY_STA_ID 13
 #define IWX_MONITOR_STA_ID 2
 
 #define IWX_ICT_SIZE		4096

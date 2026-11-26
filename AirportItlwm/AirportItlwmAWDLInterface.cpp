@@ -1129,7 +1129,7 @@ stopAWTimeline(bool stopRadio)
     fListenPeer = 0;
     fTxPeerUs = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
-    fTxUnicastMIUs = 0;
+    fTxUnicastMIUs = fPeerPauseUs = 0;
     fUmiAckCount = 0;
     if (fUmiAckTimer)
         fUmiAckTimer->cancelTimeout();
@@ -1144,7 +1144,7 @@ stopAWTimeline(bool stopRadio)
     if (fListenTimer)
         fListenTimer->cancelTimeout();
     fTxPending = 0;
-    fTxEndUs = 0;
+    fTxEndUs = fPeerPauseUs = 0;
     if (fTxTimer)
         fTxTimer->cancelTimeout();
     // Nothing can leave without the timeline; do not send stale frames later.
@@ -1184,7 +1184,7 @@ teardownAW()
     }
     fTxPending = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
-    fTxUnicastMIUs = 0;
+    fTxUnicastMIUs = fPeerPauseUs = 0;
     while (fDataQCount) {
         mbuf_freem(fDataQ[fDataQHead]);
         fDataQ[fDataQHead] = nullptr;
@@ -1564,6 +1564,7 @@ publishListenState()
     if (!ic)
         return;
     setProperty("AWDLListenDone", ic->ic_awdl_listen_done, 32);
+    setProperty("AWDLPeerPauses", ic->ic_awdl_peer_pauses, 32);
     setProperty("AWDLListenRxAll", ic->ic_awdl_listen_rx_all, 32);
     setProperty("AWDLListenRxBeacon", ic->ic_awdl_listen_rx_beacon, 32);
     setProperty("AWDLListenRxAction", ic->ic_awdl_listen_rx_action, 32);
@@ -1627,7 +1628,8 @@ publishListenState()
 static bool
 awCanListenOnHome(const ieee80211com *ic, unsigned home)
 {
-    return ic->ic_awdl_listen_home || (home && ic->ic_awdl_listener_chan == home);
+    return ic->ic_awdl_listen_home || (home &&
+        (ic->ic_awdl_listener_chan == home || ic->ic_awdl_listener_rx_chan == home));
 }
 
 void AirportItlwmAWDLInterface::
@@ -2053,7 +2055,9 @@ ownChannelAt(uint16_t seq) const
             return 0;
         return awdlChannelIndex(ic, c->channel, IEEE80211_CHAN_6GHZ);
     }
-    // A standing link cannot follow the system's hopping sequence. Keep idle slots.
+    if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
+        return ic->ic_awdl_listener_rx_chan;
+    // A standing link cannot follow the rest of the system's hopping sequence. Keep idle slots.
     if (c->channel && ic && ic->ic_awdl_listener_chan)
         return ic->ic_awdl_listener_chan;
     if (c->channel && ic && ic->ic_awdl_home_chan)
@@ -2076,7 +2080,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const bool allowHome = homeOnly || awCanListenOnHome(ic, home);
     const uint8_t listener = ic->ic_awdl_listener_chan;
     const bool protectOwnSlots = ic->ic_awdl_listen_home && !listener && !homeOnly;
-    const uint32_t standingLimit = listener && listener != home ? ic->ic_awdl_listener_dwell_limit_tu : 0;
+    const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
+    const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool resumeSlot = protectOwnSlots || standingLimit;
     const bool protectedListen = standingLimit ||
         (!listener && ic->ic_awdl_listen_home && itlAWDLStandingFlag());
@@ -2213,7 +2218,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                            (!listener || pc == listener);
+                            (!listener || pc == listener || pc == rxChannel);
                     });
                 chan = overlap.channel;
                 if (chan) {
@@ -2221,7 +2226,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     listenEnd = overlap.endUs;
                 }
             }
-            if (!chan || (!allowHome && chan == home) || (listener && chan != listener) ||
+            if (!chan || (!allowHome && chan == home) || (listener && chan != listener && chan != rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
             if (!peerWindow && !observedWindow) {
@@ -2380,7 +2385,8 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     if (resumeUs)
                         that->fListenHandover++;
                 }
-                that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
+                if (chan != ic->ic_awdl_listener_rx_chan)
+                    that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
                 if (offChannel && !ic->ic_awdl_listener_chan) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = MAX(nextListen, that->fInfraNextRocUs);
@@ -2429,6 +2435,7 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
     fTxSlotUs = slotStartUs;
     fTxEndUs = windowEndUs;
     fTxDataUs = kTxDataAtUs;
+    fPeerPauseUs = hostUs();
     fTxPollUs = 0;
     fTxUnicastMIUs = 0;
     for (const auto &request : fPendingUnicastMI) {
@@ -2450,6 +2457,40 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
     scheduleTxTimer();
 }
 
+uint64_t AirportItlwmAWDLInterface::
+updatePeerPauses(ieee80211com *ic, uint64_t now)
+{
+    if (!ic || !ic->ic_awdl_peer_pause || !ic->ic_awdl_listener_chan ||
+        ic->ic_state != IEEE80211_S_RUN)
+        return 0;
+    const uint8_t channel = ic->ic_awdl_listener_chan;
+    uint8_t away[nitems(fPeers)][IEEE80211_ADDR_LEN];
+    unsigned count = 0;
+    uint64_t next = UINT64_MAX;
+    constexpr uint64_t observedUs = 4 * 1024;
+    for (const auto &peer : fPeers) {
+        if (!peerScheduleFresh(peer, now) || !peer.slotUs || !peer.pm)
+            continue;
+        const int64_t slot = floorDiv((int64_t)now - peer.refUs, peer.slotUs);
+        next = MIN(next, (uint64_t)(peer.refUs + (slot + 1) * peer.slotUs));
+        next = MIN(next, peer.seenUs + kPeerStaleUs + 1);
+        const bool heardHere = peer.observedChannel == channel && peer.observedUs &&
+            now >= peer.observedUs && now - peer.observedUs < observedUs;
+        if (heardHere)
+            next = MIN(next, peer.observedUs + observedUs);
+        else if (peerChannelAt(peer, now) != channel) {
+            IEEE80211_ADDR_COPY(away[count], &peer.mac);
+            count++;
+        }
+    }
+    const int error = ic->ic_awdl_peer_pause(ic, away, count);
+    if (error == ENOTSUP)
+        return 0;
+    if (error)
+        next = MIN(next, now + 1024);
+    return next == UINT64_MAX ? 0 : next;
+}
+
 void AirportItlwmAWDLInterface::
 scheduleTxTimer()
 {
@@ -2463,8 +2504,13 @@ scheduleTxTimer()
     uint64_t next = nextUs == UINT64_MAX ? fTxEndUs : fTxSlotUs + nextUs;
     if (fTxUnicastMIUs)
         next = MIN(next, fTxUnicastMIUs);
+    next = (fTxPending || fTxUnicastMIUs) ? MIN(fTxEndUs, MAX(next, fTxPollUs)) : UINT64_MAX;
+    if (fPeerPauseUs)
+        next = MIN(next, fPeerPauseUs);
+    if (next == UINT64_MAX)
+        return;
     uint64_t abs;
-    nanoseconds_to_absolutetime(MIN(fTxEndUs, MAX(next, fTxPollUs)) * 1000, &abs);
+    nanoseconds_to_absolutetime(next * 1000, &abs);
     fTxTimer->cancelTimeout();
     fTxTimer->wakeAtTime(abs);
 }
@@ -2473,15 +2519,19 @@ void AirportItlwmAWDLInterface::
 txTimerFired(OSObject *owner, IOTimerEventSource *)
 {
     AirportItlwmAWDLInterface *that = OSDynamicCast(AirportItlwmAWDLInterface, owner);
-    if (!that || (!that->fTxPending && !that->fTxUnicastMIUs) || !that->fAWRunning)
+    if (!that || !that->fAWRunning)
         return;
     uint64_t now = hostUs();
-    if (now >= that->fTxEndUs) {
+    ieee80211com *ic = that->fController->fHalService->get80211Controller();
+    if (that->fPeerPauseUs && now >= that->fPeerPauseUs)
+        that->fPeerPauseUs = that->updatePeerPauses(ic, now);
+    if (now >= that->fTxEndUs || (!that->fTxPending && !that->fTxUnicastMIUs)) {
         that->fTxPending = 0;
         that->fTxUnicastMIUs = 0;
+        if (that->fPeerPauseUs)
+            that->scheduleTxTimer();
         return;
     }
-    ieee80211com *ic = that->fController->fHalService->get80211Controller();
     if (!ic || (ic->ic_awdl_tx_ready && !ic->ic_awdl_tx_ready(ic, that->fTxChan))) {
         that->fTxPollUs = now + 1024;
         that->scheduleTxTimer();
@@ -2537,7 +2587,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         else
             that->fTxPending &= ~kTxPendingData;
     }
-    if (that->fTxPending || that->fTxUnicastMIUs)
+    if (that->fTxPending || that->fTxUnicastMIUs || that->fPeerPauseUs)
         that->scheduleTxTimer();
     if (((that->fTxPSF + that->fTxMI + that->fTxRefused) & 0x1f) <= 1)
         that->publishTxState();
@@ -2804,8 +2854,9 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     auto transmit = lowLatency ? ic->ic_awdl_llw_tx : ic->ic_awdl_tx;
     if (!transmit)
         return;
-    auto &queue = lowLatency ? fLowLatencyDataQ : fDataQ;
-    auto &queuedUs = lowLatency ? fLowLatencyDataQUs : fDataQUs;
+    auto *queue = lowLatency ? fLowLatencyDataQ : fDataQ;
+    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : fDataQUs;
+    const unsigned capacity = lowLatency ? kLowLatencyQueueLen : kDataQueueLen;
     const unsigned head = lowLatency ? fLowLatencyDataQHead : fDataQHead;
     auto &count = lowLatency ? fLowLatencyDataQCount : fDataQCount;
     auto *interface = lowLatency ?
@@ -2817,10 +2868,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     const size_t header = hdr + 8 + (lowLatency ? 0 : 8);
     unsigned kept = 0;
     bool backpressure = false;
-    bool peerWaiting = false;
+    uint8_t waiting[nitems(fPeers)][IEEE80211_ADDR_LEN];
+    unsigned waitingCount = 0;
 
     for (unsigned i = 0; i < count; i++) {
-        const unsigned index = (head + i) % kDataQueueLen;
+        const unsigned index = (head + i) % capacity;
         mbuf_t m = queue[index];
         queue[index] = nullptr;
         uint8_t eh[14];
@@ -2828,6 +2880,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         int err = 0;
         uint64_t frameRetryAt = now + 1024;
         bool qos = false;
+        unsigned sent = 1;
         if (now - queuedUs[index] > kDataMaxAgeUs) {
             err = ETIMEDOUT;
         } else if (backpressure) {
@@ -2840,6 +2893,9 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             // backend's existing aggregation queue; LLW keeps its TID 6.
             qos = !group && (lowLatency ? ic->ic_awdl_llw_qos : ic->ic_awdl_tx_qos);
             const size_t overhead = header + (qos ? 2 : 0);
+            bool peerWaiting = false;
+            for (unsigned j = 0; !group && j < waitingCount; j++)
+                peerWaiting |= IEEE80211_ADDR_EQ(waiting[j], eh);
             if (!group && !peerWaiting &&
                 (!fTxPeerUs || now - fTxPeerUs > kPeerReplaceUs || IEEE80211_ADDR_EQ(&fTxPeer, eh))) {
                 IEEE80211_ADDR_COPY(&fTxPeer, eh);
@@ -2880,12 +2936,63 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     awdl[2] = fDataSeq & 0xff; awdl[3] = fDataSeq >> 8;
                     awdl[6] = eh[12]; awdl[7] = eh[13];
                 }
-                mbuf_copydata(m, sizeof(eh), length - sizeof(eh), frame + overhead);
-                err = transmit(ic, fTxChan, frame, overhead + length - sizeof(eh));
+                err = mbuf_copydata(m, sizeof(eh), length - sizeof(eh), frame + overhead);
+                const size_t frameLength = overhead + length - sizeof(eh);
+                if (!err && qos && !lowLatency && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
+                    const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
+                    const unsigned nextIndex = (head + i + 1) % capacity;
+                    mbuf_t next = queue[nextIndex];
+                    const size_t nextLength = mbuf_pkthdr_len(next);
+                    const size_t outer = hdr + 2;
+                    const size_t firstBody = frameLength - outer;
+                    const size_t firstPadded = (sizeof(eh) + firstBody + 3) & ~size_t(3);
+                    const size_t secondBody = nextLength >= sizeof(eh) ? nextLength - sizeof(eh) + 16 : 0;
+                    const size_t aggregateLength = outer + firstPadded + sizeof(eh) + secondBody;
+                    static uint8_t aggregate[3839]; // work loop only
+                    uint8_t nextEh[sizeof(eh)];
+                    if (secondBody && aggregateLength <= MIN(limit, sizeof(aggregate)) &&
+                        now - queuedUs[nextIndex] <= kDataMaxAgeUs && hostUs() < fTxEndUs &&
+                        !mbuf_copydata(next, 0, sizeof(nextEh), nextEh) && IEEE80211_ADDR_EQ(eh, nextEh)) {
+                        memcpy(aggregate, frame, outer);
+                        aggregate[hdr] |= IEEE80211_QOS_AMSDU;
+                        uint8_t *first = aggregate + outer;
+                        uint8_t *second = first + firstPadded;
+                        memcpy(first, eh, sizeof(eh) - 2);
+                        first[12] = firstBody >> 8;
+                        first[13] = firstBody & 0xff;
+                        memcpy(first + sizeof(eh), snap, firstBody);
+                        memset(first + sizeof(eh) + firstBody, 0, firstPadded - sizeof(eh) - firstBody);
+                        memcpy(second, nextEh, sizeof(nextEh) - 2);
+                        second[12] = secondBody >> 8;
+                        second[13] = secondBody & 0xff;
+                        memcpy(second + sizeof(nextEh), snap, 16);
+                        const uint16_t nextSeq = fDataSeq + 1;
+                        second[sizeof(nextEh) + 10] = nextSeq & 0xff;
+                        second[sizeof(nextEh) + 11] = nextSeq >> 8;
+                        second[sizeof(nextEh) + 14] = nextEh[12];
+                        second[sizeof(nextEh) + 15] = nextEh[13];
+                        if (!mbuf_copydata(next, sizeof(nextEh), nextLength - sizeof(nextEh),
+                            second + sizeof(nextEh) + 16)) {
+                            const int aggregateError = transmit(ic, fTxChan, aggregate, aggregateLength);
+                            if (!aggregateError) {
+                                mbuf_freem(next);
+                                queue[nextIndex] = nullptr;
+                                i++;
+                                sent = 2;
+                                fDataTxAmsdu++;
+                            } else if (aggregateError == EAGAIN || aggregateError == EBUSY ||
+                                aggregateError == ENOBUFS || aggregateError == EINPROGRESS) {
+                                err = aggregateError;
+                            }
+                        }
+                    }
+                }
+                if (!err && sent == 1)
+                    err = transmit(ic, fTxChan, frame, frameLength);
                 frameRetryAt = txUs + 1024;
                 backpressure = err == EAGAIN || err == EBUSY || err == ENOBUFS;
-                if (err == EINPROGRESS)
-                    peerWaiting = true;
+                if (err == EINPROGRESS && waitingCount < nitems(waiting))
+                    IEEE80211_ADDR_COPY(waiting[waitingCount++], eh);
                 if (backpressure || err == EINPROGRESS)
                     fDataTxDeferred++;
             }
@@ -2893,7 +3000,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS || err == EINPROGRESS) {
             // Channel mismatches wait for a window boundary. Queue pressure can clear sooner.
             retryAt = MIN(retryAt, frameRetryAt);
-            const unsigned to = (head + kept++) % kDataQueueLen;
+            const unsigned to = (head + kept++) % capacity;
             queue[to] = m;
             queuedUs[to] = queuedUs[index];
             continue;
@@ -2909,11 +3016,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             else
                 fTxSeq++;
             if (!lowLatency) {
-                fDataSeq++;
-                fDataTx++;
+                fDataSeq += sent;
+                fDataTx += sent;
             }
             if (ifp)
-                ifnet_stat_increment_out(ifp, 1, 0, 0);
+                ifnet_stat_increment_out(ifp, sent, 0, 0);
         }
         mbuf_freem(m);
     }
@@ -2925,7 +3032,7 @@ enqueueLowLatencyData(mbuf_t m)
 {
     if (!m)
         return;
-    if (fLowLatencyDataQCount >= kDataQueueLen) {
+    if (fLowLatencyDataQCount >= kLowLatencyQueueLen) {
         auto *llw = fController ? fController->fLLWBsdIf : nullptr;
         ifnet_t llwIfp = llw ? llw->getIfnet() : nullptr;
         if (llwIfp)
@@ -2933,7 +3040,7 @@ enqueueLowLatencyData(mbuf_t m)
         mbuf_freem(m);
         return;
     }
-    const auto index = (fLowLatencyDataQHead + fLowLatencyDataQCount) % kDataQueueLen;
+    const auto index = (fLowLatencyDataQHead + fLowLatencyDataQCount) % kLowLatencyQueueLen;
     const auto now = hostUs();
     fLowLatencyDataQ[index] = m;
     fLowLatencyDataQUs[index] = now;
@@ -2948,7 +3055,7 @@ clearLowLatencyData()
     while (fLowLatencyDataQCount) {
         mbuf_freem(fLowLatencyDataQ[fLowLatencyDataQHead]);
         fLowLatencyDataQ[fLowLatencyDataQHead] = nullptr;
-        fLowLatencyDataQHead = (fLowLatencyDataQHead + 1) % kDataQueueLen;
+        fLowLatencyDataQHead = (fLowLatencyDataQHead + 1) % kLowLatencyQueueLen;
         fLowLatencyDataQCount--;
     }
 }
@@ -2996,6 +3103,7 @@ publishDataState()
     setProperty("AWDLDataTxDeferred", fDataTxDeferred, 64);
     setProperty("AWDLDataTxErr", fDataTxErr, 64);
     setProperty("AWDLDataTxPending", fDataQCount, 32);
+    setProperty("AWDLDataTxAmsdu", fDataTxAmsdu, 64);
     setProperty("AWDLDataTxNotCommon", fDataTxNotCommon, 64);
     setProperty("AWDLDataTxHeard", fDataTxHeard, 64);
     setProperty("AWDLListenOwn", fListenOwn, 64);
@@ -3646,7 +3754,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fListenPeer = 0;
     fTxPeerUs = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
-    fTxUnicastMIUs = 0;
+    fTxUnicastMIUs = fPeerPauseUs = 0;
     fPeerUpdates = 0;
     fPeerPredHit = 0;
     fPeerPredMiss = 0;
@@ -3670,7 +3778,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxMIBitmap = 0;
     fMIFresh = false;
     fTxMIFirst = 0;
-    fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = 0;
+    fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = fPeerPauseUs = 0;
     fTxSeq = 0;
     fMasterChannel = 0;
     fTxPSF = 0;
@@ -3682,6 +3790,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataRx = 0;
     fDataRxBad = 0;
     fDataRxAmsdu = 0;
+    fDataTxAmsdu = 0;
     fDataRxNoBuf = 0;
     fDataRxLastLen = 0;
     fDataRxLastType = 0;

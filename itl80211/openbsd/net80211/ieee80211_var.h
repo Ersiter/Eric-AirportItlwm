@@ -633,6 +633,10 @@ struct ieee80211com {
                         const uint8_t *frame, size_t len);
     int             (*ic_awdl_llw_tx)(struct ieee80211com *, uint8_t chan,
                         const uint8_t *frame, size_t len);
+    int             (*ic_awdl_peer_pause)(struct ieee80211com *,
+                        const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
+    uint32_t        ic_awdl_peer_pauses;
+    size_t          (*ic_awdl_tx_amsdu_limit)(struct ieee80211com *, const uint8_t *);
     uint8_t         ic_awdl_tx_qos;    /* backend has a peer TID 0 aggregation queue */
     uint8_t         ic_awdl_llw_qos;    /* the firmware uses a dedicated LLW TID */
     void            (*ic_awdl_peer_cache)(struct ieee80211com *, uint32_t,
@@ -688,7 +692,8 @@ struct ieee80211com {
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     uint8_t         ic_awdl_listener_chan;  /* standing listener's channel, 0 = none */
-    uint16_t        ic_awdl_listener_dwell_limit_tu; /* off-home firmware session limit */
+    uint16_t        ic_awdl_listener_dwell_limit_tu; /* firmware session limit */
+    uint8_t         ic_awdl_listener_rx_chan; /* separate receive-only AWDL channel */
     uint8_t         ic_awdl_home_chan;      /* required infrastructure channel, 0 = unrestricted */
     uint8_t         ic_awdl_listen_home;    /* backend can schedule a window on the infrastructure channel */
     void            (*ic_awdl_stop)(struct ieee80211com *);

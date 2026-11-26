@@ -432,6 +432,7 @@ public:
     static int    iwx_bgscan(struct ieee80211com *);
     static int    iwx_awdl_listen(struct ieee80211com *, uint8_t, uint16_t);
     static int    iwx_awdl_tx(struct ieee80211com *, uint8_t, const uint8_t *, size_t);
+    static size_t iwx_awdl_tx_amsdu_limit(struct ieee80211com *, const uint8_t *);
     static void   iwx_awdl_peer_cache(struct ieee80211com *, uint32_t, const uint8_t *, int);
     static int    iwx_awdl_key(struct ieee80211com *, const uint8_t *, uint8_t,
                         const uint8_t *, uint8_t, uint32_t, uint64_t, int);
@@ -442,6 +443,10 @@ public:
     int    iwx_awdl_update_low_latency(struct iwx_softc *);
     int    iwx_awdl_tx_frame(struct iwx_softc *, const uint8_t *, size_t, int);
     static void iwx_awdl_peer_task(void *);
+    int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
+    int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
+    int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool);
+
     void   iwx_legacy_ba_step(struct iwx_softc *);
     int    iwx_legacy_ba_peer_add(struct iwx_softc *, const uint8_t *);
     int    iwx_legacy_ba_peer_remove(struct iwx_softc *);
@@ -469,6 +474,7 @@ public:
     int    iwx_mld_aux_sta_add(struct iwx_softc *);
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
+    static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);
     void   iwx_awdl_listener_refit(struct iwx_softc *);
     uint8_t iwx_awdl_standing_channel(struct iwx_softc *);
@@ -476,7 +482,8 @@ public:
     int    iwx_awdl_discovery_setup(struct iwx_softc *);
     int    iwx_awdl_discovery_cancel(struct iwx_softc *);
     int    iwx_awdl_discovery_stop(struct iwx_softc *);
-    int    iwx_awdl_discovery_window(struct iwx_softc *, uint64_t);
+    int    iwx_awdl_discovery_window(struct iwx_softc *, uint64_t, uint8_t);
+    int    iwx_legacy_awdl_context(struct iwx_softc *, struct iwx_phy_ctxt *, uint8_t, bool);
     int    iwx_awdl_go_stop(struct iwx_softc *, bool);
     int    iwx_mld_listener_link(struct iwx_softc *, uint32_t, uint32_t, uint32_t);
     int    iwx_mld_roc_cmd(struct iwx_softc *, uint32_t, uint32_t, uint32_t);
