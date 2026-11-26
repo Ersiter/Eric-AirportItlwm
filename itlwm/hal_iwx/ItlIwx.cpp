@@ -3188,6 +3188,12 @@ iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
             data->map = NULL;
         }
     }
+    if (ring->qid != IWX_INVALID_QUEUE) {
+        sc->qfullmsk.clear(ring->qid);
+        sc->sc_tx_timer[ring->qid] = 0;
+        if (sc->qfullmsk.empty())
+            ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+    }
     ring->qid = IWX_INVALID_QUEUE;
     ring->hi_mark = 0;
     ring->low_mark = 0;
@@ -16143,7 +16149,10 @@ iwx_enable_mgmt_queue(struct iwx_softc *sc)
               DEVNAME(sc), sc->first_data_qid, err);
         return err;
     }
-    
+    // No completion will clear OACTIVE after the old management ring is reset.
+    if (sc->qfullmsk.empty())
+        ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+
     return 0;
 }
 
@@ -17805,8 +17814,11 @@ out:
             if (!sc->sc_scan_lar_deferred)
                 iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         }
-        else if (nstate == sc->ns_nstate && arg == sc->ns_arg)
+        else if (nstate == sc->ns_nstate && arg == sc->ns_arg) {
             sc->sc_newstate(ic, nstate, arg);
+            if (nstate == IEEE80211_S_RUN && sc->sc_mcc_request_pending)
+                that->iwx_add_task(sc, systq, &sc->mcc_task);
+        }
     }
     //    refcnt_rele_wake(&sc->task_refs);
     splx(s);
@@ -18160,6 +18172,8 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         return;
     }
     ieee80211_end_scan(&ic->ic_if);
+    if (sc->sc_mcc_request_pending)
+        iwx_add_task(sc, systq, &sc->mcc_task);
 #ifdef AIRPORT_WCL
     if (mlo_scan)
         iwx_mld_mlo_scan_done(sc);
@@ -18726,6 +18740,10 @@ iwx_process_mcc_request(struct iwx_softc *sc, const char *alpha2,
 
     if (sc->sc_mcc_fixed)
         return 0;
+    // Finish the infrastructure scan or join before refreshing the channel table.
+    if ((sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING)) ||
+        sc->ns_nstate == IEEE80211_S_AUTH || sc->ns_nstate == IEEE80211_S_ASSOC)
+        return EAGAIN;
     if (sourceId == IWX_MCC_SOURCE_MCC_API)
         return iwx_send_update_mcc_cmd(sc, "ZZ", IWX_MCC_SOURCE_GET_CURRENT);
     if (!iwx_resolved_mcc(alpha2) && sc->sc_mcc_last_valid) {
@@ -19480,19 +19498,23 @@ iwx_watchdog(struct _ifnet *ifp)
      * is still unresolved; the answer takes the normal MCC path. A scan in progress is left alone, the read aborts it.
      */
     if (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_driver_ready && sc->sc_nvm.lar_enabled &&
-        !sc->sc_mcc_fixed && !iwx_resolved_mcc(sc->sc_fw_mcc) && !sc->sc_mcc_request_pending &&
+        !sc->sc_mcc_fixed && (sc->sc_mcc_request_pending || !iwx_resolved_mcc(sc->sc_fw_mcc)) &&
         !sc->sc_scan_active && !sc->sc_ic.ic_wcl_scan_requested &&
         !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SCANNING |
             IWX_FLAG_BGSCAN))) {
-        const uint64_t now = iwx_uptime_us();
-        if (!sc->sc_mcc_poll_us || now - sc->sc_mcc_poll_us >= 30000000ULL) {
-            sc->sc_mcc_poll_us = now;
-            int s = splnet();
-            memcpy(sc->sc_mcc_request, "ZZ", sizeof(sc->sc_mcc_request));
-            sc->sc_mcc_source = IWX_MCC_SOURCE_MCC_API;   // iwx_process_mcc_request turns this into GET_CURRENT
-            sc->sc_mcc_request_pending = 1;
-            splx(s);
+        if (sc->sc_mcc_request_pending) {
             that->iwx_add_task(sc, systq, &sc->mcc_task);
+        } else {
+            const uint64_t now = iwx_uptime_us();
+            if (!sc->sc_mcc_poll_us || now - sc->sc_mcc_poll_us >= 30000000ULL) {
+                sc->sc_mcc_poll_us = now;
+                int s = splnet();
+                memcpy(sc->sc_mcc_request, "ZZ", sizeof(sc->sc_mcc_request));
+                sc->sc_mcc_source = IWX_MCC_SOURCE_MCC_API; // GET_CURRENT in iwx_process_mcc_request
+                sc->sc_mcc_request_pending = 1;
+                splx(s);
+                that->iwx_add_task(sc, systq, &sc->mcc_task);
+            }
         }
     }
 
@@ -22923,7 +22945,7 @@ iwx_mcc_task(void *arg)
     int err = that->iwx_process_mcc_request(sc, mcc, sourceId);
     if (err) {
         s = splnet();
-        bool deferred = (sc->sc_flags & IWX_FLAG_SHUTDOWN) ||
+        const bool deferred = err == EAGAIN || (sc->sc_flags & IWX_FLAG_SHUTDOWN) ||
             !(ifp->if_flags & IFF_RUNNING);
         if (deferred && !sc->sc_mcc_request_pending) {
             memcpy(sc->sc_mcc_request, mcc, sizeof(mcc));
@@ -22931,15 +22953,16 @@ iwx_mcc_task(void *arg)
             sc->sc_mcc_request_pending = 1;
         }
         splx(s);
-        XYLogE("%s: could not update LAR MCC (error %d)\n",
-              DEVNAME(sc), err);
+        if (err != EAGAIN)
+            XYLogE("%s: could not update LAR MCC (error %d)\n",
+                  DEVNAME(sc), err);
     }
 
     s = splnet();
     bool pending = sc->sc_mcc_request_pending &&
         !(sc->sc_flags & IWX_FLAG_SHUTDOWN);
     splx(s);
-    if (pending)
+    if (pending && err != EAGAIN)
         that->iwx_add_task(sc, systq, &sc->mcc_task);
 }
 
