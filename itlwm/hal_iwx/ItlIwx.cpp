@@ -11746,7 +11746,7 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
     return chan && sc->sc_p2p_queue && sc->sc_aux_roc_running &&
         (!offHome || (sc->sc_awdl_discovery_ready &&
-            iwx_uptime_us() < sc->sc_awdl_discovery_deadline_us)) &&
+            iwx_uptime_us() + 3 * IEEE80211_DUR_TU < sc->sc_awdl_discovery_deadline_us)) &&
         ic->ic_awdl_listen_chan == chan && ic->ic_state == IEEE80211_S_RUN &&
         sc->ns_nstate == IEEE80211_S_RUN &&
         !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
@@ -14769,8 +14769,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             return;
     }
     if (go) {
-        if (!pending(sc->sc_awdl_peer_qid) && !pending(sc->sc_awdl_peer_llw_qid) &&
-            !pending(sc->sc_awdl_peer_mgmt_qid))
+        // Finish the current radio window, then let GO stop flush its queues.
+        if (!sc->sc_awdl_discovery_requested || now >= sc->sc_awdl_discovery_deadline_us)
             iwx_awdl_go_stop(sc, true);
         return;
     }
