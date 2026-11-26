@@ -595,7 +595,11 @@ int AirportItlwm::awdlDataFrameHandler(struct ieee80211com *ic, mbuf_t m, struct
 {
 #ifdef AIRPORT_WCL
     AirportItlwm *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
-    if (!that || !that->fAWDLIf || !that->fAWDLBsdIf)
+    if (!that || !that->fAWDLIf)
+        return 0;
+    if (that->fAWDLIf->dataPlaneActive())
+        return that->fAWDLIf->receiveData(m, ic, rxi, nullptr);
+    if (!that->fAWDLBsdIf)
         return 0;
     return that->fAWDLBsdIf->inputAWDLData(m, that->fAWDLIf, ic, rxi);
 #else

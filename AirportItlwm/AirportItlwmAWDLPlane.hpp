@@ -1,0 +1,90 @@
+//
+//  AirportItlwmAWDLPlane.hpp
+//  AirportItlwm
+//
+//  Skywalk data plane for awdl0: two packet pools, the four packet queues and
+//  the transmit frame ring. It is independent of the WCL headers so the Sonoma
+//  build can reuse it (M7). The AWDL interface owns one instance.
+//
+
+#ifndef AirportItlwmAWDLPlane_hpp
+#define AirportItlwmAWDLPlane_hpp
+
+#include <IOKit/IOLib.h>
+#include <sys/mbuf.h>
+
+class IOSkywalkEthernetInterface;
+class IOSkywalkPacket;
+class IOSkywalkPacketBufferPool;
+class IOSkywalkPacketQueue;
+class IOEventSource;
+class IOWorkLoop;
+
+class AirportItlwmAWDLPlane {
+public:
+    enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
+
+    bool start(OSObject *owner, IOSkywalkEthernetInterface *interface,
+               IOWorkLoop *loop, const uint8_t *mac);
+    void stop();
+    bool setLink(bool up);
+
+    bool active() const { return fActive; }
+    const char *reason() const { return fReason; }
+    UInt32 poolType() const { return fPoolType; }
+
+    // Transmit ring: the Skywalk submission queue hands over Ethernet frames,
+    // the scheduler pops them window by window.
+    bool pushTx(const uint8_t *frame, size_t length, uint64_t nowUs);
+    unsigned txCount() const { return fCount; }
+    const uint8_t *txFrameAt(unsigned index, size_t &length, uint64_t &queuedUs) const;
+    void txKeep(unsigned index, unsigned to);
+    void txResize(unsigned count) { fCount = count; }
+    uint64_t txDropFull() const { return fTxDropFull; }
+
+    // Receive: one Ethernet frame for awdl0, delivered through the RX queue.
+    bool deliverRx(mbuf_t m);
+    uint64_t rxBad() const { return fRxBad; }
+
+private:
+    struct TxFrame {
+        uint32_t length;
+        uint32_t reserved;
+        uint64_t queuedUs;
+        uint8_t data[kTxFrameMax];
+    };
+
+    static UInt32 txSubmitted(OSObject *owner, void *queue, void *const *packets, UInt32 count, void *arg);
+    static UInt32 rxSupplied(OSObject *owner, void *queue, void *const *packets, UInt32 count, void *arg);
+    static UInt32 completionArrived(OSObject *owner, void *queue, void **packets, UInt32 count, void *arg);
+
+    int attach(UInt32 poolType);
+    void release();
+    static bool matchesVtable(const void *object, const char *vtable);
+    bool anchored(const void *object, const char *vtable, const char *what);
+    void note(const char *what, int error);
+
+    OSObject *fOwner;
+    IOSkywalkEthernetInterface *fInterface;
+    IOWorkLoop *fLoop;
+    IOSkywalkPacketBufferPool *fTxPool;
+    IOSkywalkPacketBufferPool *fRxPool;
+    IOSkywalkPacketQueue *fTxSubmit;
+    IOSkywalkPacketQueue *fTxComplete;
+    IOSkywalkPacketQueue *fRxSubmit;
+    IOSkywalkPacketQueue *fRxComplete;
+    TxFrame *fRing;
+    unsigned fHead;
+    unsigned fCount;
+    uint64_t fTxDropFull;
+    uint64_t fRxBad;
+    UInt32 fPoolType;
+    uint8_t fMac[6];
+    unsigned fAddedQueues;
+    bool fActive;
+    bool fRegistered;
+    bool fEnabled;
+    char fReason[80];
+};
+
+#endif /* AirportItlwmAWDLPlane_hpp */

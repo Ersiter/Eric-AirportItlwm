@@ -25,6 +25,7 @@
 #include <IOKit/IOTimerEventSource.h>
 
 class AirportItlwm;
+class AirportItlwmAWDLPlane;
 class AirportItlwmLowLatencyEthernetInterface;
 struct ieee80211_rxinfo;
 struct ieee80211com;
@@ -52,6 +53,7 @@ enum : unsigned int {
 // are handled locally and output is dropped until the AWDL datapath exists.
 class AirportItlwmAWDLEthernetInterface : public AirportItlwmEthernetInterface {
     OSDeclareDefaultStructors(AirportItlwmAWDLEthernetInterface)
+    friend class AirportItlwmAWDLInterface;
 
 public:
     const char *getNamePrefix() const override;
@@ -403,6 +405,15 @@ public:
     void flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt);
     void enqueueLowLatencyData(mbuf_t m);
     void clearLowLatencyData();
+    // Skywalk data plane (M3): awdl0's native data path. Falls back to the BSD face when
+    // beginDataPlane returns false; the reason is published as AWDLDataPlane.
+    bool beginDataPlane(const ether_addr &mac);
+    void endDataPlane();
+    bool dataPlaneActive() const;
+    class AirportItlwmAWDLPlane *dataPlane() const { return fDataPlane; }
+    // awdl0 receive shared by both faces; bsd is null on the Skywalk face.
+    int receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
+                    AirportItlwmAWDLEthernetInterface *bsd);
     // 32 overflowed during AirDrop (AWDLDataTxDropFull): data only
     // leaves in the peer's slots, so a burst from the stack has to wait.
     enum { kDataQueueLen = 4096, kLowLatencyQueueLen = 256 };
@@ -424,6 +435,7 @@ public:
     unsigned fLowLatencyDataQHead;
     unsigned fLowLatencyDataQCount;
     uint16_t fLowLatencySeq;
+    AirportItlwmAWDLPlane *fDataPlane;
 private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;

@@ -624,6 +624,8 @@
 		F8A028722A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8A028702A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.cpp */; };
 		1EE81010096D5892BA04A0E1 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */; };
 		7C41E0B35A2D4F8E9B6A1D03 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */; };
+		A1B2C3D4E5F60718293A4B11 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
+		A1B2C3D4E5F60718293A4B12 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
 		F8A028732A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */; };
 		F8A0287F2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */; };
 		F8A028802A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A0287E2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp */; };
@@ -1227,6 +1229,7 @@
 		F84AD8812A497DB200DC8DED /* CCDataPipe.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CCDataPipe.h; sourceTree = "<group>"; };
 		F84AD8822A497DB200DC8DED /* CCLogStream.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CCLogStream.h; sourceTree = "<group>"; };
 		F84AD8832A497DB200DC8DED /* IOSkywalkPacketBufferPool.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IOSkywalkPacketBufferPool.h; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B03 /* IOSkywalkDataPlaneABI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IOSkywalkDataPlaneABI.h; sourceTree = "<group>"; };
 		F84AD8842A497DB200DC8DED /* IOSkywalkLegacyEthernetInterface.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IOSkywalkLegacyEthernetInterface.h; sourceTree = "<group>"; };
 		F84AD8852A497DB200DC8DED /* CCLogPipe.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CCLogPipe.h; sourceTree = "<group>"; };
 		F883EC1F266F43F200EA018C /* AirportItlwm-Monterey-Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = "AirportItlwm-Monterey-Info.plist"; sourceTree = "<group>"; };
@@ -1254,6 +1257,8 @@
 		F8A0282E2A4A7E0400C6DE90 /* AirportItlwmEthernetInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmEthernetInterface.hpp; sourceTree = "<group>"; };
 		F8A028702A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmSkywalkInterface.cpp; sourceTree = "<group>"; };
 		3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmAWDLInterface.cpp; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmAWDLPlane.cpp; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B02 /* AirportItlwmAWDLPlane.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmAWDLPlane.hpp; sourceTree = "<group>"; };
 		2E6D566CA46BA72CA517E7E5 /* AirportItlwmAWDLInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmAWDLInterface.hpp; sourceTree = "<group>"; };
 		F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmSkywalkInterface.hpp; sourceTree = "<group>"; };
 		F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = IOPCIEDeviceWrapper.cpp; sourceTree = "<group>"; };
@@ -1706,6 +1711,7 @@
 				F84AD87E2A497DB200DC8DED /* IOSkywalkLogicalLink.h */,
 				F84AD87B2A497DB200DC8DED /* IOSkywalkNetworkPacket.h */,
 				F84AD8832A497DB200DC8DED /* IOSkywalkPacketBufferPool.h */,
+				A1B2C3D4E5F60718293A4B03 /* IOSkywalkDataPlaneABI.h */,
 				F89B6B8325021A79000F77FF /* apple_private_spi.h */,
 				F8F7EA35252D834500520FD4 /* IO80211Controller.h */,
 				F89F35F12A49867F00061876 /* IO80211ControllerV2.h */,
@@ -1746,6 +1752,8 @@
 				F8A028702A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.cpp */,
 				3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */,
 				2E6D566CA46BA72CA517E7E5 /* AirportItlwmAWDLInterface.hpp */,
+				A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */,
+				A1B2C3D4E5F60718293A4B02 /* AirportItlwmAWDLPlane.hpp */,
 				F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */,
 				F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */,
 				F8A0287E2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp */,
@@ -3415,6 +3423,7 @@
 				9A14DCCA5C8645CB961EFC29 /* i31.c in Sources */,
 				D46644B68CFC4A469AF7F14D /* ieee80211_sae.c in Sources */,
 				1EE81010096D5892BA04A0E1 /* AirportItlwmAWDLInterface.cpp in Sources */,
+				A1B2C3D4E5F60718293A4B11 /* AirportItlwmAWDLPlane.cpp in Sources */,
 				A7D000012026100700000001 /* ItlDma.cpp in Sources */,
 				F8D94CA62B9ABFE20081A3C4 /* rs.cpp in Sources */,
 				F8D94CA72B9ABFE20081A3C4 /* _mbuf.cpp in Sources */,
@@ -3501,6 +3510,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7C41E0B35A2D4F8E9B6A1D03 /* AirportItlwmAWDLInterface.cpp in Sources */,
+				A1B2C3D4E5F60718293A4B12 /* AirportItlwmAWDLPlane.cpp in Sources */,
 				E6B00D0FB5D540779710EAF1 /* ec_p256_m31.c in Sources */,
 				B31CA34654BF4976A305CCE7 /* i31.c in Sources */,
 				1113DC0822F6441DB271CD90 /* ieee80211_sae.c in Sources */,

@@ -7,6 +7,7 @@
 
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
+#include "AirportItlwmAWDLPlane.hpp"
 #include "AirportItlwmSkywalkInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
@@ -14,6 +15,10 @@
 #include <netinet/in.h>
 
 #ifdef AIRPORT_WCL
+
+// The protocol object is smaller than a proxy interface has any reason to be;
+// the 88304-byte object of 518e5b96 could not boot. Data lives behind pointers.
+static_assert(sizeof(AirportItlwmAWDLInterface) <= 32768, "AWDL protocol object stays small");
 
 extern IOCommandGate *_fCommandGate;
 
@@ -482,17 +487,25 @@ int AirportItlwmAWDLEthernetInterface::
 inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
     const ieee80211_rxinfo *rxi)
 {
-    if (!awDataAllowed() || !getIfnet())
+    return awdl ? awdl->receiveData(m, ic, rxi, this) : 0;
+}
+
+int AirportItlwmAWDLInterface::
+receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
+    AirportItlwmAWDLEthernetInterface *bsd)
+{
+    const bool sky = fDataPlane && fDataPlane->active();
+    if (!awDataAllowed() || (!sky && (!bsd || !bsd->getIfnet())))
         return 0;
     if (mbuf_pullup(&m, mbuf_pkthdr_len(m) < 64 ? mbuf_pkthdr_len(m) : 64) != 0 || !m) {
-        awdl->fDataRxBad++;
+        fDataRxBad++;
         return 1;   // mbuf_pullup freed it
     }
     if (ic && ic->ic_awdl_crypto &&
         (mtod(m, struct ieee80211_frame *)->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
         int err = ic->ic_awdl_crypto(ic, &m, 0);
         if (err || !m) {
-            awdl->fDataRxBad++;
+            fDataRxBad++;
             if (m)
                 mbuf_freem(m);
             return 1;
@@ -506,18 +519,27 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
         const uint8_t channel = ic && ic->ic_awdl_listen_home && rxi ?
             awdlChannelIndex(ic, rxi->rxi_chan, rxi->rxi_band) : 0;
         if (channel && !(ic->ic_channels[channel].ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)))
-            awdl->notePeerChannel(source, channel);
+            notePeerChannel(source, channel);
     };
     static const uint8_t kSnap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2 };
     static const uint8_t kLlwSnap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
-    auto *driver = OSDynamicCast(AirportItlwm, getController());
-    auto *llw = driver ? driver->fLLWBsdIf : nullptr;
+    auto *llw = fController ? fController->fLLWBsdIf : nullptr;
     ifnet_t llwIf = llw && llw->bsdRegistrationComplete() &&
         llw->bsdRegistrationResult() == kIOReturnSuccess ? llw->getIfnet() : nullptr;
+    // Skywalk face: awdl0 has no BSD interface object, so a frame goes to the
+    // RX completion queue; the BSD face hands it to inputPacket.
+    const auto deliver = [&](mbuf_t frame) {
+        if (sky) {
+            fDataPlane->deliverRx(frame);
+            mbuf_freem(frame);
+        } else {
+            bsd->inputPacket(frame, (UInt32)mbuf_pkthdr_len(frame), 0, frame);
+        }
+    };
     if (ieee80211_has_qos(wh)) {
         hdr = ieee80211_get_hdrlen(wh);
         if (len < hdr) {
-            awdl->fDataRxBad++;
+            fDataRxBad++;
             mbuf_freem(m);
             return 1;
         }
@@ -528,12 +550,12 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
             while (offset + 22 <= total) {
                 uint8_t subhdr[30];
                 if (mbuf_copydata(m, offset, 22, subhdr) != 0) {
-                    awdl->fDataRxBad++;
+                    fDataRxBad++;
                     break;
                 }
                 size_t sublen = (subhdr[12] << 8) | subhdr[13];
                 if (sublen < 8 || offset + 14 + sublen > total) {
-                    awdl->fDataRxBad++;
+                    fDataRxBad++;
                     break;
                 }
                 const bool lowLatency = memcmp(subhdr + 14, kLlwSnap, sizeof(kLlwSnap)) == 0;
@@ -543,14 +565,14 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
                     (sublen < 16 || memcmp(subhdr + 14, kSnap, sizeof(kSnap)) ||
                      subhdr[20] != 0x08 || subhdr[21] != 0x00 ||
                      mbuf_copydata(m, offset + 22, 8, subhdr + 22) != 0)) {
-                    awdl->fDataRxBad++;
+                    fDataRxBad++;
                     offset += (consumed + 3) & ~size_t(3);
                     continue;
                 }
-                ifnet_t inputIf = lowLatency ? llwIf : getIfnet();
+                ifnet_t inputIf = lowLatency ? llwIf : (bsd ? bsd->getIfnet() : nullptr);
                 mbuf_t sub = nullptr;
                 if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &sub) || !sub) {
-                    awdl->fDataRxNoBuf++;
+                    fDataRxNoBuf++;
                     break;
                 }
                 uint8_t eh[14];
@@ -569,30 +591,34 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
                 }
                 if (err) {
                     mbuf_freem(sub);
-                    awdl->fDataRxBad++;
+                    fDataRxBad++;
                     break;
                 }
                 mbuf_pkthdr_setlen(sub, sizeof(eh) + payload);
-                mbuf_pkthdr_setrcvif(sub, inputIf);
+                if (inputIf)
+                    mbuf_pkthdr_setrcvif(sub, inputIf);
                 notePeer(eh + 6);
                 if (!lowLatency) {
                     deliveredAWDL = true;
-                    awdl->fDataRx++;
-                    awdl->fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
-                    awdl->fDataRxLastType = (uint16_t)((eh[12] << 8) | eh[13]);
-                    seedNeighbor(sub, awdl);
-                    recordRxIp(sub, awdl);
+                    fDataRx++;
+                    fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
+                    fDataRxLastType = (uint16_t)((eh[12] << 8) | eh[13]);
+                    if (bsd) {
+                        bsd->seedNeighbor(sub, this);
+                        bsd->recordRxIp(sub, this);
+                    }
                 }
-                ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
+                if (inputIf)
+                    ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
                 if (lowLatency)
                     llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub);
                 else
-                    inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub);
+                    deliver(sub);
                 offset += (consumed + 3) & ~size_t(3);
             }
             if (deliveredAWDL) {
-                awdl->fDataRxAmsdu++;
-                awdl->publishDataState();
+                fDataRxAmsdu++;
+                publishDataState();
             }
             mbuf_freem(m);
             return 1;
@@ -600,7 +626,7 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
     }
     if (len >= hdr + 8 && !memcmp(p + hdr, kLlwSnap, sizeof(kLlwSnap))) {
         if (!llwIf) {
-            awdl->fDataRxBad++;
+            fDataRxBad++;
             mbuf_freem(m);
             return 1;
         }
@@ -623,7 +649,7 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
     const size_t llc = 8, awdlHdr = 8;
     if (len < hdr + llc + awdlHdr || memcmp(p + hdr, kSnap, sizeof(kSnap)) ||
         p[hdr + 6] != 0x08 || p[hdr + 7] != 0x00) {
-        awdl->fDataRxBad++;
+        fDataRxBad++;
         mbuf_freem(m);
         return 1;
     }
@@ -642,18 +668,23 @@ inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
     memcpy(eh + 6, src, 6);
     eh[12] = ethType[0];
     eh[13] = ethType[1];
-    mbuf_pkthdr_setrcvif(m, getIfnet());
-    awdl->fDataRx++;
-    awdl->fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(m);
-    awdl->fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
-    seedNeighbor(m, awdl);
-    recordRxIp(m, awdl);
-    if (awdl->fDataRx <= 4 || (awdl->fDataRx & 0x1f) == 0)
-        awdl->publishDataState();
+    if (bsd)
+        mbuf_pkthdr_setrcvif(m, bsd->getIfnet());
+    fDataRx++;
+    fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(m);
+    fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
+    if (bsd) {
+        bsd->seedNeighbor(m, this);
+        bsd->recordRxIp(m, this);
+    }
+    if (fDataRx <= 4 || (fDataRx & 0x1f) == 0)
+        publishDataState();
     // IONetworkInterface does not account these on awdl0 (netstat showed 0 in,
-    // bytes included), so count them on the ifnet here.
-    ifnet_stat_increment_in(getIfnet(), 1, (u_int32_t)mbuf_pkthdr_len(m), 0);
-    inputPacket(m, (UInt32)mbuf_pkthdr_len(m), 0, m);
+    // bytes included), so count them on the ifnet here; the Skywalk face's
+    // counts are the queue's own.
+    if (bsd)
+        ifnet_stat_increment_in(bsd->getIfnet(), 1, (u_int32_t)mbuf_pkthdr_len(m), 0);
+    deliver(m);
     return 1;
 }
 
@@ -1665,6 +1696,8 @@ int AirportItlwmAWDLInterface::
 startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
 {
     ieee80211com *ic = fController->fHalService->get80211Controller();
+    if (!ic || !ic->ic_awdl_listen)
+        return ENOTSUP;
     int err = ic->ic_awdl_listen(ic, (uint8_t)chan, (uint16_t)dwellTU);
     if (err) {
         fListenBusy++;
@@ -2865,13 +2898,55 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     auto transmit = lowLatency ? ic->ic_awdl_llw_tx : ic->ic_awdl_tx;
     if (!transmit)
         return;
-    auto &count = lowLatency ? fLowLatencyDataQCount : fDataQCount;
+    // awdl0 data comes from the Skywalk frame ring when that face is active and
+    // from the BSD mbuf queue otherwise; llw0 always keeps its own mbuf queue.
+    const bool sky = !lowLatency && fDataPlane && fDataPlane->active();
+    const unsigned count = lowLatency ? fLowLatencyDataQCount : (sky ? fDataPlane->txCount() : fDataQCount);
     if (!count)
         return;
-    auto *queue = lowLatency ? fLowLatencyDataQ : fDataQueue->packets;
-    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : fDataQueue->queuedUs;
+    auto *queue = lowLatency ? fLowLatencyDataQ : (fDataQueue ? fDataQueue->packets : nullptr);
+    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : (fDataQueue ? fDataQueue->queuedUs : nullptr);
     const unsigned capacity = lowLatency ? kLowLatencyQueueLen : kDataQueueLen;
     const unsigned head = lowLatency ? fLowLatencyDataQHead : fDataQHead;
+    const auto slot = [&](unsigned index) { return (head + index) % capacity; };
+    const auto lengthAt = [&](unsigned index) -> size_t {
+        if (sky) {
+            size_t length = 0;
+            uint64_t queued = 0;
+            return fDataPlane->txFrameAt(index, length, queued) ? length : 0;
+        }
+        mbuf_t item = queue[slot(index)];
+        return item ? mbuf_pkthdr_len(item) : 0;
+    };
+    const auto copyAt = [&](unsigned index, size_t offset, size_t length, void *dst) -> int {
+        if (sky) {
+            size_t total = 0;
+            uint64_t queued = 0;
+            const uint8_t *item = fDataPlane->txFrameAt(index, total, queued);
+            if (!item || offset + length > total)
+                return EINVAL;
+            memcpy(dst, item + offset, length);
+            return 0;
+        }
+        return length && mbuf_copydata(queue[slot(index)], offset, length, dst) ? EINVAL : 0;
+    };
+    const auto queuedAt = [&](unsigned index) -> uint64_t {
+        if (sky) {
+            size_t length = 0;
+            uint64_t queued = 0;
+            fDataPlane->txFrameAt(index, length, queued);
+            return queued;
+        }
+        return queuedUs[slot(index)];
+    };
+    const auto keepAt = [&](unsigned index, unsigned to) {
+        if (sky) {
+            fDataPlane->txKeep(index, to);
+            return;
+        }
+        queue[slot(to)] = queue[slot(index)];
+        queuedUs[slot(to)] = queuedUs[slot(index)];
+    };
     auto *interface = lowLatency ?
         static_cast<AirportItlwmEthernetInterface *>(fController->fLLWBsdIf) :
         static_cast<AirportItlwmEthernetInterface *>(fController->fAWDLBsdIf);
@@ -2885,20 +2960,20 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     unsigned waitingCount = 0;
 
     for (unsigned i = 0; i < count; i++) {
-        const unsigned index = (head + i) % capacity;
-        mbuf_t m = queue[index];
-        queue[index] = nullptr;
+        mbuf_t m = sky ? nullptr : queue[slot(i)];
+        if (!sky)
+            queue[slot(i)] = nullptr;
         uint8_t eh[14];
-        const size_t length = mbuf_pkthdr_len(m);
+        const size_t length = lengthAt(i);
         int err = 0;
         uint64_t frameRetryAt = now + 1024;
         bool qos = false;
         unsigned sent = 1;
-        if (now - queuedUs[index] > kDataMaxAgeUs) {
+        if (now - queuedAt(i) > kDataMaxAgeUs) {
             err = ETIMEDOUT;
         } else if (backpressure) {
             err = EAGAIN;
-        } else if (length < sizeof(eh) || mbuf_copydata(m, 0, sizeof(eh), eh)) {
+        } else if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh)) {
             err = EINVAL;
         } else {
             const bool group = IEEE80211_IS_MULTICAST(eh);
@@ -2949,13 +3024,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     awdl[2] = fDataSeq & 0xff; awdl[3] = fDataSeq >> 8;
                     awdl[6] = eh[12]; awdl[7] = eh[13];
                 }
-                err = mbuf_copydata(m, sizeof(eh), length - sizeof(eh), frame + overhead);
+                err = copyAt(i, sizeof(eh), length - sizeof(eh), frame + overhead);
                 const size_t frameLength = overhead + length - sizeof(eh);
                 if (!err && qos && !lowLatency && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
                     const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
-                    const unsigned nextIndex = (head + i + 1) % capacity;
-                    mbuf_t next = queue[nextIndex];
-                    const size_t nextLength = mbuf_pkthdr_len(next);
+                    const unsigned nextIndex = i + 1;
+                    const size_t nextLength = lengthAt(nextIndex);
                     const size_t outer = hdr + 2;
                     const size_t firstBody = frameLength - outer;
                     const size_t firstPadded = (sizeof(eh) + firstBody + 3) & ~size_t(3);
@@ -2964,8 +3038,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     static uint8_t aggregate[3839]; // work loop only
                     uint8_t nextEh[sizeof(eh)];
                     if (secondBody && aggregateLength <= MIN(limit, sizeof(aggregate)) &&
-                        now - queuedUs[nextIndex] <= kDataMaxAgeUs && hostUs() < fTxEndUs &&
-                        !mbuf_copydata(next, 0, sizeof(nextEh), nextEh) && IEEE80211_ADDR_EQ(eh, nextEh)) {
+                        now - queuedAt(nextIndex) <= kDataMaxAgeUs && hostUs() < fTxEndUs &&
+                        !copyAt(nextIndex, 0, sizeof(nextEh), nextEh) && IEEE80211_ADDR_EQ(eh, nextEh)) {
                         memcpy(aggregate, frame, outer);
                         aggregate[hdr] |= IEEE80211_QOS_AMSDU;
                         uint8_t *first = aggregate + outer;
@@ -2984,12 +3058,14 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                         second[sizeof(nextEh) + 11] = nextSeq >> 8;
                         second[sizeof(nextEh) + 14] = nextEh[12];
                         second[sizeof(nextEh) + 15] = nextEh[13];
-                        if (!mbuf_copydata(next, sizeof(nextEh), nextLength - sizeof(nextEh),
+                        if (!copyAt(nextIndex, sizeof(nextEh), nextLength - sizeof(nextEh),
                             second + sizeof(nextEh) + 16)) {
                             const int aggregateError = transmit(ic, fTxChan, aggregate, aggregateLength);
                             if (!aggregateError) {
-                                mbuf_freem(next);
-                                queue[nextIndex] = nullptr;
+                                if (!sky && queue[slot(nextIndex)]) {
+                                    mbuf_freem(queue[slot(nextIndex)]);
+                                    queue[slot(nextIndex)] = nullptr;
+                                }
                                 i++;
                                 sent = 2;
                                 fDataTxAmsdu++;
@@ -3013,9 +3089,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS || err == EINPROGRESS) {
             // Channel mismatches wait for a window boundary. Queue pressure can clear sooner.
             retryAt = MIN(retryAt, frameRetryAt);
-            const unsigned to = (head + kept++) % capacity;
-            queue[to] = m;
-            queuedUs[to] = queuedUs[index];
+            keepAt(i, kept++);
             continue;
         }
         if (err) {
@@ -3035,9 +3109,15 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
         }
-        mbuf_freem(m);
+        if (!sky)
+            mbuf_freem(m);
     }
-    count = kept;
+    if (sky)
+        fDataPlane->txResize(kept);
+    else if (lowLatency)
+        fLowLatencyDataQCount = kept;
+    else
+        fDataQCount = kept;
 }
 
 void AirportItlwmAWDLInterface::
@@ -3071,6 +3151,45 @@ clearLowLatencyData()
         fLowLatencyDataQHead = (fLowLatencyDataQHead + 1) % kLowLatencyQueueLen;
         fLowLatencyDataQCount--;
     }
+}
+
+bool AirportItlwmAWDLInterface::
+beginDataPlane(const ether_addr &mac)
+{
+    if (!fDataPlane) {
+        fDataPlane = new AirportItlwmAWDLPlane;
+        if (!fDataPlane)
+            return false;
+    }
+    IOWorkLoop *loop = fController ? fController->getWorkLoop() : nullptr;
+    const bool started = fDataPlane->start(this, this, loop, mac.octet);
+    char state[96];
+    if (started)
+        snprintf(state, sizeof(state), "skywalk");
+    else
+        snprintf(state, sizeof(state), "bsd: %s",
+                 fDataPlane->reason()[0] ? fDataPlane->reason() : "unavailable");
+    setProperty("AWDLDataPlane", state);
+    setProperty("AWDLDataPlanePoolType", fDataPlane->poolType(), 32);
+    if (!started)
+        AWDL_LOG("skywalk data plane unavailable: %s", fDataPlane->reason());
+    return started;
+}
+
+void AirportItlwmAWDLInterface::
+endDataPlane()
+{
+    if (!fDataPlane)
+        return;
+    fDataPlane->stop();
+    delete fDataPlane;
+    fDataPlane = nullptr;
+}
+
+bool AirportItlwmAWDLInterface::
+dataPlaneActive() const
+{
+    return fDataPlane && fDataPlane->active();
 }
 
 void AirportItlwmAWDLInterface::
@@ -3112,10 +3231,10 @@ publishDataState()
     setProperty("AWDLDataRxLastType", fDataRxLastType, 32);
     setProperty("AWDLDataTx", fDataTx, 64);
     setProperty("AWDLDataTxQueued", fDataTxQueued, 64);
-    setProperty("AWDLDataTxDropFull", fDataTxDropFull, 64);
+    setProperty("AWDLDataTxDropFull", fDataTxDropFull + (fDataPlane ? fDataPlane->txDropFull() : 0), 64);
     setProperty("AWDLDataTxDeferred", fDataTxDeferred, 64);
     setProperty("AWDLDataTxErr", fDataTxErr, 64);
-    setProperty("AWDLDataTxPending", fDataQCount, 32);
+    setProperty("AWDLDataTxPending", fDataQCount + (fDataPlane && fDataPlane->active() ? fDataPlane->txCount() : 0), 32);
     setProperty("AWDLDataTxAmsdu", fDataTxAmsdu, 64);
     setProperty("AWDLDataTxNotCommon", fDataTxNotCommon, 64);
     setProperty("AWDLDataTxHeard", fDataTxHeard, 64);
@@ -3363,6 +3482,15 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
     }
     fAWDLIf = awdl;
 
+    // Skywalk data plane first: it registers awdl0 itself. Anything short of a
+    // clean registration falls through to the BSD face below.
+    if (awDataAllowed() && awdl->beginDataPlane(mac)) {
+        fAWDLMac = mac;
+        strlcpy((char *)data->bsd_name, "awdl0", sizeof(data->bsd_name));
+        XYLog("AWDL %s: created %s (skywalk)\n", __FUNCTION__, data->bsd_name);
+        return kIOReturnSuccess;
+    }
+
     // The BSD ifnet comes from a dedicated IOEthernetInterface, as for the station.
     IONetworkInterface *bsd = nullptr;
     fAWDLMac = mac;
@@ -3392,6 +3520,11 @@ setAWDLLinkGated(OSObject *owner, void *arg0, void *, void *, void *)
         return kIOReturnNotReady;
     // Same call as AppleBCMWLANProximityInterface::bringupLink.
     that->fAWDLIf->setLinkState(arg0 ? kIO80211NetworkLinkUp : kIO80211NetworkLinkDown, 1);
+    // Skywalk face: the link state is the registered interface's own.
+    if (that->fAWDLIf->dataPlaneActive()) {
+        that->fAWDLIf->dataPlane()->setLink(arg0 != nullptr);
+        return kIOReturnSuccess;
+    }
     // The IOKit path that normally sets IFF_RUNNING is bypassed in performCommand.
     // Without it every send on awdl0 fails with ENETDOWN before reaching the driver.
     if (awDataAllowed() && that->fAWDLBsdIf && that->fAWDLBsdIf->getIfnet()) {
@@ -3619,6 +3752,7 @@ destroyAWDLInterface()
         fAWDLBsdIf = nullptr;
     }
     if (fAWDLIf) {
+        fAWDLIf->endDataPlane();
         fAWDLIf->teardownAW();
         takeOutOwnRegistrationInfo(fAWDLIf, fAWDLIf, fAWDLNetInfo, fAWDLEthInfo);
         fAWDLIf->stop(this);
@@ -3713,6 +3847,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
         return false;
     }
     fController = nullptr;
+    fDataPlane = nullptr;
     memcpy(&fMac, mac, sizeof(fMac));
     memset(&fSyncParams, 0, sizeof(fSyncParams));
     fSyncEnabled = false;
@@ -3842,6 +3977,7 @@ void AirportItlwmAWDLInterface::
 free()
 {
     AWDL_LOG("calls %llu", fCallCount);
+    endDataPlane();
     teardownAW();
     if (fDataQueue)
         IOFree(fDataQueue, sizeof(*fDataQueue));
