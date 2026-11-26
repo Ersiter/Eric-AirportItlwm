@@ -2398,18 +2398,16 @@ iwm_awdl_is_frame(struct iwm_softc *sc, mbuf_t m)
     return itlAWDLClassifyGroupRx(ic, wh, mbuf_len(m), 0) != ItlAWDLGroupRx::None;
 }
 
-uint8_t ItlIwm::
-iwm_awdl_listener_pick(struct iwm_softc *sc)
+bool ItlIwm::
+iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
     const struct ieee80211_channel *station =
         ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : NULL;
-    static const uint8_t channels_5g[] = { 149, 44, 6 };
-    static const uint8_t channel_2g[] = { 6 };
-    const bool is2g = station && IEEE80211_IS_CHAN_2GHZ(station);
-    const uint8_t *order = is2g ? channel_2g : channels_5g;
-    const size_t count = is2g ? nitems(channel_2g) : nitems(channels_5g);
+    if (!station || (chan != 6 && chan != 44 && chan != 149) ||
+        (IEEE80211_IS_CHAN_2GHZ(station) && chan != 6))
+        return false;
     auto group160 = [](unsigned c) -> unsigned {
         return c >= 36 && c <= 64 ? 1U :
             c >= 100 && c <= 128 ? 2U :
@@ -2421,22 +2419,11 @@ iwm_awdl_listener_pick(struct iwm_softc *sc)
                     ni->ni_chw == IEEE80211_CHAN_WIDTH_80P80) ?
         group160(station_chan) : 0;
 
-    if (!station || station == IEEE80211_CHAN_ANYC)
-        return 0;
-    for (size_t i = 0; i < count; i++) {
-        const unsigned chan = order[i];
-        const struct ieee80211_channel *c = &ic->ic_channels[chan];
-        if (!c->ic_flags || !isset(ic->ic_chan_active, chan) ||
-            (c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
-            ((c->ic_flags & IEEE80211_CHAN_PASSIVE) &&
-             !isset(ic->ic_beacon_hint, chan)))
-            continue;
-        if (station_group && chan != station_chan &&
-            group160(chan) == station_group)
-            continue;
-        return (uint8_t)chan;
-    }
-    return 0;
+    const auto *c = &ic->ic_channels[chan];
+    return c->ic_flags && isset(ic->ic_chan_active, chan) &&
+        !(c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
+        (!(c->ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic->ic_beacon_hint, chan)) &&
+        (!station_group || chan == station_chan || group160(chan) != station_group);
 }
 
 int ItlIwm::
@@ -3210,7 +3197,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         ic->ic_awdl_listener_station = bss && bss->ni_chan &&
             bss->ni_chan != IEEE80211_CHAN_ANYC ? ieee80211_chan2number(ic, bss->ni_chan) : 0;
     }
-    if (sc->sc_awdl_stopping ||
+    if (sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return EBUSY;
@@ -3221,8 +3208,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         return EBUSY;
 #endif
     if (!sc->sc_awdl_listener_up) {
-        const uint8_t selected = that->iwm_awdl_listener_pick(sc);
-        if (!selected || chan != selected)
+        if (!that->iwm_awdl_listener_allowed(sc, chan))
             return EAGAIN;
         if (sc->sc_awdl_listener_tries)
             return ic->ic_awdl_listener_code ? ic->ic_awdl_listener_code : ENOTSUP;
@@ -3230,7 +3216,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         ic->ic_awdl_listener_tries = sc->sc_awdl_listener_tries;
         const int generation = sc->sc_generation;
         sc->sc_awdl_setting_up = true;
-        int err = that->iwm_awdl_listener_setup(sc, selected);
+        int err = that->iwm_awdl_listener_setup(sc, chan);
         if (generation != sc->sc_generation)
             return ENXIO;
         sc->sc_awdl_setting_up = false;

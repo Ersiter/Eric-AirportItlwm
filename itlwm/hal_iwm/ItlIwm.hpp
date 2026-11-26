@@ -331,7 +331,7 @@ public:
     static int    iwm_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t,
                                  uint16_t, uint16_t, int, const uint8_t *, uint8_t);
     int    iwm_awdl_peer_apply(struct iwm_softc *, const uint8_t *, int);
-    uint8_t    iwm_awdl_listener_pick(struct iwm_softc *);
+    bool       iwm_awdl_listener_allowed(struct iwm_softc *, uint8_t);
     int    iwm_awdl_phy_context_set(struct iwm_softc *, struct ieee80211_channel *);
     int    iwm_awdl_listener_setup(struct iwm_softc *, uint8_t);
     int    iwm_awdl_mac_context_cmd(struct iwm_softc *, uint32_t);
