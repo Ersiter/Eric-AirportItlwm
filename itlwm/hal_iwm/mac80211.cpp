@@ -2405,7 +2405,7 @@ iwm_awdl_listener_pick(struct iwm_softc *sc)
     struct ieee80211_node *ni = ic->ic_bss;
     const struct ieee80211_channel *station =
         ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : NULL;
-    static const uint8_t channels_5g[] = { 149, 44 };
+    static const uint8_t channels_5g[] = { 149, 44, 6 };
     static const uint8_t channel_2g[] = { 6 };
     const bool is2g = station && IEEE80211_IS_CHAN_2GHZ(station);
     const uint8_t *order = is2g ? channel_2g : channels_5g;
@@ -3205,19 +3205,25 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     (void)dwell_tu;
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = container_of(sc, ItlIwm, com);
-    const uint8_t selected = that->iwm_awdl_listener_pick(sc);
-
+    if (!sc->sc_awdl_listener_up) {
+        const auto *bss = ic->ic_bss;
+        ic->ic_awdl_listener_station = bss && bss->ni_chan &&
+            bss->ni_chan != IEEE80211_CHAN_ANYC ? ieee80211_chan2number(ic, bss->ni_chan) : 0;
+    }
     if (sc->sc_awdl_stopping ||
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return EBUSY;
-    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN || !selected)
+    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)
         return EBUSY;
 #ifdef AIRPORT_WCL
     if (ic->ic_wcl_scan_requested)
         return EBUSY;
 #endif
     if (!sc->sc_awdl_listener_up) {
+        const uint8_t selected = that->iwm_awdl_listener_pick(sc);
+        if (!selected || chan != selected)
+            return EAGAIN;
         if (sc->sc_awdl_listener_tries)
             return ic->ic_awdl_listener_code ? ic->ic_awdl_listener_code : ENOTSUP;
         sc->sc_awdl_listener_tries++;
