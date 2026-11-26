@@ -10,6 +10,7 @@
 #include "AirportItlwmSkywalkInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
+#include <HAL/ItlAWDLPeerCounts.hpp>
 #include <netinet/in.h>
 
 #ifdef AIRPORT_WCL
@@ -1243,9 +1244,80 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
     that->scheduleNextAW(hostUs());
 }
 
+// IO80211SkywalkInterface::getPeerManager is exported and non-virtual; the peer manager is the object whose vtable is
+// IO80211AWDLPeerManager's (address point = symbol + two words). Anything else is not touched.
+extern "C" void *itlSkywalkGetPeerManager(void *interface) __asm__("__ZN23IO80211SkywalkInterface14getPeerManagerEv");
+extern "C" const uint8_t itlMonitorAWDLDataMode[] __asm__("__ZN22IO80211AWDLPeerManager19monitorAWDLDataModeEv");
+extern const uintptr_t itlAWDLPeerManagerVtable[] __asm__("__ZTV22IO80211AWDLPeerManager");
+#ifdef ITL_MACOS27
+extern "C" const uint8_t itlUnicastInputCount[] __asm__("__ZN18IO80211PeerManager27getUnicastPacketsInputCountEv");
+extern "C" const uint8_t itlUnicastOutputCount[] __asm__("__ZN18IO80211PeerManager28getUnicastPacketsOutputCountEv");
+#endif
+
+/*
+ * Add what awdl0 received and queued since the last call to the two counters macOS's peer manager keeps. Its
+ * monitorAWDLDataMode reads them every availability window; with both at zero it never leaves "indatamode 0" and
+ * never asks for the windows to be held open for a transfer (see ItlAWDLPeerCounts.hpp for the evidence).
+ * The counters' offsets are taken from the code of the running macOS, once; if they cannot be found, or the peer
+ * manager is not the one expected, nothing is written and AWDLPeerCounts says why.
+ */
+void AirportItlwmAWDLInterface::
+syncPeerManagerCounts()
+{
+    if (fPmState == 2)
+        return;
+    const uint64_t rx = fDataRx, tx = fDataTxQueued;
+    if (rx == fPmRxSent && tx == fPmTxSent)
+        return;
+    auto off = [this](const char *why) {
+        fPmState = 2;
+        setProperty("AWDLPeerCounts", why);
+    };
+    if (!fPmState) {
+        uint32_t rxOff = 0, txOff = 0;
+        bool ok = ItlAWDL::peerCountOffsets(itlMonitorAWDLDataMode, 0x200, &rxOff, &txOff);
+#ifdef ITL_MACOS27
+        if (!ok) {
+            // 27 asks IO80211PeerManager::getUnicastPackets{Input,Output}Count: "mov eax, [rcx+disp32]" at the end.
+            ok = ItlAWDL::getterCountOffset(itlUnicastInputCount, 0x60, &rxOff) &&
+                ItlAWDL::getterCountOffset(itlUnicastOutputCount, 0x60, &txOff);
+        }
+#endif
+        if (!ok)
+            return off("off: counter offsets not found in this macOS build");
+        fPmRxOff = rxOff;
+        fPmTxOff = txOff;
+        fPmState = 1;
+    }
+    auto *pm = static_cast<uint8_t *>(itlSkywalkGetPeerManager(static_cast<IO80211SkywalkInterface *>(this)));
+    if (!pm || reinterpret_cast<uintptr_t>(pm) < 0xffffff8000000000ULL)
+        return;                         // not there yet; try again at the next window
+    if (*reinterpret_cast<const uintptr_t *>(pm) != reinterpret_cast<uintptr_t>(itlAWDLPeerManagerVtable + 2))
+        return off("off: getPeerManager() is not an IO80211AWDLPeerManager");
+    uint8_t *state = *reinterpret_cast<uint8_t **>(pm + 0x18);
+    if (reinterpret_cast<uintptr_t>(state) < 0xffffff8000000000ULL)
+        return;
+    const uint32_t rxDelta = static_cast<uint32_t>(rx - fPmRxSent), txDelta = static_cast<uint32_t>(tx - fPmTxSent);
+    if (rxDelta)
+        __atomic_fetch_add(reinterpret_cast<uint32_t *>(state + fPmRxOff), rxDelta, __ATOMIC_RELAXED);
+    if (txDelta)
+        __atomic_fetch_add(reinterpret_cast<uint32_t *>(state + fPmTxOff), txDelta, __ATOMIC_RELAXED);
+    fPmRxSent = rx;
+    fPmTxSent = tx;
+    fPmRxAdded += rxDelta;
+    fPmTxAdded += txDelta;
+    if (!(fPmFlushes++ & 31)) {
+        char text[96];
+        snprintf(text, sizeof(text), "on rx@0x%x tx@0x%x added rx=%llu tx=%llu", fPmRxOff, fPmTxOff,
+            (unsigned long long)fPmRxAdded, (unsigned long long)fPmTxAdded);
+        setProperty("AWDLPeerCounts", text);
+    }
+}
+
 void AirportItlwmAWDLInterface::
 postAWEvents()
 {
+    syncPeerManagerCounts();
     uint64_t now = hostUs();
     int64_t slot = (int64_t)slotUs();
     uint16_t pm = presenceMode();
@@ -3511,6 +3583,9 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataSeq = 0;
     fDataTx = 0;
     fDataTxQueued = 0;
+    fPmRxSent = fPmTxSent = fPmRxAdded = fPmTxAdded = fPmFlushes = 0;
+    fPmRxOff = fPmTxOff = 0;
+    fPmState = 0;
     fDataTxDropFull = 0;
     fDataTxDeferred = 0;
     fDataTxErr = 0;

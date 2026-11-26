@@ -205,6 +205,8 @@ private:
     void scheduleNextAW(uint64_t nowUs);
     void syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs);
     void postAWEvents();
+    // The packet counts macOS's peer manager reads to decide that data is flowing (monitorAWDLDataMode).
+    void syncPeerManagerCounts();
     uint64_t slotUs() const;
     uint16_t presenceMode() const;
     bool isSyncMaster() const;
@@ -358,7 +360,15 @@ private:
         const uint8_t *destination, const uint8_t *payload, size_t payloadLen);
     void publishTxState();
     void publishAWDLAddress();
+    uint64_t fPmRxSent, fPmTxSent, fPmRxAdded, fPmTxAdded, fPmFlushes;
+    uint32_t fPmRxOff, fPmTxOff;
+    uint8_t fPmState;       // 0 not tried, 1 counting, 2 off
 public:
+#ifdef ITL_MACOS27
+    // macOS 27's peer manager asks the interface for these when it reads its counts.
+    UInt64 getTotalUnicastInputPacketCount() override { return fDataRx; }
+    UInt64 getTotalUnicastOutputPacketCount() override { return fDataTxQueued; }
+#endif
     // Stage 4 datapath counters, updated by the BSD interface.
     uint64_t fDataRx;
     uint64_t fDataRxBad;
