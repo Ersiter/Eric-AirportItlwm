@@ -1098,6 +1098,7 @@ startAWTimeline()
     fInAW = false;
     fAWRunning = true;
     fHuntStartUs = fHuntNextUs = fListenNextTxStartUs = fListenNextEndUs = fListenNextHuntGapUs = 0;
+    fListenNextResumeUs = 0;
     fInfraNextRocUs = 0;
     publishAWDLAddress();
     AWDL_LOG("seq %u slot %llu us", fRefSeq, slotUs());
@@ -1546,6 +1547,7 @@ publishListenState()
     setProperty("AWDLListenBusy", fListenBusy, 64);
     setProperty("AWDLListenAligned", fListenAligned, 64);
     setProperty("AWDLListenNoSlot", fListenNoSlot, 64);
+    setProperty("AWDLListenHandover", fListenHandover, 64);
     setProperty("AWDLListenHunt", fListenHunt, 64);
     setProperty("AWDLListenAlignedActive", fListenAlignedActive);
     setProperty("AWDLPeerUpdates", fPeerUpdates, 64);
@@ -2062,7 +2064,7 @@ ownChannelAt(uint16_t seq) const
 // Next available slot on our timeline. Channel 0 stays on infrastructure and
 // posts no AW start. Dwell for the run of equal-channel slots.
 bool AirportItlwmAWDLInterface::
-scheduleOwnListen(uint64_t afterUs)
+scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
 {
     if (!fListenTimer || !fAWRunning || !fChanSeqValid || !fController)
         return false;
@@ -2087,22 +2089,18 @@ scheduleOwnListen(uint64_t afterUs)
     updatePeerChannels(ic, now);
     const uint64_t from = MAX(afterUs, now);
     const auto armListen = [&](uint8_t chan, uint32_t dwell, uint64_t start,
-                               uint64_t txStart, uint64_t huntGapUs) {
-        if (protectOwnSlots && chan != home && start < fInfraNextRocUs) {
-            const uint64_t end = start + (uint64_t)dwell * 1024;
-            start = fInfraNextRocUs;
-            if (!huntGapUs) {
-                if (end <= start || end - start < kListenDwellMinTU * 1024)
-                    return false;
-                dwell = (uint32_t)((end - start) / 1024);
-            }
+                               uint64_t txStart, uint64_t huntGapUs, uint64_t resumeUs = 0) {
+        if (huntGapUs) {
+            if (protectOwnSlots && chan != home)
+                start = MAX(start, fInfraNextRocUs);
+            if (standingLimit)
+                dwell = MIN(dwell, standingLimit);
         }
-        if (standingLimit && chan == listener)
-            dwell = MIN(dwell, standingLimit);
         fListenNextChan = chan;
         fListenNextDwellTU = dwell;
         fListenNextTxStartUs = txStart;
         fListenNextEndUs = resumeSlot ? start + (uint64_t)dwell * 1024 : 0;
+        fListenNextResumeUs = resumeUs;
         fListenNextHuntGapUs = huntGapUs;
         uint64_t abs;
         nanoseconds_to_absolutetime(start * 1000, &abs);
@@ -2181,62 +2179,95 @@ scheduleOwnListen(uint64_t afterUs)
             return armListen(huntChan, kHuntDwellTU, huntStart, 0,
                 MAX(huntGap, kCoexHuntGapUs));
     }
-    int64_t slot = (int64_t)slotUs();
-    uint16_t pm = presenceMode();
-    int64_t k = resumeSlot ? floorDiv((int64_t)from - fRefUs, slot) :
-        floorDiv((int64_t)from + lead - fRefUs, slot) + 1;
+    const int64_t slot = (int64_t)slotUs();
+    const uint16_t pm = presenceMode();
     // The peer we track (the phone during AirDrop) must be heard at least every
     // few seconds or IO80211Family drops it from NDP (lastAF ~6 s). When our own
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
-    for (int i = 0; i < 32; i++, k++) {
-        uint16_t seq = (uint16_t)(fRefSeq + k * pm);
-        uint8_t chan = ownChannelAt(seq);
-        const int64_t slotStart = fRefUs + k * slot;
-        int64_t listenStart = slotStart, listenEnd = slotStart + slot;
-        const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
-        const bool observedWindow = !chan && observedTrafficChannel;
-        if (observedWindow) {
-            // ADDBA can reveal the peer's channel before we have its AW sequence.
-            chan = observedTrafficChannel;
-        } else if (peerWindow) {
-            // A peer slot can begin anywhere in our slot. Use the overlap with
-            // its actual channel rather than listening on the midpoint's channel early.
-            const auto overlap = ItlAWDL::peerWindow(MAX(slotStart, (int64_t)from),
-                slotStart + slot, peer->refUs, peer->slotUs,
-                [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
-                [&](unsigned pc) {
-                    return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                        (!listener || pc == listener);
-                });
-            chan = overlap.channel;
-            if (chan) {
-                listenStart = overlap.startUs;
-                listenEnd = overlap.endUs;
+    struct ListenWindow {
+        uint64_t requestUs, endUs, txStartUs;
+        uint32_t dwell;
+        uint8_t channel;
+        bool peer;
+    };
+    const auto findListen = [&](uint64_t searchFrom, uint64_t notBefore) -> ListenWindow {
+        int64_t k = resumeSlot ? floorDiv((int64_t)searchFrom - fRefUs, slot) :
+            floorDiv((int64_t)searchFrom + lead - fRefUs, slot) + 1;
+        for (int i = 0; i < 32; i++, k++) {
+            uint16_t seq = (uint16_t)(fRefSeq + k * pm);
+            uint8_t chan = ownChannelAt(seq);
+            const int64_t slotStart = fRefUs + k * slot;
+            int64_t listenStart = slotStart, listenEnd = slotStart + slot;
+            const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
+            const bool observedWindow = !chan && observedTrafficChannel;
+            if (observedWindow) {
+                // ADDBA can reveal the peer's channel before we have its AW sequence.
+                chan = observedTrafficChannel;
+            } else if (peerWindow) {
+                // A peer slot can begin anywhere in our slot. Use the overlap with
+                // its actual channel rather than listening on the midpoint's channel early.
+                const auto overlap = ItlAWDL::peerWindow(MAX(slotStart, (int64_t)searchFrom),
+                    slotStart + slot, peer->refUs, peer->slotUs,
+                    [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
+                    [&](unsigned pc) {
+                        return (allowHome || pc != home) && (!homeOnly || pc == home) &&
+                            (!listener || pc == listener);
+                    });
+                chan = overlap.channel;
+                if (chan) {
+                    listenStart = overlap.startUs;
+                    listenEnd = overlap.endUs;
+                }
+            }
+            if (!chan || (!allowHome && chan == home) || (listener && chan != listener) ||
+                (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
+                continue;
+            if (!peerWindow && !observedWindow) {
+                unsigned run = 1;
+                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm)) == chan)
+                    run++;
+                listenEnd = slotStart + run * slot;
+            }
+            // A late wakeup can still use the remainder of an advertised slot.
+            int64_t start = resumeSlot ? MAX((int64_t)notBefore, listenStart - lead) : listenStart - lead;
+            if (resumeSlot && (listenEnd <= (int64_t)searchFrom || listenEnd - start < kListenDwellMinTU * 1024))
+                continue;
+            uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), fListenDwellTU);
+            if (protectOwnSlots && chan != home && start < (int64_t)fInfraNextRocUs) {
+                const int64_t end = start + (int64_t)dwell * 1024;
+                start = (int64_t)fInfraNextRocUs;
+                if (end - start < kListenDwellMinTU * 1024)
+                    continue;
+                dwell = (uint32_t)((end - start) / 1024);
+            }
+            if (standingLimit)
+                dwell = MIN(dwell, standingLimit);
+            const uint64_t txStart = protectedListen ? (uint64_t)listenStart :
+                (peerWindow || observedWindow) ? 0 : (uint64_t)slotStart;
+            return { (uint64_t)start, (uint64_t)listenEnd, txStart, dwell, chan, peerWindow };
+        }
+        return {};
+    };
+
+    const uint64_t notBefore = standingLimit && requestAfterUs ? MAX(requestAfterUs, now) : from;
+    auto window = findListen(from, notBefore);
+    if (window.channel) {
+        uint64_t resumeUs = 0;
+        const uint64_t dwellEnd = window.requestUs + uint64_t(window.dwell) * 1024;
+        if (standingLimit && fListenEveryNth == 1 && window.endUs - dwellEnd < (uint64_t)lead) {
+            const auto next = findListen(window.endUs, window.requestUs);
+            if (next.channel && next.txStartUs >= window.endUs && next.requestUs < dwellEnd &&
+                next.requestUs - window.requestUs >= kListenDwellMinTU * 1024) {
+                window.dwell = (uint32_t)((next.requestUs - window.requestUs) / 1024);
+                // Skip the trimmed tail when selecting the following run.
+                resumeUs = window.endUs;
             }
         }
-        if (!chan || (!allowHome && chan == home) || (listener && chan != listener) ||
-            (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
-            continue;
-        if (peerWindow) {
+        if (window.peer)
             fListenPeerSlots++;
-        } else if (!observedWindow) {
-            unsigned run = 1;
-            while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm)) == chan)
-                run++;
-            listenEnd = slotStart + run * slot;
-        }
-        // A late wakeup can still use the remainder of an advertised slot.
-        const int64_t start = resumeSlot ? MAX((int64_t)from, listenStart - lead) :
-            listenStart - lead;
-        if (resumeSlot && listenEnd - start < kListenDwellMinTU * 1024)
-            continue;
-        const uint32_t dwell = (uint32_t)((listenEnd - start) / 1024);
-        const uint64_t txStart = protectedListen ? (uint64_t)listenStart :
-            (peerWindow || observedWindow) ? 0 : (uint64_t)slotStart;
-        if (armListen(chan, MIN(dwell, fListenDwellTU), (uint64_t)start, txStart, 0))
-            return true;
+        return armListen(window.channel, window.dwell, window.requestUs, window.txStartUs, 0, resumeUs);
     }
     if (huntChan)
         return armListen(huntChan, kHuntDwellTU, huntStart, 0, huntGap);
@@ -2245,12 +2276,12 @@ scheduleOwnListen(uint64_t afterUs)
 }
 
 void AirportItlwmAWDLInterface::
-scheduleAlignedListen(uint64_t afterUs)
+scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs)
 {
     fListenAlignedActive = false;
-    fListenNextTxStartUs = fListenNextEndUs = fListenNextHuntGapUs = 0;
+    fListenNextTxStartUs = fListenNextEndUs = fListenNextResumeUs = fListenNextHuntGapUs = 0;
     if (awDataAllowed()) {
-        scheduleOwnListen(afterUs);
+        scheduleOwnListen(afterUs, requestAfterUs);
         return;
     }
     if (!fListenTimer || !fListenAlign || !fAWRunning || !fController)
@@ -2301,12 +2332,13 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
     const uint8_t chan = that->fListenNextChan;
     const uint64_t txStart = that->fListenNextTxStartUs;
     const uint64_t end = that->fListenNextEndUs;
+    const uint64_t resumeUs = that->fListenNextResumeUs;
     uint32_t dwell = that->fListenNextDwellTU;
     const uint64_t huntGap = that->fListenNextHuntGapUs;
     if (end) {
         const uint64_t remainingTU = end > now ? (end - now) / 1024 : 0;
         if (remainingTU < kListenDwellMinTU) {
-            that->scheduleAlignedListen(MAX(now, end));
+            that->scheduleAlignedListen(resumeUs ? resumeUs : MAX(now, end), resumeUs ? end : 0);
             return;
         }
         dwell = (uint32_t)MIN(dwell, remainingTU);
@@ -2332,7 +2364,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             const int err = that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
                 that->fListenNextEndUs != end || that->fListenNextChan != chan ||
-                that->fListenNextTxStartUs != txStart)
+                that->fListenNextTxStartUs != txStart || that->fListenNextResumeUs != resumeUs)
                 return;
             if (huntGap)
                 that->fHuntNextUs = dwellEnd + huntGap;
@@ -2343,8 +2375,11 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                 const uint64_t txEnd = sessionLimit ?
                     MIN(dwellEnd, now + uint64_t(sessionLimit) * 1024) : dwellEnd;
                 // The first window can establish a listener after the timer was armed as ROC.
-                if (sessionLimit)
+                if (sessionLimit) {
                     nextListen = MIN(nextListen, txEnd);
+                    if (resumeUs)
+                        that->fListenHandover++;
+                }
                 that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
                 if (offChannel && !ic->ic_awdl_listener_chan) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
@@ -2364,7 +2399,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             }
         }
     }
-    that->scheduleAlignedListen(nextListen);
+    that->scheduleAlignedListen(resumeUs ? resumeUs : nextListen, resumeUs ? end : 0);
 }
 
 #pragma mark - stage 3 step 1: transmit (host side of the firmware PSF / MI engine)
@@ -3602,7 +3637,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fListenAlignedActive = false;
     fListenNextChan = 0;
     fListenNextDwellTU = 0;
-    fListenNextTxStartUs = fListenNextEndUs = 0;
+    fListenNextTxStartUs = fListenNextEndUs = fListenNextResumeUs = 0;
     fListenAligned = 0;
     fListenNoSlot = 0;
     fListenHunt = 0;
@@ -3671,7 +3706,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataTxDeferred = 0;
     fDataTxErr = 0;
     fListenOwn = 0;
-    fListenPeerSlots = 0;
+    fListenPeerSlots = fListenHandover = 0;
     memset(fRxGap, 0, sizeof(fRxGap));
     fBssidSets = 0;
     fPeerCacheOps = 0;

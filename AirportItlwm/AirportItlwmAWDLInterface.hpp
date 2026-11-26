@@ -252,13 +252,14 @@ private:
     void kickDataTx(uint64_t now, const uint8_t *destination);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
-    void scheduleAlignedListen(uint64_t afterUs);
+    void scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
     // -itlawdldata: dwell on our own channel sequence (what we advertise), as
     // Broadcom firmware does, instead of chasing the peer's sequence.
-    bool scheduleOwnListen(uint64_t afterUs);
+    bool scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
     unsigned channelSequenceIndex(uint16_t seq) const;
     uint8_t ownChannelAt(uint16_t seq) const;
     uint64_t fListenOwn;            // own-sequence dwells started
+    uint64_t fListenHandover;       // shortened firmware windows submitted
     uint64_t fBssidSets;
     uint64_t fPeerCacheOps;
     // The family sleeps after setPEER_CACHE_CONTROL until event 51 comes back with the same 464-byte record and +4 set
@@ -288,7 +289,7 @@ private:
     bool fListenAlignedActive;      // the listen timer drives the listens
     uint8_t fListenNextChan;
     uint32_t fListenNextDwellTU;
-    uint64_t fListenNextTxStartUs, fListenNextEndUs, fInfraNextRocUs;
+    uint64_t fListenNextTxStartUs, fListenNextEndUs, fListenNextResumeUs, fInfraNextRocUs;
     uint64_t fListenAligned;
     uint64_t fListenNoSlot;
     uint64_t fListenHunt;
