@@ -119,6 +119,7 @@ static bool iwx_awdl_legacy_ba_enabled();
 static bool iwx_awdl_multipeer_enabled();
 static bool iwx_awdl_tx_amsdu_enabled();
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
+static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static bool iwx_awdl_client_enabled();
 static uint64_t iwx_uptime_us();
@@ -5823,7 +5824,10 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_listen_home = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_stop = iwx_awdl_stop;
-    sc->sc_ic.ic_awdl_peer_pause = iwx_awdl_peer_pause;
+    const bool canPausePeer = sc->sc_use_mld_api ?
+        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) == 1 :
+        iwx_awdl_legacy_ba_enabled();
+    sc->sc_ic.ic_awdl_peer_pause = canPausePeer ? iwx_awdl_peer_pause : nullptr;
     sc->sc_ic.ic_awdl_rx_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_rx_ba : NULL;
     sc->sc_ic.ic_awdl_peer_cache = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_peer_cache : NULL;
 #ifdef AIRPORT_VTD
@@ -11833,11 +11837,8 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
 
         int error;
         if (sc->sc_use_mld_api) {
-            constexpr uint8_t stationDisableTx = 0x0d;
-            if (that->iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, stationDisableTx) != 1)
-                return ENOTSUP;
             const uint32_t cmd[] = {htole32(sta), htole32(pause)};
-            error = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, stationDisableTx),
+            error = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd),
                 IWX_CMD_ASYNC, sizeof(cmd), cmd);
         } else {
             struct iwx_add_sta_cmd cmd = {};
@@ -15877,7 +15878,8 @@ iwx_awdl_stop(struct ieee80211com *ic)
         return;
     }
     const int generation = sc->sc_generation;
-    iwx_awdl_peer_pause(ic, nullptr, 0);
+    if (ic->ic_awdl_peer_pause)
+        ic->ic_awdl_peer_pause(ic, nullptr, 0);
     const int cancelError = that->iwx_awdl_listen_abort(sc);
     if (generation != sc->sc_generation)
         return;

@@ -406,8 +406,11 @@ public:
     // 32 overflowed during AirDrop (AWDLDataTxDropFull): data only
     // leaves in the peer's slots, so a burst from the stack has to wait.
     enum { kDataQueueLen = 4096, kLowLatencyQueueLen = 256 };
-    mbuf_t fDataQ[kDataQueueLen];
-    uint64_t fDataQUs[kDataQueueLen];
+    struct DataQueue {
+        mbuf_t packets[kDataQueueLen];
+        uint64_t queuedUs[kDataQueueLen];
+    };
+    DataQueue *fDataQueue;
     unsigned fDataQHead;
     unsigned fDataQCount;
     uint16_t fDataSeq;

@@ -1149,8 +1149,8 @@ stopAWTimeline(bool stopRadio)
         fTxTimer->cancelTimeout();
     // Nothing can leave without the timeline; do not send stale frames later.
     while (fDataQCount) {
-        mbuf_freem(fDataQ[fDataQHead]);
-        fDataQ[fDataQHead] = nullptr;
+        mbuf_freem(fDataQueue->packets[fDataQHead]);
+        fDataQueue->packets[fDataQHead] = nullptr;
         fDataQHead = (fDataQHead + 1) % kDataQueueLen;
         fDataQCount--;
     }
@@ -1186,8 +1186,8 @@ teardownAW()
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
     fTxUnicastMIUs = fPeerPauseUs = 0;
     while (fDataQCount) {
-        mbuf_freem(fDataQ[fDataQHead]);
-        fDataQ[fDataQHead] = nullptr;
+        mbuf_freem(fDataQueue->packets[fDataQHead]);
+        fDataQueue->packets[fDataQHead] = nullptr;
         fDataQHead = (fDataQHead + 1) % kDataQueueLen;
         fDataQCount--;
     }
@@ -2435,7 +2435,9 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
     fTxSlotUs = slotStartUs;
     fTxEndUs = windowEndUs;
     fTxDataUs = kTxDataAtUs;
-    fPeerPauseUs = hostUs();
+    fPeerPauseUs = 0;
+    if (fController->fHalService->get80211Controller()->ic_awdl_peer_pause)
+        fPeerPauseUs = hostUs();
     fTxPollUs = 0;
     fTxUnicastMIUs = 0;
     for (const auto &request : fPendingUnicastMI) {
@@ -2818,10 +2820,19 @@ enqueueData(mbuf_t m)
         mbuf_freem(m);
         return;
     }
+    if (!fDataQueue) {
+        // Allocate the bulk queue on first use, outside IO80211 interface creation.
+        fDataQueue = static_cast<DataQueue *>(IOMalloc(sizeof(*fDataQueue)));
+        if (!fDataQueue) {
+            fDataTxErr++;
+            mbuf_freem(m);
+            return;
+        }
+    }
     const auto index = (fDataQHead + fDataQCount) % kDataQueueLen;
     const auto now = hostUs();
-    fDataQ[index] = m;
-    fDataQUs[index] = now;
+    fDataQueue->packets[index] = m;
+    fDataQueue->queuedUs[index] = now;
     fDataQCount++;
     fDataTxQueued++;
     uint8_t destination[IEEE80211_ADDR_LEN];
@@ -2854,11 +2865,13 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     auto transmit = lowLatency ? ic->ic_awdl_llw_tx : ic->ic_awdl_tx;
     if (!transmit)
         return;
-    auto *queue = lowLatency ? fLowLatencyDataQ : fDataQ;
-    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : fDataQUs;
+    auto &count = lowLatency ? fLowLatencyDataQCount : fDataQCount;
+    if (!count)
+        return;
+    auto *queue = lowLatency ? fLowLatencyDataQ : fDataQueue->packets;
+    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : fDataQueue->queuedUs;
     const unsigned capacity = lowLatency ? kLowLatencyQueueLen : kDataQueueLen;
     const unsigned head = lowLatency ? fLowLatencyDataQHead : fDataQHead;
-    auto &count = lowLatency ? fLowLatencyDataQCount : fDataQCount;
     auto *interface = lowLatency ?
         static_cast<AirportItlwmEthernetInterface *>(fController->fLLWBsdIf) :
         static_cast<AirportItlwmEthernetInterface *>(fController->fAWDLBsdIf);
@@ -3798,7 +3811,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     memset(fRxIp, 0, sizeof(fRxIp));
     fRxIpCount = 0;
     fRxGroupData = fRxGroupUdp5353 = 0;
-    memset(fDataQ, 0, sizeof(fDataQ));
+    fDataQueue = nullptr;
     fDataQHead = 0;
     fDataQCount = 0;
     memset(fLowLatencyDataQ, 0, sizeof(fLowLatencyDataQ));
@@ -3830,6 +3843,8 @@ free()
 {
     AWDL_LOG("calls %llu", fCallCount);
     teardownAW();
+    if (fDataQueue)
+        IOFree(fDataQueue, sizeof(*fDataQueue));
     IO80211AWDLProtocol::free();
 }
 
