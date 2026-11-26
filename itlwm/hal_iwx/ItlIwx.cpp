@@ -11363,7 +11363,7 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
     const uint8_t home = iwx_awdl_go_home_channel(sc);
     static constexpr uint8_t social[] = {149, 44, 6};
     uint8_t best = 0, bestSlots = 0;
-    uint8_t usableHome = 0, discovery = 0;
+    uint8_t usableHome = 0, discovery = 0, currentOverlap = 0;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
         if (!iwx_awdl_go_channel_usable(ic, chan))
@@ -11371,23 +11371,22 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
         if (!discovery)
             discovery = chan;
         const uint8_t slots = ic.ic_awdl_peer_channel_slots[i];
-        if (slots && chan == sc->sc_listener_chan)
-            return chan;
         if (chan == home) {
+            if (slots)
+                return chan;
             usableHome = chan;
-            if (slots) {
-                best = chan;
-                bestSlots = UINT8_MAX;
-            }
-        } else if (slots > bestSlots) {
+        }
+        if (slots && chan == sc->sc_listener_chan)
+            currentOverlap = chan;
+        if (slots > bestSlots) {
             best = chan;
             bestSlots = slots;
         }
     }
-    if (usableHome || best)
-        return usableHome ? usableHome : best;
-    // Listen on a permitted social channel before the first peer advertises a schedule.
-    return discovery;
+    if (currentOverlap || best)
+        return currentOverlap ? currentOverlap : best;
+    // Before discovery, prefer a legal shared channel to an additional PHY.
+    return usableHome ? usableHome : discovery;
 }
 
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
