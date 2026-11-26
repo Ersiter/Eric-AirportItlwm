@@ -1684,6 +1684,7 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
 // A listen goes out this long before the slot: the firmware took about 4.4 ms
 // from the command to its START notification.
 static const int64_t kListenLeadUs = 6000;
+static const int64_t kProtectedListenLeadUs = 12000;
 // Without a frame from the peer for this long, go back to listening blindly.
 static const uint64_t kPeerStaleUs = 6000000;
 // Hunt: each social channel for this long, dwell and pause between listens. The pause keeps
@@ -2075,6 +2076,9 @@ scheduleOwnListen(uint64_t afterUs)
     const bool protectOwnSlots = ic->ic_awdl_listen_home && !listener && !homeOnly;
     const uint32_t standingLimit = listener && listener != home ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool resumeSlot = protectOwnSlots || standingLimit;
+    const bool protectedListen = standingLimit ||
+        (!listener && ic->ic_awdl_listen_home && itlAWDLStandingFlag());
+    const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
     uint64_t now = hostUs();
@@ -2180,7 +2184,7 @@ scheduleOwnListen(uint64_t afterUs)
     int64_t slot = (int64_t)slotUs();
     uint16_t pm = presenceMode();
     int64_t k = resumeSlot ? floorDiv((int64_t)from - fRefUs, slot) :
-        floorDiv((int64_t)from + kListenLeadUs - fRefUs, slot) + 1;
+        floorDiv((int64_t)from + lead - fRefUs, slot) + 1;
     // The peer we track (the phone during AirDrop) must be heard at least every
     // few seconds or IO80211Family drops it from NDP (lastAF ~6 s). When our own
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
@@ -2224,13 +2228,14 @@ scheduleOwnListen(uint64_t afterUs)
             listenEnd = slotStart + run * slot;
         }
         // A late wakeup can still use the remainder of an advertised slot.
-        const int64_t start = resumeSlot ? MAX((int64_t)from, listenStart - kListenLeadUs) :
-            listenStart - kListenLeadUs;
+        const int64_t start = resumeSlot ? MAX((int64_t)from, listenStart - lead) :
+            listenStart - lead;
         if (resumeSlot && listenEnd - start < kListenDwellMinTU * 1024)
             continue;
         const uint32_t dwell = (uint32_t)((listenEnd - start) / 1024);
-        if (armListen(chan, MIN(dwell, fListenDwellTU), (uint64_t)start,
-            (peerWindow || observedWindow) ? 0 : (uint64_t)slotStart, 0))
+        const uint64_t txStart = protectedListen ? (uint64_t)listenStart :
+            (peerWindow || observedWindow) ? 0 : (uint64_t)slotStart;
+        if (armListen(chan, MIN(dwell, fListenDwellTU), (uint64_t)start, txStart, 0))
             return true;
     }
     if (huntChan)
@@ -2334,16 +2339,21 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             if (!err) {
                 if (awDataAllowed())
                     that->fListenOwn++;
-                // A retry can shorten the dwell without moving the advertised AW.
-                that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, dwellEnd);
+                const uint16_t sessionLimit = ic->ic_awdl_listener_dwell_limit_tu;
+                const uint64_t txEnd = sessionLimit ?
+                    MIN(dwellEnd, now + uint64_t(sessionLimit) * 1024) : dwellEnd;
+                // The first window can establish a listener after the timer was armed as ROC.
+                if (sessionLimit)
+                    nextListen = MIN(nextListen, txEnd);
+                that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
                 if (offChannel && !ic->ic_awdl_listener_chan) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = MAX(nextListen, that->fInfraNextRocUs);
                 }
             } else if (end && !huntGap && (err == EBUSY || err == EAGAIN)) {
                 // A previous ROC can still be waiting for its END notification.
-                constexpr uint64_t retryDelayUs = 4 * 1024;
-                const uint64_t retry = hostUs() + retryDelayUs;
+                const uint64_t retryTU = ic->ic_awdl_listener_dwell_limit_tu ? 1 : 4;
+                const uint64_t retry = hostUs() + retryTU * 1024;
                 if (retry + kListenDwellMinTU * 1024 <= end) {
                     --that->fListenSlot;
                     uint64_t abs;

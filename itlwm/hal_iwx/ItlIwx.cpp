@@ -11422,6 +11422,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = container_of(sc, ItlIwx, com);
 
+    const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
     iwx_awdl_record_listen(ic, chan, 1, 0, 0);
     if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
                         IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
@@ -11550,7 +11551,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 return EBUSY;
             }
             if (sc->sc_listener_go) {
-                err = that->iwx_awdl_discovery_window(sc, dwell_tu);
+                err = that->iwx_awdl_discovery_window(sc, deadline);
                 if (err && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id) {
                     iwx_awdl_record_listen(ic, chan, 4, err, sc->sc_listener_chan);
                     return err;
@@ -13683,7 +13684,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
 }
 
 int ItlIwx::
-iwx_awdl_discovery_window(struct iwx_softc *sc, uint32_t dwell)
+iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline)
 {
     if (sc->sc_awdl_discovery_stage != 4)
         return ENXIO;
@@ -13701,16 +13702,33 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint32_t dwell)
     cmd.id_and_color = htole32(IWX_AWDL_DISCOVERY_LINK_ID);
     cmd.action = htole32(IWX_FW_CTXT_ACTION_ADD);
     cmd.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV);
-    const uint32_t duration = MIN(dwell, (uint32_t)kIWXAWDLDiscoveryMaxTU);
-    cmd.duration_tu = htole32(duration);
-    sc->sc_awdl_discovery_deadline_us = now + uint64_t(duration) * IEEE80211_DUR_TU;
+    const bool offHome = sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
+    const uint16_t minTU = offHome ? 8 : 1;
+    const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
+    if (remainingTU < minTU)
+        return EAGAIN;
+    const uint16_t budgetTU = MIN(remainingTU, kIWXAWDLDiscoveryMaxTU);
+    // Firmware counts duration from START. Reserve the measured command-to-START delay.
+    const uint16_t reserveTU = offHome ?
+        MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU) : 0;
+    const uint16_t durationTU = budgetTU - reserveTU;
+    cmd.duration_tu = htole32(durationTU);
+    sc->sc_awdl_discovery_deadline_us = now + uint64_t(budgetTU) * IEEE80211_DUR_TU;
+    sc->sc_awdl_discovery_duration_tu = durationTU;
+    sc->sc_awdl_discovery_request_us = now;
+    sc->sc_awdl_discovery_start_us = 0;
     sc->sc_awdl_discovery_requested = true;
     const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD),
         IWX_CMD_ASYNC, sizeof(cmd), &cmd);
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (err)
+    if (err) {
         sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
+        sc->sc_aux_roc_resp_err++;
+    } else {
+        sc->sc_aux_roc_sent++;
+    }
+    iwx_aux_roc_sync_counters(sc);
     return err;
 }
 
@@ -13731,7 +13749,7 @@ iwx_awdl_discovery_cancel(struct iwx_softc *sc)
             return ENXIO;
         if (err)
             return err;
-        sc->sc_awdl_discovery_requested = false;
+        sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     }
     return 0;
 }
@@ -18916,6 +18934,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_discovery_stage = 0;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
+    sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;
+    sc->sc_awdl_discovery_duration_tu = sc->sc_awdl_discovery_start_delay_tu = 0;
     sc->sc_awdl_discovery_qid = -1;
     sc->sc_listener_setting_up = 0;
     sc->sc_listener_stop_after_setup = false;
@@ -20156,15 +20176,43 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV) {
                     if (sc->sc_use_mld_api) {
                         if (id == IWX_AWDL_DISCOVERY_LINK_ID && sc->sc_awdl_discovery_requested) {
-                            if (le32toh(notif->start) == 1) {
-                                sc->sc_awdl_discovery_ready = le32toh(notif->status) == 1 &&
+                            const uint64_t now = iwx_uptime_us();
+                            auto &ic = sc->sc_ic;
+                            const bool start = le32toh(notif->start) == 1;
+                            if (start && le32toh(notif->status) == 1) {
+                                sc->sc_aux_roc_started++;
+                                sc->sc_awdl_discovery_start_us = now;
+                                const uint32_t delay = (uint32_t)(now - sc->sc_awdl_discovery_request_us);
+                                ic.ic_awdl_roc_delay_us = delay;
+                                sc->sc_awdl_discovery_start_delay_tu =
+                                    MIN((delay + IEEE80211_DUR_TU - 1) / IEEE80211_DUR_TU, 12U);
+                                sc->sc_awdl_discovery_deadline_us = MIN(sc->sc_awdl_discovery_deadline_us,
+                                    now + uint64_t(sc->sc_awdl_discovery_duration_tu) * IEEE80211_DUR_TU);
+                                sc->sc_awdl_discovery_ready = now < sc->sc_awdl_discovery_deadline_us &&
                                     !sc->sc_listener_refitting;
                                 if (sc->sc_awdl_discovery_ready && sc->sc_awdl_ba_reply_pending)
                                     iwx_awdl_ba_reply(sc);
                             } else {
-                                sc->sc_awdl_discovery_requested = false;
-                                sc->sc_awdl_discovery_ready = false;
+                                // A rejected START is terminal, just like END.
+                                sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
+                                if (start) {
+                                    sc->sc_aux_roc_not_sched++;
+                                    sc->sc_p2p_start_fail++;
+                                } else {
+                                    sc->sc_aux_roc_ended++;
+                                    ic.ic_awdl_listen_done++;
+                                    if (!le32toh(notif->status))
+                                        sc->sc_p2p_end_fail++;
+                                    if (sc->sc_awdl_discovery_start_us) {
+                                        const uint32_t elapsed = (uint32_t)(now - sc->sc_awdl_discovery_start_us);
+                                        ic.ic_awdl_roc_last_us = elapsed;
+                                        if (!ic.ic_awdl_roc_min_us || elapsed < ic.ic_awdl_roc_min_us)
+                                            ic.ic_awdl_roc_min_us = elapsed;
+                                        ic.ic_awdl_roc_max_us = MAX(ic.ic_awdl_roc_max_us, elapsed);
+                                    }
+                                }
                             }
+                            iwx_aux_roc_sync_counters(sc);
                         }
                     } else if (id == IWX_P2P_MAC_ID) {
                         iwx_p2p_roc_event(sc, le32toh(notif->status), le32toh(notif->start));
