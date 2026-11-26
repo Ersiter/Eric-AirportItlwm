@@ -13221,6 +13221,24 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 6);
     } else {
         ic->ic_awdl_tx_sent++;
+        if (sc->sc_listener_go) {
+            /*
+             * GO transmit diagnosis: frames handed to the firmware and the depth
+             * of the queue behind them. rising handed with a depth that never
+             * falls separates "accepted, never completed" from "never queued"
+             * (which stays in ic_awdl_tx_busy / ic_awdl_tx_err instead).
+             */
+            static uint64_t goHanded;
+            goHanded++;
+            if (!(goHanded % 64)) {
+                char state[96];
+                snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x",
+                    (unsigned long long)goHanded, qid,
+                    qid >= 0 && qid < (int)nitems(sc->txq) ? unsigned(sc->txq[qid].queued) : 0,
+                    (unsigned)ic->ic_awdl_tx_busy, (unsigned)ic->ic_awdl_tx_err);
+                sc->sc_pcitag->setProperty("AWDLGoTxState", state);
+            }
+        }
         iwx_awdl_record_tx(ic, chan, qid, frame, len);
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 0);
@@ -14477,6 +14495,32 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         err = ENXIO;
         goto fail;
     }
+    /*
+     * The second PHY receives nothing until its radio link control is set. The
+     * station PHY does this inside iwx_phy_ctxt_cmd; the listener PHY was left
+     * without it, which is one candidate for a GO whose firmware queue fills and
+     * never completes (TxFwSent rises, TxFwOk frozen). Same wire layout as the
+     * station path (v2 RLC, 32 bytes).
+     */
+    if (go && iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) == 2) {
+        struct {
+            uint32_t phy_id;
+            uint32_t rx_chain_info;
+            uint32_t rlc_reserved;
+            uint32_t sad[4];
+            uint8_t flags;
+            uint8_t reserved[3];
+        } __packed rlc = {};
+        const unsigned chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) > 1 ? 2 : 1;
+        rlc.phy_id = htole32(sc->sc_listener_phy.id);
+        rlc.rx_chain_info = htole32((iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS) |
+            (chains << IWX_PHY_RX_CHAIN_CNT_POS) | (chains << IWX_PHY_RX_CHAIN_MIMO_CNT_POS));
+        err = iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_MLD_RLC_CONFIG_CMD, IWX_DATA_PATH_GROUP, 2),
+            0, sizeof(rlc), &rlc);
+        if (err)
+            goto fail;
+        setupStage(4);
+    }
     if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, go ?
         (offHome ? IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO : 0) :
         IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO | IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
@@ -14486,6 +14530,21 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     if (generation != sc->sc_generation) {
         err = ENXIO;
         goto fail;
+    }
+    if (go) {
+        /*
+         * Define the whole GO link before it goes active. The MODIFY above
+         * carried only the rate table, so BI, DTIM and EDCA were still zero in
+         * firmware for a link that is about to beacon. kgp R49 sends the full
+         * payload for every modify for the same reason.
+         */
+        const uint32_t full = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
+            IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
+            IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
+            IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING;
+        if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, full, 0)) != 0)
+            goto fail;
+        setupStage(5);
     }
     if (offHome && (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
