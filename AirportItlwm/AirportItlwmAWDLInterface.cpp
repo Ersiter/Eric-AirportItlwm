@@ -1699,6 +1699,12 @@ static const uint64_t kCoexHuntGapUs = 1000000;
 // until Wi-Fi was restarted (tester report, 2026-11-20).
 static const int64_t kHuntLateGapUs = 1500000;
 static const uint64_t kPeerReplaceUs = 10000000;
+// Data goes out when the peer is on the channel and there is time to finish, not at the first instant a prediction
+// says so: a frame from the peer in the last 4 TU shows it is here, 12 TU must remain before it (or our dwell)
+// leaves, and a predicted slot start is trusted only after 3 TU.
+static const uint64_t kPeerHeardUs = 4 * 1024;
+static const uint64_t kDataMarginUs = 12 * 1024;
+static const uint64_t kPeerLeadUs = 3 * 1024;
 
 static int64_t floorDiv(int64_t a, int64_t b)
 {
@@ -1786,6 +1792,10 @@ notePeerChannel(const uint8_t *address, uint8_t channel)
     }
     peer.observedChannel = channel;
     peer.observedUs = hostUs();
+    if (fDataQCount || fLowLatencyDataQCount) {
+        fDataTxHeard++;
+        kickDataTx(peer.observedUs, address);
+    }
 }
 
 uint8_t AirportItlwmAWDLInterface::
@@ -1818,10 +1828,11 @@ uint64_t AirportItlwmAWDLInterface::
 dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) const
 {
     const uint64_t guardUs = 2 * 1024;
-    if (now >= end || end - now < guardUs)
+    const bool group = IEEE80211_IS_MULTICAST(address);
+    const uint64_t marginUs = group ? guardUs : kDataMarginUs;
+    if (now >= end || end - now < marginUs)
         return end;
 
-    const bool group = IEEE80211_IS_MULTICAST(address);
     const auto *peer = group ? nullptr : findPeerSchedule(address, now);
     if (!group && !peer) {
         // A Bonjour response can precede the first usable synchronization frame.
@@ -1839,13 +1850,56 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) con
         const int64_t i = floorDiv(static_cast<int64_t>(us) - reference, slot);
         return ownChannelAt(static_cast<uint16_t>(fRefSeq + i * presenceMode()));
     };
+    const auto boundaryAfter = [&](uint64_t us) -> uint64_t {
+        const int64_t k = floorDiv(static_cast<int64_t>(us) - reference, slot);
+        return static_cast<uint64_t>(reference + (k + 1) * slot);
+    };
     uint64_t candidate = now;
-    // One cycle of the channel sequence suffices, within the current dwell.
-    for (unsigned i = 0; i <= 16 && candidate <= end - guardUs; i++) {
-        if (channelAt(candidate) == chan && channelAt(candidate + guardUs) == chan)
-            return candidate;
-        const int64_t k = floorDiv(static_cast<int64_t>(candidate) - reference, slot);
-        candidate = reference + (k + 1) * slot;
+    if (group) {
+        // One cycle of the channel sequence suffices, within the current dwell.
+        for (unsigned i = 0; i <= 16 && candidate <= end - guardUs; i++) {
+            if (channelAt(candidate) == chan && channelAt(candidate + guardUs) == chan)
+                return candidate;
+            candidate = boundaryAfter(candidate);
+        }
+        return end;
+    }
+
+    // Unicast to a peer whose schedule we follow: where the stretch on this channel ends and began.
+    const auto runEnd = [&](uint64_t from) -> uint64_t {
+        for (unsigned i = 0; i < 16 && from < end; i++) {
+            const uint64_t boundary = boundaryAfter(from);
+            if (channelAt(boundary) != chan)
+                return MIN(boundary, end);
+            from = boundary;
+        }
+        return end;
+    };
+    const auto runStart = [&](uint64_t from) -> uint64_t {
+        for (unsigned i = 0; i < 16; i++) {
+            const int64_t k = floorDiv(static_cast<int64_t>(from) - reference, slot);
+            const uint64_t start = static_cast<uint64_t>(reference + k * slot);
+            if (channelAt(start - 1) != chan)
+                return start;
+            from = start - 1;
+        }
+        return from;
+    };
+    // A frame from the peer on this channel a moment ago: it is here whatever the prediction says.
+    bool heard = false;
+    for (const auto &record : fPeers)
+        if (IEEE80211_ADDR_EQ(&record.mac, address) && record.observedChannel == chan && record.observedUs &&
+            record.observedUs <= now && now - record.observedUs <= kPeerHeardUs)
+            heard = true;
+    for (unsigned i = 0; i <= 16 && candidate + marginUs <= end; i++) {
+        if (channelAt(candidate) == chan) {
+            const uint64_t at = heard && candidate == now ? now : MAX(candidate, runStart(candidate) + kPeerLeadUs);
+            if (at + marginUs <= runEnd(candidate))
+                return at;
+        } else if (heard && candidate == now) {
+            return now;
+        }
+        candidate = boundaryAfter(candidate);
     }
     return end;
 }
@@ -2885,6 +2939,7 @@ publishDataState()
     setProperty("AWDLDataTxErr", fDataTxErr, 64);
     setProperty("AWDLDataTxPending", fDataQCount, 32);
     setProperty("AWDLDataTxNotCommon", fDataTxNotCommon, 64);
+    setProperty("AWDLDataTxHeard", fDataTxHeard, 64);
     setProperty("AWDLListenOwn", fListenOwn, 64);
     setProperty("AWDLListenPeerSlots", fListenPeerSlots, 64);
 }
@@ -3595,6 +3650,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fBssidSets = 0;
     fPeerCacheOps = 0;
     fDataTxNotCommon = 0;
+    fDataTxHeard = 0;
     AWDL_LOG("role %u prefix %s mac %s", role, prefix, ether_sprintf(mac->octet));
     return true;
 }

@@ -281,6 +281,7 @@ private:
     void postPeerCacheCompletions();
     uint32_t fEncryptionType;
     uint64_t fDataTxNotCommon;      // data held: peer not on our channel now
+    uint64_t fDataTxHeard;          // queued data tried at once because the peer had just been heard
     int startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned);
     IOTimerEventSource *fListenTimer;
     uint32_t fListenAlign;          // AWDLListenAlign
