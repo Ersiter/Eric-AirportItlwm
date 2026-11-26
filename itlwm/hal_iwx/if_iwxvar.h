@@ -817,7 +817,6 @@ struct iwx_softc {
     int sc_mcc_request_pending;
     bool sc_mcc_fixed;
     bool sc_mcc_oem_attempted;
-    uint64_t sc_mcc_poll_us;
 #define IWX_IML_MAX_LEN 2048*10
     uint32_t sc_iml_len;
     uint8_t sc_iml[IWX_IML_MAX_LEN];

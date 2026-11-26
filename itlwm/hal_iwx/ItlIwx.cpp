@@ -19491,32 +19491,13 @@ iwx_watchdog(struct _ifnet *ifp)
         ifp->if_timer = 1;
     }
 
-    /*
-     * The firmware learns a country from the beacons it hears and says so in an MCC notification, but the notification
-     * may never come, and a world-domain table keeps 5 GHz passive, so the AWDL listener cannot leave channel 6. Linux
-     * does not wait for it: it reads the current domain. The same read here, every 30 s while associated and the country
-     * is still unresolved; the answer takes the normal MCC path. A scan in progress is left alone, the read aborts it.
-     */
+    // A regulatory update deferred during a scan or join runs once the radio is idle.
     if (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_driver_ready && sc->sc_nvm.lar_enabled &&
-        !sc->sc_mcc_fixed && (sc->sc_mcc_request_pending || !iwx_resolved_mcc(sc->sc_fw_mcc)) &&
+        !sc->sc_mcc_fixed && sc->sc_mcc_request_pending &&
         !sc->sc_scan_active && !sc->sc_ic.ic_wcl_scan_requested &&
         !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SCANNING |
-            IWX_FLAG_BGSCAN))) {
-        if (sc->sc_mcc_request_pending) {
-            that->iwx_add_task(sc, systq, &sc->mcc_task);
-        } else {
-            const uint64_t now = iwx_uptime_us();
-            if (!sc->sc_mcc_poll_us || now - sc->sc_mcc_poll_us >= 30000000ULL) {
-                sc->sc_mcc_poll_us = now;
-                int s = splnet();
-                memcpy(sc->sc_mcc_request, "ZZ", sizeof(sc->sc_mcc_request));
-                sc->sc_mcc_source = IWX_MCC_SOURCE_MCC_API; // GET_CURRENT in iwx_process_mcc_request
-                sc->sc_mcc_request_pending = 1;
-                splx(s);
-                that->iwx_add_task(sc, systq, &sc->mcc_task);
-            }
-        }
-    }
+            IWX_FLAG_BGSCAN)))
+        that->iwx_add_task(sc, systq, &sc->mcc_task);
 
     ieee80211_watchdog(ifp);
 }
