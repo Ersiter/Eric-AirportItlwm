@@ -124,6 +124,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     hcmd.data[0] = (void *)req;
     hcmd.flags |= async ? IWX_CMD_ASYNC : 0;
 
+    req->uid = htole32(sc->sc_scan_uid);
     req->ooc_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
     iwx_umac_scan_v17_fill_general(sc, &req->scan_params.general_params,
         bgscan, scanActive, scanActive && scanSSIDLength != 0);

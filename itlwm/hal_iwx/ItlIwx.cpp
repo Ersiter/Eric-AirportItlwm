@@ -10028,9 +10028,12 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     }
 #endif
     if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17) {
-        bool start = !sc->sc_scan_active;
-        if (start) {
+        if (sc->sc_scan_active)
+            return 0; // The completion task owns continuation of a fragmented scan.
+        {
             iwx_scan_state_reset(sc);
+            if (sc->sc_use_mld_api)
+                sc->sc_scan_uid ^= 2; // UID 1 belongs to the AWDL scan.
             sc->sc_scan_active = 1;
             sc->sc_scan_next_channel = 1;
             sc->sc_scan_bgscan = bgscan;
@@ -10042,7 +10045,7 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 #endif
         }
         int err = iwx_umac_scan_v17(sc, bgscan);
-        if (err || (start && !sc->sc_scan_batch_sent)) {
+        if (err || !sc->sc_scan_batch_sent) {
             iwx_scan_state_reset(sc);
             return err ? err : ENOENT;
         }
@@ -15643,16 +15646,20 @@ iwx_scan_abort(struct iwx_softc *sc)
     }
 
     if (sc->sc_use_mld_api) {
+        cmd.uid = htole32(sc->sc_scan_uid);
         err = iwx_send_cmd_status(sc, &hcmd, &status);
         if (!err && status > IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND)
             err = EIO;
+        if (!err && status == IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND && scan_v17 &&
+            generation == sc->sc_generation)
+            iwx_endscan(sc, IWX_SCAN_OFFLOAD_COMPLETED, false);
     } else {
         err = iwx_umac_scan_abort(sc);
     }
     if (err)
         goto out;
 
-    // UID 0 is reusable only after terminal completion, including NOT_FOUND.
+    // A scan still known to firmware must reach terminal completion.
     clock_interval_to_deadline(1, kSecondScale,
         reinterpret_cast<uint64_t *>(&deadline));
     while ((sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) &&
@@ -19838,7 +19845,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                     sc->sc_ic.ic_awdl_listen_done++;
                     break;
                 }
-                if (le32toh(notif->uid) == 0)
+                if (le32toh(notif->uid) == sc->sc_scan_uid)
                     iwx_endscan(sc, notif->status, true);
                 break;
             }
