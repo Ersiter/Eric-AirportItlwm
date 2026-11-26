@@ -5882,6 +5882,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         }
     }
     if (msiIntrIndex == -1) {
+        iwm_record_attach_failure("msi-vector", ENXIO);
         XYLogE("%s: can't find MSI interrupt controller\n", DEVNAME(sc));
         return false;
     }
@@ -5896,7 +5897,10 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         sc->sc_ih = IOFilterInterruptEventSource::filterInterruptEventSource(this,
                                                                              (IOInterruptEventSource::Action)&ItlIwm::iwm_intr, &ItlIwm::intrFilter
                                                                              , pa->pa_tag, msiIntrIndex);
-    if (sc->sc_ih == NULL || pa->workloop->addEventSource(sc->sc_ih) != kIOReturnSuccess) {
+    const IOReturn interruptError = sc->sc_ih ?
+        pa->workloop->addEventSource(sc->sc_ih) : kIOReturnNoMemory;
+    if (interruptError != kIOReturnSuccess) {
+        iwm_record_attach_failure("msi-event-source", interruptError);
         XYLogE("%s: can't establish interrupt\n", DEVNAME(sc));
         return false;
     }
@@ -6236,8 +6240,11 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     ic->ic_ampdu_tx_stop = iwm_ampdu_tx_stop;
     ic->ic_update_chw = iwm_update_chw;
 
-    if (iwm_preinit(sc))
+    err = iwm_preinit(sc);
+    if (err) {
+        iwm_record_attach_failure("preinit", err);
         goto fail5;
+    }
 
     if (itlAWDLEnabled() && (sc->sc_capaflags & IWM_UCODE_TLV_FLAGS_P2P) &&
         isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT)) {

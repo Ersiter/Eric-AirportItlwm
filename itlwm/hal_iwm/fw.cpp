@@ -1127,6 +1127,8 @@ iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
     sc->sc_init_complete = 0;
     err = iwm_load_ucode_wait_alive(sc, IWM_UCODE_TYPE_INIT);
     if (err) {
+        if (justnvm)
+            iwm_record_attach_failure("init-firmware", err);
         XYLogE("%s: failed to load init firmware\n", DEVNAME(sc));
         return err;
     }
@@ -1143,6 +1145,7 @@ iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
     if (justnvm) {
         err = iwm_nvm_init(sc);
         if (err) {
+            iwm_record_attach_failure("nvm", err);
             XYLogE("%s: failed to read nvm\n", DEVNAME(sc));
             return err;
         }

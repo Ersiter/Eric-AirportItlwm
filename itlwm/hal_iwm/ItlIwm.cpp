@@ -74,8 +74,10 @@ attach(IOPCIDevice *device)
     pci.pa_tag = device;
     pci.workloop = getMainWorkLoop();
 #ifdef AIRPORT_VTD
-    if (!prepareDma(device, 36))
+    if (!prepareDma(device, 36)) {
+        iwm_record_attach_failure("dma", 0);
         return false;
+    }
     pci.pa_dmat = dmaArena;
 #endif
     if (!iwm_attach(&com, &pci)) {
@@ -84,6 +86,17 @@ attach(IOPCIDevice *device)
         return false;
     }
     return true;
+}
+
+void ItlIwm::
+iwm_record_attach_failure(const char *stage, int error)
+{
+    IOService *provider = getController()->getProvider();
+    if (!provider || provider->getProperty("AirportItlwm-IWMAttachFailure"))
+        return;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s error=%d (0x%x)", stage, error, (unsigned)error);
+    provider->setProperty("AirportItlwm-IWMAttachFailure", detail);
 }
 
 void ItlIwm::

@@ -459,6 +459,7 @@ public:
     static int    iwm_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwm_match(IOPCIDevice *);
     int    iwm_preinit(struct iwm_softc *);
+    void   iwm_record_attach_failure(const char *stage, int error);
     void    iwm_attach_hook(struct device *);
     bool    iwm_attach(struct iwm_softc *, struct pci_attach_args *);
     static void    iwm_init_task(void *);
