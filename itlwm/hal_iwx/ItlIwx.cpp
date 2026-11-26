@@ -13540,7 +13540,7 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
         cmd.ofdm_rates = htole32(0x15);
         cmd.cck_short_preamble = 0;
         cmd.short_slot = htole32(1);
-        if (client || go)
+        if (client)
             cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA | IWX_MAC_QOS_FLG_TGN);
         for (int i = 0; i < EDCA_NUM_AC; i++) {
             struct ieee80211_edca_ac_params *ac = &ic->ic_edca_ac[i];
