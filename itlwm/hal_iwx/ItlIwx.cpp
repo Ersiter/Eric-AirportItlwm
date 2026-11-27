@@ -298,6 +298,24 @@ iwx_publish_diagnostics(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-DiagnosticSequence",
         __atomic_load_n(&sc->sc_diagnostic_sequence, __ATOMIC_ACQUIRE), 32);
 }
+
+static void
+iwx_publish_rx_diagnostics(struct iwx_softc *sc)
+{
+    sc->sc_pcitag->setProperty("AirportItlwm-RxRingCount", sc->rxq.count, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxBufferBytes",
+        (uint64_t)sc->rxq.count * IWX_RBUF_SIZE, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxCompleted", sc->sc_rx_completed, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxRefilled", sc->sc_rx_refilled, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxLastCompletion",
+        sc->sc_rx_last_completion, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxLastRbid", sc->sc_rx_last_rbid, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxWrite", sc->rxq.write, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxBadRbid", sc->sc_rx_bad_rbid, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxFragments", sc->sc_rx_frag_count, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxFirstFragmentRbid",
+        sc->sc_rx_frag_first_rbid, 32);
+}
 #endif
 
 static void
@@ -331,6 +349,13 @@ bool ItlIwx::attach(IOPCIDevice *device)
     com.sc_cmd_last_done = 0;
     com.sc_cmd_last_done_slot = -1;
     com.sc_cmd_last_done_queued = 0;
+    com.sc_rx_completed = 0;
+    com.sc_rx_refilled = 0;
+    com.sc_rx_last_rbid = 0;
+    com.sc_rx_last_completion = 0;
+    com.sc_rx_frag_count = 0;
+    com.sc_rx_frag_first_rbid = 0;
+    com.sc_rx_bad_rbid = 0;
     device->setProperty("AirportItlwm-DiagnosticVersion", 2, 32);
 #endif
     com.qfullmsk.reset();
@@ -1476,7 +1501,7 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     ctxt_info_gen3->mtr_size =
         htole16(IWX_TFD_QUEUE_CB_SIZE(IWX_CMD_QUEUE_SIZE_GEN3));
     ctxt_info_gen3->mcr_size =
-        htole16(IWX_RX_QUEUE_CB_SIZE(IWX_RX_MQ_RING_COUNT));
+        htole16(IWX_RX_QUEUE_CB_SIZE(sc->rxq.count));
     
     /* Allocate IML. */
     if (!sc->sc_iml_len || sc->sc_iml_len > IWX_IML_MAX_LEN) {
@@ -2886,11 +2911,22 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     int rb_stts_size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(uint16_t) : sizeof(iwx_rb_status);
     int rb_stts_align = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? 0 : 16;
     
+    ring->count = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        sc->sc_cfg->num_rbds : IWX_RX_MQ_RING_COUNT;
+    if (ring->count < 16 || ring->count > 8192 ||
+        (ring->count & (ring->count - 1)) != 0)
+        return EINVAL;
     ring->cur = 0;
+    ring->write = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        ring->count - 1 : 0;
     ring->next_fragment = false;
+    ring->data = (struct iwx_rx_data *)malloc(
+        ring->count * sizeof(*ring->data), 0, M_WAITOK | M_ZERO);
+    if (!ring->data)
+        return ENOMEM;
     
     /* Allocate RX descriptors (256-byte aligned). */
-    size = IWX_RX_MQ_RING_COUNT * (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(struct iwx_rx_transfer_desc) : sizeof(uint64_t));
+    size = ring->count * (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(struct iwx_rx_transfer_desc) : sizeof(uint64_t));
     err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->free_desc_dma, size, 256);
     if (err) {
         XYLog("%s: could not allocate RX ring DMA memory\n",
@@ -2910,9 +2946,9 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     ring->stat = ring->stat_dma.vaddr;
     
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-        size = IWX_RX_MQ_RING_COUNT * sizeof(struct iwx_rx_completion_desc_bz);
+        size = ring->count * sizeof(struct iwx_rx_completion_desc_bz);
     else
-        size = IWX_RX_MQ_RING_COUNT * (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(struct iwx_rx_completion_desc) : sizeof(uint32_t));
+        size = ring->count * (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(struct iwx_rx_completion_desc) : sizeof(uint32_t));
     err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->used_desc_dma,
                                size, 256);
     if (err) {
@@ -2921,7 +2957,7 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
         goto fail;
     }
     
-    for (i = 0; i < IWX_RX_MQ_RING_COUNT; i++) {
+    for (i = 0; i < ring->count; i++) {
         struct iwx_rx_data *data = &ring->data[i];
         
         memset(data, 0, sizeof(*data));
@@ -2938,6 +2974,12 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
         if (err)
             goto fail;
     }
+#ifdef AIRPORT_WCL
+    iwx_publish_rx_diagnostics(sc);
+#endif
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        for (i = 0; i < ring->count - 1; i++)
+            iwx_update_rx_desc(sc, ring, i, i);
     return 0;
     
 fail:    iwx_free_rx_ring(sc, ring);
@@ -2975,6 +3017,8 @@ void ItlIwx::
 iwx_reset_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
 {
     ring->cur = 0;
+    ring->write = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        ring->count - 1 : 0;
     ring->next_fragment = false;
     //    bus_dmamap_sync(sc->sc_dmat, ring->stat_dma.map, 0,
     //        ring->stat_dma.size, BUS_DMASYNC_PREWRITE);
@@ -2996,7 +3040,7 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     iwx_dma_contig_free(&ring->stat_dma);
     iwx_dma_contig_free(&ring->used_desc_dma);
     
-    for (i = 0; i < IWX_RX_MQ_RING_COUNT; i++) {
+    for (i = 0; ring->data && i < ring->count; i++) {
         struct iwx_rx_data *data = &ring->data[i];
         
         if (data->m != NULL) {
@@ -3011,6 +3055,16 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
             data->map = NULL;
         }
     }
+    if (ring->data) {
+        ::free(ring->data);
+        ring->data = NULL;
+    }
+    ring->desc = NULL;
+    ring->stat = NULL;
+    ring->count = 0;
+    ring->cur = 0;
+    ring->write = 0;
+    ring->next_fragment = false;
 }
 
 void ItlIwx::
@@ -3843,10 +3897,17 @@ int ItlIwx::
 iwx_nic_rx_init(struct iwx_softc *sc)
 {
     IWX_WRITE_1(sc, IWX_CSR_INT_COALESCING, IWX_HOST_INT_TIMEOUT_DEF);
+
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        iwx_reset_rx_ring(sc, &sc->rxq);
+        for (int i = 0; i < sc->rxq.count - 1; i++)
+            iwx_update_rx_desc(sc, &sc->rxq, i, i);
+    }
     
     /*
      * We don't configure the RFH; the firmware will do that.
-     * Rx descriptors are set when firmware sends an ALIVE interrupt.
+     * BZ descriptors are submitted at ALIVE without resetting DMA state.
+     * Older families populate their descriptors at ALIVE.
      */
     return 0;
 }
@@ -5921,18 +5982,20 @@ iwx_config_ltr(struct iwx_softc *sc)
 }
 
 void ItlIwx::
-iwx_update_rx_desc(struct iwx_softc *sc, struct iwx_rx_ring *ring, int idx)
+iwx_update_rx_desc(struct iwx_softc *sc, struct iwx_rx_ring *ring,
+                   int slot, int data_idx)
 {
-    struct iwx_rx_data *data = &ring->data[idx];
+    struct iwx_rx_data *data = &ring->data[data_idx];
     
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
         struct iwx_rx_transfer_desc *bd = (struct iwx_rx_transfer_desc *)ring->desc;
         
-        bd[idx].addr = htole64(data->map->dm_segs[0].location);
-        bd[idx].rbid = htole16(idx & 0x0fff);
+        bd[slot].addr = htole64(data->map->dm_segs[0].location);
+        bd[slot].rbid = htole16(sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+            data_idx + 1 : data_idx & 0x0fff);
     } else
-        ((uint64_t *)ring->desc)[idx] =
-        htole64(data->map->dm_segs[0].location | (idx & 0x0fff));
+        ((uint64_t *)ring->desc)[slot] =
+        htole64(data->map->dm_segs[0].location | (data_idx & 0x0fff));
     //    bus_dmamap_sync(sc->sc_dmat, ring->free_desc_dma.map,
     //        idx * sizeof(uint64_t), sizeof(uint64_t),
     //        BUS_DMASYNC_PREWRITE);
@@ -5987,7 +6050,8 @@ iwx_rx_addbuf(struct iwx_softc *sc, int size, int idx)
     //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, size, BUS_DMASYNC_PREREAD);
     
     /* Update RX descriptor. */
-    iwx_update_rx_desc(sc, ring, idx);
+    if (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ)
+        iwx_update_rx_desc(sc, ring, idx, idx);
     
     return 0;
 }
@@ -20787,20 +20851,23 @@ iwx_notif_intr(struct iwx_softc *sc)
     unsigned processed = 0;
     uint16_t hw;
 
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        hw = le16toh(*(uint16_t *)(sc->rxq.stat));
+    else if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
         hw = le16toh(*(uint16_t *)(sc->rxq.stat)) & 0xfff;
     else
         hw = le16toh(((struct iwx_rb_status *)sc->rxq.stat)->closed_rb_num) & 0xfff;
-    hw &= (IWX_RX_MQ_RING_COUNT - 1);
+    hw &= (sc->rxq.count - 1);
     DPRINTFN(3, ("%s hw=%d\n", __FUNCTION__, hw));
     const auto publishCredits = [&]() {
-        unsigned last = sc->rxq.cur ? sc->rxq.cur - 1 : IWX_RX_MQ_RING_COUNT - 1;
         __sync_synchronize();
         if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
             IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
-                (last & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else
+                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
+        else {
+            unsigned last = sc->rxq.cur ? sc->rxq.cur - 1 : sc->rxq.count - 1;
             IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, last & ~7U);
+        }
     };
     while (sc->rxq.cur != hw) {
         int rbid = sc->rxq.cur;
@@ -20809,28 +20876,53 @@ iwx_notif_intr(struct iwx_softc *sc)
             struct iwx_rx_completion_desc_bz *desc =
                 (struct iwx_rx_completion_desc_bz *)sc->rxq.used_desc_dma.vaddr;
             rbid = le16toh(desc[sc->rxq.cur].rbid);
-            if (rbid >= IWX_RX_MQ_RING_COUNT) {
+            if (rbid == 0 || rbid > sc->rxq.count) {
                 XYLogE("Unsupported BZ RX completion: rbid=%d flags=0x%x\n",
                       rbid, desc[sc->rxq.cur].flags);
-                sc->sc_pcitag->setProperty("AirportItlwm-RxBadRbid", ++sc->sc_rx_bad_rbid, 32);
+                sc->sc_rx_last_completion = sc->rxq.cur;
+                sc->sc_rx_last_rbid = rbid;
+                ++sc->sc_rx_bad_rbid;
+#ifdef AIRPORT_WCL
+                iwx_record_diagnostic(sc, "rx-invalid-rbid", __FUNCTION__,
+                    __LINE__, ERANGE, sc->rxq.cur, -1, -1, nullptr, rbid);
+                iwx_publish_rx_diagnostics(sc);
+#endif
                 sc->sc_flags |= IWX_FLAG_HW_ERR;
                 iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
                 ml_purge(&ml);
                 return;
             }
+            rbid--;
             bool fragmented = (desc[sc->rxq.cur].flags & 1) != 0;
             if (fragmented) {
                 if (!sc->sc_rx_frag_count++)
-                    sc->sc_rx_frag_first_rbid = rbid;
-                sc->sc_pcitag->setProperty("AirportItlwm-RxFragments", sc->sc_rx_frag_count, 32);
+                    sc->sc_rx_frag_first_rbid = rbid + 1;
+#ifdef AIRPORT_WCL
+                if (sc->sc_rx_frag_count == 1)
+                    iwx_record_diagnostic(sc, "rx-fragment", __FUNCTION__,
+                        __LINE__, 0, sc->rxq.cur, -1, -1, nullptr, rbid + 1);
+#endif
             }
             discard = fragmented || sc->rxq.next_fragment;
             sc->rxq.next_fragment = fragmented;
         }
+        sc->sc_rx_last_completion = sc->rxq.cur;
+        sc->sc_rx_last_rbid = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+            rbid + 1 : rbid;
+        sc->sc_rx_completed++;
         struct iwx_rx_data *data = &sc->rxq.data[rbid];
-        sc->rxq.cur = (sc->rxq.cur + 1) % IWX_RX_MQ_RING_COUNT;
         if (!discard)
             iwx_rx_pkt(sc, data, &ml);
+        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+            iwx_update_rx_desc(sc, &sc->rxq, sc->rxq.write, rbid);
+            sc->rxq.write = (sc->rxq.write + 1) & (sc->rxq.count - 1);
+            sc->sc_rx_refilled++;
+        }
+        sc->rxq.cur = (sc->rxq.cur + 1) & (sc->rxq.count - 1);
+#ifdef AIRPORT_WCL
+        if (!(sc->sc_rx_completed & (sc->sc_rx_completed - 1)))
+            iwx_publish_rx_diagnostics(sc);
+#endif
         if (generation != sc->sc_generation ||
             (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))) {
             ml_purge(&ml);
@@ -20910,12 +21002,14 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
         int i;
         
         /* Firmware has now configured the RFH. */
-        for (i = 0; i < IWX_RX_MQ_RING_COUNT; i++)
-            that->iwx_update_rx_desc(sc, &sc->rxq, i);
         if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, 8 | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else
+            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
+                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
+        else {
+            for (i = 0; i < sc->rxq.count; i++)
+                that->iwx_update_rx_desc(sc, &sc->rxq, i, i);
             IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, 8);
+        }
     }
     
     if (r1 & IWX_CSR_INT_BIT_RF_KILL) {
@@ -21083,12 +21177,14 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         int i;
         
         /* Firmware has now configured the RFH. */
-        for (i = 0; i < IWX_RX_MQ_RING_COUNT; i++)
-            that->iwx_update_rx_desc(sc, &sc->rxq, i);
         if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, 8 | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else
+            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
+                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
+        else {
+            for (i = 0; i < sc->rxq.count; i++)
+                that->iwx_update_rx_desc(sc, &sc->rxq, i, i);
             IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, 8);
+        }
     }
     
     /*
@@ -21120,6 +21216,7 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #define IWL_NUM_RBDS_NON_HE        512
 #define IWL_NUM_RBDS_22000_HE        2048
 #define IWL_NUM_RBDS_AX210_HE        4096
+#define IWL_NUM_RBDS_BZ_EHT          (512 * 16)
 
 /*
  * A-MPDU buffer sizes
@@ -21192,7 +21289,7 @@ const struct iwl_cfg iwl_be_gl_cfg = {
     .device_family = IWX_DEVICE_FAMILY_BZ,
     .uhb_supported = true,
     .max_tx_agg_size = IEEE80211_MAX_AMPDU_BUF_HT,
-    .num_rbds = IWX_RX_MQ_RING_COUNT,
+    .num_rbds = IWL_NUM_RBDS_BZ_EHT,
 };
 
 const struct iwl_cfg_trans_params iwl_bz_trans_cfg = {
@@ -21209,7 +21306,7 @@ const struct iwl_cfg iwl_be_bz_cfg = {
     .device_family = IWX_DEVICE_FAMILY_BZ,
     .uhb_supported = true,
     .max_tx_agg_size = IEEE80211_MAX_AMPDU_BUF_HT,
-    .num_rbds = IWX_RX_MQ_RING_COUNT,
+    .num_rbds = IWL_NUM_RBDS_BZ_EHT,
 };
 #endif
 
