@@ -4375,9 +4375,9 @@ ieee80211_recv_addba_req(struct ieee80211com *ic, mbuf_t m,
 
     ni = ieee80211_mld_primary_node(ic, ni);
     
-    /* Ignore if we are not ready to receive data frames. */
-    if (ic->ic_state != IEEE80211_S_RUN ||
-        ((ic->ic_flags & IEEE80211_F_RSNON) && !ni->ni_port_valid))
+    /* An associated AP may request aggregation before 802.1X finishes.
+     * Data remains blocked by the controlled port until authorization. */
+    if (ic->ic_state != IEEE80211_S_RUN)
         return;
     
     if (!(ni->ni_flags & (IEEE80211_NODE_HT | IEEE80211_NODE_HE))) {
