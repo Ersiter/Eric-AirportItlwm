@@ -10,22 +10,26 @@
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSBoolean.h>
 
-ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits)
+ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
+                                 uint32_t blockCount)
 {
     auto arena = new ItlDmaArena();
     if (!arena)
         return nullptr;
-    if (!arena->initialize(device, owner, bits)) {
+    if (!arena->initialize(device, owner, bits, blockCount)) {
         arena->destroy();
         return nullptr;
     }
     return arena;
 }
 
-bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bits)
+bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bits,
+                             uint32_t requestedBlockCount)
 {
-    if (!pci || !controller || (bits != 36 && bits != 64))
+    if (!pci || !controller || (bits != 36 && bits != 64) ||
+        !requestedBlockCount || requestedBlockCount > MaxBlockCount)
         return false;
+    blockCount = requestedBlockCount;
     device = pci;
     device->retain();
     owner = controller;
@@ -53,7 +57,7 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         return false;
 
     const uint64_t mask = (bits == 64 ? UINT64_MAX : ((1ULL << bits) - 1)) & ~(uint64_t(PageSize) - 1);
-    for (uint32_t i = 0; i < BlockCount; i++) {
+    for (uint32_t i = 0; i < blockCount; i++) {
         auto &block = blocks[i];
         block.memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
             kIODirectionInOut | kIOMemoryHostPhysicallyContiguous | kIOMemoryMapperNone,
@@ -90,8 +94,11 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
 #endif
     owner->setProperty("ItlwmDMAMapper", mode);
     owner->setProperty("ItlwmDMAAddressBits", bits, 32);
-    owner->setProperty("ItlwmDMAPoolBytes", BlockCount * BlockSize, 32);
-    IOLog("AirportItlwm: DMA mapper=%s bits=%u pool=%u MiB\n", mode, bits, BlockCount);
+    owner->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
+    device->setProperty("ItlwmDMAMapper", mode);
+    device->setProperty("ItlwmDMAAddressBits", bits, 32);
+    device->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
+    IOLog("AirportItlwm: DMA mapper=%s bits=%u pool=%u MiB\n", mode, bits, blockCount);
     return true;
 }
 
@@ -105,7 +112,7 @@ bool ItlDmaArena::allocate(uint32_t size, uint32_t alignment, ItlDmaBuffer &buff
         return false;
     const uint32_t pages = (size + PageSize - 1) / PageSize;
     IOSimpleLockLock(lock);
-    for (uint32_t b = 0; b < BlockCount; b++) {
+    for (uint32_t b = 0; b < blockCount; b++) {
         auto &block = blocks[b];
         for (uint32_t p = 0; p + pages <= PagesPerBlock; p++) {
             if (block.runs[p] || ((block.address + uint64_t(p) * PageSize) & (alignment - 1)))
@@ -148,7 +155,7 @@ void ItlDmaArena::deallocate(ItlDmaBuffer &buffer)
     if (!buffer.arena)
         return;
     IOSimpleLockLock(lock);
-    if (buffer.arena != this || buffer.block >= BlockCount || !buffer.pages ||
+    if (buffer.arena != this || buffer.block >= blockCount || !buffer.pages ||
         buffer.page + buffer.pages > PagesPerBlock ||
         blocks[buffer.block].runs[buffer.page] != buffer.pages) {
         IOSimpleLockUnlock(lock);
@@ -178,7 +185,7 @@ void ItlDmaArena::reclaim()
     if (device->configRead16(kIOPCIConfigCommand) & kIOPCICommandBusMaster)
         return;
     IOSimpleLockLock(lock);
-    for (uint32_t b = 0; b < BlockCount; b++) {
+    for (uint32_t b = 0; b < blockCount; b++) {
         auto &block = blocks[b];
         for (uint32_t p = 0; p < PagesPerBlock; p++) {
             uint16_t run = block.runs[p];
@@ -201,7 +208,7 @@ void ItlDmaArena::destroy()
         usedPages * PageSize, highWaterPages * PageSize, failures);
     if (opened)
         device->setBusMasterEnable(false);
-    for (uint32_t i = 0; i < BlockCount; i++) {
+    for (uint32_t i = 0; i < blockCount; i++) {
         auto &block = blocks[i];
         if (block.command) {
             block.command->clearMemoryDescriptor();
