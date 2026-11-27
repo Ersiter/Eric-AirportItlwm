@@ -393,8 +393,10 @@ struct iwx_rx_ring {
 	struct iwx_dma_info	used_desc_dma;
 	void			*desc;
 	void	        *stat;
-	struct iwx_rx_data	data[IWX_RX_MQ_RING_COUNT];
+	struct iwx_rx_data	*data;
+	int			count;
 	int			cur;
+	int			write;
 	bool			next_fragment;
 };
 
@@ -859,6 +861,8 @@ struct iwx_softc {
 	uint32_t sc_fw_error_count;
 	int sc_hw_err_final;		/* a HW_ERR that must not be restarted from (critical temperature) */
 	uint32_t sc_hw_err_restarts[4];	/* uptime seconds of the last restarts after HW_ERR, newest last */
+	uint64_t sc_rx_completed, sc_rx_refilled;
+	uint32_t sc_rx_last_rbid, sc_rx_last_completion;
 	uint32_t sc_rx_frag_count, sc_rx_frag_first_rbid, sc_rx_bad_rbid;
 #ifdef AIRPORT_WCL
     volatile uint32_t sc_diagnostic_sequence;
