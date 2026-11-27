@@ -18,7 +18,7 @@
 // the others the listener would only cost airtime, so the switch is off whatever the boot-args say.
 inline bool itlAWDLEnabled()
 {
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
     int value = 0;
     return PE_parse_boot_argn("-itlawdl", &value, sizeof(value)) ||
         PE_parse_boot_argn("-itlawdliface", &value, sizeof(value));

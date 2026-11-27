@@ -10,13 +10,17 @@
 #ifndef AirportItlwmAWDLInterface_hpp
 #define AirportItlwmAWDLInterface_hpp
 
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
 
 #include <Airport/Apple80211.h>
 #if __IO80211_TARGET == __MAC_15_2
 #include <Airport/macOS15/IO80211VirtualInterface.h>
 #include <Airport/macOS15/IO80211AWDLProtocol.h>
 #include <Airport/macOS15/IO80211ManagementBuffer.h>
+#elif __IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0
+#include <Airport/macOS14/IO80211VirtualInterface.h>
+#include <Airport/macOS14/IO80211AWDLProtocol.h>
+#include <Airport/macOS14/IO80211ManagementBuffer.h>
 #else
 #include <Airport/macOS26/IO80211VirtualInterface.h>
 #include <Airport/macOS26/IO80211AWDLProtocol.h>
@@ -33,7 +37,7 @@ struct ieee80211com;
 // IO80211Family buffer objects. On macOS 26 they are used only through their vtables and the
 // interface's exports (slot offsets from the Tahoe kernel collection); on macOS 15 IO80211Buffer has
 // no virtual methods and the pool comes from the controller (IO80211ManagementBuffer.h).
-#if __IO80211_TARGET != __MAC_15_2
+#if __IO80211_TARGET != __MAC_15_2 && __IO80211_TARGET != __MAC_14_4 && __IO80211_TARGET != __MAC_14_0
 class AWDLBufferPoolABI;
 class AWDLBufferABI;
 extern "C" AWDLBufferPoolABI *IO80211VirtualInterface_getMgmtFramePool(IO80211VirtualInterface *)
@@ -110,7 +114,16 @@ public:
     // IO80211VirtualInterface
     bool init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char const *prefix) override;
     void free() override;
+#if __IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0
+    // Sonoma has no setMacAddress virtual anywhere in this chain.
+    IOReturn setMacAddress(ether_addr &);
+#else
     IOReturn setMacAddress(ether_addr &) override;
+#endif
+    // Chained so the framework's own start/stop still run; on Sonoma the data
+    // plane is registered from start().
+    bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
     // Diagnostic tunables for the listen dwells, settable at run time via setProperties.
     IOReturn setProperties(OSObject *properties) override;
 
@@ -178,7 +191,9 @@ public:
     IOReturn setTX_RATE(apple80211_tx_rate *) override;
     IOReturn setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection *) override;
     IOReturn setPSF_DWELL(apple80211_awdl_psf_dwell_params *) override;
-    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request *) override;
+#if !(__IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0)
+    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request *) override;   // not on Sonoma
+#endif
     IOReturn setAWDL_RTG_PEER_STATS_CONFIG(apple80211_rtg_peer_stats_cfg *) override;
 #ifdef ITL_SEQUOIA_24D_ABI
     IOReturn setP2P_STEERING_POLICY(apple80211_6g_steering_config*) override { return kIOReturnUnsupported; }
@@ -477,5 +492,5 @@ private:
     uint64_t fCallCount;
 };
 
-#endif /* AIRPORT_WCL */
+#endif /* ITL_AWDL_TARGET */
 #endif /* AirportItlwmAWDLInterface_hpp */

@@ -14,7 +14,7 @@
 #include <HAL/ItlAWDLPeerCounts.hpp>
 #include <netinet/in.h>
 
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
 
 // The protocol object is smaller than a proxy interface has any reason to be;
 // the 88304-byte object of 518e5b96 could not boot. Data lives behind pointers.
@@ -24,7 +24,9 @@ extern IOCommandGate *_fCommandGate;
 
 OSDefineMetaClassAndStructors(AirportItlwmAWDLInterface, IO80211AWDLProtocol);
 OSDefineMetaClassAndStructors(AirportItlwmAWDLEthernetInterface, AirportItlwmEthernetInterface);
+#ifdef AIRPORT_WCL
 OSDefineMetaClassAndStructors(AirportItlwmLowLatencyEthernetInterface, AirportItlwmEthernetInterface);
+#endif
 
 extern "C" {
 unsigned int awdlGetInterfaceId(IO80211SkywalkInterface *)
@@ -76,9 +78,9 @@ void awdlAnchorProtocolD1() __asm__("__ZN19IO80211AWDLProtocolD1Ev");
 void awdlAnchorWakeFlags() __asm__("__ZN25IOSkywalkNetworkInterface21getSupportedWakeFlagsEPj");
 void awdlAnchorInterfaceCCA() __asm__("__ZN23IO80211SkywalkInterface15setInterfaceCCAE18apple80211_channeli");
 void awdlAnchorStatsDump() __asm__("__ZN23IO80211SkywalkInterface9statsDumpEv");
-#if __IO80211_TARGET == __MAC_15_2
+void awdlAnchorMIBdot11() __asm__("__ZN23IO80211SkywalkInterface20setInterfaceMIBdot11EP22apple80211_stat_reportP50apple80211_ManagementInformationBasedot11_counters");
 void awdlAnchorVirtualInit() __asm__("__ZN23IO80211VirtualInterface4initEP17IO80211ControllerP10ether_addrjPKc");
-#else
+#if !(__IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0)
 void awdlAnchorSyncDPSStats() __asm__("__ZN23IO80211SkywalkInterface12syncDPSStatsEP26apple82011_postMessage_dps");
 #endif
 void awdlAnchorReserved15() __asm__("__ZN23IO80211VirtualInterface34_RESERVEDIO80211VirtualInterface15Ev");
@@ -112,6 +114,32 @@ nativeTableMismatch()
         {500, pure},        // first IO80211AWDLProtocol method
         {562, pure},        // last one
         {563, 0},
+#elif __IO80211_TARGET == __MAC_14_4
+        // 14.8.9 (23J631), 549 slots: 62 AWDL methods on top of a 487-slot
+        // VirtualInterface. No syncDPSStats on this build.
+        {297, reinterpret_cast<uintptr_t>(&awdlAnchorWakeFlags)},
+        {379, reinterpret_cast<uintptr_t>(&awdlAnchorInterfaceCCA)},
+        {386, reinterpret_cast<uintptr_t>(&awdlAnchorMIBdot11)},
+        {420, reinterpret_cast<uintptr_t>(&awdlAnchorStatsDump)},
+        {446, reinterpret_cast<uintptr_t>(&awdlAnchorVirtualInit)},
+        {484, reinterpret_cast<uintptr_t>(&awdlAnchorReserved15)},
+        {485, pure},        // first IO80211AWDLProtocol method
+        {546, pure},        // last one
+        {547, 0},
+#elif __IO80211_TARGET == __MAC_14_0
+        // 14.0-14.3 has no setInfraSpecificFrameStats declaration, so this
+        // build's table is one slot shorter from that method on. No local KDK
+        // for the range: these anchors only confirm the expected 14.0 shape, and
+        // a different table keeps AWDL off.
+        {297, reinterpret_cast<uintptr_t>(&awdlAnchorWakeFlags)},
+        {379, reinterpret_cast<uintptr_t>(&awdlAnchorInterfaceCCA)},
+        {386, reinterpret_cast<uintptr_t>(&awdlAnchorMIBdot11)},
+        {419, reinterpret_cast<uintptr_t>(&awdlAnchorStatsDump)},
+        {445, reinterpret_cast<uintptr_t>(&awdlAnchorVirtualInit)},
+        {483, reinterpret_cast<uintptr_t>(&awdlAnchorReserved15)},
+        {484, pure},        // first IO80211AWDLProtocol method
+        {545, pure},        // last one
+        {546, 0},
 #elif defined(ITL_MACOS27)
         // 27.2.1 (26B131), 579 slots: IOSkywalkNetworkInterface gained five IPsec virtuals at slot 323 and
         // IO80211SkywalkInterface / IO80211VirtualInterface three and two more of their own.
@@ -172,6 +200,7 @@ getNamePrefix() const
     return "awdl";
 }
 
+#ifdef AIRPORT_WCL
 void AirportItlwmLowLatencyEthernetInterface::
 setLowLatencyAddress(const ether_addr &mac)
 {
@@ -258,6 +287,8 @@ outputLowLatency(mbuf_t packet, void *)
     }
     return controller->fAWDLBsdIf->outputLowLatency(packet, this);
 }
+
+#endif
 
 bool AirportItlwmAWDLEthernetInterface::
 initIfnetParams(struct ifnet_init_params *params)
@@ -523,9 +554,14 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
     };
     static const uint8_t kSnap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2 };
     static const uint8_t kLlwSnap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
+#ifdef AIRPORT_WCL
     auto *llw = fController ? fController->fLLWBsdIf : nullptr;
     ifnet_t llwIf = llw && llw->bsdRegistrationComplete() &&
         llw->bsdRegistrationResult() == kIOReturnSuccess ? llw->getIfnet() : nullptr;
+#else
+    // Sonoma: this build has no llw0 companion interface.
+    ifnet_t llwIf = nullptr;
+#endif
     // Skywalk face: awdl0 has no BSD interface object, so a frame goes to the
     // RX completion queue; the BSD face hands it to inputPacket.
     const auto deliver = [&](mbuf_t frame) {
@@ -610,10 +646,15 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
                 }
                 if (inputIf)
                     ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
-                if (lowLatency)
+                if (lowLatency) {
+#ifdef AIRPORT_WCL
                     llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub);
-                else
+#else
+                    mbuf_freem(sub);
+#endif
+                } else {
                     deliver(sub);
+                }
                 offset += (consumed + 3) & ~size_t(3);
             }
             if (deliveredAWDL) {
@@ -643,7 +684,11 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
         eh[13] = ethType[1];
         mbuf_pkthdr_setrcvif(m, llwIf);
         ifnet_stat_increment_in(llwIf, 1, (u_int32_t)mbuf_pkthdr_len(m), 0);
+#ifdef AIRPORT_WCL
         llw->inputPacket(m, (UInt32)mbuf_pkthdr_len(m), 0, m);
+#else
+        mbuf_freem(m);
+#endif
         return 1;
     }
     const size_t llc = 8, awdlHdr = 8;
@@ -701,6 +746,7 @@ outputAWDL(mbuf_t m, void *param)
     return kIOReturnOutputSuccess;
 }
 
+#ifdef AIRPORT_WCL
 UInt32 AirportItlwmAWDLEthernetInterface::
 outputLowLatency(mbuf_t m, AirportItlwmLowLatencyEthernetInterface *source)
 {
@@ -718,6 +764,8 @@ outputLowLatency(mbuf_t m, AirportItlwmLowLatencyEthernetInterface *source)
     }, fOwner, m, source);
     return result == kIOReturnSuccess ? kIOReturnOutputSuccess : dropOutput(m, nullptr);
 }
+
+#endif
 
 UInt32 AirportItlwmAWDLEthernetInterface::
 dropOutput(mbuf_t m, void *param)
@@ -826,6 +874,21 @@ static bool awTimelineAllowed()
 typedef IO80211BufferPool AWDLBufferPoolABI;
 typedef IO80211Buffer AWDLBufferABI;
 static inline AWDLBufferPoolABI *awdlMgmtPool(IO80211VirtualInterface *, IO80211Controller *c) { return itlGetMgmtFramePool(c); }
+static inline AWDLBufferABI *awdlBufGet(AWDLBufferPoolABI *pool) { return pool->getBuffer(); }
+static inline size_t awdlBufCapacity(AWDLBufferABI *b) { return b->getCapacity(); }
+static inline uint8_t *awdlBufBytes(AWDLBufferABI *b) { return (uint8_t *)b->getBytesNoCopy(); }
+static inline void awdlBufSetLength(AWDLBufferABI *b, size_t n) { b->setLength(n); }
+static inline void awdlBufReturn(AWDLBufferABI *b) { b->returnBuffer(); }
+static inline void awdlBufSubmit(IO80211VirtualInterface *i, AWDLBufferABI *b, void *meta, size_t n)
+{
+    itlSubmitMgmtFrame(i, b, 12, meta, n);
+}
+#elif __IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0
+// Sonoma: IO80211Buffer has no virtual methods, and the management frame pool lives
+// on the virtual interface (IO80211VirtualInterface::getMgmtFramePool).
+typedef IO80211BufferPool AWDLBufferPoolABI;
+typedef IO80211Buffer AWDLBufferABI;
+static inline AWDLBufferPoolABI *awdlMgmtPool(IO80211VirtualInterface *i, IO80211Controller *) { return itlGetMgmtFramePool(i); }
 static inline AWDLBufferABI *awdlBufGet(AWDLBufferPoolABI *pool) { return pool->getBuffer(); }
 static inline size_t awdlBufCapacity(AWDLBufferABI *b) { return b->getCapacity(); }
 static inline uint8_t *awdlBufBytes(AWDLBufferABI *b) { return (uint8_t *)b->getBytesNoCopy(); }
@@ -2947,9 +3010,14 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         queue[slot(to)] = queue[slot(index)];
         queuedUs[slot(to)] = queuedUs[slot(index)];
     };
-    auto *interface = lowLatency ?
-        static_cast<AirportItlwmEthernetInterface *>(fController->fLLWBsdIf) :
-        static_cast<AirportItlwmEthernetInterface *>(fController->fAWDLBsdIf);
+    AirportItlwmEthernetInterface *interface = nullptr;
+    if (lowLatency) {
+#ifdef AIRPORT_WCL
+        interface = static_cast<AirportItlwmEthernetInterface *>(fController->fLLWBsdIf);
+#endif
+    } else {
+        interface = static_cast<AirportItlwmEthernetInterface *>(fController->fAWDLBsdIf);
+    }
     ifnet_t ifp = interface ? interface->getIfnet() : nullptr;
     static uint8_t frame[2048]; // work loop only
     const size_t hdr = sizeof(struct ieee80211_frame);
@@ -3126,10 +3194,12 @@ enqueueLowLatencyData(mbuf_t m)
     if (!m)
         return;
     if (fLowLatencyDataQCount >= kLowLatencyQueueLen) {
+#ifdef AIRPORT_WCL
         auto *llw = fController ? fController->fLLWBsdIf : nullptr;
         ifnet_t llwIfp = llw ? llw->getIfnet() : nullptr;
         if (llwIfp)
             ifnet_stat_increment_out(llwIfp, 0, 1, 0);
+#endif
         mbuf_freem(m);
         return;
     }
@@ -3422,6 +3492,7 @@ publishSyncState()
 
 #pragma mark - creation, mirrors AppleBCMWLANCore::createProxInterface
 
+#ifdef AIRPORT_WCL
 IOReturn AirportItlwmSkywalkInterface::
 setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *data)
 {
@@ -3512,6 +3583,8 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
     return kIOReturnSuccess;
 }
 
+#endif
+
 IOReturn AirportItlwm::
 setAWDLLinkGated(OSObject *owner, void *arg0, void *, void *, void *)
 {
@@ -3543,6 +3616,7 @@ setAWDLLinkGated(OSObject *owner, void *arg0, void *, void *, void *)
     setProperty("AWDLLlwStatus", "failed at step " #step); \
 } while (0)
 
+#ifdef AIRPORT_WCL
 IOReturn AirportItlwm::
 createLowLatencyInterface(char *bsdName)
 {
@@ -3741,10 +3815,14 @@ destroyLowLatencyInterface()
     return kIOReturnSuccess;
 }
 
+#endif
+
 void AirportItlwm::
 destroyAWDLInterface()
 {
+#ifdef AIRPORT_WCL
     destroyLowLatencyInterface();
+#endif
     if (fAWDLBsdIf) {
         XYLog("AWDL %s: dropped %llu packets\n", __FUNCTION__, fAWDLBsdIf->droppedPackets());
         detachInterface(fAWDLBsdIf, true);
@@ -3778,6 +3856,29 @@ IOReturn AirportItlwmAWDLInterface::get##NAME(TYPE *d)  \
 {                                                       \
     AWDL_LOG("unsupported");                            \
     return kIOReturnUnsupported;                        \
+}
+
+bool AirportItlwmAWDLInterface::
+start(IOService *provider)
+{
+    if (!IO80211AWDLProtocol::start(provider))
+        return false;
+#ifndef AIRPORT_WCL
+    // Sonoma: the framework starts the virtual interface returned by
+    // createVirtualInterface; awdl0 is registered here.
+    if (fController && !fDataPlane)
+        beginDataPlane(fMac);
+#endif
+    return true;
+}
+
+void AirportItlwmAWDLInterface::
+stop(IOService *provider)
+{
+#ifndef AIRPORT_WCL
+    endDataPlane();
+#endif
+    IO80211AWDLProtocol::stop(provider);
 }
 
 AirportItlwmAWDLInterface *AirportItlwmAWDLInterface::
@@ -4737,6 +4838,11 @@ AWDL_SET_STUB(AWDL_DFSP_UCSA_CONFIG, apple80211_awdl_dfsp_ucsa_config)
 IOReturn AirportItlwmAWDLInterface::
 setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create *data)
 {
+#ifndef AIRPORT_WCL
+    // llw0 is created only on the WCL targets; Sonoma has no companion path yet.
+    (void)data;
+    return kIOReturnUnsupported;
+#else
     if (!data)
         return kIOReturnBadArgument;
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
@@ -4764,6 +4870,7 @@ setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create *data)
             return kIOReturnSuccess;
         return driver->createLowLatencyInterface(reinterpret_cast<char *>(request + 8));
     }, controller, request);
+#endif
 }
 AWDL_SET_STUB(AWDL_OOB_SEC_PAYLOAD_REQUEST, apple80211_awdl_af_sec_payload_request)
 IOReturn AirportItlwmAWDLInterface::
@@ -4784,7 +4891,9 @@ setLLW_PARAMS(apple80211_llw_params *d)
 AWDL_SET_STUB(TX_RATE, apple80211_tx_rate)
 AWDL_SET_STUB(P2P_COEX_PROTECTION, apple80211_p2p_coex_protection)
 AWDL_SET_STUB(PSF_DWELL, apple80211_awdl_psf_dwell_params)
+#if !(__IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0)
 AWDL_SET_STUB(AWDL_CONFIG, apple80211_awdl_config_request)
+#endif
 AWDL_SET_STUB(AWDL_RTG_PEER_STATS_CONFIG, apple80211_rtg_peer_stats_cfg)
 
-#endif /* AIRPORT_WCL */
+#endif /* ITL_AWDL_TARGET */

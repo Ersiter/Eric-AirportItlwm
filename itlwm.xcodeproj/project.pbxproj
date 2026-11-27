@@ -626,6 +626,8 @@
 		7C41E0B35A2D4F8E9B6A1D03 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */; };
 		A1B2C3D4E5F60718293A4B11 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
 		A1B2C3D4E5F60718293A4B12 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
+		A1B2C3D4E5F60718293A4B13 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */; };
+		A1B2C3D4E5F60718293A4B14 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
 		F8A028732A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */; };
 		F8A0287F2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */; };
 		F8A028802A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A0287E2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp */; };
@@ -3334,6 +3336,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D4E5F60718293A4B13 /* AirportItlwmAWDLInterface.cpp in Sources */,
+				A1B2C3D4E5F60718293A4B14 /* AirportItlwmAWDLPlane.cpp in Sources */,
 				92E8B6A4EA4843A8938C77E0 /* ec_p256_m31.c in Sources */,
 				EC3B7A0BEA164FE585AB0443 /* i31.c in Sources */,
 				C289FEC63AA74E2F98F2F2AC /* ieee80211_sae.c in Sources */,
@@ -4234,6 +4238,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					"$(inherited)",
 					AIRPORT,
 					"__IO80211_TARGET=__MAC_14_0",
@@ -4265,6 +4270,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					"__IO80211_TARGET=__MAC_14_0",
 					AIRPORT,
 					__PRIVATE_SPI__,
@@ -4296,6 +4302,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					"$(inherited)",
 					AIRPORT,
 					"__IO80211_TARGET=__MAC_14_4",
@@ -4328,6 +4335,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					"__IO80211_TARGET=__MAC_14_4",
 					AIRPORT,
 					__PRIVATE_SPI__,
@@ -4360,6 +4368,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					AIRPORT_VTD,
 					"$(inherited)",
@@ -4394,6 +4403,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					AIRPORT_VTD,
 					"$(inherited)",
@@ -4428,6 +4438,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					AIRPORT_VTD,
 					"__IO80211_TARGET=__MAC_26_0",
@@ -4462,6 +4473,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					ITL_MACOS27,
 					AIRPORT_VTD,
@@ -4500,6 +4512,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					ITL_MACOS27,
 					AIRPORT_VTD,
@@ -4538,6 +4551,7 @@
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = itlwm/PrivateSPI.pch;
 				GCC_PREPROCESSOR_DEFINITIONS = (
+					ITL_AWDL_TARGET,
 					AIRPORT_WCL,
 					AIRPORT_VTD,
 					"__IO80211_TARGET=__MAC_15_2",
