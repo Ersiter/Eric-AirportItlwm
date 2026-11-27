@@ -115,7 +115,11 @@ bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits)
 {
     if (dmaArena || !mainWorkLoop || mainWorkLoop->inGate())
         return false;
-    dmaArena = ItlDmaArena::create(device, controller, addressBits);
+    const uint16_t deviceId = device->configRead16(kIOPCIConfigDeviceID);
+    const bool bzFamily = device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
+        (deviceId == 0x272b || deviceId == 0x7740);
+    dmaArena = ItlDmaArena::create(device, controller, addressBits,
+        bzFamily ? 64 : 32);
     return dmaArena != nullptr;
 }
 #endif

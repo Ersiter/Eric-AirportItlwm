@@ -29,7 +29,8 @@ struct ItlDmaBuffer {
 
 class ItlDmaArena {
 public:
-    static ItlDmaArena *create(IOPCIDevice *device, IOService *owner, uint8_t bits);
+    static ItlDmaArena *create(IOPCIDevice *device, IOService *owner, uint8_t bits,
+                               uint32_t blockCount = 32);
     bool allocate(uint32_t size, uint32_t alignment, ItlDmaBuffer &buffer);
     void deallocate(ItlDmaBuffer &buffer);
     void deferRecycling();
@@ -41,7 +42,7 @@ private:
         PageSize = 4096,
         PagesPerBlock = 256,
         BlockSize = PageSize * PagesPerBlock,
-        BlockCount = 32,
+        MaxBlockCount = 64,
         Occupied = 0xffff,
         Retired = 0x8000
     };
@@ -55,8 +56,10 @@ private:
         bool prepared;
     };
 
-    bool initialize(IOPCIDevice *device, IOService *owner, uint8_t bits);
-    Block blocks[BlockCount];
+    bool initialize(IOPCIDevice *device, IOService *owner, uint8_t bits,
+                    uint32_t requestedBlockCount);
+    Block blocks[MaxBlockCount];
+    uint32_t blockCount;
     IOSimpleLock *lock;
     IOPCIDevice *device;
     IOService *owner;
