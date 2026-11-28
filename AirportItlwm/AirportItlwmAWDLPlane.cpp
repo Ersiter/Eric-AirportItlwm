@@ -140,7 +140,7 @@ attach(UInt32 poolType)
     // Pool round-trip: proves the packet methods and the queue pairing work
     // before awdl0 depends on them.
     IOSkywalkPacket *packet = nullptr;
-    if (!itlSkywalkPoolAllocate(fTxPool, &packet, 1) || !packet) {
+    if (itlSkywalkPoolAllocate(fTxPool, 1, &packet, 1) != kIOReturnSuccess || !packet) {
         snprintf(fReason, sizeof(fReason), "packet allocate");
         return 2;
     }
@@ -350,7 +350,7 @@ deliverRx(mbuf_t m)
         return false;
     }
     IOSkywalkPacket *packet = nullptr;
-    if (!itlSkywalkPoolAllocate(fRxPool, &packet, 1) || !packet) {
+    if (itlSkywalkPoolAllocate(fRxPool, 1, &packet, 1) != kIOReturnSuccess || !packet) {
         fRxBad++;
         return false;
     }

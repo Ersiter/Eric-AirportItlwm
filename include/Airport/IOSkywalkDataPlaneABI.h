@@ -41,8 +41,9 @@ extern "C" {
 IOSkywalkPacketBufferPool *itlSkywalkPoolWithName(const char *name, OSObject *owner, UInt32 type,
     const IOSkywalkPacketBufferPool::PoolOptions *options)
     __asm__("__ZN25IOSkywalkPacketBufferPool8withNameEPKcP8OSObjectjPKNS_11PoolOptionsE");
-bool itlSkywalkPoolAllocate(IOSkywalkPacketBufferPool *pool, IOSkywalkPacket **packet, UInt32 count)
-    __asm__("__ZN25IOSkywalkPacketBufferPool14allocatePacketEPP15IOSkywalkPacketj");
+IOReturn itlSkywalkPoolAllocate(IOSkywalkPacketBufferPool *pool, UInt32 requested,
+    IOSkywalkPacket **packet, UInt32 count)
+    __asm__("__ZN25IOSkywalkPacketBufferPool14allocatePacketEjPP15IOSkywalkPacketj");
 void itlSkywalkPoolDeallocate(IOSkywalkPacketBufferPool *pool, IOSkywalkPacket *packet)
     __asm__("__ZN25IOSkywalkPacketBufferPool16deallocatePacketEP15IOSkywalkPacket");
 
