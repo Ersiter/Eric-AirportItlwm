@@ -1119,7 +1119,7 @@ int ItlIwm::
 iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
 {
     XYLog("%s justnvm=%d\n", __FUNCTION__, justnvm);
-    const int wait_flags = (IWM_INIT_COMPLETE | IWM_CALIB_COMPLETE);
+    const int wait_flags = IWM_INIT_COMPLETE;
     int err;
     
     if ((sc->sc_flags & IWM_FLAG_RFKILL) && !justnvm) {
@@ -1179,8 +1179,7 @@ iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
         return err;
     
     /*
-     * Nothing to do but wait for the init complete and phy DB
-     * notifications from the firmware.
+     * PHY DB entries are collected as they arrive; INIT_COMPLETE ends calibration.
      */
     if ((sc->sc_init_complete & wait_flags) != wait_flags)
         err = tsleep_nsec(&sc->sc_init_complete, 0, "iwminit", SEC_TO_NSEC(2));
