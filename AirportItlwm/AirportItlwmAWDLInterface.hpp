@@ -2,21 +2,25 @@
 //  AirportItlwmAWDLInterface.hpp
 //  AirportItlwm
 //
-//  awdl0 for macOS 26 (Tahoe) and macOS 15 (Sequoia): the IO80211AWDLProtocol interface, a host-side
-//  availability-window timeline, listen/transmit on Intel P2P Device dwells and a data path.
+//  awdl0 for macOS 14-27: the IO80211AWDLProtocol interface, a host-side availability-window timeline,
+//  listen/transmit on Intel P2P Device dwells and a data path.
 //  The contract was reverse-engineered from the macOS 26 IO80211Family and AppleBCMWLAN kexts.
 //
 
 #ifndef AirportItlwmAWDLInterface_hpp
 #define AirportItlwmAWDLInterface_hpp
 
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
 
 #include <Airport/Apple80211.h>
 #if __IO80211_TARGET == __MAC_15_2
 #include <Airport/macOS15/IO80211VirtualInterface.h>
 #include <Airport/macOS15/IO80211AWDLProtocol.h>
 #include <Airport/macOS15/IO80211ManagementBuffer.h>
+#elif __IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0
+#include <Airport/macOS14/IO80211VirtualInterface.h>
+#include <Airport/macOS14/IO80211AWDLProtocol.h>
+#include <Airport/macOS14/IO80211ManagementBuffer.h>
 #else
 #include <Airport/macOS26/IO80211VirtualInterface.h>
 #include <Airport/macOS26/IO80211AWDLProtocol.h>
@@ -25,6 +29,7 @@
 #include <IOKit/IOTimerEventSource.h>
 
 class AirportItlwm;
+class AirportItlwmAWDLPlane;
 class AirportItlwmLowLatencyEthernetInterface;
 struct ieee80211_rxinfo;
 struct ieee80211com;
@@ -32,7 +37,7 @@ struct ieee80211com;
 // IO80211Family buffer objects. On macOS 26 they are used only through their vtables and the
 // interface's exports (slot offsets from the Tahoe kernel collection); on macOS 15 IO80211Buffer has
 // no virtual methods and the pool comes from the controller (IO80211ManagementBuffer.h).
-#if __IO80211_TARGET != __MAC_15_2
+#if __IO80211_TARGET != __MAC_15_2 && __IO80211_TARGET != __MAC_14_4 && __IO80211_TARGET != __MAC_14_0
 class AWDLBufferPoolABI;
 class AWDLBufferABI;
 extern "C" AWDLBufferPoolABI *IO80211VirtualInterface_getMgmtFramePool(IO80211VirtualInterface *)
@@ -52,6 +57,7 @@ enum : unsigned int {
 // are handled locally and output is dropped until the AWDL datapath exists.
 class AirportItlwmAWDLEthernetInterface : public AirportItlwmEthernetInterface {
     OSDeclareDefaultStructors(AirportItlwmAWDLEthernetInterface)
+    friend class AirportItlwmAWDLInterface;
 
 public:
     const char *getNamePrefix() const override;
@@ -108,7 +114,16 @@ public:
     // IO80211VirtualInterface
     bool init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char const *prefix) override;
     void free() override;
+#if __IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0
+    // Sonoma has no setMacAddress virtual anywhere in this chain.
+    IOReturn setMacAddress(ether_addr &);
+#else
     IOReturn setMacAddress(ether_addr &) override;
+#endif
+    // Chained so the framework's own start/stop still run; on Sonoma the data
+    // plane is registered from start().
+    bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
     // Diagnostic tunables for the listen dwells, settable at run time via setProperties.
     IOReturn setProperties(OSObject *properties) override;
 
@@ -176,7 +191,9 @@ public:
     IOReturn setTX_RATE(apple80211_tx_rate *) override;
     IOReturn setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection *) override;
     IOReturn setPSF_DWELL(apple80211_awdl_psf_dwell_params *) override;
-    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request *) override;
+#if !(__IO80211_TARGET == __MAC_14_4 || __IO80211_TARGET == __MAC_14_0)
+    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request *) override;   // not on Sonoma
+#endif
     IOReturn setAWDL_RTG_PEER_STATS_CONFIG(apple80211_rtg_peer_stats_cfg *) override;
 #ifdef ITL_SEQUOIA_24D_ABI
     IOReturn setP2P_STEERING_POLICY(apple80211_6g_steering_config*) override { return kIOReturnUnsupported; }
@@ -403,6 +420,15 @@ public:
     void flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt);
     void enqueueLowLatencyData(mbuf_t m);
     void clearLowLatencyData();
+    // Skywalk data plane (M3): awdl0's native data path. Falls back to the BSD face when
+    // beginDataPlane returns false; the reason is published as AWDLDataPlane.
+    bool beginDataPlane(const ether_addr &mac);
+    void endDataPlane();
+    bool dataPlaneActive() const;
+    class AirportItlwmAWDLPlane *dataPlane() const { return fDataPlane; }
+    // awdl0 receive shared by both faces; bsd is null on the Skywalk face.
+    int receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
+                    AirportItlwmAWDLEthernetInterface *bsd);
     // 32 overflowed during AirDrop (AWDLDataTxDropFull): data only
     // leaves in the peer's slots, so a burst from the stack has to wait.
     enum { kDataQueueLen = 4096, kLowLatencyQueueLen = 256 };
@@ -424,6 +450,7 @@ public:
     unsigned fLowLatencyDataQHead;
     unsigned fLowLatencyDataQCount;
     uint16_t fLowLatencySeq;
+    AirportItlwmAWDLPlane *fDataPlane;
 private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
@@ -465,5 +492,5 @@ private:
     uint64_t fCallCount;
 };
 
-#endif /* AIRPORT_WCL */
+#endif /* ITL_AWDL_TARGET */
 #endif /* AirportItlwmAWDLInterface_hpp */

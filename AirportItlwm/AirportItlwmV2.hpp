@@ -270,7 +270,7 @@ public:
     static void awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer);
     // Experimental awdl0 support, enabled with the -itlawdl boot argument.
     bool fAWDLEnabled;
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
     class AirportItlwmAWDLInterface *fAWDLIf;
     class AirportItlwmAWDLEthernetInterface *fAWDLBsdIf;
     class AirportItlwmLowLatencyInterface *fLLWIf;
@@ -291,6 +291,10 @@ public:
     IOReturn destroyLowLatencyInterface();
     static IOReturn setAWDLLinkGated(OSObject *owner, void *arg0, void *, void *, void *);
     void destroyAWDLInterface();
+#ifndef AIRPORT_WCL
+    // Sonoma creates awdl0 through the controller's factory, not setVIRTUAL_IF_CREATE.
+    IO80211VirtualInterface *createVirtualInterface(ether_addr *address, UInt role) override;
+#endif
 #endif
     bool magicPacketSupported;
     

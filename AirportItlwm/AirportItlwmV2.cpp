@@ -400,6 +400,8 @@ bool AirportItlwm::start(IOService *provider)
         fHalService->get80211Controller()->ic_he_boot = he_enabled == 0 ? 2 : 1;
     if (he_enabled != 0)
         fHalService->get80211Controller()->ic_userflags |= IEEE80211_F_HEON;
+#endif
+#ifdef ITL_AWDL_TARGET
     fAWDLEnabled = itlAWDLEnabled();
     if (fAWDLEnabled) {
         // A macOS update that moves Apple's AWDL table would make awdl0 panic: plain Wi-Fi instead.
@@ -426,7 +428,7 @@ bool AirportItlwm::start(IOService *provider)
         releaseAll();
         return false;
     }
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
     if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
         // The card's driver has no AirDrop path (cards older than the 9260). Advertising the capability would make
         // macOS build an awdl0 that cannot do anything.
@@ -568,7 +570,7 @@ bool AirportItlwm::start(IOService *provider)
 
 int AirportItlwm::awdlActionFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi)
 {
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
     AirportItlwm *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
     if (!that || !that->fAWDLIf)
         return 0;
@@ -578,7 +580,7 @@ int AirportItlwm::awdlActionFrameHandler(struct ieee80211com *ic, mbuf_t m, stru
 #endif
 }
 
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
 void AirportItlwm::awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer)
 {
     auto *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
@@ -593,15 +595,37 @@ void AirportItlwm::awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer
 // to awdl0's BSD interface, as OWL does (seemoo-lab/owl src/rx.c).
 int AirportItlwm::awdlDataFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi)
 {
-#ifdef AIRPORT_WCL
+#ifdef ITL_AWDL_TARGET
     AirportItlwm *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
-    if (!that || !that->fAWDLIf || !that->fAWDLBsdIf)
+    if (!that || !that->fAWDLIf)
+        return 0;
+    if (that->fAWDLIf->dataPlaneActive())
+        return that->fAWDLIf->receiveData(m, ic, rxi, nullptr);
+    if (!that->fAWDLBsdIf)
         return 0;
     return that->fAWDLBsdIf->inputAWDLData(m, that->fAWDLIf, ic, rxi);
 #else
     return 0;
 #endif
 }
+
+#if defined(ITL_AWDL_TARGET) && !defined(AIRPORT_WCL)
+IO80211VirtualInterface *AirportItlwm::
+createVirtualInterface(ether_addr *address, UInt role)
+{
+    if (role == APPLE80211_VIF_AWDL) {
+        if (!fAWDLEnabled || !address)
+            return nullptr;
+        AirportItlwmAWDLInterface *awdl = AirportItlwmAWDLInterface::withController(this, address);
+        if (!awdl)
+            return nullptr;
+        fAWDLIf = awdl;
+        fAWDLMac = *address;
+        return awdl;
+    }
+    return IO80211Controller::createVirtualInterface(address, role);
+}
+#endif
 
 void AirportItlwm::stop(IOService *provider)
 {
@@ -1294,6 +1318,15 @@ getCARD_CAPABILITIES(OSObject *object,
 //
 //    cd->capabilities[11] |= (2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x80);
 
+#endif
+#if defined(ITL_AWDL_TARGET) && !defined(AIRPORT_WCL)
+    // Sonoma (no WCL): wifip2pd checks raw byte 4 bit 0, and the native
+    // configureValidAWDLChannels tests byte 3 bit 5 for 5 GHz.
+    if (fAWDLEnabled) {
+        cd->capabilities[4] |= 0x01;
+        if (fHalService->get80211Controller()->ic_modecaps & (1 << IEEE80211_MODE_11A))
+            cd->capabilities[3] |= 0x20;
+    }
 #endif
     return kIOReturnSuccess;
 }
