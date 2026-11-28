@@ -23,7 +23,6 @@ static_assert(sizeof(AirportItlwmAWDLInterface) <= 32768, "AWDL protocol object 
 extern IOCommandGate *_fCommandGate;
 
 OSDefineMetaClassAndStructors(AirportItlwmAWDLInterface, IO80211AWDLProtocol);
-OSDefineMetaClassAndStructors(AirportItlwmAWDLEthernetInterface, AirportItlwmEthernetInterface);
 #ifdef AIRPORT_WCL
 OSDefineMetaClassAndStructors(AirportItlwmLowLatencyEthernetInterface, AirportItlwmEthernetInterface);
 #endif
@@ -192,13 +191,11 @@ static void freeOwnRegistrationInfo(void *&ownNet, void *&ownEth)
 
 #define AWDL_LOG(fmt, ...) XYLogE("AWDL %s: " fmt "\n", __FUNCTION__, ##__VA_ARGS__)
 
-#pragma mark - awdl0 BSD interface
+static bool awDataAllowed();
+static uint64_t hostUs();
+static const uint64_t kNdSeedIntervalUs = 30 * 1000000ULL;
 
-const char *AirportItlwmAWDLEthernetInterface::
-getNamePrefix() const
-{
-    return "awdl";
-}
+#pragma mark - llw0 BSD interface
 
 #ifdef AIRPORT_WCL
 void AirportItlwmLowLatencyEthernetInterface::
@@ -280,70 +277,30 @@ outputLowLatency(mbuf_t packet, void *)
         return kIOReturnOutputDropped;
     }
     auto *ic = controller->fHalService->get80211Controller();
-    if (!ic || !ic->ic_awdl_llw_tx || !controller->fAWDLBsdIf) {
+    if (!ic || !ic->ic_awdl_llw_tx || !controller->fAWDLIf || !_fCommandGate) {
         if (packet)
             mbuf_freem(packet);
         return kIOReturnOutputDropped;
     }
-    return controller->fAWDLBsdIf->outputLowLatency(packet, this);
+    IOReturn result = _fCommandGate->runAction(
+        [](OSObject *target, void *pkt, void *sender, void *, void *) -> IOReturn {
+            auto *driver = static_cast<AirportItlwm *>(target);
+            auto *llw = driver->fLLWBsdIf;
+            if (!driver->fAWDLIf || !llw || llw != sender ||
+                !llw->bsdRegistrationComplete() ||
+                llw->bsdRegistrationResult() != kIOReturnSuccess)
+                return kIOReturnNotReady;
+            driver->fAWDLIf->enqueueLowLatencyData((mbuf_t)pkt);
+            return kIOReturnSuccess;
+        }, packet, this);
+    if (result != kIOReturnSuccess)
+        mbuf_freem(packet);
+    return result == kIOReturnSuccess ? kIOReturnOutputSuccess : kIOReturnOutputDropped;
 }
 
 #endif
 
-bool AirportItlwmAWDLEthernetInterface::
-initIfnetParams(struct ifnet_init_params *params)
-{
-    // Publish awdl0's own address before IOEthernetInterface reads it as the
-    // ifnet uniqueid; en6 already owns the station MAC.
-    setProperty(kIOMACAddress, (void *)&fMac, kIOEthernetAddressSize);
-    // The controller is an IO80211Controller, so configd would list awdl0 as a
-    // second Wi-Fi network service ("Wi-Fi 2") and run DHCP on it. A network
-    // interface carrying HiddenInterface is left out of the service list.
-    setProperty("HiddenInterface", kOSBooleanTrue);
-
-    if (!AirportItlwmEthernetInterface::initIfnetParams(params))
-        return false;
-    params->uniqueid = &fMac;
-    params->uniqueid_len = sizeof(fMac);
-    return true;
-}
-
-IOReturn AirportItlwmAWDLEthernetInterface::
-attachToDataLinkLayer(IOOptionBits options, void *parameter)
-{
-    IOReturn ret = AirportItlwmEthernetInterface::attachToDataLinkLayer(options, parameter);
-    if (ret == kIOReturnSuccess && getIfnet()) {
-        errno_t err = ifnet_set_lladdr(getIfnet(), &fMac, sizeof(fMac));
-        AWDL_LOG("lladdr %s err %d", ether_sprintf(fMac.octet), err);
-    }
-    return ret;
-}
-
-SInt32 AirportItlwmAWDLEthernetInterface::
-performCommand(IONetworkController *controller, unsigned long cmd, void *arg0, void *arg1)
-{
-    // The default SIOCSIFFLAGS path calls controller->enable(this), which would
-    // reinitialise the shared radio. The flags are already set on the ifnet.
-    if (cmd == SIOCSIFFLAGS) {
-        AWDL_LOG("flags 0x%x", ifnet_flags(getIfnet()));
-        // Link state is what starts IO80211AWDLPeerManager::configure(). It has
-        // to run in the gate but off the work queue thread.
-        uintptr_t up = (ifnet_flags(getIfnet()) & IFF_UP) != 0;
-        if (_fCommandGate)
-            _fCommandGate->runAction(AirportItlwm::setAWDLLinkGated, (void *)up);
-        return 0;
-    }
-    return AirportItlwmEthernetInterface::performCommand(controller, cmd, arg0, arg1);
-}
-
-static bool awDataAllowed();
-static uint64_t hostUs();
-
-// A peer is taught to the kernel again after this long; entries of an ND6ALT interface never expire, so it only
-// covers a table that was flushed (interface down and up).
-static const uint64_t kNdSeedIntervalUs = 30 * 1000000ULL;
-
-void AirportItlwmAWDLEthernetInterface::
+void AirportItlwmAWDLInterface::
 clearNeighborSeeds()
 {
     memset(fNdPeers, 0, sizeof(fNdPeers));
@@ -359,10 +316,10 @@ clearNeighborSeeds()
  * frame of a peer arrives, one is built from it and handed to the stack ahead of the frame. m starts with the
  * Ethernet header.
  */
-void AirportItlwmAWDLEthernetInterface::
-seedNeighbor(mbuf_t m, AirportItlwmAWDLInterface *awdl)
+void AirportItlwmAWDLInterface::
+seedNeighbor(mbuf_t m)
 {
-    ifnet_t ifp = getIfnet();
+    ifnet_t ifp = getBSDInterface();
     uint8_t head[14 + 40 + 1];
     if (!ifp || mbuf_pkthdr_len(m) < sizeof(head) || mbuf_copydata(m, 0, sizeof(head), head))
         return;
@@ -387,7 +344,7 @@ seedNeighbor(mbuf_t m, AirportItlwmAWDLInterface *awdl)
             oldest = &fNdPeers[i];
     }
     if (slot && now - slot->us < kNdSeedIntervalUs) {
-        awdl->fNdSeedSkipped++;
+        this->fNdSeedSkipped++;
         return;
     }
     if (!slot)
@@ -413,7 +370,7 @@ seedNeighbor(mbuf_t m, AirportItlwmAWDLInterface *awdl)
         ifnet_free_address_list(addresses);
     }
     if (!haveOwn) {
-        awdl->fNdSeedFailed++;
+        this->fNdSeedFailed++;
         slot->us = 0;
         return;
     }
@@ -447,28 +404,29 @@ seedNeighbor(mbuf_t m, AirportItlwmAWDLInterface *awdl)
 
     mbuf_t pkt = nullptr;
     if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &pkt) || !pkt) {
-        awdl->fNdSeedFailed++;
+        this->fNdSeedFailed++;
         slot->us = 0;
         return;
     }
     if (mbuf_copyback(pkt, 0, sizeof(ns), ns, MBUF_DONTWAIT)) {
         mbuf_freem(pkt);
-        awdl->fNdSeedFailed++;
+        this->fNdSeedFailed++;
         slot->us = 0;
         return;
     }
     mbuf_pkthdr_setlen(pkt, sizeof(ns));
     mbuf_pkthdr_setrcvif(pkt, ifp);
-    awdl->fNdSeeded++;
+    this->fNdSeeded++;
     ifnet_stat_increment_in(ifp, 1, sizeof(ns), 0);
-    inputPacket(pkt, sizeof(ns), 0, pkt);
-    awdl->publishDataState();
+    fDataPlane->deliverRx(pkt);
+    mbuf_freem(pkt);
+    this->publishDataState();
 }
 
 // What arrives on awdl0, as the stack sees it: the last frames, with the IPv6 header and the TCP flags or the ICMPv6
 // type decoded. A peer that never sends neighbour discovery, or whose SYN is retried, shows here.
-void AirportItlwmAWDLEthernetInterface::
-recordRxIp(mbuf_t m, AirportItlwmAWDLInterface *awdl)
+void AirportItlwmAWDLInterface::
+recordRxIp(mbuf_t m)
 {
     constexpr size_t udpPayload = 14 + 40 + 8;
     constexpr size_t dnsHeaderLength = 12;
@@ -478,9 +436,9 @@ recordRxIp(mbuf_t m, AirportItlwmAWDLInterface *awdl)
         return;
     const bool group = IEEE80211_IS_MULTICAST(h);
     if (group)
-        awdl->fRxGroupData++;
-    uint32_t sequence = __sync_add_and_fetch(&awdl->fRxIpCount, 1);
-    auto *r = &awdl->fRxIp[(sequence - 1) % AirportItlwmAWDLInterface::kRxIpRecords];
+        this->fRxGroupData++;
+    uint32_t sequence = __sync_add_and_fetch(&this->fRxIpCount, 1);
+    auto *r = &this->fRxIp[(sequence - 1) % AirportItlwmAWDLInterface::kRxIpRecords];
     __atomic_store_n(&r->sequence, 0, __ATOMIC_RELEASE);
     r->us = hostUs();
     memcpy(r->dst, h, 6);
@@ -500,7 +458,7 @@ recordRxIp(mbuf_t m, AirportItlwmAWDLInterface *awdl)
             r->srcPort = (uint16_t)((h[54] << 8) | h[55]);
             r->dstPort = (uint16_t)((h[56] << 8) | h[57]);
             if (group && r->dstPort == 5353) {
-                awdl->fRxGroupUdp5353++;
+                this->fRxGroupUdp5353++;
                 if (n >= udpPayload + dnsHeaderLength &&
                     ((h[58] << 8) | h[59]) >= 8 + dnsHeaderLength) {
                     memcpy(r->ip6Dst, h + 14 + 24, sizeof(r->ip6Dst));
@@ -514,19 +472,10 @@ recordRxIp(mbuf_t m, AirportItlwmAWDLInterface *awdl)
     __atomic_store_n(&r->sequence, sequence, __ATOMIC_RELEASE);
 }
 
-int AirportItlwmAWDLEthernetInterface::
-inputAWDLData(mbuf_t m, AirportItlwmAWDLInterface *awdl, ieee80211com *ic,
-    const ieee80211_rxinfo *rxi)
-{
-    return awdl ? awdl->receiveData(m, ic, rxi, this) : 0;
-}
-
 int AirportItlwmAWDLInterface::
-receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
-    AirportItlwmAWDLEthernetInterface *bsd)
+receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 {
-    const bool sky = fDataPlane && fDataPlane->active();
-    if (!awDataAllowed() || (!sky && (!bsd || !bsd->getIfnet())))
+    if (!awDataAllowed() || !dataPlaneActive())
         return 0;
     if (mbuf_pullup(&m, mbuf_pkthdr_len(m) < 64 ? mbuf_pkthdr_len(m) : 64) != 0 || !m) {
         fDataRxBad++;
@@ -562,15 +511,10 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
     // Sonoma: this build has no llw0 companion interface.
     ifnet_t llwIf = nullptr;
 #endif
-    // Skywalk face: awdl0 has no BSD interface object, so a frame goes to the
-    // RX completion queue; the BSD face hands it to inputPacket.
+    ifnet_t awdlIf = getBSDInterface();
     const auto deliver = [&](mbuf_t frame) {
-        if (sky) {
-            fDataPlane->deliverRx(frame);
-            mbuf_freem(frame);
-        } else {
-            bsd->inputPacket(frame, (UInt32)mbuf_pkthdr_len(frame), 0, frame);
-        }
+        fDataPlane->deliverRx(frame);
+        mbuf_freem(frame);
     };
     if (ieee80211_has_qos(wh)) {
         hdr = ieee80211_get_hdrlen(wh);
@@ -605,7 +549,7 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
                     offset += (consumed + 3) & ~size_t(3);
                     continue;
                 }
-                ifnet_t inputIf = lowLatency ? llwIf : (bsd ? bsd->getIfnet() : nullptr);
+                ifnet_t inputIf = lowLatency ? llwIf : awdlIf;
                 mbuf_t sub = nullptr;
                 if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &sub) || !sub) {
                     fDataRxNoBuf++;
@@ -639,10 +583,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
                     fDataRx++;
                     fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
                     fDataRxLastType = (uint16_t)((eh[12] << 8) | eh[13]);
-                    if (bsd) {
-                        bsd->seedNeighbor(sub, this);
-                        bsd->recordRxIp(sub, this);
-                    }
+                    seedNeighbor(sub);
+                    recordRxIp(sub);
                 }
                 if (inputIf)
                     ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
@@ -713,66 +655,17 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
     memcpy(eh + 6, src, 6);
     eh[12] = ethType[0];
     eh[13] = ethType[1];
-    if (bsd)
-        mbuf_pkthdr_setrcvif(m, bsd->getIfnet());
+    if (awdlIf)
+        mbuf_pkthdr_setrcvif(m, awdlIf);
     fDataRx++;
     fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(m);
     fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
-    if (bsd) {
-        bsd->seedNeighbor(m, this);
-        bsd->recordRxIp(m, this);
-    }
+    seedNeighbor(m);
+    recordRxIp(m);
     if (fDataRx <= 4 || (fDataRx & 0x1f) == 0)
         publishDataState();
-    // IONetworkInterface does not account these on awdl0 (netstat showed 0 in,
-    // bytes included), so count them on the ifnet here; the Skywalk face's
-    // counts are the queue's own.
-    if (bsd)
-        ifnet_stat_increment_in(bsd->getIfnet(), 1, (u_int32_t)mbuf_pkthdr_len(m), 0);
     deliver(m);
     return 1;
-}
-
-// Runs on the network output thread: move the frame onto the work loop.
-UInt32 AirportItlwmAWDLEthernetInterface::
-outputAWDL(mbuf_t m, void *param)
-{
-    if (!awDataAllowed() || !fOwner || !_fCommandGate)
-        return dropOutput(m, param);
-    _fCommandGate->runAction([](OSObject *, void *owner, void *pkt, void *, void *) -> IOReturn {
-        static_cast<AirportItlwmAWDLInterface *>(owner)->enqueueData((mbuf_t)pkt);
-        return kIOReturnSuccess;
-    }, fOwner, m);
-    return kIOReturnOutputSuccess;
-}
-
-#ifdef AIRPORT_WCL
-UInt32 AirportItlwmAWDLEthernetInterface::
-outputLowLatency(mbuf_t m, AirportItlwmLowLatencyEthernetInterface *source)
-{
-    if (!awDataAllowed() || !fOwner || !_fCommandGate)
-        return dropOutput(m, nullptr);
-    IOReturn result = _fCommandGate->runAction([](OSObject *target, void *owner, void *pkt, void *sender, void *) -> IOReturn {
-        auto *awdl = static_cast<AirportItlwmAWDLInterface *>(owner);
-        auto *driver = static_cast<AirportItlwm *>(target);
-        auto *llw = driver->fLLWBsdIf;
-        if (!llw || llw != sender || !llw->bsdRegistrationComplete() ||
-            llw->bsdRegistrationResult() != kIOReturnSuccess)
-            return kIOReturnNotReady;
-        awdl->enqueueLowLatencyData((mbuf_t)pkt);
-        return kIOReturnSuccess;
-    }, fOwner, m, source);
-    return result == kIOReturnSuccess ? kIOReturnOutputSuccess : dropOutput(m, nullptr);
-}
-
-#endif
-
-UInt32 AirportItlwmAWDLEthernetInterface::
-dropOutput(mbuf_t m, void *param)
-{
-    fDropped++;
-    mbuf_freem(m);
-    return kIOReturnOutputDropped;
 }
 
 // Stage 2c is opt-in while it is being brought up: a test machine boot-looped
@@ -824,7 +717,7 @@ static bool awPeerListenAllowed()
     return allowed == 1;
 }
 
-// Stage 4: AWDL data frames to and from awdl0's BSD interface.
+// Stage 4: AWDL data frames to and from awdl0's Skywalk queues.
 static bool awDataAllowed()
 {
     static int allowed = -1;
@@ -1242,12 +1135,6 @@ stopAWTimeline(bool stopRadio)
     if (fTxTimer)
         fTxTimer->cancelTimeout();
     // Nothing can leave without the timeline; do not send stale frames later.
-    while (fDataQCount) {
-        mbuf_freem(fDataQueue->packets[fDataQHead]);
-        fDataQueue->packets[fDataQHead] = nullptr;
-        fDataQHead = (fDataQHead + 1) % kDataQueueLen;
-        fDataQCount--;
-    }
     clearLowLatencyData();
     if (fInAW) {
         AWDLAWEndEvent end = {};
@@ -1279,12 +1166,6 @@ teardownAW()
     fTxPending = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
     fTxUnicastMIUs = fPeerPauseUs = 0;
-    while (fDataQCount) {
-        mbuf_freem(fDataQueue->packets[fDataQHead]);
-        fDataQueue->packets[fDataQHead] = nullptr;
-        fDataQHead = (fDataQHead + 1) % kDataQueueLen;
-        fDataQCount--;
-    }
     clearLowLatencyData();
     if (fTxTimer) {
         fTxTimer->cancelTimeout();
@@ -1361,7 +1242,7 @@ syncPeerManagerCounts()
 {
     if (fPmState == 2)
         return;
-    const uint64_t rx = fDataRx, tx = fDataTxQueued;
+    const uint64_t rx = fDataRx, tx = fDataPlane ? fDataPlane->txQueued() : 0;
     if (rx == fPmRxSent && tx == fPmTxSent)
         return;
     auto off = [this](const char *why) {
@@ -1893,7 +1774,7 @@ notePeerChannel(const uint8_t *address, uint8_t channel)
     }
     peer.observedChannel = channel;
     peer.observedUs = hostUs();
-    if (fDataQCount || fLowLatencyDataQCount) {
+    if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount) {
         fDataTxHeard++;
         kickDataTx(peer.observedUs, address);
     }
@@ -2120,7 +2001,7 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     if (!hadReference && peerScheduleFresh(peer, now))
         fListenPeer = index;
     fPeerUpdates++;
-    if (fDataQCount || fLowLatencyDataQCount)
+    if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount)
         kickDataTx(now, src);
     // Finish the current TX window, then replace any pending channel hunt.
     if (!fListenAlignedActive ||
@@ -2907,35 +2788,6 @@ sendPendingUnicastMI(uint64_t now)
 }
 
 void AirportItlwmAWDLInterface::
-enqueueData(mbuf_t m)
-{
-    if (!m)
-        return;
-    if (fDataQCount >= kDataQueueLen) {
-        fDataTxDropFull++;
-        mbuf_freem(m);
-        return;
-    }
-    if (!fDataQueue) {
-        // Allocate the bulk queue on first use, outside IO80211 interface creation.
-        fDataQueue = static_cast<DataQueue *>(IOMalloc(sizeof(*fDataQueue)));
-        if (!fDataQueue) {
-            fDataTxErr++;
-            mbuf_freem(m);
-            return;
-        }
-    }
-    const auto index = (fDataQHead + fDataQCount) % kDataQueueLen;
-    const auto now = hostUs();
-    fDataQueue->packets[index] = m;
-    fDataQueue->queuedUs[index] = now;
-    fDataQCount++;
-    fDataTxQueued++;
-    uint8_t destination[IEEE80211_ADDR_LEN];
-    kickDataTx(now, mbuf_copydata(m, 0, sizeof(destination), destination) ? nullptr : destination);
-}
-
-void AirportItlwmAWDLInterface::
 kickDataTx(uint64_t now, const uint8_t *destination)
 {
     if (!fAWRunning || !fTxTimer || now < fTxSlotUs || now >= fTxEndUs)
@@ -2959,19 +2811,15 @@ void AirportItlwmAWDLInterface::
 flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
 {
     auto transmit = lowLatency ? ic->ic_awdl_llw_tx : ic->ic_awdl_tx;
-    if (!transmit)
+    if (!transmit || (!lowLatency && !dataPlaneActive()))
         return;
-    // awdl0 data comes from the Skywalk frame ring when that face is active and
-    // from the BSD mbuf queue otherwise; llw0 always keeps its own mbuf queue.
-    const bool sky = !lowLatency && fDataPlane && fDataPlane->active();
-    const unsigned count = lowLatency ? fLowLatencyDataQCount : (sky ? fDataPlane->txCount() : fDataQCount);
+    const bool sky = !lowLatency;
+    const unsigned count = lowLatency ? fLowLatencyDataQCount : fDataPlane->txCount();
     if (!count)
         return;
-    auto *queue = lowLatency ? fLowLatencyDataQ : (fDataQueue ? fDataQueue->packets : nullptr);
-    auto *queuedUs = lowLatency ? fLowLatencyDataQUs : (fDataQueue ? fDataQueue->queuedUs : nullptr);
-    const unsigned capacity = lowLatency ? kLowLatencyQueueLen : kDataQueueLen;
-    const unsigned head = lowLatency ? fLowLatencyDataQHead : fDataQHead;
-    const auto slot = [&](unsigned index) { return (head + index) % capacity; };
+    auto *queue = fLowLatencyDataQ;
+    auto *queuedUs = fLowLatencyDataQUs;
+    const auto slot = [&](unsigned index) { return (fLowLatencyDataQHead + index) % kLowLatencyQueueLen; };
     const auto lengthAt = [&](unsigned index) -> size_t {
         if (sky) {
             size_t length = 0;
@@ -3010,15 +2858,13 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         queue[slot(to)] = queue[slot(index)];
         queuedUs[slot(to)] = queuedUs[slot(index)];
     };
-    AirportItlwmEthernetInterface *interface = nullptr;
+    ifnet_t ifp = nullptr;
     if (lowLatency) {
 #ifdef AIRPORT_WCL
-        interface = static_cast<AirportItlwmEthernetInterface *>(fController->fLLWBsdIf);
+        auto *llw = fController->fLLWBsdIf;
+        ifp = llw ? llw->getIfnet() : nullptr;
 #endif
-    } else {
-        interface = static_cast<AirportItlwmEthernetInterface *>(fController->fAWDLBsdIf);
     }
-    ifnet_t ifp = interface ? interface->getIfnet() : nullptr;
     static uint8_t frame[2048]; // work loop only
     const size_t hdr = sizeof(struct ieee80211_frame);
     const size_t header = hdr + 8 + (lowLatency ? 0 : 8);
@@ -3185,10 +3031,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     }
     if (sky)
         fDataPlane->txResize(kept);
-    else if (lowLatency)
-        fLowLatencyDataQCount = kept;
     else
-        fDataQCount = kept;
+        fLowLatencyDataQCount = kept;
 }
 
 void AirportItlwmAWDLInterface::
@@ -3230,7 +3074,7 @@ bool AirportItlwmAWDLInterface::
 beginDataPlane(const ether_addr &mac)
 {
     if (!fDataPlane) {
-        fDataPlane = new AirportItlwmAWDLPlane;
+        fDataPlane = new AirportItlwmAWDLPlane();
         if (!fDataPlane)
             return false;
     }
@@ -3240,7 +3084,7 @@ beginDataPlane(const ether_addr &mac)
     if (started)
         snprintf(state, sizeof(state), "skywalk");
     else
-        snprintf(state, sizeof(state), "bsd: %s",
+        snprintf(state, sizeof(state), "failed: %s",
                  fDataPlane->reason()[0] ? fDataPlane->reason() : "unavailable");
     setProperty("AWDLDataPlane", state);
     setProperty("AWDLDataPlanePoolType", fDataPlane->poolType(), 32);
@@ -3303,11 +3147,11 @@ publishDataState()
     setProperty("AWDLDataRxLastLen", fDataRxLastLen, 32);
     setProperty("AWDLDataRxLastType", fDataRxLastType, 32);
     setProperty("AWDLDataTx", fDataTx, 64);
-    setProperty("AWDLDataTxQueued", fDataTxQueued, 64);
-    setProperty("AWDLDataTxDropFull", fDataTxDropFull + (fDataPlane ? fDataPlane->txDropFull() : 0), 64);
+    setProperty("AWDLDataTxQueued", fDataPlane ? fDataPlane->txQueued() : 0, 64);
+    setProperty("AWDLDataTxDropFull", fDataPlane ? fDataPlane->txDropFull() : 0, 64);
     setProperty("AWDLDataTxDeferred", fDataTxDeferred, 64);
     setProperty("AWDLDataTxErr", fDataTxErr, 64);
-    setProperty("AWDLDataTxPending", fDataQCount + (fDataPlane && fDataPlane->active() ? fDataPlane->txCount() : 0), 32);
+    setProperty("AWDLDataTxPending", dataPlaneActive() ? fDataPlane->txCount() : 0, 32);
     setProperty("AWDLDataTxAmsdu", fDataTxAmsdu, 64);
     setProperty("AWDLDataTxNotCommon", fDataTxNotCommon, 64);
     setProperty("AWDLDataTxHeard", fDataTxHeard, 64);
@@ -3547,7 +3391,6 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
     fAWDLNetInfo = awdl->mExpansionData->fRegistrationInfo;
     fAWDLEthInfo = awdl->mExpansionData2->fRegistrationInfo;
     memcpy(awdl->mExpansionData2->fRegistrationInfo, &info, sizeof(info));
-    awdl->deferBSDAttach(true);
     if (!awdl->start(this)) {
         XYLogE("AWDL %s: start failed\n", __FUNCTION__);
         awdl->detach(this);
@@ -3556,33 +3399,13 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
     }
     fAWDLIf = awdl;
 
-    // Skywalk data plane first: it registers awdl0 itself. Anything short of a
-    // clean registration falls through to the BSD face below.
-    if (awDataAllowed() && awdl->beginDataPlane(mac)) {
-        fAWDLMac = mac;
-        strlcpy((char *)data->bsd_name, "awdl0", sizeof(data->bsd_name));
-        XYLog("AWDL %s: created %s (skywalk)\n", __FUNCTION__, data->bsd_name);
-        return kIOReturnSuccess;
-    }
-
-    // The BSD ifnet comes from a dedicated IOEthernetInterface, as for the station.
-    IONetworkInterface *bsd = nullptr;
-    fAWDLMac = mac;
-    fCreatingAWDL = true;
-    bool ok = IONetworkController::attachInterface(&bsd, false);
-    fCreatingAWDL = false;
-    if (!ok || !bsd) {
-        XYLogE("AWDL %s: BSD interface attach failed\n", __FUNCTION__);
+    if (!awDataAllowed() || !awdl->beginDataPlane(mac)) {
+        XYLogE("AWDL %s: Skywalk registration failed\n", __FUNCTION__);
         destroyAWDLInterface();
         return kIOReturnError;
     }
-    fAWDLBsdIf = OSDynamicCast(AirportItlwmAWDLEthernetInterface, bsd);
-    bsd->registerService();
-
-    // The unit is assigned asynchronously by the network stack; awdl0 is the only
-    // awdl interface on this machine, so report the name it will get.
     strlcpy((char *)data->bsd_name, "awdl0", sizeof(data->bsd_name));
-    XYLog("AWDL %s: created %s\n", __FUNCTION__, data->bsd_name);
+    XYLog("AWDL %s: created %s (skywalk)\n", __FUNCTION__, data->bsd_name);
     return kIOReturnSuccess;
 }
 
@@ -3596,18 +3419,10 @@ setAWDLLinkGated(OSObject *owner, void *arg0, void *, void *, void *)
         return kIOReturnNotReady;
     // Same call as AppleBCMWLANProximityInterface::bringupLink.
     that->fAWDLIf->setLinkState(arg0 ? kIO80211NetworkLinkUp : kIO80211NetworkLinkDown, 1);
-    // Skywalk face: the link state is the registered interface's own.
-    if (that->fAWDLIf->dataPlaneActive()) {
+    if (!arg0)
+        that->fAWDLIf->clearNeighborSeeds();
+    if (that->fAWDLIf->dataPlaneActive())
         that->fAWDLIf->dataPlane()->setLink(arg0 != nullptr);
-        return kIOReturnSuccess;
-    }
-    // The IOKit path that normally sets IFF_RUNNING is bypassed in performCommand.
-    // Without it every send on awdl0 fails with ENETDOWN before reaching the driver.
-    if (awDataAllowed() && that->fAWDLBsdIf && that->fAWDLBsdIf->getIfnet()) {
-        if (!arg0)
-            that->fAWDLBsdIf->clearNeighborSeeds();
-        ifnet_set_flags(that->fAWDLBsdIf->getIfnet(), arg0 ? IFF_RUNNING : 0, IFF_RUNNING);
-    }
     return kIOReturnSuccess;
 }
 
@@ -3826,12 +3641,6 @@ destroyAWDLInterface()
 #ifdef AIRPORT_WCL
     destroyLowLatencyInterface();
 #endif
-    if (fAWDLBsdIf) {
-        XYLog("AWDL %s: dropped %llu packets\n", __FUNCTION__, fAWDLBsdIf->droppedPackets());
-        detachInterface(fAWDLBsdIf, true);
-        fAWDLBsdIf->release();
-        fAWDLBsdIf = nullptr;
-    }
     if (fAWDLIf) {
         fAWDLIf->endDataPlane();
         fAWDLIf->teardownAW();
@@ -3867,10 +3676,11 @@ start(IOService *provider)
     if (!IO80211AWDLProtocol::start(provider))
         return false;
 #ifndef AIRPORT_WCL
-    // Sonoma: the framework starts the virtual interface returned by
-    // createVirtualInterface; awdl0 is registered here.
-    if (fController && !fDataPlane)
-        beginDataPlane(fMac);
+    // Sonoma starts the virtual interface returned by createVirtualInterface.
+    if (fController && !fDataPlane && !beginDataPlane(fMac)) {
+        IO80211AWDLProtocol::stop(provider);
+        return false;
+    }
 #endif
     return true;
 }
@@ -4050,20 +3860,15 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     memset(fRxIp, 0, sizeof(fRxIp));
     fRxIpCount = 0;
     fRxGroupData = fRxGroupUdp5353 = 0;
-    fDataQueue = nullptr;
-    fDataQHead = 0;
-    fDataQCount = 0;
     memset(fLowLatencyDataQ, 0, sizeof(fLowLatencyDataQ));
     fLowLatencyDataQHead = 0;
     fLowLatencyDataQCount = 0;
     fLowLatencySeq = 0;
     fDataSeq = 0;
     fDataTx = 0;
-    fDataTxQueued = 0;
     fPmRxSent = fPmTxSent = fPmRxAdded = fPmTxAdded = fPmFlushes = 0;
     fPmRxOff = fPmTxOff = 0;
     fPmState = 0;
-    fDataTxDropFull = 0;
     fDataTxDeferred = 0;
     fDataTxErr = 0;
     fListenOwn = 0;
@@ -4083,8 +3888,6 @@ free()
     AWDL_LOG("calls %llu", fCallCount);
     endDataPlane();
     teardownAW();
-    if (fDataQueue)
-        IOFree(fDataQueue, sizeof(*fDataQueue));
     IO80211AWDLProtocol::free();
 }
 

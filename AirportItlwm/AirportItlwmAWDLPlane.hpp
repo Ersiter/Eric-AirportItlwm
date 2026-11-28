@@ -41,6 +41,7 @@ public:
     void txKeep(unsigned index, unsigned to);
     void txResize(unsigned count) { fCount = count; }
     uint64_t txDropFull() const { return fTxDropFull; }
+    uint64_t txQueued() const { return fTxQueued; }
 
     // Receive: one Ethernet frame for awdl0, delivered through the RX queue.
     bool deliverRx(mbuf_t m);
@@ -77,6 +78,7 @@ private:
     unsigned fHead;
     unsigned fCount;
     uint64_t fTxDropFull;
+    uint64_t fTxQueued;
     uint64_t fRxBad;
     UInt32 fPoolType;
     uint8_t fMac[6];

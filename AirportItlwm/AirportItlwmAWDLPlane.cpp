@@ -317,6 +317,7 @@ pushTx(const uint8_t *frame, size_t length, uint64_t nowUs)
     slot.queuedUs = nowUs;
     memcpy(slot.data, frame, length);
     fCount++;
+    fTxQueued++;
     return true;
 }
 

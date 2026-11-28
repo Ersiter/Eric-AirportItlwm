@@ -25,7 +25,6 @@
 #include <Airport/macOS26/IO80211VirtualInterface.h>
 #include <Airport/macOS26/IO80211AWDLProtocol.h>
 #endif
-#include "AirportItlwmEthernetInterface.hpp"
 #include <IOKit/IOTimerEventSource.h>
 
 class AirportItlwm;
@@ -50,56 +49,6 @@ extern "C" void IO80211VirtualInterface_bpfTapInput(IO80211VirtualInterface *, A
 // Role values used by IO80211 on Tahoe (apple80211_virtual_if_role).
 enum : unsigned int {
     kAirportItlwmRoleAWDL = 6,
-};
-
-// BSD side of awdl0. Same pairing as the station interface (legacy ifnet + Skywalk
-// control interface), but it never touches the shared radio: interface flag changes
-// are handled locally and output is dropped until the AWDL datapath exists.
-class AirportItlwmAWDLEthernetInterface : public AirportItlwmEthernetInterface {
-    OSDeclareDefaultStructors(AirportItlwmAWDLEthernetInterface)
-    friend class AirportItlwmAWDLInterface;
-
-public:
-    const char *getNamePrefix() const override;
-    // ifnet_allocate_extended rejects a uniqueid already used by another ifnet
-    // (EBUSY), so awdl0 must not reuse the station's kIOMACAddress.
-    bool initIfnetParams(struct ifnet_init_params *params) override;
-    // ifnet_attach takes its link-layer address from the controller's
-    // kIOMACAddress (the station MAC); replace it with awdl0's own.
-    IOReturn attachToDataLinkLayer(IOOptionBits options, void *parameter) override;
-    void setAWDLAddress(const ether_addr &mac) { memcpy(&fMac, &mac, sizeof(fMac)); }
-    IOReturn getInterfaceAddress(IOEthernetAddress *addr) override
-    {
-        memcpy(addr, &fMac, sizeof(fMac));
-        return kIOReturnSuccess;
-    }
-    SInt32 performCommand(IONetworkController *controller, unsigned long cmd,
-                          void *arg0, void *arg1) override;
-    UInt32 dropOutput(mbuf_t m, void *param);
-    uint64_t droppedPackets() const { return fDropped; }
-    // Stage 4: an AWDL data frame for awdl0; consumes m, returns 1.
-    int inputAWDLData(mbuf_t m, class AirportItlwmAWDLInterface *awdl, struct ieee80211com *ic,
-        const struct ieee80211_rxinfo *rxi);
-    // Stage 4 output: hand Ethernet frames to the AWDL interface's tx queue.
-    UInt32 outputAWDL(mbuf_t m, void *param);
-    UInt32 outputLowLatency(mbuf_t m, AirportItlwmLowLatencyEthernetInterface *source);
-    void setAWDLOwner(class AirportItlwmAWDLInterface *owner) { fOwner = owner; }
-    void clearNeighborSeeds();
-
-private:
-    // The kernel gets no neighbour entry for an AWDL peer unless one is handed to it, see seedNeighbor().
-    struct NdPeer {
-        uint8_t mac[6];
-        uint8_t linkLocal[16];
-        uint64_t us;
-    };
-    enum { kNdPeers = 8 };
-    NdPeer fNdPeers[kNdPeers];
-    void seedNeighbor(mbuf_t m, class AirportItlwmAWDLInterface *awdl);
-    void recordRxIp(mbuf_t m, class AirportItlwmAWDLInterface *awdl);
-    class AirportItlwmAWDLInterface *fOwner;
-    uint64_t fDropped;
-    ether_addr fMac;
 };
 
 class AirportItlwmAWDLInterface : public IO80211AWDLProtocol {
@@ -388,9 +337,9 @@ public:
 #ifdef ITL_MACOS27
     // macOS 27's peer manager asks the interface for these when it reads its counts.
     UInt64 getTotalUnicastInputPacketCount() override { return fDataRx; }
-    UInt64 getTotalUnicastOutputPacketCount() override { return fDataTxQueued; }
+    UInt64 getTotalUnicastOutputPacketCount() override { return fDataTx; }
 #endif
-    // Stage 4 datapath counters, updated by the BSD interface.
+    // Stage 4 datapath counters, updated by the AWDL protocol.
     uint64_t fDataRx;
     uint64_t fDataRxBad;
     uint64_t fDataRxAmsdu;
@@ -413,36 +362,30 @@ public:
     RxIpRecord fRxIp[kRxIpRecords];
     volatile uint32_t fRxIpCount;
     uint32_t fRxGroupData, fRxGroupUdp5353;
+    struct NdPeer {
+        uint8_t mac[6];
+        uint8_t linkLocal[16];
+        uint64_t us;
+    };
+    enum { kNdPeers = 8 };
+    NdPeer fNdPeers[kNdPeers];
+    void clearNeighborSeeds();
+    void seedNeighbor(mbuf_t m);
+    void recordRxIp(mbuf_t m);
     void publishDataState();
     void notePeerChannel(const uint8_t *address, uint8_t channel);
-    // Ethernet frames from awdl0, sent as AWDL data frames during a dwell.
-    void enqueueData(mbuf_t m);
     void flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt);
     void enqueueLowLatencyData(mbuf_t m);
     void clearLowLatencyData();
-    // Skywalk data plane (M3): awdl0's native data path. Falls back to the BSD face when
-    // beginDataPlane returns false; the reason is published as AWDLDataPlane.
+    // Skywalk data plane for awdl0.
     bool beginDataPlane(const ether_addr &mac);
     void endDataPlane();
     bool dataPlaneActive() const;
     class AirportItlwmAWDLPlane *dataPlane() const { return fDataPlane; }
-    // awdl0 receive shared by both faces; bsd is null on the Skywalk face.
-    int receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi,
-                    AirportItlwmAWDLEthernetInterface *bsd);
-    // 32 overflowed during AirDrop (AWDLDataTxDropFull): data only
-    // leaves in the peer's slots, so a burst from the stack has to wait.
-    enum { kDataQueueLen = 4096, kLowLatencyQueueLen = 256 };
-    struct DataQueue {
-        mbuf_t packets[kDataQueueLen];
-        uint64_t queuedUs[kDataQueueLen];
-    };
-    DataQueue *fDataQueue;
-    unsigned fDataQHead;
-    unsigned fDataQCount;
+    int receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi);
+    enum { kLowLatencyQueueLen = 256 };
     uint16_t fDataSeq;
     uint64_t fDataTx;
-    uint64_t fDataTxQueued;
-    uint64_t fDataTxDropFull;
     uint64_t fDataTxDeferred;
     uint64_t fDataTxErr;
     mbuf_t fLowLatencyDataQ[kLowLatencyQueueLen];

@@ -272,14 +272,11 @@ public:
     bool fAWDLEnabled;
 #ifdef ITL_AWDL_TARGET
     class AirportItlwmAWDLInterface *fAWDLIf;
-    class AirportItlwmAWDLEthernetInterface *fAWDLBsdIf;
     class AirportItlwmLowLatencyInterface *fLLWIf;
     class AirportItlwmLowLatencyEthernetInterface *fLLWBsdIf;
-    bool fCreatingAWDL;
     bool fCreatingLLW;
     bool fLLWAttached;
     bool fLLWStarted;
-    ether_addr fAWDLMac;
     ether_addr fLLWMac;
     // The registration records we allocate for awdl0 and llw0. The framework makes its own typed copies when it
     // registers the interface; if it never got that far (a failed create), stop() would free OUR pointer with

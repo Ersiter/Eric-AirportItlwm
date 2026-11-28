@@ -149,10 +149,8 @@ bool AirportItlwm::init(OSDictionary *properties)
     fAWDLEnabled = false;
 #ifdef AIRPORT_WCL
     fAWDLIf = nullptr;
-    fAWDLBsdIf = nullptr;
     fLLWIf = nullptr;
     fLLWBsdIf = nullptr;
-    fCreatingAWDL = false;
     fCreatingLLW = false;
     fLLWAttached = false;
     fLLWStarted = false;
@@ -592,18 +590,14 @@ void AirportItlwm::awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer
 // AWDL data frame for awdl0 (stage 4): 802.11 data header, LLC/SNAP with
 // Apple OUI 00:17:f2 protocol 0x0800, then the 8-byte AWDL data header
 // (0x0403, sequence, pad, ethertype). Rebuilt as an Ethernet frame and given
-// to awdl0's BSD interface, as OWL does (seemoo-lab/owl src/rx.c).
+// to awdl0's Skywalk receive queue.
 int AirportItlwm::awdlDataFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi)
 {
 #ifdef ITL_AWDL_TARGET
     AirportItlwm *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
     if (!that || !that->fAWDLIf)
         return 0;
-    if (that->fAWDLIf->dataPlaneActive())
-        return that->fAWDLIf->receiveData(m, ic, rxi, nullptr);
-    if (!that->fAWDLBsdIf)
-        return 0;
-    return that->fAWDLBsdIf->inputAWDLData(m, that->fAWDLIf, ic, rxi);
+    return that->fAWDLIf->receiveData(m, ic, rxi);
 #else
     return 0;
 #endif
@@ -620,7 +614,6 @@ createVirtualInterface(ether_addr *address, UInt role)
         if (!awdl)
             return nullptr;
         fAWDLIf = awdl;
-        fAWDLMac = *address;
         return awdl;
     }
     return IO80211Controller::createVirtualInterface(address, role);
@@ -735,10 +728,6 @@ bool AirportItlwm::configureInterface(IONetworkInterface *netif)
             OSDynamicCast(AirportItlwmLowLatencyEthernetInterface, netif))
         return llw->registerOutputHandler(llw,
             (IOOutputAction)&AirportItlwmLowLatencyEthernetInterface::outputLowLatency);
-    // awdl0 must not take over the station's net80211 ifnet or statistics.
-    if (AirportItlwmAWDLEthernetInterface *awdl = OSDynamicCast(AirportItlwmAWDLEthernetInterface, netif))
-        return awdl->registerOutputHandler(awdl,
-                                           (IOOutputAction)&AirportItlwmAWDLEthernetInterface::outputAWDL);
 #endif
 
     nd = netif->getParameter(kIONetworkStatsKey);
@@ -775,18 +764,6 @@ IONetworkInterface *AirportItlwm::createInterface()
             llw = nullptr;
         }
         return llw;
-    }
-    if (fCreatingAWDL) {
-        AirportItlwmAWDLEthernetInterface *awdl = new AirportItlwmAWDLEthernetInterface;
-        if (awdl) {
-            awdl->setAWDLAddress(fAWDLMac);
-            awdl->setAWDLOwner(fAWDLIf);
-        }
-        if (awdl && !awdl->initWithSkywalkInterfaceAndProvider(this, fAWDLIf)) {
-            awdl->release();
-            awdl = nullptr;
-        }
-        return awdl;
     }
 #endif
     AirportItlwmEthernetInterface *netif = new AirportItlwmEthernetInterface;
@@ -1137,10 +1114,8 @@ IOReturn AirportItlwm::setMulticastList(IOEthernetAddress* addr, UInt32 len)
 {
 #ifdef AIRPORT_WCL
     OSObject *client = getCommandClient();
-    if (OSDynamicCast(AirportItlwmAWDLEthernetInterface, client) ||
-        OSDynamicCast(AirportItlwmLowLatencyEthernetInterface, client)) {
-        // These interfaces receive groups through the AWDL path. Their BSD
-        // memberships must not replace the associated station's MAC filter.
+    if (OSDynamicCast(AirportItlwmLowLatencyEthernetInterface, client)) {
+        // llw0 memberships must not replace the station's MAC filter.
         return kIOReturnSuccess;
     }
 #endif
