@@ -2155,10 +2155,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             huntChan = homeOnly ? home : listener;
         } else if (observed && isset(ic->ic_chan_active, observed)) {
             huntChan = observed;
-        } else if (!fListenHunt && allowHome && isset(ic->ic_chan_active, 6)) {
-            huntChan = 6;
         } else if (n) {
-            huntChan = list[(now / kHuntStepUs) % n];
+            huntChan = list[((now - fHuntStartUs) / kHuntStepUs) % n];
         }
         huntGap = late ? kHuntLateGapUs : kHuntGapUs;
         huntStart = protectOwnSlots ? MAX(from, fHuntNextUs) : from + huntGap;

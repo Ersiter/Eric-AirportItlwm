@@ -11511,30 +11511,23 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
     const uint8_t home = iwx_awdl_go_home_channel(sc);
     static constexpr uint8_t social[] = {149, 44, 6};
     uint8_t best = 0, bestSlots = 0;
-    uint8_t usableHome = 0, discovery = 0, currentOverlap = 0;
+    uint8_t currentOverlap = 0;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
-        if (!iwx_awdl_go_channel_usable(ic, chan))
-            continue;
-        if (!discovery || (discovery == 44 && chan == 6))
-            discovery = chan;
         const uint8_t slots = ic.ic_awdl_peer_channel_slots[i];
-        if (chan == home) {
-            if (slots)
-                return chan;
-            usableHome = chan;
-        }
-        if (slots && chan == sc->sc_listener_chan)
+        if (!slots || !iwx_awdl_go_channel_usable(ic, chan))
+            continue;
+        if (chan == home)
+            return chan;
+        if (chan == sc->sc_listener_chan)
             currentOverlap = chan;
         if (slots > bestSlots) {
             best = chan;
             bestSlots = slots;
         }
     }
-    if (currentOverlap || best)
-        return currentOverlap ? currentOverlap : best;
-    // Before discovery, prefer a legal shared channel to an additional PHY.
-    return usableHome ? usableHome : discovery;
+    // Keep the channel-hopping ROC until a peer is heard on an eligible channel.
+    return currentOverlap ? currentOverlap : best;
 }
 
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
@@ -11704,6 +11697,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     iwx_uptime_us() >= sc->sc_listener_retry_us)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             }
+            if (sc->sc_listener_go && !target)
+                return EAGAIN;
             const bool receiveOnly = chan == ic->ic_awdl_listener_rx_chan;
             if (sc->sc_listener_refitting || sc->sc_listener_retry_us || (!receiveOnly && chan != sc->sc_listener_chan) ||
                 (sc->sc_listener_go && !iwx_awdl_go_matches_channel(sc, chan))) {
@@ -15285,7 +15280,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         iwx_awdl_go_stop(sc, true);
         return;
     }
-    if (chan == sc->sc_listener_chan || (go && !chan)) {
+    if (chan == sc->sc_listener_chan) {
         sc->sc_listener_retry_us = 0;
         sc->sc_listener_candidate = 0;
         return;
