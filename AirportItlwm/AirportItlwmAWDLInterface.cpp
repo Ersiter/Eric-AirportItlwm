@@ -3029,8 +3029,6 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
 
     for (unsigned i = 0; i < count; i++) {
         mbuf_t m = sky ? nullptr : queue[slot(i)];
-        if (!sky)
-            queue[slot(i)] = nullptr;
         uint8_t eh[14];
         const size_t length = lengthAt(i);
         int err = 0;
@@ -3157,7 +3155,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS || err == EINPROGRESS) {
             // Channel mismatches wait for a window boundary. Queue pressure can clear sooner.
             retryAt = MIN(retryAt, frameRetryAt);
-            keepAt(i, kept++);
+            const unsigned target = kept++;
+            keepAt(i, target);
+            if (!sky && target != i)
+                queue[slot(i)] = nullptr;
             continue;
         }
         if (err) {
@@ -3177,8 +3178,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
         }
-        if (!sky)
+        if (!sky) {
+            queue[slot(i)] = nullptr;
             mbuf_freem(m);
+        }
     }
     if (sky)
         fDataPlane->txResize(kept);
