@@ -5894,6 +5894,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_use_mld_api = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
         isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
+    sc->sc_ic.ic_awdl_standalone_roc = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_listen_home = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_stop = iwx_awdl_stop;
     const bool canPausePeer = sc->sc_use_mld_api ?
@@ -11161,6 +11162,15 @@ static bool iwx_p2p_listen_enabled()
     return enabled == 1;
 }
 
+static bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
+{
+    const auto state = sc->sc_ic.ic_state;
+    const auto next = sc->ns_nstate;
+    return sc->sc_use_mld_api &&
+        (state == IEEE80211_S_INIT || state == IEEE80211_S_SCAN) &&
+        (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
+}
+
 /* uid of the AWDL listen scan (net80211 scans use 0); see iwx_awdl_listen. */
 #define IWX_AWDL_LISTEN_UID 1
 
@@ -11530,7 +11540,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         return EBUSY;
     /* iwx_p2p_roc does its own busy check, with recovery from a lost notification. */
     if ((sc->sc_awdl_listen_active && !iwx_p2p_listen_enabled()) ||
-        ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
+        ((ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN) &&
+         !iwx_awdl_standalone_roc(sc)) ||
         (ic->ic_flags & IEEE80211_F_BGSCAN))
         return EBUSY;
 #ifdef AIRPORT_WCL
@@ -11551,7 +11562,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     }
     int err;
     const bool standing = sc->sc_use_mld_api ?
-        itlAWDLStandingFlag() :
+        (itlAWDLStandingFlag() && !iwx_awdl_standalone_roc(sc)) :
         iwx_awdl_listener_enabled();
     if (sc->sc_use_mld_api && !standing) {
         memset(ic->ic_awdl_listener_why, 0x40, sizeof(ic->ic_awdl_listener_why));
@@ -11877,8 +11888,9 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     return chan && chan != ic->ic_awdl_listener_rx_chan && sc->sc_p2p_queue && sc->sc_aux_roc_running &&
         (!protectedWindow || (sc->sc_awdl_discovery_ready &&
             iwx_uptime_us() + 3 * IEEE80211_DUR_TU < sc->sc_awdl_discovery_deadline_us)) &&
-        ic->ic_awdl_listen_chan == chan && ic->ic_state == IEEE80211_S_RUN &&
-        sc->ns_nstate == IEEE80211_S_RUN &&
+        ic->ic_awdl_listen_chan == chan &&
+        ((ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN) ||
+         iwx_awdl_standalone_roc(sc)) &&
         !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
             IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
         (!sc->sc_listener_up || (!sc->sc_listener_refitting && !sc->sc_listener_retry_us &&
@@ -13153,7 +13165,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     }
     if ((!iwx_p2p_listen_enabled() && !sc->sc_listener_up) ||
         !sc->sc_p2p_queue ||
-        sc->ns_nstate != IEEE80211_S_RUN ||
+        (sc->ns_nstate != IEEE80211_S_RUN && !iwx_awdl_standalone_roc(sc)) ||
         ((sc->sc_use_mld_api || sc->sc_awdl_legacy_protection) && !iwx_awdl_tx_ready(ic, chan)) ||
         !sc->sc_aux_roc_running || ic->ic_awdl_listen_chan != chan ||
         ic->ic_bss == NULL ||
@@ -13632,7 +13644,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan)
     /* Each attempt can allocate a DMA ring on the AW timer. */
     if (sc->sc_aux_roc_sta_err >= 8)
         return EIO;
-    if (in == NULL)
+    if (in == NULL && !sc->sc_use_mld_api)
         return EBUSY;
     
     if (sc->sc_use_mld_api)
@@ -15753,8 +15765,12 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     int err;
     
     const auto &ic = sc->sc_ic;
+    const bool standalone = iwx_awdl_standalone_roc(sc);
+    const bool associated = ic.ic_state == IEEE80211_S_RUN &&
+        sc->ns_nstate == IEEE80211_S_RUN;
     if (sc->sc_mld_roc_canceling ||
-        (sc->sc_use_mld_api && (ic.ic_flags & IEEE80211_F_RSNON) &&
+        (!standalone && !associated) ||
+        (associated && sc->sc_use_mld_api && (ic.ic_flags & IEEE80211_F_RSNON) &&
          !ic.ic_bss->ni_port_valid))
         return EBUSY;
     if (sc->sc_aux_roc_pending || sc->sc_aux_roc_running) {
@@ -15773,7 +15789,8 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     }
     if (sc->sc_use_mld_api) {
         const int generation = sc->sc_generation;
-        iwx_mld_roc_block_emlsr(sc);
+        if (!standalone)
+            iwx_mld_roc_block_emlsr(sc);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (sc->sc_mld_emlsr_active)
@@ -15792,9 +15809,11 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     if ((err = iwx_p2p_setup(sc, chan)) != 0)
         return err;
     // Setup may sleep while the station starts a scan or rejoins.
-    if (ic.ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
+    if ((standalone ? !iwx_awdl_standalone_roc(sc) :
+         (ic.ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)) ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) ||
-        (sc->sc_use_mld_api && (ic.ic_flags & IEEE80211_F_RSNON) && !ic.ic_bss->ni_port_valid))
+        (!standalone && sc->sc_use_mld_api && (ic.ic_flags & IEEE80211_F_RSNON) &&
+         !ic.ic_bss->ni_port_valid))
         return EBUSY;
     const uint64_t now_us = iwx_uptime_us();
     uint32_t dwell_tu = duration_tu;

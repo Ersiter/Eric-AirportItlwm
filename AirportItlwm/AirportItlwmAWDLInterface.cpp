@@ -1613,12 +1613,16 @@ maybeListen(uint32_t slotChannel, uint16_t seq)
     if (!awListenAllowed() || !fController || !slotChannel)
         return;
     ieee80211com *ic = fController->fHalService->get80211Controller();
-    if (!ic || !ic->ic_awdl_listen || ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss)
+    if (!ic || !ic->ic_awdl_listen)
         return;
-    unsigned home = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+    const bool associated = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC;
+    if (!associated && !ic->ic_awdl_standalone_roc)
+        return;
+    unsigned home = associated ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
     if (unsigned forced = awListenChannelOverride())
         slotChannel = forced;
-    if (ic->ic_awdl_home_chan) {
+    if (associated && ic->ic_awdl_home_chan) {
         if (home != ic->ic_awdl_home_chan)
             return;
         slotChannel = home;
@@ -2050,13 +2054,17 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     if (!fListenTimer || !fAWRunning || !fChanSeqValid || !fController)
         return false;
     ieee80211com *ic = fController->fHalService->get80211Controller();
-    if (!ic || ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss)
+    if (!ic)
         return false;
-    unsigned home = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
-    const bool homeOnly = ic->ic_awdl_home_chan != 0;
-    const bool allowHome = homeOnly || awCanListenOnHome(ic, home);
+    const bool associated = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC;
+    if (!associated && !ic->ic_awdl_standalone_roc)
+        return false;
+    unsigned home = associated ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
+    const bool homeOnly = associated && ic->ic_awdl_home_chan != 0;
+    const bool allowHome = !associated || homeOnly || awCanListenOnHome(ic, home);
     const uint8_t listener = ic->ic_awdl_listener_chan;
-    const bool protectOwnSlots = ic->ic_awdl_listen_home && !listener && !homeOnly;
+    const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !listener && !homeOnly;
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool resumeSlot = protectOwnSlots || standingLimit;
@@ -2124,7 +2132,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         const bool late = !observed && now - fHuntStartUs >= kHuntWindowUs;
         // A 5 GHz infrastructure channel can also be an advertised AWDL channel.
         uint8_t advertisedHome = 0;
-        if (ic->ic_awdl_listen_home && home != 44 && home != 149 &&
+        if (associated && ic->ic_awdl_listen_home && home != 44 && home != 149 &&
             IEEE80211_IS_CHAN_5GHZ(ic->ic_bss->ni_chan) &&
             !(ic->ic_bss->ni_chan->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC))) {
             const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
@@ -2327,19 +2335,21 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
     }
     uint64_t nextListen = end ? end : now + (uint64_t)dwell * 1024;
     ieee80211com *ic = that->fController->fHalService->get80211Controller();
-    if (ic && ic->ic_awdl_listen && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss) {
-        unsigned home = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
-        const bool matches = ic->ic_awdl_home_chan ?
+    const bool associated = ic && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC;
+    if (ic && ic->ic_awdl_listen && (associated || ic->ic_awdl_standalone_roc)) {
+        unsigned home = associated ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
+        const bool matches = !associated ? true : ic->ic_awdl_home_chan ?
             home == ic->ic_awdl_home_chan && chan == home :
             home != chan || awCanListenOnHome(ic, home);
         if (matches && !(++that->fListenSlot % that->fListenEveryNth)) {
             // RX can run while the firmware command is waiting for its reply.
             // Only a hunt still waiting on its timer may be replaced by RX.
             that->fListenNextHuntGapUs = 0;
-            const bool offChannel = ic->ic_awdl_listen_home && !ic->ic_awdl_listener_chan &&
+            const bool offChannel = associated && ic->ic_awdl_listen_home && !ic->ic_awdl_listener_chan &&
                 !ic->ic_awdl_home_chan && chan != home;
             // Leave an uninterrupted home interval after each off-channel ROC.
-            const uint32_t homeTU = ic->ic_bss->ni_intval;
+            const uint32_t homeTU = associated ? ic->ic_bss->ni_intval : 0;
             if (offChannel && homeTU)
                 dwell = MIN(dwell, MAX(kListenDwellMinTU, homeTU / 2));
             const uint64_t dwellEnd = now + (uint64_t)dwell * 1024;

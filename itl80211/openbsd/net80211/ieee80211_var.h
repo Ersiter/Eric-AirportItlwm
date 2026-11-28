@@ -585,6 +585,7 @@ struct ieee80211com {
      */
     int             (*ic_awdl_listen)(struct ieee80211com *, uint8_t chan,
                         uint16_t dwell_tu);
+    uint8_t         ic_awdl_standalone_roc; /* P2P ROC works without an associated station */
     /* Frames the firmware delivered on the listen channel while off-channel. */
     uint8_t         ic_awdl_listen_chan;
     uint32_t        ic_awdl_listen_rx_all;
