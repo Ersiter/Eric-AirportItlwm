@@ -1449,8 +1449,12 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     
     prph_sc_ctrl = &prph_scratch->ctrl_cfg;
     prph_sc_ctrl->version.version = 0;
-    prph_sc_ctrl->version.mac_id =
-        htole16((uint16_t)IWX_READ(sc, IWX_CSR_HW_REV));
+    uint16_t mac_id = (uint16_t)sc->sc_hw_rev;
+    if (sc->sc_be.family == IwxBE::BZ) {
+        mac_id = (mac_id & ~0xfU) | IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareMacId", mac_id, 32);
+    }
+    prph_sc_ctrl->version.mac_id = htole16(mac_id);
     prph_sc_ctrl->version.size = htole16(sizeof(*prph_scratch) / 4);
     
     control_flags = IWX_PRPH_SCRATCH_RB_SIZE_4K;
