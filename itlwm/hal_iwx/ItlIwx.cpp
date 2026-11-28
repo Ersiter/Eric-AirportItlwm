@@ -1724,17 +1724,22 @@ iwx_read_firmware(struct iwx_softc *sc)
     unsigned mac = CSR_HW_REV_TYPE(sc->sc_hw_rev);
     unsigned step = IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);
     if (sc->sc_be.family == IwxBE::BZ) {
+        sc->sc_pcitag->setProperty("AirportItlwm-BEProbe", "nic-lock");
         if (!iwx_nic_lock(sc))
             return EBUSY;
         uint32_t control = iwx_read_umac_prph(sc, IWX_WFPM_CTRL_REG);
         iwx_write_umac_prph(sc, IWX_WFPM_CTRL_REG, control | 0x80000000);
-        uint32_t cnvi = iwx_read_umac_prph(sc, IWX_CNVI_AUX_MISC_CHIP);
+        uint32_t cnvi = iwx_read_prph(sc, IWX_CNVI_AUX_MISC_CHIP);
         step = IwxBE::bzStep(mac, cnvi);
         if (!CSR_HW_RFID_TYPE(sc->sc_hw_rf_id)) {
             uint32_t crf = iwx_read_prph(sc, IWX_SD_REG_VER_GEN2);
             uint32_t otp = iwx_read_umac_prph(sc, IWX_WFPM_OTP_CFG1_ADDR);
             sc->sc_hw_rf_id = IwxBE::mappedRF(crf, cnvi, otp);
+            sc->sc_pcitag->setProperty("AirportItlwm-BECRF", crf, 32);
+            sc->sc_pcitag->setProperty("AirportItlwm-BEOTP", otp, 32);
         }
+        sc->sc_pcitag->setProperty("AirportItlwm-BECNVI", cnvi, 32);
+        sc->sc_pcitag->setProperty("AirportItlwm-BERFID", sc->sc_hw_rf_id, 32);
         iwx_nic_unlock(sc);
         if (step > 3)
             return ENOTSUP;
@@ -22515,9 +22520,13 @@ iwx_preinit(struct iwx_softc *sc)
     struct _ifnet *ifp = IC2IFP(ic);
     int err, generation = sc->sc_generation;
     static int attached;
+
+    sc->sc_pcitag->removeProperty("AirportItlwm-StartupError");
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "prepare-card");
     
     err = iwx_prepare_card_hw(sc);
     if (err) {
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
         XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
         return err;
     }
@@ -22529,18 +22538,24 @@ iwx_preinit(struct iwx_softc *sc)
         return 0;
     }
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "start-hardware");
     err = iwx_start_hw(sc);
     if (err) {
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
         XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
         return err;
     }
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "init-firmware");
     err = iwx_run_init_mvm_ucode(sc, 1);
     if (generation != sc->sc_generation)
         return ENXIO;
     iwx_stop_device(sc);
-    if (err)
+    if (err) {
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
         return err;
+    }
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "ready");
     
     /* Print version info and MAC address on first successful fw load. */
     attached = 1;
