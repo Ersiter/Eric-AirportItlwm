@@ -990,7 +990,7 @@ int ItlIwm::
 iwm_load_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
 {
     XYLog("%s\n", __FUNCTION__);
-    int err/*, w*/;
+    int err = 0;
     
     sc->sc_uc.uc_intr = 0;
     sc->sc_uc.uc_ok = 0;
@@ -1004,11 +1004,15 @@ iwm_load_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
         return err;
     
     /* wait for the firmware to load */
-//    for (w = 0; !sc->sc_uc.uc_intr && w < 10; w++) {
-//        err = tsleep_nsec(&sc->sc_uc, 0, "iwmuc", MSEC_TO_NSEC(100));
-//    }
-    err = tsleep_nsec(&sc->sc_uc, 0, "iwmuc", SEC_TO_NSEC(1));
-    if (err || !sc->sc_uc.uc_ok)
+    if (!sc->sc_uc.uc_intr)
+        err = tsleep_nsec(&sc->sc_uc, 0, "iwmuc", SEC_TO_NSEC(1));
+    if (err == EWOULDBLOCK && sc->sc_uc.uc_intr)
+        err = 0;
+    if (!err && !sc->sc_uc.uc_intr)
+        err = EWOULDBLOCK;
+    if (!err && !sc->sc_uc.uc_ok)
+        err = EIO;
+    if (err)
         XYLog("%s: could not load firmware\n", DEVNAME(sc));
     
     return err;
@@ -1178,13 +1182,12 @@ iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
      * Nothing to do but wait for the init complete and phy DB
      * notifications from the firmware.
      */
-//    while ((sc->sc_init_complete & wait_flags) != wait_flags) {
-//        err = tsleep_nsec(&sc->sc_init_complete, 0, "iwminit",
-//                          SEC_TO_NSEC(2));
-//        if (err)
-//            break;
-//    }
-    err = tsleep_nsec(&sc->sc_init_complete, 0, "iwminit", SEC_TO_NSEC(2));
+    if ((sc->sc_init_complete & wait_flags) != wait_flags)
+        err = tsleep_nsec(&sc->sc_init_complete, 0, "iwminit", SEC_TO_NSEC(2));
+    if (err == EWOULDBLOCK && (sc->sc_init_complete & wait_flags) == wait_flags)
+        err = 0;
+    if (!err && (sc->sc_init_complete & wait_flags) != wait_flags)
+        err = EWOULDBLOCK;
     
     return err;
 }
