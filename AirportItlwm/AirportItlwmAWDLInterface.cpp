@@ -3857,6 +3857,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataRxLastLen = 0;
     fDataRxLastType = 0;
     fNdSeeded = fNdSeedSkipped = fNdSeedFailed = 0;
+    memset(fNdPeers, 0, sizeof(fNdPeers));
     memset(fRxIp, 0, sizeof(fRxIp));
     fRxIpCount = 0;
     fRxGroupData = fRxGroupUdp5353 = 0;
