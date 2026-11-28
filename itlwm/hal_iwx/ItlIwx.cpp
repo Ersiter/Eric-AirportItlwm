@@ -4234,6 +4234,17 @@ queue_assigned:
         err = -EIO;
         goto fail;
     }
+    if (sc->sc_use_mld_api &&
+        (sta_id == IWX_AUX_STA_ID || sta_id >= IWX_AWDL_DISCOVERY_STA_ID) &&
+        fwqid > IWX_QID_MGMT && sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
+        sc->sc_pcitag->setProperty("AirportItlwm-AWDLQueueCollision", fwqid, 32);
+        if (!(sc->sc_flags & IWX_FLAG_HW_ERR)) {
+            sc->sc_flags |= IWX_FLAG_HW_ERR;
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        }
+        err = -EIO;
+        goto fail;
+    }
 #ifdef AIRPORT_VTD
     if (fwqid <= sc->first_data_qid || sc->txq[fwqid].queued || wr_idx >= getTxQueueSize()) {
         err = -EIO;
@@ -12839,6 +12850,10 @@ iwx_awdl_peer_task(void *arg)
             return;
         if (error)
             iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
+        if (sc->sc_flags & IWX_FLAG_HW_ERR) {
+            sc->sc_awdl_peer_busy = false;
+            return;
+        }
     }
     uint8_t target[IEEE80211_ADDR_LEN];
     static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
@@ -19991,6 +20006,8 @@ iwx_nic_error(struct iwx_softc *sc)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstDriver", error_driver);
         if (auto setup = sc->sc_pcitag->getProperty("AirportItlwm-AWDLSetupStage"))
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSetupStage", setup);
+        if (auto queue = sc->sc_pcitag->getProperty("AirportItlwm-SCDQueueLast"))
+            sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSCDQueue", queue);
     }
 #endif
     base = sc->sc_uc.uc_lmac_error_event_table[0];

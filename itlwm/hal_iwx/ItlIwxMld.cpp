@@ -1882,9 +1882,26 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
         hcmd.flags = 0;
         hcmd.resp_pkt_len = 0;
     }
+    const bool awdl_queue = sta_mask == (1U << IWX_AUX_STA_ID) ||
+        (sta_mask & ~((1U << IWX_AWDL_DISCOVERY_STA_ID) - 1U));
+    char queue_context[128];
+    snprintf(queue_context, sizeof(queue_context),
+        "gen=%d op=%u sta=0x%x tid=%d slots=%u",
+        sc->sc_generation, remove ? IWX_MLD_SCD_QUEUE_REMOVE : IWX_MLD_SCD_QUEUE_ADD,
+        sta_mask, tid, num_slots);
+    sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueLast", queue_context);
+    const auto recover_unknown_queue = [&] {
+        if (awdl_queue && !(sc->sc_flags & IWX_FLAG_HW_ERR)) {
+            sc->sc_flags |= IWX_FLAG_HW_ERR;
+            task_add(systq, &sc->init_task);
+        }
+    };
     err = iwx_send_cmd(sc, &hcmd);
-    if (err)
+    if (err) {
+        if (err == EWOULDBLOCK || err == EINTR)
+            recover_unknown_queue();
         return err;
+    }
     /* Only the infrastructure STA's queues participate in MLO link changes. */
     const bool infrastructure = sta_mask & (sc->sc_mld_sta_mask | (1U << IWX_STATION_ID));
     if (remove) {
@@ -1894,9 +1911,11 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
     }
 
     struct iwx_rx_packet *pkt = hcmd.resp_pkt;
-    if (!pkt || (pkt->hdr.group_id & IWX_CMD_FAILED_MSK) ||
-        iwx_rx_packet_payload_len(pkt) != sizeof(struct iwx_tx_queue_cfg_rsp)) {
+    if (pkt && (pkt->hdr.group_id & IWX_CMD_FAILED_MSK)) {
         err = EIO;
+    } else if (!pkt || iwx_rx_packet_payload_len(pkt) != sizeof(struct iwx_tx_queue_cfg_rsp)) {
+        err = EIO;
+        recover_unknown_queue();
     } else {
         struct iwx_tx_queue_cfg_rsp *resp = (struct iwx_tx_queue_cfg_rsp *)pkt->data;
         *qid = le16toh(resp->queue_number);
