@@ -11479,7 +11479,7 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
         const uint8_t chan = social[i];
         if (!iwx_awdl_go_channel_usable(ic, chan))
             continue;
-        if (!discovery)
+        if (!discovery || (discovery == 44 && chan == 6))
             discovery = chan;
         const uint8_t slots = ic.ic_awdl_peer_channel_slots[i];
         if (chan == home) {
@@ -14318,8 +14318,9 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
 }
 
 /*
- * The standing listener's channel, in Apple's AWDL order: 149, then 44 where 149 is not allowed (Japan, for
- * example), then 6, at 20 MHz, and only where we may transmit: no radar, and not passive unless an AP was heard
+ * The standing listener's channel: pre-MLD prefers 149, then the common discovery channel 6, then 44 when no peer
+ * has been heard. A known peer's channel slots take priority. Use only channels where we may transmit: no radar,
+ * and not passive unless an AP was heard
  * beaconing there (ic_beacon_hint, Linux's beacon hint). On top of that, per firmware:
  * - MLD (BE): another band than any of the station's links (see iwx_mld_listener_setup); 2.4, 5 and 6 GHz
  *   count as separate bands, as for the driver's EMLSR pairs.
@@ -14333,6 +14334,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
     struct ieee80211_node *ni = ic->ic_bss;
     const struct ieee80211_channel *station = ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : nullptr;
     static const uint8_t kOrder[] = { 149, 44, 6 };
+    static const unsigned kLegacyOrder[] = { 0, 2, 1 };
     auto band = [](const struct ieee80211_channel *c) {
         return IEEE80211_IS_CHAN_2GHZ(c) ? 2 : IEEE80211_IS_CHAN_6GHZ(c) ? 6 : 5;
     };
@@ -14354,7 +14356,8 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
     }
     uint8_t selected = 0, bestSlots = 0;
     uint8_t why[nitems(kOrder)] = {};
-    for (unsigned i = 0; i < nitems(kOrder); i++) {
+    for (unsigned rank = 0; rank < nitems(kOrder); rank++) {
+        const unsigned i = sc->sc_use_mld_api ? rank : kLegacyOrder[rank];
         const unsigned c = kOrder[i];
         if (only && c != only)
             continue;
@@ -14378,19 +14381,12 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
             why[i] |= 32;
             continue;
         }
-        if (!sc->sc_use_mld_api) {
-            if (!only) {
-                why[i] = 0x80;
-                memcpy(ic->ic_awdl_listener_why, why, sizeof(why));
-                ic->ic_awdl_listener_station = station ? ieee80211_chan2ieee(ic, station) : 0;
-            }
-            return c;
-        }
         const uint8_t slots = ic->ic_awdl_peer_channel_slots[i];
         if (sharesStation) {
             selected = c;
             bestSlots = 0xff;
-        } else if (!selected || (bestSlots != 0xff && (slots > bestSlots || (slots == bestSlots && c == sc->sc_listener_chan)))) {
+        } else if (!selected || (bestSlots != 0xff && (slots > bestSlots ||
+            (slots && slots == bestSlots && c == sc->sc_listener_chan)))) {
             selected = c;
             bestSlots = slots;
         }
