@@ -535,11 +535,12 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
 IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanRequest &scan)
 {
     auto ic = fHalService->get80211Controller();
-    // A directed join scan can replace our own unassociated discovery scan (ForbiddenItlwm #91).
-    if (scanPending && !scanDeferred && !joinPending && scan.ssidLength &&
-        !deferredScan.ssidLength && ic->ic_state == IEEE80211_S_SCAN && ic->ic_wcl_scan_restart_supported)
+    // The newest request replaces the initial or in-flight discovery scan.
+    // Leaving a deferred first scan pending makes later menu requests fail
+    // until Wi-Fi is toggled.
+    if (scanPending)
         finishWCLScan(kIOReturnAborted);
-    if (scanPending || joinPending) {
+    if (joinPending) {
         XYLog("WCL scan busy pending scan=%d join=%d state=%d authorized=%d firstBeacon=%d bgscan=%d\n",
             scanPending, joinPending, ic->ic_state, portAuthorized, firstBeaconNotified,
             !!(ic->ic_flags & IEEE80211_F_BGSCAN));
@@ -685,6 +686,8 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
             if (wclScanBeaconByChan[c])
                 o += snprintf(summary + o, sizeof(summary) - o, " %u:%u", c, wclScanBeaconByChan[c]);
         setProperty("WCLScanLast", summary);
+        if (wclScanCount == 1)
+            setProperty("WCLScanFirst", summary);
         if (deferredScan.ssidLength)
             setProperty("WCLScanLastDirected", summary);
         if (deferredScan.channelCount && deferredScan.channelCount <= 4)
