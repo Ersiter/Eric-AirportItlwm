@@ -41,12 +41,10 @@ inline bool itlAWDLLlwFlag()
     return itlAWDLEnabled() && PE_parse_boot_argn("-itlawdlllw", &value, sizeof(value));
 }
 
-// On BE (MLD), -itlawdlstanding permits the experimental standing GO listener, the main engineering goal; off
-// by default until hardware confirms it.
+// On BE (MLD), the AWDL switch also enables the standing GO listener.
 inline bool itlAWDLStandingFlag()
 {
-    int value = 0;
-    return itlAWDLEnabled() && PE_parse_boot_argn("-itlawdlstanding", &value, sizeof(value));
+    return itlAWDLEnabled();
 }
 
 inline bool itlAWDLLegacyBaFlag()
