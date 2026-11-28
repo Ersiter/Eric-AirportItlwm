@@ -3824,6 +3824,13 @@ iwx_stop_device(struct iwx_softc *sc)
     for (qid = 0; qid < nitems(sc->txq); qid++)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
+    if (sc->sc_use_mld_api) {
+        // Only the preallocated command and management rings survive an MLD reset.
+        for (qid = IWX_DQA_CMD_QUEUE + 2; qid < nitems(sc->txq); qid++) {
+            if (sc->txq[qid].qid != IWX_INVALID_QUEUE)
+                iwx_free_tx_ring(sc, &sc->txq[qid]);
+        }
+    }
 
     err = iwx_prepare_card_hw(sc);
     if (err)
@@ -4234,10 +4241,9 @@ queue_assigned:
         err = -EIO;
         goto fail;
     }
-    if (sc->sc_use_mld_api &&
-        (sta_id == IWX_AUX_STA_ID || sta_id >= IWX_AWDL_DISCOVERY_STA_ID) &&
-        fwqid > IWX_QID_MGMT && sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
-        sc->sc_pcitag->setProperty("AirportItlwm-AWDLQueueCollision", fwqid, 32);
+    if (sc->sc_use_mld_api && fwqid > sc->first_data_qid &&
+        sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
+        sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueCollision", fwqid, 32);
         if (!(sc->sc_flags & IWX_FLAG_HW_ERR)) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
