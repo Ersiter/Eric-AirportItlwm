@@ -11197,7 +11197,7 @@ static bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
 {
     const auto state = sc->sc_ic.ic_state;
     const auto next = sc->ns_nstate;
-    return sc->sc_use_mld_api &&
+    return sc->sc_use_mld_api && (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
         (state == IEEE80211_S_INIT || state == IEEE80211_S_SCAN) &&
         (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
 }
