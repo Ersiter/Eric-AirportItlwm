@@ -340,6 +340,7 @@ int iwx_debug = 1;
 
 bool ItlIwx::attach(IOPCIDevice *device)
 {
+    com.sc_aux_roc_fail_streak = 0;
 #ifdef AIRPORT_WCL
     com.sc_diagnostic_sequence = 0;
     bzero(com.sc_diagnostics, sizeof(com.sc_diagnostics));
@@ -3854,6 +3855,7 @@ iwx_stop_device(struct iwx_softc *sc)
     iwx_dma_contig_free(&sc->prph_scratch_dma);
     iwx_dma_contig_free(&sc->iml_dma);
     iwx_free_pnvm_dma(sc);
+    sc->sc_aux_roc_fail_streak = 0;
     sc->sc_mld_link_active = 0;
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 0;
@@ -13659,8 +13661,8 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan)
     uint32_t stage = 0;
     int err = 0;
     
-    /* Each attempt can allocate a DMA ring on the AW timer. */
-    if (sc->sc_aux_roc_sta_err >= 8)
+    /* Stop allocating rings until the scheduled firmware recovery runs. */
+    if (sc->sc_aux_roc_fail_streak >= 8)
         return EIO;
     if (in == NULL && !sc->sc_use_mld_api)
         return EBUSY;
@@ -13764,9 +13766,12 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan)
         sc->sc_aux_roc_qid = qid;
         ic->ic_awdl_roc_qid = qid;
     }
+    sc->sc_aux_roc_fail_streak = 0;
     return 0;
 fail:
     sc->sc_aux_roc_sta_err++;
+    if (++sc->sc_aux_roc_fail_streak == 8)
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
     sc->sc_aux_roc_sta_stage = stage;
     sc->sc_aux_roc_sta_code = err;
     iwx_aux_roc_sync_counters(sc);
@@ -15606,9 +15611,12 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
         if (err)
             goto fail;
     }
+    sc->sc_aux_roc_fail_streak = 0;
     return 0;
 fail:
     sc->sc_aux_roc_sta_err++;
+    if (++sc->sc_aux_roc_fail_streak == 8)
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
     sc->sc_aux_roc_sta_stage = stage;
     sc->sc_aux_roc_sta_code = err;
     iwx_aux_roc_sync_counters(sc);
@@ -15881,8 +15889,8 @@ iwx_aux_roc_add_sta(struct iwx_softc *sc, uint8_t chan)
     
     if (sc->sc_aux_roc_sta)
         return 0;
-    /* Each attempt allocates DMA rings on the AW timer; do not keep retrying. */
-    if (sc->sc_aux_roc_sta_err >= 8)
+    /* Stop allocating rings until the scheduled firmware recovery runs. */
+    if (sc->sc_aux_roc_fail_streak >= 8)
         return EIO;
     uint8_t cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_ADD_STA);
     if (cmdver == IWX_FW_CMD_VER_UNKNOWN || cmdver < 12)
@@ -15965,6 +15973,8 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     err = iwx_aux_roc_add_sta(sc, chan);
     if (err) {
         sc->sc_aux_roc_sta_err++;
+        if (++sc->sc_aux_roc_fail_streak == 8)
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         iwx_aux_roc_sync_counters(sc);
         return err;
     }
@@ -15996,6 +16006,7 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
         return err;
     sc->sc_aux_roc_pending = 1;
     sc->sc_aux_roc_sent++;
+    sc->sc_aux_roc_fail_streak = 0;
     iwx_aux_roc_sync_counters(sc);
     return 0;
 }

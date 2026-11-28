@@ -932,6 +932,7 @@ struct iwx_softc {
 	int sc_mld_roc_start_rejected;	/* await END or REMOVE without admitting TX */
 	int sc_aux_roc_sta;		/* aux station added for the ROC (ADD_STA v12+) */
 	uint32_t sc_aux_roc_sta_err;
+	uint32_t sc_aux_roc_fail_streak;	/* reset on setup success or firmware restart */
 	uint32_t sc_aux_roc_sta_stage;	/* 1 ADD_STA send, 2 ADD_STA status, 3 txq */
 	uint32_t sc_aux_roc_sta_code;	/* errno or ADD_STA status of the last failure */
 	int sc_aux_roc_qid;		/* firmware-assigned aux tx queue */
