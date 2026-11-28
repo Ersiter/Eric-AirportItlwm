@@ -1449,9 +1449,9 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     
     prph_sc_ctrl = &prph_scratch->ctrl_cfg;
     prph_sc_ctrl->version.version = 0;
-    uint16_t mac_id = (uint16_t)sc->sc_hw_rev;
+    uint16_t mac_id = (uint16_t)IWX_READ(sc, IWX_CSR_HW_REV);
     if (sc->sc_be.family == IwxBE::BZ) {
-        mac_id = (mac_id & ~0xfU) | IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);
+        mac_id = ((uint16_t)sc->sc_hw_rev & ~0xfU) | IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareMacId", mac_id, 32);
     }
     prph_sc_ctrl->version.mac_id = htole16(mac_id);
@@ -1535,14 +1535,15 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     
     iwx_set_ltr(sc);
     
-    if (!iwx_nic_lock(sc))
-        return EBUSY;
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
         IWX_WRITE(sc, IWX_CSR_FUNC_SCRATCH, IWX_CSR_FUNC_SCRATCH_INIT_VALUE);
         IWX_SETBITS(sc, IWX_CSR_GP_CNTRL, IWX_CSR_GP_CNTRL_REG_FLAG_ROM_START);
-    } else
+    } else {
+        if (!iwx_nic_lock(sc))
+            return EBUSY;
         iwx_write_umac_prph(sc, IWX_UREG_CPU_INIT_RUN, 1);
-    iwx_nic_unlock(sc);
+        iwx_nic_unlock(sc);
+    }
     
     return 0;
     
@@ -2556,11 +2557,14 @@ iwx_load_pnvm(struct iwx_softc *sc)
     
     /* if the SKU_ID is empty, there's nothing to do */
     if (!sc->sku_id[0] && !sc->sku_id[1] && !sc->sku_id[2])
-        return sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ? ENOENT : 0;
+        return 0;
     
-    err = iwx_read_pnvm(sc);
-    if (err)
-        return err;
+    int read_err = iwx_read_pnvm(sc);
+    if (read_err) {
+        sc->sc_pcitag->setProperty("AirportItlwm-PNVMReadError", read_err, 32);
+        XYLogE("%s: PNVM image unavailable (error %d), notifying firmware\n",
+            DEVNAME(sc), read_err);
+    }
     sc->sc_init_complete &= ~IWX_PNVM_COMPLETE;
     sc->sc_pnvm_status = UINT32_MAX;
     /* kick the doorbell */
@@ -5718,6 +5722,7 @@ iwx_load_firmware(struct iwx_softc *sc)
     sc->sc_uc.uc_ok = 0;
     
     fws = &sc->sc_fw.fw_sects[IWX_UCODE_TYPE_REGULAR];
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "context-info");
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
         err = iwx_ctxt_info_gen3_init(sc, fws);
     else
@@ -5727,6 +5732,7 @@ iwx_load_firmware(struct iwx_softc *sc)
         return err;
     }
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "wait-alive");
     err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 2000);
     if (err == ENXIO)
         return err;
@@ -5851,18 +5857,22 @@ iwx_load_ucode_wait_alive(struct iwx_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     int err;
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "read-firmware");
     err = iwx_read_firmware(sc);
     if (err)
         return err;
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "start-firmware");
     err = iwx_start_fw(sc);
     if (err)
         return err;
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "load-pnvm");
     err = iwx_load_pnvm(sc);
     if (err)
         return err;
     
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "post-alive");
     iwx_post_alive(sc);
     
     return 0;
@@ -5935,11 +5945,13 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
      * Send init config command to mark that we are sending NVM
      * access commands
      */
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "init-config");
     err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_SYSTEM_GROUP,
                                            IWX_INIT_EXTENDED_CFG_CMD), IWX_CMD_SEND_IN_RFKILL, sizeof(init_cfg), &init_cfg);
     if (err)
         return err;
 
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "nvm-access-complete");
     err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP,
                                            IWX_NVM_ACCESS_COMPLETE), IWX_CMD_SEND_IN_RFKILL, sizeof(nvm_complete), &nvm_complete);
     if (err)
@@ -5959,11 +5971,13 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     }
 
     /* INIT_COMPLETE can arrive before NVM_ACCESS_COMPLETE is acknowledged. */
+    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "wait-init-complete");
     err = iwx_wait_notification(sc, &sc->sc_init_complete, wait_flags, 2000);
     if (err)
         return err;
 
     if (readnvm) {
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "read-nvm");
         err = iwx_nvm_get(sc);
         if (err) {
             XYLogE("%s: failed to read nvm\n", DEVNAME(sc));
