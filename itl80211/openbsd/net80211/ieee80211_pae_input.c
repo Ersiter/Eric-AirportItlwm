@@ -1134,6 +1134,19 @@ ieee80211_recv_4way_msg2or4(struct ieee80211com *ic,
 }
 #endif	/* IEEE80211_STA_ONLY */
 
+static int
+ieee80211_reply_group_msg1(struct ieee80211com *ic, struct ieee80211_node *ni,
+    const struct ieee80211_eapol_key *key, const struct ieee80211_key *k)
+{
+    uint64_t previous = ni->ni_replaycnt;
+    ni->ni_replaycnt = BE_READ_8(key->replaycnt);
+    if (ieee80211_send_group_msg2(ic, ni, k) == 0)
+        return 1;
+    /* A retransmission must still be accepted if we could not queue the reply. */
+    ni->ni_replaycnt = previous;
+    return 0;
+}
+
 /*
  * Process Message 1 of the RSN Group Key Handshake (sent by Authenticator).
  */
@@ -1219,8 +1232,7 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
             reason = IEEE80211_REASON_AUTH_LEAVE;
             goto deauth;
         }
-        ni->ni_replaycnt = BE_READ_8(key->replaycnt);
-        ieee80211_send_group_msg2(ic, ni, NULL);
+        ieee80211_reply_group_msg1(ic, ni, key, NULL);
         return;
     }
 #endif
@@ -1327,6 +1339,8 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
             }
         }
     }
+    if (!ieee80211_reply_group_msg1(ic, ni, key, NULL))
+        return;
     if (info & EAPOL_KEY_SECURE) {
 #ifndef IEEE80211_STA_ONLY
         if (ic->ic_opmode != IEEE80211_M_IBSS ||
@@ -1340,16 +1354,11 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
             ni->ni_assoc_fail = 0;
         }
     }
-    /* update the last seen value of the key replay counter field */
-    ni->ni_replaycnt = BE_READ_8(key->replaycnt);
-    
+
     if (ic->ic_if.if_flags & IFF_DEBUG)
         XYLog("%s: received msg %d/%d of the %s handshake from %s\n",
               ic->ic_if.if_xname, 1, 2, "group key",
               ether_sprintf(ni->ni_macaddr));
-    
-    /* send message 2 to authenticator */
-    (void)ieee80211_send_group_msg2(ic, ni, NULL);
     return;
 deauth:
     IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH, reason);
@@ -1437,13 +1446,8 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
                 return;
         }
     }
-    /* Reply before opening the port. The AP is still waiting for message 2. */
-    uint64_t previous_replaycnt = ni->ni_replaycnt;
-    ni->ni_replaycnt = BE_READ_8(key->replaycnt);
-    if (ieee80211_send_group_msg2(ic, ni, k) != 0) {
-        ni->ni_replaycnt = previous_replaycnt;
+    if (!ieee80211_reply_group_msg1(ic, ni, key, k))
         return;
-    }
     if (info & EAPOL_KEY_SECURE) {
 #ifndef IEEE80211_STA_ONLY
         if (ic->ic_opmode != IEEE80211_M_IBSS ||

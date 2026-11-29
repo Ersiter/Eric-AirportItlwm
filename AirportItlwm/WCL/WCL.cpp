@@ -109,6 +109,8 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
             return kIOReturnSuccess;
         }
         case WCL_USER_EAPOL_SET_LINK:
+            if (uintptr_t(arg2) != 0 && self->wclNativeLinkReady)
+                return kIOReturnSuccess;
             self->wclNativeLinkReady = uintptr_t(arg2) != 0;
             self->wclUserEapolReady = false;
             if (!self->wclNativeLinkReady) {
@@ -1132,7 +1134,10 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     bool owe = auth == AirportWCL::LegacyAuth::EnhancedOpen;
     bool enterprise = auth == AirportWCL::LegacyAuth::Enterprise;
     bool supported = auth != AirportWCL::LegacyAuth::Invalid;
-    purgeWCLUserEapol();
+    if (joinPending) {
+        explicit_bzero(&join, sizeof(join));
+        return supported ? kIOReturnBusy : kIOReturnUnsupported;
+    }
     /*
      * A join preempts a scan. The HAL aborts the command, but WCL has to retire
      * its own bookkeeping first: leaving scanPending set makes this join fail as
@@ -1147,10 +1152,10 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
      * WCL can issue the association in either window; answering kIOReturnBusy
      * would drop it and make the user choose the network again.
      */
-    if (supported && !joinPending && (ic->ic_if.if_flags & IFF_UP) &&
+    if (supported && (ic->ic_if.if_flags & IFF_UP) &&
         (ic->ic_wcl_mac_reconfig || !(ic->ic_if.if_flags & IFF_RUNNING)))
         return deferWCLJoin(join);
-    if (!supported || !(ic->ic_if.if_flags & IFF_RUNNING) || joinPending || scanPending) {
+    if (!supported || !(ic->ic_if.if_flags & IFF_RUNNING) || scanPending) {
         explicit_bzero(&join, sizeof(join));
         return !supported ? kIOReturnUnsupported : kIOReturnBusy;
     }
@@ -1175,8 +1180,10 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     uint8_t joinChannels6GHz[sizeof(ic->ic_wcl_scan_channels6GHz)] = {};
     setbit(joinBand == AirportWCL::ChannelBand::GHz6 ? joinChannels6GHz : joinChannels,
            joinChannel);
-    if (ic->ic_state == IEEE80211_S_RUN || ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC)
+    if (ic->ic_state >= IEEE80211_S_AUTH)
         leaveWCLNetwork();
+    else
+        purgeWCLUserEapol();
     ieee80211_disable_rsn(ic);
     ieee80211_disable_wep(ic);
     explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
@@ -1673,7 +1680,8 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
 #ifdef __PRIVATE_SPI__
     if (status == kIOReturnSuccess) {
         // Native byte 6 is association; byte 7/linkState waits for authorization.
-        const bool isAssociated = reinterpret_cast<const uint8_t *>(data)[6] != 0;
+        const auto bytes = reinterpret_cast<const uint8_t *>(data);
+        const bool isAssociated = bytes[6] != 0;
         if (instance->bsdInterface) {
             if (isAssociated)
                 instance->bsdInterface->startOutputThread();
@@ -1686,24 +1694,13 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
             setWCLNativeLinkReady(false);
         } else if (instance->bsdInterface) {
             auto ic = fHalService->get80211Controller();
-            apple80211_bssid_data bssid = {};
-            if (ic->ic_wcl_enterprise) {
-                IOReturn bssidStatus = getBSSID(&bssid);
-                bool bssidMatchesJoin = bssidStatus == kIOReturnSuccess &&
-                    memcmp(bssid.bssid.octet, joinBSSID, sizeof(joinBSSID)) == 0;
-                char currentBssid[18];
-                if (bssidStatus == kIOReturnSuccess) {
-                    snprintf(currentBssid, sizeof(currentBssid), "%02x:%02x:%02x:%02x:%02x:%02x",
-                        bssid.bssid.octet[0], bssid.bssid.octet[1], bssid.bssid.octet[2],
-                        bssid.bssid.octet[3], bssid.bssid.octet[4], bssid.bssid.octet[5]);
-                } else {
-                    strlcpy(currentBssid, "unavailable", sizeof(currentBssid));
-                }
-                if (bssidMatchesJoin) {
-                    setWCLNativeLinkReady(true);
-                    if (wclEapolSource)
-                        wclEapolSource->setTimeoutMS(0);
-                }
+            // Native association can be reported before net80211 enters RUN.
+            if (ic->ic_wcl_enterprise && ic->ic_state >= IEEE80211_S_ASSOC &&
+                IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, joinBSSID) &&
+                (!bytes[8] || IEEE80211_ADDR_EQ(bytes, joinBSSID))) {
+                setWCLNativeLinkReady(true);
+                if (wclEapolSource)
+                    wclEapolSource->setTimeoutMS(0);
             }
         }
     }

@@ -4385,13 +4385,13 @@ iwx_protect_session(struct iwx_softc *sc, struct iwx_node *in,
 
 int ItlIwx::
 iwx_schedule_protect_session(struct iwx_softc *sc, struct iwx_node *in,
-                    uint32_t duration)
+                    uint32_t duration_tu)
 {
     struct iwx_session_prot_cmd cmd = {
         .id_and_color =
             htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color)),
         .action = htole32(IWX_FW_CTXT_ACTION_ADD),
-        .duration_tu = htole32(sc->sc_use_mld_api ? duration : duration * IEEE80211_DUR_TU),
+        .duration_tu = htole32(duration_tu),
     };
     int err;
     
@@ -9733,10 +9733,6 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
 #ifdef AIRPORT_WCL
     const bool wclRestricted = ic->ic_wcl_scan_restricted &&
         (ic->ic_wcl_scan_requested || (ic->ic_wcl_join_requested && !bgscan));
-    /* See AirportWCL::scanBandRestricted for why the band matters. */
-    const bool wclRestrict6GHz = AirportWCL::scanBandRestricted(
-        ic->ic_wcl_scan_channels6GHz, wclRestricted,
-        ic->ic_wcl_join_requested || ic->ic_wcl_scan_ssid_length != 0);
 #endif
 
     for (nchan = 0, c = &ic->ic_channels[1];
@@ -9750,11 +9746,11 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
 #ifdef AIRPORT_WCL
         if (!AirportWCL::scanChannelSelected(ic->ic_wcl_scan_channels,
                 ic->ic_wcl_scan_channels6GHz, IEEE80211_IS_CHAN_6GHZ(c),
-                IEEE80211_IS_CHAN_6GHZ(c) ? wclRestrict6GHz : wclRestricted,
+                wclRestricted,
                 ieee80211_chan2number(ic, c)))
             continue;
-        /* A scheduled 6 GHz sweep stays on the PSC grid. */
-        if (IEEE80211_IS_CHAN_6GHZ(c) && bgscan &&
+        /* An unrestricted background 6 GHz sweep stays on the PSC grid. */
+        if (IEEE80211_IS_CHAN_6GHZ(c) && bgscan && !wclRestricted &&
             !AirportWCL::is6GHzPsc(ieee80211_chan2number(ic, c)))
             continue;
 #endif
@@ -17307,7 +17303,7 @@ iwx_auth(struct iwx_softc *sc)
      * fragmented so that it'll allow other activities to run.
      */
     if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
-        err = iwx_schedule_protect_session(sc, in, duration);
+        err = iwx_schedule_protect_session(sc, in, 900);
     else
         iwx_protect_session(sc, in, duration, in->in_ni.ni_intval / 2);
     
