@@ -693,6 +693,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             if (body[0] == IEEE80211_CATEG_BA && body[1] == IEEE80211_ACTION_ADDBA_REQ) {
                 if (ic->ic_awdl_action_handler && IEEE80211_ADDR_EQ(wh->i_addr3, bssid))
                     (*ic->ic_awdl_action_handler)(ic, m, rxi);
+                ic->ic_awdl_ba_req++;
                 uint16_t params = body[3] | ((uint16_t)body[4] << 8);
                 uint16_t winsize = (params >> 6) & 0x3ff;
                 int accept_ba = (ic->ic_awdl_ba_accept || ic->ic_awdl_rx_ba != NULL) &&
@@ -736,7 +737,6 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                         rsp[sizeof(*rh) + 4] = IEEE80211_STATUS_REFUSED >> 8;
                     }
                 }
-                ic->ic_awdl_ba_req++;
                 if (awdl_chan && (*ic->ic_awdl_tx)(ic, awdl_chan, rsp, sizeof(rsp)) == 0)
                     ic->ic_awdl_ba_resp_sent++;
                 else

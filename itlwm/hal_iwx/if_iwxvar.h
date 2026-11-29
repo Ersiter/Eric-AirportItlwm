@@ -1013,7 +1013,8 @@ struct iwx_softc {
 	uint8_t sc_awdl_peer_addr[IEEE80211_ADDR_LEN];
 	uint8_t sc_awdl_peer_target[IEEE80211_ADDR_LEN];
 	uint8_t sc_awdl_peer_ampdu_addr[IEEE80211_ADDR_LEN];
-	uint8_t sc_awdl_peer_ampdu_param;
+	bool sc_awdl_peer_sta_config_dirty;
+	struct ieee80211_ie_htcap sc_awdl_peer_ht;
 	struct ieee80211_ie_vhtcap sc_awdl_peer_vht;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
