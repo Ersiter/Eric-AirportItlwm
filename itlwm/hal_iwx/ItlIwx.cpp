@@ -3108,8 +3108,10 @@ iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
     bus_size_t size;
     int i, err;
 
-    /* 0:CMD 2:MGMT */
-    if (qid > IWX_QID_MGMT) {
+    /* BZ uses firmware-assigned queues for every station, including management. */
+    const int lastFixedQueue = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        IWX_DQA_CMD_QUEUE : IWX_QID_MGMT;
+    if (qid > lastFixedQueue) {
         ring->qid = IWX_INVALID_QUEUE;
         return 0;
     }
@@ -3825,8 +3827,8 @@ iwx_stop_device(struct iwx_softc *sc)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
     if (sc->sc_use_mld_api) {
-        // Only the preallocated command and management rings survive an MLD reset.
-        for (qid = IWX_DQA_CMD_QUEUE + 2; qid < nitems(sc->txq); qid++) {
+        sc->first_data_qid = IWX_INVALID_QUEUE;
+        for (qid = IWX_DQA_CMD_QUEUE + 1; qid < nitems(sc->txq); qid++) {
             if (sc->txq[qid].qid != IWX_INVALID_QUEUE)
                 iwx_free_tx_ring(sc, &sc->txq[qid]);
         }
@@ -4241,8 +4243,7 @@ queue_assigned:
         err = -EIO;
         goto fail;
     }
-    if (sc->sc_use_mld_api && fwqid > sc->first_data_qid &&
-        sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
+    if (sc->sc_use_mld_api && sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
         sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueCollision", fwqid, 32);
         if (!(sc->sc_flags & IWX_FLAG_HW_ERR)) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
@@ -4252,7 +4253,8 @@ queue_assigned:
         goto fail;
     }
 #ifdef AIRPORT_VTD
-    if (fwqid <= sc->first_data_qid || sc->txq[fwqid].queued || wr_idx >= getTxQueueSize()) {
+    if ((!sc->sc_use_mld_api && fwqid <= sc->first_data_qid) ||
+        sc->txq[fwqid].queued || wr_idx >= getTxQueueSize()) {
         err = -EIO;
         goto fail;
     }
@@ -5926,6 +5928,8 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
 
     sc->sc_use_mld_api = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
         isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
+    if (sc->sc_use_mld_api)
+        sc->first_data_qid = IWX_INVALID_QUEUE;
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_standalone_roc = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_listen_home = sc->sc_use_mld_api;
@@ -8963,8 +8967,12 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         }
     }
 
+    if (qid <= IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq)) {
+        mbuf_freem(m);
+        return ENXIO;
+    }
 #ifdef AIRPORT_VTD
-    if (dmaDetaching || qid < 0 || qid >= nitems(sc->txq)) {
+    if (dmaDetaching) {
         mbuf_freem(m);
         return ENXIO;
     }
@@ -16313,15 +16321,23 @@ iwx_enable_mgmt_queue(struct iwx_softc *sc)
     int err;
     int cmdver;
 
+    if (sc->sc_use_mld_api) {
+        const int generation = sc->sc_generation;
+        const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0,
+            IWX_MIN_256_BA_QUEUE_SIZE_GEN3, IWX_STATION_ID);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (qid < 0)
+            return -qid;
+        sc->first_data_qid = qid;
+        return 0;
+    }
+
     cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_ADD_STA);
-    if (sc->sc_use_mld_api ||
-        (cmdver != IWX_FW_CMD_VER_UNKNOWN && cmdver >= 12))
-        sc->first_data_qid = IWX_DQA_CMD_QUEUE + 1;
-    else
-        sc->first_data_qid = IWX_QID_MGMT;
-    err = iwx_enable_txq(sc, IWX_STATION_ID,
-                         sc->first_data_qid, IWX_MGMT_TID,
-                         sc->txq[sc->first_data_qid].ring_count);
+    sc->first_data_qid = (cmdver != IWX_FW_CMD_VER_UNKNOWN && cmdver >= 12) ?
+        IWX_DQA_CMD_QUEUE + 1 : IWX_QID_MGMT;
+    err = iwx_enable_txq(sc, IWX_STATION_ID, sc->first_data_qid,
+        IWX_MGMT_TID, sc->txq[sc->first_data_qid].ring_count);
     if (err) {
         XYLogE("%s: could not enable MGMT Tx queue %d (error %d)\n",
               DEVNAME(sc), sc->first_data_qid, err);

@@ -2047,6 +2047,9 @@ iwx_mld_rm_sta_local(struct iwx_softc *sc, struct iwx_node *in)
         if (ic->ic_mld_links[i].ni)
             iwx_rs_reset_amsdu((struct iwx_node *)ic->ic_mld_links[i].ni);
 
+    if (sc->first_data_qid != IWX_INVALID_QUEUE)
+        iwx_free_tx_ring(sc, &sc->txq[sc->first_data_qid]);
+    sc->first_data_qid = IWX_INVALID_QUEUE;
     for (int tid = 0; tid < IWX_MAX_TID_COUNT; tid++) {
         const uint16_t qid = sc->sc_tid_data[tid].qid;
         if (qid == IWX_INVALID_QUEUE || qid >= nitems(sc->txq))
@@ -2087,14 +2090,12 @@ iwx_mld_rm_sta_local(struct iwx_softc *sc, struct iwx_node *in)
  * iwl_mvm_wait_sta_queues_empty(): wait for the station's TID queues, with one
  * deadline per queue as in iwl_trans_pcie_wait_txq_empty(). The rings are
  * freed afterwards, which must not happen while firmware may still read them.
- * The shared management queue (first_data_qid) is not released here, so it is
- * not waited on either.
  */
 int ItlIwx::
 iwx_mld_wait_sta_queues_empty(struct iwx_softc *sc, int generation)
 {
-    for (int tid = 0; tid < IWX_MAX_TID_COUNT; tid++) {
-        uint16_t qid = sc->sc_tid_data[tid].qid;
+    for (int tid = 0; tid <= IWX_MAX_TID_COUNT; tid++) {
+        uint16_t qid = tid == IWX_MAX_TID_COUNT ? sc->first_data_qid : sc->sc_tid_data[tid].qid;
         struct iwx_tx_ring *ring;
         AbsoluteTime deadline;
 
@@ -2134,7 +2135,11 @@ iwx_mld_remove_sta_queues(struct iwx_softc *sc)
                     IWX_MLD_SCD_QUEUE_CONFIG_CMD), tid);
             return err;
         }
-        if (tid < IWX_MAX_TID_COUNT) {
+        if (tid == IWX_MGMT_TID) {
+            if (sc->first_data_qid != IWX_INVALID_QUEUE)
+                iwx_free_tx_ring(sc, &sc->txq[sc->first_data_qid]);
+            sc->first_data_qid = IWX_INVALID_QUEUE;
+        } else if (tid < IWX_MAX_TID_COUNT) {
             const uint16_t qid = sc->sc_tid_data[tid].qid;
             if (qid != IWX_INVALID_QUEUE && qid < nitems(sc->txq)) {
                 iwx_free_tx_ring(sc, &sc->txq[qid]);
