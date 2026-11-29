@@ -11716,7 +11716,7 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 }
 
 uint8_t ItlIwx::
-iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
+iwx_awdl_standing_channel(struct iwx_softc *sc)
 {
     auto &ic = sc->sc_ic;
     if (sc->sc_listener_up && !sc->sc_listener_go && !iwx_awdl_client_enabled())
@@ -11752,13 +11752,12 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
             localSlots = slots;
         }
     }
-    // AUX ROC can complete without delivering a single group frame. Start on
-    // a permitted social channel in our own schedule before any peer is known.
-    if (sc->sc_listener_up && sc->sc_listener_chan &&
-        iwx_awdl_go_channel_usable(ic, sc->sc_listener_chan))
-        discovery = sc->sc_listener_chan;
-    else if (preferred && iwx_awdl_go_channel_usable(ic, preferred))
-        discovery = preferred;
+    /*
+     * Before a peer is known, 149/44 give discovery the same 5 GHz duty cycle
+     * as the Apple channel sequence. Starting from a host request for channel
+     * 6 strands a persistent P2P client on the one social slot and loses the
+     * fifteen slots where nearby Apple devices normally listen.
+     */
     return best ? best : local ? local : discovery;
 }
 
@@ -11863,7 +11862,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
               ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC))) {
             uint8_t target = 0;
             if (sc->sc_use_mld_api) {
-                target = that->iwx_awdl_standing_channel(sc, chan);
+                target = that->iwx_awdl_standing_channel(sc);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target || iwx_uptime_us() < sc->sc_listener_retry_us)
                     goto roc;
