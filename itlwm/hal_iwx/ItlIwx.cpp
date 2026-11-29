@@ -12003,7 +12003,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 iwx_awdl_record_listen(ic, chan, 4, EBUSY, sc->sc_listener_chan);
                 return EBUSY;
             }
-            if (sc->sc_listener_go || sc->sc_awdl_legacy_protection) {
+            if (sc->sc_awdl_discovery_stage == 4 || sc->sc_awdl_legacy_protection) {
                 const uint8_t context = sc->sc_use_mld_api ? IWX_AWDL_DISCOVERY_LINK_ID :
                     (receiveOnly ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID);
                 err = that->iwx_awdl_discovery_window(sc, deadline, context);
@@ -12217,7 +12217,8 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
 {
     const auto *sc = (const struct iwx_softc *)IC2IFP(ic)->if_softc;
     const bool protectedWindow = sc->sc_awdl_legacy_protection ||
-        (sc->sc_listener_go && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id);
+        (sc->sc_awdl_discovery_stage == 4 &&
+         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id);
     return chan && chan != ic->ic_awdl_listener_rx_chan && sc->sc_p2p_queue && sc->sc_aux_roc_running &&
         (!protectedWindow || (sc->sc_awdl_discovery_ready &&
             iwx_uptime_us() + 3 * IEEE80211_DUR_TU < sc->sc_awdl_discovery_deadline_us)) &&
@@ -13648,7 +13649,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         }
     }
     if (standing) {
-        if (sc->sc_listener_go && !isData && !unicast) {
+        if (sc->sc_awdl_discovery_stage == 4 && !isData && !unicast) {
             if (!sc->sc_awdl_discovery_ready ||
                 iwx_uptime_us() >= sc->sc_awdl_discovery_deadline_us)
                 return EAGAIN;
@@ -14505,7 +14506,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         return ENOTSUP;
     const uint8_t chan = ieee80211_chan2ieee(&sc->sc_ic, sc->sc_listener_phy.channel);
     uint32_t phy = sc->sc_listener_phy.id;
-    if (chan == iwx_awdl_go_home_channel(sc)) {
+    if (sc->sc_listener_go && chan == iwx_awdl_go_home_channel(sc)) {
         auto *node = reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss);
         if (!node->in_phyctxt)
             return EAGAIN;
@@ -15309,7 +15310,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         data_queue_added = true;
     }
-    if (go) {
+    if (go || client) {
         setupStage(14);
         err = iwx_awdl_discovery_setup(sc);
         if (generation != sc->sc_generation)
@@ -15356,8 +15357,8 @@ fail:
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             return err;
         }
-        int cleanup = go ? iwx_awdl_discovery_stop(sc) : 0;
-        if (mac_associated)
+        int cleanup = (go || client) ? iwx_awdl_discovery_stop(sc) : 0;
+        if (!cleanup && mac_associated)
             cleanup = iwx_mld_listener_client_assoc(sc, false);
         if (!cleanup && queue_added && generation == sc->sc_generation) {
             cleanup = iwx_mld_queue_cmd(sc, 1U << mgmtSta,
@@ -15770,10 +15771,10 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             (sc->sc_listener_last_data_us && now - sc->sc_listener_last_data_us < 1000000))
             return;
     }
-    if (go) {
-        // Finish the current radio window, then let GO stop flush its queues.
+    if (go || sc->sc_awdl_discovery_stage) {
+        // Rebuild both links together when their shared PHY changes.
         if (!sc->sc_awdl_discovery_requested || now >= sc->sc_awdl_discovery_deadline_us)
-            iwx_awdl_mld_standing_stop(sc, true);
+            iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
         return;
     }
 
@@ -16604,7 +16605,8 @@ iwx_awdl_listen_abort(struct iwx_softc *sc)
         sc->sc_awdl_listen_active = 0;
         sc->sc_aux_roc_running = 0;
         sc->sc_ic.ic_awdl_listen_chan = 0;
-        return (sc->sc_listener_go || sc->sc_awdl_legacy_protection) ? iwx_awdl_discovery_cancel(sc) : 0;
+        return (sc->sc_awdl_discovery_stage || sc->sc_awdl_legacy_protection) ?
+            iwx_awdl_discovery_cancel(sc) : 0;
     }
     if (iwx_p2p_listen_enabled()) {
         if (sc->sc_mld_roc_canceling)
