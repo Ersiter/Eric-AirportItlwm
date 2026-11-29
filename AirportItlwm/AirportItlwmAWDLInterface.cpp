@@ -2937,15 +2937,20 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         int err = 0;
         uint64_t frameRetryAt = now + 1024;
         bool qos = false;
+        bool group = false;
         unsigned sent = 1;
-        if (now - queuedAt(i) > kDataMaxAgeUs) {
+        const uint64_t queuedUs = queuedAt(i);
+        if (now < queuedUs) {
+            frameRetryAt = queuedUs;
+            err = EAGAIN;
+        } else if (now - queuedUs > kDataMaxAgeUs) {
             err = ETIMEDOUT;
         } else if (backpressure) {
             err = EAGAIN;
         } else if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh)) {
             err = EINVAL;
         } else {
-            const bool group = IEEE80211_IS_MULTICAST(eh);
+            group = IEEE80211_IS_MULTICAST(eh);
             // Normal AWDL unicast uses TID 0 so a peer ADDBA can select the
             // backend's existing aggregation queue; LLW keeps its TID 6.
             qos = !group && (lowLatency ? ic->ic_awdl_llw_qos : ic->ic_awdl_tx_qos);
@@ -3080,6 +3085,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
+            if (sky && group && fDataPlane->txRepeatCount(i) < 3) {
+                const unsigned target = kept++;
+                keepAt(i, target);
+                fDataPlane->txRepeatAfter(target, now + 64 * IEEE80211_DUR_TU);
+                continue;
+            }
         }
         if (!sky) {
             queue[slot(i)] = nullptr;

@@ -39,6 +39,8 @@ public:
     unsigned txCount() const { return fCount; }
     const uint8_t *txFrameAt(unsigned index, size_t &length, uint64_t &queuedUs) const;
     void txKeep(unsigned index, unsigned to);
+    unsigned txRepeatCount(unsigned index) const;
+    void txRepeatAfter(unsigned index, uint64_t dueUs);
     void txResize(unsigned count) { fCount = count; }
     uint64_t txDropFull() const { return fTxDropFull; }
     uint64_t txQueued() const { return fTxQueued; }
@@ -50,7 +52,7 @@ public:
 private:
     struct TxFrame {
         uint32_t length;
-        uint32_t reserved;
+        uint32_t repeatCount;
         uint64_t queuedUs;
         uint8_t data[kTxFrameMax];
     };

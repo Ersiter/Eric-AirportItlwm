@@ -314,6 +314,7 @@ pushTx(const uint8_t *frame, size_t length, uint64_t nowUs)
     }
     TxFrame &slot = fRing[(fHead + fCount) % kTxRingLen];
     slot.length = (uint32_t)length;
+    slot.repeatCount = 0;
     slot.queuedUs = nowUs;
     memcpy(slot.data, frame, length);
     fCount++;
@@ -338,6 +339,22 @@ txKeep(unsigned index, unsigned to)
     if (!fRing || index >= fCount || to >= fCount || index == to)
         return;
     fRing[(fHead + to) % kTxRingLen] = fRing[(fHead + index) % kTxRingLen];
+}
+
+unsigned AirportItlwmAWDLPlane::
+txRepeatCount(unsigned index) const
+{
+    return fRing && index < fCount ? fRing[(fHead + index) % kTxRingLen].repeatCount : 0;
+}
+
+void AirportItlwmAWDLPlane::
+txRepeatAfter(unsigned index, uint64_t dueUs)
+{
+    if (!fRing || index >= fCount)
+        return;
+    TxFrame &frame = fRing[(fHead + index) % kTxRingLen];
+    frame.repeatCount++;
+    frame.queuedUs = dueUs;
 }
 
 bool AirportItlwmAWDLPlane::
