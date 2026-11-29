@@ -494,6 +494,15 @@ struct ieee80211_awdl_peer_record {
     int32_t         err;
     volatile uint32_t sequence;
 };
+#ifdef AIRPORT_WCL
+enum ieee80211_wcl_enterprise_mode {
+    IEEE80211_WCL_ENTERPRISE_NONE,
+    IEEE80211_WCL_ENTERPRISE_LEGACY,
+    IEEE80211_WCL_ENTERPRISE_WPA3_TRANSITION,
+    IEEE80211_WCL_ENTERPRISE_WPA3_ONLY,
+    IEEE80211_WCL_ENTERPRISE_SUITE_B_192,
+};
+#endif
 struct ieee80211com {
 	struct arpcom		ic_ac;
 	LIST_ENTRY(ieee80211com) ic_list;	/* chain of all ieee80211com */
@@ -542,6 +551,9 @@ struct ieee80211com {
     void            (*ic_update_chw)(struct ieee80211com *);
     bool ic_wcl_mac_reconfig;
     bool ic_wcl_enterprise;
+#ifdef AIRPORT_WCL
+    enum ieee80211_wcl_enterprise_mode ic_wcl_enterprise_mode;
+#endif
     bool ic_wcl_join_requested;
     bool ic_wcl_peer_is_mlo;
     uint8_t ic_wcl_peer_mld_addr[IEEE80211_ADDR_LEN];
@@ -1037,6 +1049,7 @@ struct ieee80211_ess {
 #define IEEE80211_C_SUPPORTS_VHT_EXT_NSS_BW 0x00080000  /* CAPABILITY: for 160mhz */
 #define IEEE80211_C_TX_AMPDU_SETUP_IN_RS 0x00100000
 #define IEEE80211_C_HE 0x00200000 /* CAPABILITY: initialized HE support */
+#define IEEE80211_C_GCMP_256 0x00800000 /* CAPABILITY: GCMP-256 */
 
 /* flags for ieee80211_fix_rate() */
 #define	IEEE80211_F_DOSORT	0x00000001	/* sort rate list */

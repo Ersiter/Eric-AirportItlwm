@@ -2252,6 +2252,9 @@ out:
             iwx_fw_info_free(fw);
     } else
         fw->fw_status = IWX_FW_STATUS_DONE;
+    if (!err && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
+        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MULTI_QUEUE_RX_SUPPORT))
+        sc->sc_ic.ic_caps |= IEEE80211_C_GCMP_256;
     wakeupOn(&sc->sc_fw);
 
     OSSafeReleaseNULL(fwData);
@@ -5958,10 +5961,11 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
         ic->ic_mld_gmac = sc->sc_use_mld_api && sec_key_ver == 1;
         ic->ic_beacon_prot = ic->ic_mld_gmac &&
             isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_BIGTK_SUPPORT);
-        if (ic->ic_mld_gmac)
-            ic->ic_caps |= IEEE80211_C_MFP;
-        else
-            ic->ic_caps &= ~IEEE80211_C_MFP;
+        if (ic->ic_mld_gmac) {
+            ic->ic_caps |= IEEE80211_C_MFP | IEEE80211_C_GCMP_256;
+        } else {
+            ic->ic_caps &= ~(IEEE80211_C_MFP | IEEE80211_C_GCMP_256);
+        }
     }
 
     /*
@@ -6217,6 +6221,7 @@ iwx_rx_hwdecrypt(struct iwx_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
     struct ieee80211_key *key;
     int ret = 0;
     uint8_t type, subtype;
+    bool rx_gcmp_256 = false, rx_group_gcmp_256 = false;
     
     wh = mtod(m, struct ieee80211_frame *);
     
@@ -6255,7 +6260,7 @@ iwx_rx_hwdecrypt(struct iwx_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
             rxi->rxi_flags |= IEEE80211_RXI_HWDEC;
         }
     }
-    if (type == IEEE80211_FC0_TYPE_MGT &&
+    if (sc->sc_use_mld_api && type == IEEE80211_FC0_TYPE_MGT &&
         IEEE80211_IS_MULTICAST(wh->i_addr1) &&
         !(wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
         (security_ni->ni_flags & IEEE80211_NODE_MFP) &&
@@ -6287,15 +6292,29 @@ iwx_rx_hwdecrypt(struct iwx_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
         rxi->rxi_flags |= IEEE80211_RXI_HWDEC;
     }
     /* Handle hardware decryption. */
-    if (((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_CTL)
-        && (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
+    rx_gcmp_256 = security_ni->ni_rsncipher == IEEE80211_CIPHER_GCMP_256 &&
+        (ic->ic_caps & IEEE80211_C_GCMP_256);
+    rx_group_gcmp_256 = security_ni->ni_rsngroupcipher ==
+        IEEE80211_CIPHER_GCMP_256 && (ic->ic_caps & IEEE80211_C_GCMP_256);
+    if (type != IEEE80211_FC0_TYPE_CTL &&
+        (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
         (security_ni->ni_flags & IEEE80211_NODE_RXPROT) &&
         ((!IEEE80211_IS_MULTICAST(wh->i_addr1) &&
-          security_ni->ni_rsncipher == IEEE80211_CIPHER_CCMP) ||
+          (security_ni->ni_rsncipher == IEEE80211_CIPHER_CCMP ||
+           rx_gcmp_256)) ||
          (IEEE80211_IS_MULTICAST(wh->i_addr1) &&
-          security_ni->ni_rsngroupcipher == IEEE80211_CIPHER_CCMP))) {
+          (security_ni->ni_rsngroupcipher == IEEE80211_CIPHER_CCMP ||
+           rx_group_gcmp_256)))) {
+        uint32_t expected_sec =
+            ((!IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+              security_ni->ni_rsncipher == IEEE80211_CIPHER_GCMP_256) ||
+             (IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+              security_ni->ni_rsngroupcipher == IEEE80211_CIPHER_GCMP_256)) ?
+            (sc->sc_use_mld_api ? IWX_RX_MPDU_RES_STATUS_SEC_GCM_ENC :
+             IWX_RX_MPDU_RES_STATUS_SEC_EXT_ENC) :
+            IWX_RX_MPDU_RES_STATUS_SEC_CCM_ENC;
         if ((rx_pkt_status & IWX_RX_MPDU_RES_STATUS_SEC_ENC_MSK) !=
-            IWX_RX_MPDU_RES_STATUS_SEC_CCM_ENC) {
+            expected_sec) {
             ic->ic_stats.is_ccmp_dec_errs++;
             ret = 1;
             goto out;
@@ -8747,7 +8766,8 @@ iwx_tx_amsdu(struct iwx_softc *sc, mbuf_t packet, struct ieee80211_node *ni,
     size_t hdrlen = ieee80211_get_hdrlen(wh);
     if (hdrlen != sizeof(struct ieee80211_qosframe))
         return packet;
-    if (ni->ni_rsncipher != IEEE80211_CIPHER_CCMP)
+    if (ni->ni_rsncipher != IEEE80211_CIPHER_CCMP &&
+        ni->ni_rsncipher != IEEE80211_CIPHER_GCMP_256)
         return packet;
     int s = splnet();
     uint16_t max_mpdu = tx_in->in_max_mpdu_len;
@@ -9044,7 +9064,9 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     
     if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
         k = ieee80211_get_txkey(ic, wh, ni);
-        if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
+        if (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+            (k->k_cipher != IEEE80211_CIPHER_GCMP_256 ||
+             !(ic->ic_caps & IEEE80211_C_GCMP_256))) {
             if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
                 return ENOBUFS;
             /* 802.11 header may have moved. */
@@ -9052,7 +9074,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
             flags |= htole32(IWX_TX_FLAGS_ENCRYPT_DIS);
         } else {
             k->k_tsc++;
-            /* Hardware increments PN internally and adds IV. */
+            /* Hardware increments PN internally and adds IV/MIC. */
         }
     } else
         flags |= htole32(IWX_TX_FLAGS_ENCRYPT_DIS);
@@ -17655,6 +17677,7 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
 
     if (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+        k->k_cipher != IEEE80211_CIPHER_GCMP_256 &&
         !ieee80211_is_bip_cipher(k->k_cipher))
         return ieee80211_set_key(ic, ni, k);
 
@@ -17707,7 +17730,9 @@ iwx_set_key_hw(struct ieee80211com *ic, struct ieee80211_node *ni,
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
     // TKIP uses the existing net80211 software key and packet processing.
-    if (sc->sc_use_mld_api && k->k_cipher == IEEE80211_CIPHER_CCMP)
+    if (sc->sc_use_mld_api &&
+        (k->k_cipher == IEEE80211_CIPHER_CCMP ||
+         k->k_cipher == IEEE80211_CIPHER_GCMP_256))
         return that->iwx_mld_set_key(sc, ni, k, 0);
     if (sc->sc_use_mld_api && ieee80211_is_bip_cipher(k->k_cipher) &&
         (k->k_flags & (IEEE80211_KEY_IGTK | IEEE80211_KEY_BIGTK))) {
@@ -17730,14 +17755,20 @@ iwx_set_key_hw(struct ieee80211com *ic, struct ieee80211_node *ni,
         return err;
     }
 
-    if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
+    if (k->k_cipher == IEEE80211_CIPHER_GCMP_256 &&
+        !(ic->ic_caps & IEEE80211_C_GCMP_256))
+        return ieee80211_set_key(ic, ni, k);
+    if (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+        k->k_cipher != IEEE80211_CIPHER_GCMP_256) {
         /* Fallback to software crypto for other ciphers. */
         return (ieee80211_set_key(ic, ni, k));
     }
     
     memset(&cmd, 0, sizeof(cmd));
     
-    cmd.common.key_flags = htole16(IWX_STA_KEY_FLG_CCM |
+    cmd.common.key_flags = htole16(
+                                   (k->k_cipher == IEEE80211_CIPHER_GCMP_256 ?
+                                    IWX_STA_KEY_FLG_GCMP : IWX_STA_KEY_FLG_CCM) |
                                    IWX_STA_KEY_FLG_WEP_KEY_MAP |
                                    ((k->k_id << IWX_STA_KEY_FLG_KEYID_POS) &
                                     IWX_STA_KEY_FLG_KEYID_MSK));
@@ -17747,6 +17778,11 @@ iwx_set_key_hw(struct ieee80211com *ic, struct ieee80211_node *ni,
     } else
         cmd.common.key_offset = 0;
     
+    if (k->k_cipher == IEEE80211_CIPHER_GCMP_256)
+        cmd.common.key_flags |= htole16(IWX_STA_KEY_FLG_KEY_32BYTES);
+    if (ni != NULL && !(k->k_flags & IEEE80211_KEY_GROUP) &&
+        (ni->ni_flags & IEEE80211_NODE_MFP))
+        cmd.common.key_flags |= htole16(IWX_STA_KEY_MFP);
     memcpy(cmd.common.key, k->k_key, MIN(sizeof(cmd.common.key), k->k_len));
     cmd.common.sta_id = IWX_STATION_ID;
     
@@ -17812,7 +17848,9 @@ iwx_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     struct iwx_add_sta_key_cmd cmd;
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
-    if (sc->sc_use_mld_api && k->k_cipher == IEEE80211_CIPHER_CCMP) {
+    if (sc->sc_use_mld_api &&
+        (k->k_cipher == IEEE80211_CIPHER_CCMP ||
+         k->k_cipher == IEEE80211_CIPHER_GCMP_256)) {
         int err = that->iwx_mld_set_key(sc, ni, k, 1);
         if (err)
             XYLogE("MLD key removal failed: %d\n", err);
@@ -17828,7 +17866,8 @@ iwx_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
         return;
     }
 
-    if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
+    if (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+        k->k_cipher != IEEE80211_CIPHER_GCMP_256) {
         /* Fallback to software crypto for other ciphers. */
         ieee80211_delete_key(ic, ni, k);
         return;
@@ -22994,6 +23033,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_caps =
     IEEE80211_C_WEP |        /* WEP */
     IEEE80211_C_RSN |        /* WPA/RSN */
+    IEEE80211_C_MFP |        /* Intel iwlwifi supports 802.11w */
     IEEE80211_C_SCANALL |    /* device scans all channels at once */
     IEEE80211_C_SCANALLBAND |    /* device scans all bands at once */
     IEEE80211_C_MONITOR |    /* monitor mode supported */

@@ -582,9 +582,11 @@ struct JoinRequest {
 inline bool validCipherKey(uint32_t cipher, uint32_t length, uint16_t flags,
                            uint16_t index, uint32_t rscLength) {
     // Native WCL accepts PMK/MSK for enterprise, not legacy PTK/GTK.
+    // Suite-B PMKs use the 30-byte reserved area after key[32].
     (void)flags; // PTK/GTK selectors do not apply to PMK material.
     (void)index;
-    return (cipher == 6 || cipher == 7 || cipher == 9) && length == 32 && rscLength <= 8;
+    return (cipher == 6 || cipher == 7 || cipher == 9) &&
+        (length == 32 || length == 48) && rscLength <= 8;
 }
 
 inline bool validRSNOverride(const uint8_t *ie, size_t length) {
@@ -597,6 +599,107 @@ inline bool validRSNOverride(const uint8_t *ie, size_t length) {
 }
 
 enum class LegacyAuth { Invalid, Open, Wep, Personal, PersonalSAE, Enterprise, EnhancedOpen };
+enum class EnterpriseMode : uint8_t { None, Legacy, WPA3Transition, WPA3Only, SuiteB192 };
+
+inline EnterpriseMode enterpriseMode(uint32_t upperAuth) {
+    const uint32_t wpa = 1u << 0;
+    const uint32_t wpa2 = 1u << 2;
+    const uint32_t sha256Enterprise = 1u << 11;
+    const uint32_t wpa3Enterprise = 1u << 14;
+    if (!(upperAuth & wpa3Enterprise))
+        return (upperAuth & (wpa | wpa2 | sha256Enterprise)) ?
+            EnterpriseMode::Legacy : EnterpriseMode::None;
+    if (upperAuth & wpa)
+        return EnterpriseMode::None;
+    return (upperAuth & (wpa2 | sha256Enterprise)) ?
+        EnterpriseMode::WPA3Transition : EnterpriseMode::WPA3Only;
+}
+
+inline bool rsnHasAkm(const uint8_t *ie, size_t length, uint8_t selector) {
+    if (!validRSNOverride(ie, length) || length < 8 || ie[0] != 48)
+        return false;
+    size_t offset = 4;
+    if (offset + 4 > length)
+        return false;
+    offset += 4;
+    if (offset + 2 > length)
+        return false;
+    unsigned pairs = read16(ie + offset);
+    offset += 2;
+    if (pairs > (length - offset) / 4)
+        return false;
+    offset += size_t(pairs) * 4;
+    if (offset + 2 > length)
+        return false;
+    unsigned akms = read16(ie + offset);
+    offset += 2;
+    if (akms > (length - offset) / 4)
+        return false;
+    for (unsigned i = 0; i < akms; ++i, offset += 4)
+        if (ie[offset] == 0 && ie[offset + 1] == 0x0f &&
+            ie[offset + 2] == 0xac && ie[offset + 3] == selector)
+            return true;
+    return false;
+}
+
+inline bool rsnHasPairwiseCipher(const uint8_t *ie, size_t length,
+                                 uint8_t selector) {
+    if (!validRSNOverride(ie, length) || length < 8 || ie[0] != 48)
+        return false;
+    size_t offset = 8;
+    if (offset + 2 > length)
+        return false;
+    unsigned pairs = read16(ie + offset);
+    offset += 2;
+    if (pairs > (length - offset) / 4)
+        return false;
+    for (unsigned i = 0; i < pairs; ++i, offset += 4)
+        if (ie[offset] == 0 && ie[offset + 1] == 0x0f &&
+            ie[offset + 2] == 0xac && ie[offset + 3] == selector)
+            return true;
+    return false;
+}
+
+inline bool rsnHasGroupMgmtCipher(const uint8_t *ie, size_t length,
+                                  uint8_t selector) {
+    if (!validRSNOverride(ie, length) || length < 8 || ie[0] != 48)
+        return false;
+    size_t offset = 4 + 4;
+    if (offset + 2 > length)
+        return false;
+    unsigned pairs = read16(ie + offset);
+    offset += 2;
+    if (pairs > (length - offset) / 4)
+        return false;
+    offset += size_t(pairs) * 4;
+    if (offset + 2 > length)
+        return false;
+    unsigned akms = read16(ie + offset);
+    offset += 2;
+    if (akms > (length - offset) / 4)
+        return false;
+    offset += size_t(akms) * 4;
+    if (offset + 2 + 2 > length)
+        return false;
+    offset += 2;
+    unsigned pmkids = read16(ie + offset);
+    offset += 2;
+    if (pmkids > (length - offset) / 16 || offset + 4 > length)
+        return false;
+    offset += size_t(pmkids) * 16;
+    return offset + 4 <= length && ie[offset] == 0 &&
+        ie[offset + 1] == 0x0f && ie[offset + 2] == 0xac &&
+        ie[offset + 3] == selector;
+}
+
+inline EnterpriseMode enterpriseMode(const JoinRequest &join) {
+    EnterpriseMode mode = enterpriseMode(join.upperAuth);
+    if (mode == EnterpriseMode::WPA3Only &&
+        rsnHasAkm(join.rsn, join.rsnLength, 12) &&
+        rsnHasPairwiseCipher(join.rsn, join.rsnLength, 9))
+        return EnterpriseMode::SuiteB192;
+    return mode;
+}
 
 enum class DerivedCredentialKind : uint8_t { Personal, SAE };
 struct DerivedCredentialCache {
@@ -672,9 +775,18 @@ inline LegacyAuth classifyLegacyAuth(const JoinRequest &j) {
     }
     const uint32_t personal = (1u << 1) | (1u << 3) | (1u << 10);
     const uint32_t enterprise = (1u << 0) | (1u << 2) | (1u << 11);
+    const uint32_t wpa3Enterprise = 1u << 14;
+    const uint32_t wpa3FtEnterprise = 1u << 15;
     const uint32_t sae = 1u << 12;
-    if (j.upperAuth & ~(personal | enterprise | sae)) return LegacyAuth::Invalid;
+    if (j.upperAuth & ~(personal | enterprise | sae | wpa3Enterprise |
+                       wpa3FtEnterprise))
+        return LegacyAuth::Invalid;
+    if (j.upperAuth & wpa3FtEnterprise) return LegacyAuth::Invalid;
     if ((j.upperAuth & sae) && j.upperAuth != sae) return LegacyAuth::Invalid;
+    if ((j.upperAuth & wpa3Enterprise) && (j.upperAuth & (personal | sae)))
+        return LegacyAuth::Invalid;
+    if ((j.upperAuth & wpa3Enterprise) && (j.upperAuth & (1u << 0)))
+        return LegacyAuth::Invalid;
     if ((j.upperAuth & personal) && (j.upperAuth & enterprise)) return LegacyAuth::Invalid;
     if (j.upperAuth & personal) {
         if (j.keyLength == 32 && (j.keyCipher == 6 || j.keyCipher == 7))
@@ -694,8 +806,9 @@ inline LegacyAuth classifyLegacyAuth(const JoinRequest &j) {
             return LegacyAuth::Invalid;
         return LegacyAuth::PersonalSAE;
     }
-    if (j.upperAuth & enterprise)
-        return (!j.keyLength || (j.keyLength == 32 && (j.keyCipher == 6 || j.keyCipher == 7))) ?
+    if ((j.upperAuth & enterprise) || (j.upperAuth & wpa3Enterprise))
+        return (!j.keyLength || (j.keyLength == 32 && (j.keyCipher == 6 || j.keyCipher == 7)) ||
+                (j.keyLength == 48 && (j.keyCipher == 6 || j.keyCipher == 7))) ?
             LegacyAuth::Enterprise : LegacyAuth::Invalid;
     return LegacyAuth::Invalid;
 }

@@ -397,8 +397,9 @@ ieee80211_keyrun(struct ieee80211com *ic, u_int8_t *macaddr)
 		ieee80211_node_leave(ic, ni);
 		return EINVAL;
 	}
-	memcpy(ni->ni_pmk, pmk->pmk_key, IEEE80211_PMK_LEN);
-	memcpy(ni->ni_pmkid, pmk->pmk_pmkid, IEEE80211_PMKID_LEN);
+	memcpy(ni->ni_pmk, pmk->pmk_key, pmk->pmk_len);
+	ni->ni_pmk_len = pmk->pmk_len;
+	ieee80211_pmksa_get_pmkid(ic, ni, pmk, ni->ni_pmkid);
 	ni->ni_flags |= IEEE80211_NODE_PMK;
 
 	/* initiate key exchange (4-Way Handshake) with STA */

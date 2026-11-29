@@ -98,6 +98,8 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
     struct ieee80211_eapol_key *key;
     u_int16_t info, desc;
     int totlen, bodylen, paylen;
+    const size_t key_hdr_len = ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms);
     
     ifp->if_ibytes += mbuf_pkthdr_len(m);
     
@@ -108,10 +110,10 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
     }
     mbuf_adj(m, sizeof(*eh));
     
-    if (mbuf_pkthdr_len(m) < sizeof(*key))
+    if (mbuf_pkthdr_len(m) < key_hdr_len)
         goto done;
-    if (mbuf_len(m) < sizeof(*key) &&
-        (mbuf_pullup(&m, sizeof(*key)))) {
+    if (mbuf_len(m) < key_hdr_len &&
+        (mbuf_pullup(&m, key_hdr_len))) {
         ic->ic_stats.is_rx_nombuf++;
         goto done;
     }
@@ -130,19 +132,24 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
     /* check packet body length */
     bodylen = BE_READ_2(key->len);
     totlen = 4 + bodylen;
-    if (mbuf_pkthdr_len(m) < totlen || totlen > MCLBYTES)
+    if (totlen < key_hdr_len || mbuf_pkthdr_len(m) < totlen ||
+        totlen > MCLBYTES)
         goto done;
     
     /* check key data length */
-    paylen = BE_READ_2(key->paylen);
-    if (paylen > totlen - sizeof(*key))
+    paylen = ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
+    if (paylen > totlen - key_hdr_len)
         goto done;
     
     info = BE_READ_2(key->info);
     
     /* discard EAPOL-Key frames with an unknown descriptor version */
     desc = info & EAPOL_KEY_VERSION_MASK;
-    if (ni->ni_rsnakms == IEEE80211_AKM_OWE ||
+    if (ieee80211_is_sha384_akm((enum ieee80211_akm)ni->ni_rsnakms)) {
+        if (desc != EAPOL_KEY_DESC_USE_AKM)
+            goto done;
+    } else if (ni->ni_rsnakms == IEEE80211_AKM_OWE ||
         (ieee80211_node_allow_wpa3(ic, ni) &&
          ni->ni_sae.sae_state == SAE_STATE_ACCEPTED)) {
         if (desc != EAPOL_KEY_DESC_USE_AKM)
@@ -409,8 +416,10 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
     }
     
     /* parse key data field (may contain an encapsulated PMKID) */
-    frm = (const u_int8_t *)&key[1];
-    efrm = frm + BE_READ_2(key->paylen);
+    frm = ieee80211_eapol_key_data_const(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
+    efrm = frm + ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
     
     pmkid = NULL;
     while (frm + 2 <= efrm) {
@@ -434,8 +443,11 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
 #ifdef AIRPORT_WCL
     if (ieee80211_rsn_uses_mld(ic, ni)) {
         struct ieee80211_mlo_kdes kdes;
-        if (ieee80211_parse_mlo_kdes(ic, (const uint8_t *)&key[1],
-                BE_READ_2(key->paylen), &kdes) != 0 || kdes.mac == NULL ||
+        if (ieee80211_parse_mlo_kdes(ic, ieee80211_eapol_key_data_const(key,
+                (enum ieee80211_akm)ni->ni_rsnakms),
+                ieee80211_eapol_key_data_len(key,
+                (enum ieee80211_akm)ni->ni_rsnakms), &kdes) != 0 ||
+            kdes.mac == NULL ||
             !IEEE80211_ADDR_EQ(kdes.mac, ieee80211_rsn_peer_addr(ic, ni)))
             return;
     }
@@ -453,17 +465,23 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
                      ether_sprintf(ni->ni_macaddr)));
             return;
         }
-        memcpy(ni->ni_pmk, pmk->pmk_key, IEEE80211_PMK_LEN);
+        memcpy(ni->ni_pmk, pmk->pmk_key, pmk->pmk_len);
+        ni->ni_pmk_len = pmk->pmk_len;
+        ieee80211_pmksa_get_pmkid(ic, ni, pmk, ni->ni_pmkid);
     } else if (ieee80211_node_allow_wpa3(ic, ni) &&
         ni->ni_sae.sae_state == SAE_STATE_ACCEPTED) {
         memcpy(ni->ni_pmk, ni->ni_sae.sae_pmk, IEEE80211_PMK_LEN);
+        ni->ni_pmk_len = IEEE80211_PMK_LEN;
     } else if (ni->ni_rsnakms == IEEE80211_AKM_OWE) {
         if (ni->ni_owe.state != 2 || !(ni->ni_flags & IEEE80211_NODE_PMK) ||
             (pmkid != NULL && timingsafe_bcmp(pmkid + 6, ni->ni_pmkid,
                 IEEE80211_PMKID_LEN) != 0))
             return;
-    } else    /* use pre-shared key */
+        ni->ni_pmk_len = IEEE80211_PMK_LEN;
+    } else {    /* use pre-shared key */
         memcpy(ni->ni_pmk, ic->ic_psk, IEEE80211_PMK_LEN);
+        ni->ni_pmk_len = IEEE80211_PMK_LEN;
+    }
     ni->ni_flags |= IEEE80211_NODE_PMK;
     
     /* save authenticator's nonce (ANonce) */
@@ -473,7 +491,8 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
     arc4random_buf(ic->ic_nonce, EAPOL_KEY_NONCE_LEN);
     
     /* TPTK = CalcPTK(PMK, ANonce, SNonce) */
-    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk, ieee80211_rsn_peer_addr(ic, ni),
+    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk,
+                         ni->ni_pmk_len, ieee80211_rsn_peer_addr(ic, ni),
                          ieee80211_rsn_own_addr(ic, ni), ni->ni_nonce, ic->ic_nonce, &tptk);
     
     /* We are now expecting a new pairwise key. */
@@ -515,7 +534,8 @@ ieee80211_recv_4way_msg2(struct ieee80211com *ic,
     /* NB: replay counter has already been verified by caller */
     
     /* PTK = CalcPTK(ANonce, SNonce) */
-    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk, ic->ic_myaddr,
+    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk,
+                         ni->ni_pmk_len, ic->ic_myaddr,
                          ni->ni_macaddr, ni->ni_nonce, key->nonce, &tptk);
     
     /* check Key MIC field using KCK */
@@ -543,6 +563,7 @@ ieee80211_recv_4way_msg2(struct ieee80211com *ic,
         ieee80211_node_leave(ic, ni);
         return;
     }
+    ieee80211_pmksa_update_suite_b(ic, ni);
     
     if (ic->ic_if.if_flags & IFF_DEBUG)
         XYLog("%s: received msg %d/%d of the %s handshake from %s\n",
@@ -642,7 +663,8 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
         return;
     }
     /* TPTK = CalcPTK(PMK, ANonce, SNonce) */
-    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk, ieee80211_rsn_peer_addr(ic, ni),
+    ieee80211_derive_ptk((enum ieee80211_akm)ni->ni_rsnakms, ni->ni_pmk,
+                         ni->ni_pmk_len, ieee80211_rsn_peer_addr(ic, ni),
                          ieee80211_rsn_own_addr(ic, ni), key->nonce, ic->ic_nonce, &tptk);
     
     info = BE_READ_2(key->info);
@@ -658,14 +680,18 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
     
     /* if encrypted, decrypt Key Data field using KEK */
     if ((info & EAPOL_KEY_ENCRYPTED) &&
-        ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek) != 0) {
+        ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek,
+            ni->ni_ptk.kek_len, ieee80211_eapol_key_mic_len(
+            (enum ieee80211_akm)ni->ni_rsnakms)) != 0) {
         DPRINTF(("decryption failed\n"));
         return;
     }
     
     /* parse key data field */
-    frm = (const u_int8_t *)&key[1];
-    efrm = frm + BE_READ_2(key->paylen);
+    frm = ieee80211_eapol_key_data_const(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
+    efrm = frm + ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
     
     /*
      * Some WPA1+WPA2 APs (like hostapd) appear to include both WPA and
@@ -724,7 +750,10 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
 #ifdef AIRPORT_WCL
     if (mlo && (((info & (EAPOL_KEY_ENCRYPTED | EAPOL_KEY_INSTALL | EAPOL_KEY_SECURE)) !=
             (EAPOL_KEY_ENCRYPTED | EAPOL_KEY_INSTALL | EAPOL_KEY_SECURE)) ||
-        ieee80211_parse_mlo_kdes(ic, (const uint8_t *)&key[1], BE_READ_2(key->paylen), &kdes) != 0 ||
+        ieee80211_parse_mlo_kdes(ic, ieee80211_eapol_key_data_const(key,
+                (enum ieee80211_akm)ni->ni_rsnakms),
+                ieee80211_eapol_key_data_len(key,
+                (enum ieee80211_akm)ni->ni_rsnakms), &kdes) != 0 ||
         ieee80211_validate_mlo_keys(ic, ni, &kdes, 1) != 0)) {
         reason = IEEE80211_REASON_RSN_DIFFERENT_IE;
         goto deauth;
@@ -1004,6 +1033,8 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
                 ic->ic_rsngroupcipher = ni->ni_rsngroupcipher;
         }
     }
+    if (reason == 0)
+        ieee80211_pmksa_update_suite_b(ic, ni);
 deauth:
     if (reason != 0) {
         IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
@@ -1043,6 +1074,7 @@ ieee80211_recv_4way_msg4(struct ieee80211com *ic,
     timeout_del(&ni->ni_eapol_to);
     ni->ni_rsn_state = RSNA_PTKINITDONE;
     ni->ni_rsn_retries = 0;
+    ieee80211_pmksa_update_suite_b(ic, ni);
     
     if (ni->ni_rsncipher != IEEE80211_CIPHER_USEGROUP) {
         struct ieee80211_key *k;
@@ -1103,8 +1135,10 @@ ieee80211_recv_4way_msg2or4(struct ieee80211com *ic,
     }
     
     /* parse key data field (check if an RSN IE is present) */
-    frm = (const u_int8_t *)&key[1];
-    efrm = frm + BE_READ_2(key->paylen);
+    frm = ieee80211_eapol_key_data_const(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
+    efrm = frm + ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
     
     rsnie = NULL;
     while (frm + 2 <= efrm) {
@@ -1186,14 +1220,18 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
     
     /* check that encrypted and decrypt Key Data field using KEK */
     if (!(info & EAPOL_KEY_ENCRYPTED) ||
-        ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek) != 0) {
+        ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek,
+            ni->ni_ptk.kek_len, ieee80211_eapol_key_mic_len(
+            (enum ieee80211_akm)ni->ni_rsnakms)) != 0) {
         DPRINTF(("decryption failed\n"));
         return;
     }
     
     /* parse key data field (shall contain a GTK KDE) */
-    frm = (const u_int8_t *)&key[1];
-    efrm = frm + BE_READ_2(key->paylen);
+    frm = ieee80211_eapol_key_data_const(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
+    efrm = frm + ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
     
     gtk = igtk = bigtk = NULL;
     while (frm + 2 <= efrm) {
@@ -1226,7 +1264,10 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
 #ifdef AIRPORT_WCL
     if (ieee80211_rsn_uses_mld(ic, ni)) {
         struct ieee80211_mlo_kdes kdes;
-        if (ieee80211_parse_mlo_kdes(ic, (const uint8_t *)&key[1], BE_READ_2(key->paylen), &kdes) != 0 ||
+        if (ieee80211_parse_mlo_kdes(ic, ieee80211_eapol_key_data_const(key,
+                (enum ieee80211_akm)ni->ni_rsnakms),
+                ieee80211_eapol_key_data_len(key,
+                (enum ieee80211_akm)ni->ni_rsnakms), &kdes) != 0 ||
             ieee80211_validate_mlo_keys(ic, ni, &kdes, 0) != 0 ||
             ieee80211_install_mlo_keys(ic, ni, &kdes) != 0) {
             reason = IEEE80211_REASON_AUTH_LEAVE;
@@ -1404,7 +1445,9 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
      * EAPOL-Key data field is encrypted even though WPA doesn't set
      * the ENCRYPTED bit in the info field.
      */
-    if (ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek) != 0) {
+    if (ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek,
+        ni->ni_ptk.kek_len, ieee80211_eapol_key_mic_len(
+        (enum ieee80211_akm)ni->ni_rsnakms)) != 0) {
         DPRINTF(("decryption failed\n"));
         return;
     }
@@ -1415,7 +1458,8 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
         return;
     
     /* check that the data length is large enough to hold the key */
-    if (BE_READ_2(key->paylen) < keylen)
+    if (ieee80211_eapol_key_data_len(key,
+        (enum ieee80211_akm)ni->ni_rsnakms) < keylen)
         return;
     
     info = BE_READ_2(key->info);
@@ -1423,7 +1467,8 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
     /* map GTK to 802.11 key */
     kid = (info >> EAPOL_KEY_WPA_KID_SHIFT) & 3;
     k = &ic->ic_nw_keys[kid];
-    gtk = (const uint8_t *)&key[1]; /* key data field contains the GTK */
+    gtk = ieee80211_eapol_key_data_const(key,
+        (enum ieee80211_akm)ni->ni_rsnakms);
     if (ieee80211_must_update_group_key(k, gtk, keylen)) {
         ieee80211_reset_key_slot(ic, ni, k);
         k->k_id = kid;    /* 0-3 */

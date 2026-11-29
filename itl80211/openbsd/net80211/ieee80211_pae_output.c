@@ -97,9 +97,15 @@ ieee80211_send_eapol_key(struct ieee80211com *ic, mbuf_t m,
     key->desc = (ni->ni_rsnprotos == IEEE80211_PROTO_RSN) ?
     EAPOL_KEY_DESC_IEEE80211 : EAPOL_KEY_DESC_WPA;
     
+    const enum ieee80211_akm akm = (enum ieee80211_akm)ni->ni_rsnakms;
+    const size_t mic_len = ieee80211_eapol_key_mic_len(akm);
+    const size_t hdr_len = ieee80211_eapol_key_header_len(akm);
+    u_int8_t *key_data = ieee80211_eapol_key_data(key, akm);
     info = BE_READ_2(key->info);
-    /* use V3 or use-AKM descriptor if KDF is SHA256-based */
-    if (ieee80211_is_sha256_akm((enum ieee80211_akm)ni->ni_rsnakms)) {
+    /* Suite-B-192 uses the AKM-defined MIC and descriptor. */
+    if (ieee80211_is_sha384_akm(akm)) {
+        info |= EAPOL_KEY_DESC_USE_AKM;
+    } else if (ieee80211_is_sha256_akm(akm)) {
         if (ni->ni_rsnakms == IEEE80211_AKM_OWE ||
             (ieee80211_node_allow_wpa3(ic, ni) &&
              ni->ni_sae.sae_state == SAE_STATE_ACCEPTED))
@@ -116,7 +122,7 @@ ieee80211_send_eapol_key(struct ieee80211com *ic, mbuf_t m,
     BE_WRITE_2(key->info, info);
     
     len = mbuf_len(m) - sizeof(struct ether_header);
-    BE_WRITE_2(key->paylen, len - sizeof(*key));
+    BE_WRITE_2(key_data - 2, len - hdr_len);
     BE_WRITE_2(key->len, len - 4);
     
 #ifndef IEEE80211_STA_ONLY
@@ -126,7 +132,8 @@ ieee80211_send_eapol_key(struct ieee80211com *ic, mbuf_t m,
             info &= ~EAPOL_KEY_ENCRYPTED;
             BE_WRITE_2(key->info, info);
         }
-        ieee80211_eapol_key_encrypt(ic, key, ptk->kek);
+        ieee80211_eapol_key_encrypt(ic, key, ptk->kek,
+            ptk->kek_len, mic_len);
         
         if ((info & EAPOL_KEY_VERSION_MASK) != EAPOL_KEY_DESC_V1) {
             /* AES Key Wrap adds 8 bytes + padding */
@@ -238,13 +245,13 @@ ieee80211_add_igtk_kde(u_int8_t *frm, const struct ieee80211_key *k)
     _KASSERT(k->k_flags & IEEE80211_KEY_IGTK);
     
     *frm++ = IEEE80211_ELEMID_VENDOR;
-    *frm++ = 4 + 24;
+    *frm++ = 4 + 8 + k->k_len;
     memcpy(frm, IEEE80211_OUI, 3); frm += 3;
     *frm++ = IEEE80211_KDE_IGTK;
     LE_WRITE_2(frm, k->k_id); frm += 2;
     LE_WRITE_6(frm, k->k_tsc); frm += 6;    /* IPN */
-    memcpy(frm, k->k_key, 16);
-    return frm + 16;
+    memcpy(frm, k->k_key, k->k_len);
+    return frm + k->k_len;
 }
 #endif	/* IEEE80211_STA_ONLY */
 
@@ -255,7 +262,8 @@ ieee80211_get_eapol_key(int flags, int type, u_int pktlen)
     
     /* reserve space for 802.11 encapsulation and EAPOL-Key header */
     pktlen += sizeof(struct ieee80211_frame) + LLC_SNAPFRAMELEN +
-    sizeof(struct ieee80211_eapol_key);
+    sizeof(struct ieee80211_eapol_key) +
+    (EAPOL_KEY_MIC_MAX_LEN - EAPOL_KEY_MIC_LEN);
     
     if (pktlen > MCLBYTES)
         panic("EAPOL-Key frame too large: %u", pktlen);
@@ -301,7 +309,8 @@ ieee80211_send_4way_msg1(struct ieee80211com *ic, struct ieee80211_node *ni)
         return ENOMEM;
     }
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_PAIRWISE | EAPOL_KEY_KEYACK;
     BE_WRITE_2(key->info, info);
@@ -312,10 +321,11 @@ ieee80211_send_4way_msg1(struct ieee80211com *ic, struct ieee80211_node *ni)
     keylen = ieee80211_cipher_keylen(ni->ni_rsncipher);
     BE_WRITE_2(key->keylen, keylen);
     
-    frm = (u_int8_t *)&key[1];
+    frm = ieee80211_eapol_key_data(key, (enum ieee80211_akm)ni->ni_rsnakms);
     /* NB: WPA does not have PMKID KDE */
     if (ni->ni_rsnprotos == IEEE80211_PROTO_RSN &&
-        ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms))
+        ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms) &&
+        ieee80211_pmkid_is_set(ni->ni_pmkid))
         frm = ieee80211_add_pmkid_kde(frm, ni->ni_pmkid);
     
     size_t l = frm - (u_int8_t *)key;
@@ -383,7 +393,8 @@ ieee80211_send_4way_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_PAIRWISE | EAPOL_KEY_KEYMIC;
     BE_WRITE_2(key->info, info);
@@ -394,7 +405,7 @@ ieee80211_send_4way_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
     /* copy the supplicant's nonce (SNonce) */
     memcpy(key->nonce, ic->ic_nonce, EAPOL_KEY_NONCE_LEN);
     
-    frm = (u_int8_t *)&key[1];
+    frm = ieee80211_eapol_key_data(key, (enum ieee80211_akm)ni->ni_rsnakms);
     /* add the WPA/RSN IE used in the (Re)Association Request */
     if (ni->ni_rsnprotos == IEEE80211_PROTO_WPA) {
         int keylen;
@@ -461,16 +472,23 @@ ieee80211_send_4way_msg3(struct ieee80211com *ic, struct ieee80211_node *ni)
         k = &ic->ic_nw_keys[ic->ic_def_txkey];
         m = ieee80211_get_eapol_key(MBUF_DONTWAIT, MT_DATA,
                                     2 + IEEE80211_RSNIE_MAXLEN + 2 + 6 + k->k_len + 15 +
-                                    ((ni->ni_flags & IEEE80211_NODE_MFP) ? 2 + 28 : 0));
+                                    ((ni->ni_flags & IEEE80211_NODE_MFP) ?
+                                     2 + 4 + 8 +
+                                     ieee80211_cipher_keylen(
+                                         ni->ni_rsngroupmgmtcipher) : 0));
     } else { /* WPA */
         m = ieee80211_get_eapol_key(MBUF_DONTWAIT, MT_DATA,
                                     2 + IEEE80211_WPAIE_MAXLEN +
-                                    ((ni->ni_flags & IEEE80211_NODE_MFP) ? 2 + 28 : 0));
+                                    ((ni->ni_flags & IEEE80211_NODE_MFP) ?
+                                     2 + 4 + 8 +
+                                     ieee80211_cipher_keylen(
+                                         ni->ni_rsngroupmgmtcipher) : 0));
     }
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_PAIRWISE | EAPOL_KEY_KEYACK | EAPOL_KEY_KEYMIC;
     if (ni->ni_rsncipher != IEEE80211_CIPHER_USEGROUP)
@@ -485,7 +503,7 @@ ieee80211_send_4way_msg3(struct ieee80211com *ic, struct ieee80211_node *ni)
     keylen = ieee80211_cipher_keylen(ni->ni_rsncipher);
     BE_WRITE_2(key->keylen, keylen);
     
-    frm = (u_int8_t *)&key[1];
+    frm = ieee80211_eapol_key_data(key, (enum ieee80211_akm)ni->ni_rsnakms);
     /* add the WPA/RSN IE included in Beacon/Probe Response */
     if (ni->ni_rsnprotos == IEEE80211_PROTO_RSN) {
         frm = ieee80211_add_rsn(frm, ic, ic->ic_bss);
@@ -539,7 +557,8 @@ ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni)
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_PAIRWISE | EAPOL_KEY_KEYMIC;
     
@@ -559,10 +578,13 @@ ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni)
     
 #ifdef AIRPORT_WCL
     if (kde_len)
-        ieee80211_add_mlo_mac_kde((uint8_t *)&key[1], ic, ni);
+        ieee80211_add_mlo_mac_kde(ieee80211_eapol_key_data(key,
+            (enum ieee80211_akm)ni->ni_rsnakms), ic, ni);
 #endif
-    mbuf_pkthdr_setlen(m, sizeof(*key) + kde_len);
-    mbuf_setlen(m, sizeof(*key) + kde_len);
+    mbuf_pkthdr_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms) + kde_len);
+    mbuf_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms) + kde_len);
 
     /* Preserve the pre-key TX policy if this M4 waits in the output queue. */
     if ((ic->ic_flags & IEEE80211_F_RSNON) &&
@@ -613,12 +635,14 @@ ieee80211_send_group_msg1(struct ieee80211com *ic, struct ieee80211_node *ni)
     m = ieee80211_get_eapol_key(MBUF_DONTWAIT, MT_DATA,
                                 ((ni->ni_rsnprotos == IEEE80211_PROTO_WPA) ?
                                  k->k_len : 2 + 6 + k->k_len) +
-                                ((ni->ni_flags & IEEE80211_NODE_MFP) ? 2 + 28 : 0) +
+                ((ni->ni_flags & IEEE80211_NODE_MFP) ? 2 + 4 + 8 +
+                 ieee80211_cipher_keylen(ni->ni_rsngroupmgmtcipher) : 0) +
                                 15);
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_KEYACK | EAPOL_KEY_KEYMIC | EAPOL_KEY_SECURE |
     EAPOL_KEY_ENCRYPTED;
@@ -626,7 +650,7 @@ ieee80211_send_group_msg1(struct ieee80211com *ic, struct ieee80211_node *ni)
     ni->ni_replaycnt++;
     BE_WRITE_8(key->replaycnt, ni->ni_replaycnt);
     
-    frm = (u_int8_t *)&key[1];
+    frm = ieee80211_eapol_key_data(key, (enum ieee80211_akm)ni->ni_rsnakms);
     if (ni->ni_rsnprotos == IEEE80211_PROTO_WPA) {
         /* WPA does not have GTK KDE */
         BE_WRITE_2(key->keylen, k->k_len);
@@ -681,7 +705,8 @@ ieee80211_send_group_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info = EAPOL_KEY_KEYMIC | EAPOL_KEY_SECURE;
     
@@ -698,8 +723,10 @@ ieee80211_send_group_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
     BE_WRITE_2(key->info, info);
     
     /* empty key data field */
-    mbuf_pkthdr_setlen(m, sizeof(*key));
-    mbuf_setlen(m, sizeof(*key));
+    mbuf_pkthdr_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
+    mbuf_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     if (ic->ic_if.if_flags & IFF_DEBUG)
         XYLog("%s: sending msg %d/%d of the %s handshake to %s\n",
@@ -726,7 +753,8 @@ ieee80211_send_eapol_key_req(struct ieee80211com *ic,
     if (m == NULL)
         return ENOMEM;
     key = mtod(m, struct ieee80211_eapol_key *);
-    memset(key, 0, sizeof(*key));
+    memset(key, 0, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     info |= EAPOL_KEY_REQUEST;
     BE_WRITE_2(key->info, info);
@@ -740,8 +768,10 @@ ieee80211_send_eapol_key_req(struct ieee80211com *ic,
     ni->ni_reqreplaycnt++;
     
     /* empty key data field */
-    mbuf_pkthdr_setlen(m, sizeof(*key));
-    mbuf_setlen(m, sizeof(*key));
+    mbuf_pkthdr_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
+    mbuf_setlen(m, ieee80211_eapol_key_header_len(
+        (enum ieee80211_akm)ni->ni_rsnakms));
     
     if (ic->ic_if.if_flags & IFF_DEBUG)
         XYLog("%s: sending EAPOL-Key request to %s\n",

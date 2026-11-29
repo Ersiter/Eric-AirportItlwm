@@ -7605,6 +7605,10 @@ iwn_read_firmware_tlv(struct iwn_softc *sc, struct iwn_fw_info *fw,
             if (len % sizeof(uint32_t))
                 break;
             sc->tlv_feature_flags = LE_READ_4(ptr);
+            if (sc->tlv_feature_flags & IWN_UCODE_TLV_FLAGS_MFP)
+                sc->sc_ic.ic_caps |= IEEE80211_C_MFP;
+            else
+                sc->sc_ic.ic_caps &= ~IEEE80211_C_MFP;
             DPRINTF(("feature: 0x%08x\n", sc->tlv_feature_flags));
             break;
         default:

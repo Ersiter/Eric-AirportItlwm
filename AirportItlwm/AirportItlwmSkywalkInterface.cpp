@@ -382,6 +382,9 @@ setCIPHER_KEY(struct apple80211_key *key)
 #else
 
     XYLog("%s\n", __FUNCTION__);
+    if (!key || key->key_len > sizeof(key->key) + sizeof(key->pad) ||
+        key->key_rsc_len > sizeof(key->key_rsc))
+        return kIOReturnBadArgument;
     const char* keydump = hexdump(key->key, key->key_len);
     const char* rscdump = hexdump(key->key_rsc, key->key_rsc_len);
     const char* eadump = hexdump(key->key_ea.octet, APPLE80211_ADDR_LEN);
@@ -390,6 +393,8 @@ setCIPHER_KEY(struct apple80211_key *key)
     static_assert(__offsetof(struct apple80211_key, wowl_kck_len) == 100, "struct corrupted");
     static_assert(__offsetof(struct apple80211_key, wowl_kek_len) == 120, "struct corrupted");
     static_assert(__offsetof(struct apple80211_key, wowl_kck_key) == 104, "struct corrupted");
+    static_assert(sizeof(key->key) + sizeof(key->pad) >=
+        IEEE80211_PMK_MAX_LEN, "Suite-B PMK exceeds apple80211_key storage");
     if (keydump && rscdump && eadump)
         XYLog("Set key request: len=%d cipher_type=%d flags=%d index=%d key=%s rsc_len=%d rsc=%s ea=%s\n",
               key->key_len, key->key_cipher_type, key->key_flags, key->key_index, keydump, key->key_rsc_len, rscdump, eadump);
@@ -425,18 +430,32 @@ setCIPHER_KEY(struct apple80211_key *key)
             }
             break;
         case APPLE80211_CIPHER_PMK:
-            XYLog("Setting WPA PMK is not supported\n");
-            break;
         case APPLE80211_CIPHER_MSK:
-            XYLog("Setting MSK\n");
-            ieee80211_pmksa_add(fHalService->get80211Controller(), IEEE80211_AKM_8021X,
-                                fHalService->get80211Controller()->ic_bss->ni_macaddr, key->key, 0);
-            break;
         case APPLE80211_CIPHER_PMKSA:
-            XYLog("Setting WPA PMKSA\n");
-            ieee80211_pmksa_add(fHalService->get80211Controller(), IEEE80211_AKM_8021X,
-                                fHalService->get80211Controller()->ic_bss->ni_macaddr, key->key, 0);
+            XYLog("Setting enterprise PMK/MSK\n");
+        {
+            auto ic = fHalService->get80211Controller();
+            auto ni = ic->ic_bss;
+            if (ni == nullptr || !ieee80211_is_8021x_akm(
+                    (enum ieee80211_akm)ni->ni_rsnakms) ||
+                key->key_len != ieee80211_akm_pmk_len(
+                    (enum ieee80211_akm)ni->ni_rsnakms)) {
+                XYLogE("Enterprise PMK does not match the negotiated AKM\n");
+                return kIOReturnBadArgument;
+            }
+            uint8_t any = 0;
+            for (auto byte : key->key_ea.octet)
+                any |= byte;
+            if (any && !IEEE80211_ADDR_EQ(key->key_ea.octet, ni->ni_bssid)) {
+                XYLogE("Enterprise PMK is for a different BSSID\n");
+                return kIOReturnBadArgument;
+            }
+            if (ieee80211_pmksa_add(ic,
+                    (enum ieee80211_akm)ni->ni_rsnakms, ni->ni_macaddr,
+                    key->key, key->key_len, 0) == nullptr)
+                return kIOReturnNoMemory;
             break;
+        }
     }
     //fInterface->postMessage(APPLE80211_M_CIPHER_KEY_CHANGED);
     return kIOReturnSuccess;

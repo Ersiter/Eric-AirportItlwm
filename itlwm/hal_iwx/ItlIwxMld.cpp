@@ -1985,6 +1985,10 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
         }
     } else if (k->k_cipher == IEEE80211_CIPHER_CCMP && k->k_len == 16) {
         flags |= IWX_MLD_SEC_KEY_FLAG_CIPHER_CCMP;
+    } else if (k->k_cipher == IEEE80211_CIPHER_GCMP_256 &&
+        k->k_len == 32) {
+        flags |= IWX_MLD_SEC_KEY_FLAG_CIPHER_GCMP |
+            IWX_MLD_SEC_KEY_FLAG_KEY_SIZE;
     } else {
         iwx_mld_log_key_reject(k, remove, "cipher");
         return ENOTSUP;
@@ -2060,6 +2064,7 @@ iwx_mld_rm_sta_local(struct iwx_softc *sc, struct iwx_node *in)
     for (int i = 0; i < IEEE80211_GROUP_NKID; i++) {
         struct ieee80211_key *key = &ic->ic_nw_keys[i];
         if (key->k_cipher != IEEE80211_CIPHER_CCMP &&
+            key->k_cipher != IEEE80211_CIPHER_GCMP_256 &&
             !ieee80211_is_bip_cipher(key->k_cipher))
             continue;
         if (ieee80211_is_bip_cipher(key->k_cipher))
@@ -2161,6 +2166,7 @@ iwx_mld_remove_sta_keys(struct iwx_softc *sc, struct iwx_node *in)
     for (int i = 0; i < IEEE80211_GROUP_NKID; i++) {
         key = &ic->ic_nw_keys[i];
         if (key->k_cipher != IEEE80211_CIPHER_CCMP &&
+            key->k_cipher != IEEE80211_CIPHER_GCMP_256 &&
             !ieee80211_is_bip_cipher(key->k_cipher)) {
             if (key->k_flags & IEEE80211_KEY_SWCRYPTO)
                 ieee80211_delete_key(ic, &in->in_ni, key);
@@ -2194,7 +2200,8 @@ iwx_mld_remove_sta_keys(struct iwx_softc *sc, struct iwx_node *in)
         }
     }
     key = &in->in_ni.ni_pairwise_key;
-    if (key->k_cipher == IEEE80211_CIPHER_CCMP) {
+    if (key->k_cipher == IEEE80211_CIPHER_CCMP ||
+        key->k_cipher == IEEE80211_CIPHER_GCMP_256) {
         err = iwx_mld_set_key(sc, &in->in_ni, key, 1);
         if (err) {
             iwx_mld_log_failure(sc, "deauth", "pairwise-key-remove",

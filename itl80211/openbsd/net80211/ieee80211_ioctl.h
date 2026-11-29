@@ -252,6 +252,7 @@ struct ieee80211_wpapsk {
 #define IEEE80211_WPA_CIPHER_CCMP	0x08
 #define IEEE80211_WPA_CIPHER_WEP104	0x10
 #define IEEE80211_WPA_CIPHER_BIP	0x20
+#define IEEE80211_WPA_CIPHER_GCMP_256	0x40
 
 #define IEEE80211_WPA_AKM_PSK		0x01
 #define IEEE80211_WPA_AKM_8021X		0x02
@@ -259,6 +260,7 @@ struct ieee80211_wpapsk {
 #define IEEE80211_WPA_AKM_SHA256_8021X	0x08
 #define IEEE80211_WPA_AKM_SAE		0x10
 #define IEEE80211_WPA_AKM_OWE		0x20
+#define IEEE80211_WPA_AKM_SHA384_8021X	0x40
 
 struct ieee80211_wpaparams {
 	char	i_name[IFNAMSIZ];		/* if_name, e.g. "wi0" */

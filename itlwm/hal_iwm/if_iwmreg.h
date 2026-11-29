@@ -4536,10 +4536,12 @@ struct iwm_lq_cmd {
 #define IWM_TX_CMD_SEC_CCM        0x02
 #define IWM_TX_CMD_SEC_TKIP        0x03
 #define IWM_TX_CMD_SEC_EXT        0x04
+#define IWM_TX_CMD_SEC_GCMP        0x05
 #define IWM_TX_CMD_SEC_MSK        0x07
 #define IWM_TX_CMD_SEC_WEP_KEY_IDX_POS    6
 #define IWM_TX_CMD_SEC_WEP_KEY_IDX_MSK    0xc0
 #define IWM_TX_CMD_SEC_KEY128        0x08
+#define IWM_TX_CMD_SEC_KEY_FROM_TABLE    0x10
 
 /* TODO: how does these values are OK with only 16 bit variable??? */
 /*
@@ -5903,6 +5905,7 @@ struct iwm_umac_scan_iter_complete_notif {
 #define IWM_STA_KEY_FLG_CCM        (2 << 0)
 #define IWM_STA_KEY_FLG_TKIP        (3 << 0)
 #define IWM_STA_KEY_FLG_EXT        (4 << 0)
+#define IWM_STA_KEY_FLG_GCMP        (5 << 0)
 #define IWM_STA_KEY_FLG_CMAC        (6 << 0)
 #define IWM_STA_KEY_FLG_ENC_UNKNOWN    (7 << 0)
 #define IWM_STA_KEY_FLG_EN_MSK        (7 << 0)
@@ -5911,6 +5914,7 @@ struct iwm_umac_scan_iter_complete_notif {
 #define IWM_STA_KEY_FLG_KEYID_MSK    (3 << IWM_STA_KEY_FLG_KEYID_POS)
 #define IWM_STA_KEY_NOT_VALID        (1 << 11)
 #define IWM_STA_KEY_FLG_WEP_13BYTES    (1 << 12)
+#define IWM_STA_KEY_FLG_KEY_32BYTES    (1 << 12)
 #define IWM_STA_KEY_MULTICAST        (1 << 14)
 #define IWM_STA_KEY_MFP            (1 << 15)
 

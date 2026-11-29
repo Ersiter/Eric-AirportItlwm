@@ -150,8 +150,8 @@ ieee80211_print_ess(struct ieee80211_ess *ess)
         if (ess->rsnprotos & IEEE80211_PROTO_WPA)
             XYLog(",wpa1");
         
-        if (ess->rsnakms & IEEE80211_AKM_8021X ||
-            ess->rsnakms & IEEE80211_AKM_SHA256_8021X)
+        if (ess->rsnakms & (IEEE80211_AKM_8021X |
+            IEEE80211_AKM_SHA256_8021X | IEEE80211_AKM_SHA384_8021X))
             XYLog(",802.1x");
         XYLog(" ");
         
@@ -165,6 +165,8 @@ ieee80211_print_ess(struct ieee80211_ess *ess)
             XYLog(" tkip");
         if (ess->rsnciphers & IEEE80211_CIPHER_CCMP)
             XYLog(" ccmp");
+        if (ess->rsnciphers & IEEE80211_CIPHER_GCMP_256)
+            XYLog(" gcmp256");
     }
     if (ess->flags & IEEE80211_F_WEPON) {
         int i = ess->def_txkey;
@@ -306,6 +308,8 @@ ieee80211_ess_setwpaparms(struct ieee80211_ess *ess,
         ess->rsnakms |= IEEE80211_AKM_8021X;
     if (wpa->i_akms & IEEE80211_WPA_AKM_SHA256_8021X)
         ess->rsnakms |= IEEE80211_AKM_SHA256_8021X;
+    if (wpa->i_akms & IEEE80211_WPA_AKM_SHA384_8021X)
+        ess->rsnakms |= IEEE80211_AKM_SHA384_8021X;
     if (wpa->i_akms & IEEE80211_WPA_AKM_SAE)
         ess->rsnakms |= IEEE80211_AKM_SAE;
     if (wpa->i_akms & IEEE80211_WPA_AKM_OWE)
@@ -319,6 +323,8 @@ ieee80211_ess_setwpaparms(struct ieee80211_ess *ess,
         ess->rsngroupcipher = IEEE80211_CIPHER_TKIP;
     else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_CCMP)
         ess->rsngroupcipher = IEEE80211_CIPHER_CCMP;
+    else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_GCMP_256)
+        ess->rsngroupcipher = IEEE80211_CIPHER_GCMP_256;
     else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_WEP104)
         ess->rsngroupcipher = IEEE80211_CIPHER_WEP104;
     else  {	/* set to default */
@@ -333,6 +339,8 @@ ieee80211_ess_setwpaparms(struct ieee80211_ess *ess,
         ess->rsnciphers |= IEEE80211_CIPHER_TKIP;
     if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_CCMP)
         ess->rsnciphers |= IEEE80211_CIPHER_CCMP;
+    if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_GCMP_256)
+        ess->rsnciphers |= IEEE80211_CIPHER_GCMP_256;
     if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_USEGROUP)
         ess->rsnciphers = IEEE80211_CIPHER_USEGROUP;
     if (ess->rsnciphers == 0) { /* set to default (CCMP, TKIP if WPA1) */
@@ -344,7 +352,8 @@ ieee80211_ess_setwpaparms(struct ieee80211_ess *ess,
     ess->flags |= IEEE80211_F_RSNON;
     
     if (ess->rsnakms &
-        (IEEE80211_AKM_8021X|IEEE80211_AKM_SHA256_8021X))
+        (IEEE80211_AKM_8021X | IEEE80211_AKM_SHA256_8021X |
+         IEEE80211_AKM_SHA384_8021X))
         ess->flags |= IEEE80211_JOIN_8021X;
     
     return ENETRESET;
@@ -1144,6 +1153,7 @@ ieee80211_match_bss(struct ieee80211com *ic, struct ieee80211_node *ni,
         if (ni->ni_rsngroupcipher != IEEE80211_CIPHER_WEP40 &&
             ni->ni_rsngroupcipher != IEEE80211_CIPHER_TKIP &&
             ni->ni_rsngroupcipher != IEEE80211_CIPHER_CCMP &&
+            ni->ni_rsngroupcipher != IEEE80211_CIPHER_GCMP_256 &&
             ni->ni_rsngroupcipher != IEEE80211_CIPHER_WEP104)
             fail |= IEEE80211_NODE_ASSOCFAIL_WPA_PROTO;
         if ((ni->ni_rsnciphers & ic->ic_rsnciphers) == 0)
@@ -1158,12 +1168,37 @@ ieee80211_match_bss(struct ieee80211com *ic, struct ieee80211_node *ni,
                !(ni->ni_rsncaps & IEEE80211_RSNCAP_MFPC)))))
             fail |= IEEE80211_NODE_ASSOCFAIL_WPA_PROTO;
 
+#ifdef AIRPORT_WCL
+        if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_WPA3_ONLY &&
+            (!(ni->ni_rsnprotos & IEEE80211_PROTO_RSN) ||
+             !(ni->ni_rsnakms & IEEE80211_AKM_SHA256_8021X) ||
+             ni->ni_rsnciphers != IEEE80211_CIPHER_CCMP ||
+             ni->ni_rsngroupcipher != IEEE80211_CIPHER_CCMP ||
+             !(ic->ic_caps & IEEE80211_C_MFP) ||
+             (ni->ni_rsncaps & (IEEE80211_RSNCAP_MFPC |
+                                IEEE80211_RSNCAP_MFPR)) !=
+                 (IEEE80211_RSNCAP_MFPC | IEEE80211_RSNCAP_MFPR)))
+            fail |= IEEE80211_NODE_ASSOCFAIL_WPA_PROTO;
+        if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_SUITE_B_192 &&
+            (!(ni->ni_rsnprotos & IEEE80211_PROTO_RSN) ||
+             !(ni->ni_rsnakms & IEEE80211_AKM_SHA384_8021X) ||
+             ni->ni_rsnciphers != IEEE80211_CIPHER_GCMP_256 ||
+             ni->ni_rsngroupcipher != IEEE80211_CIPHER_GCMP_256 ||
+             !(ic->ic_caps & IEEE80211_C_MFP) ||
+             !(ic->ic_caps & IEEE80211_C_GCMP_256) ||
+             (ni->ni_rsngroupmgmtcipher != IEEE80211_CIPHER_BIP_GMAC_256) ||
+             (ni->ni_rsncaps & (IEEE80211_RSNCAP_MFPC |
+                                IEEE80211_RSNCAP_MFPR)) !=
+                 (IEEE80211_RSNCAP_MFPC | IEEE80211_RSNCAP_MFPR)))
+            fail |= IEEE80211_NODE_ASSOCFAIL_WPA_PROTO;
+#endif
+
         /* Management ciphers must be supported by the selected firmware path. */
         if ((ni->ni_rsncaps & IEEE80211_RSNCAP_MFPC) &&
             (!ieee80211_is_bip_cipher(ni->ni_rsngroupmgmtcipher) ||
              ((ni->ni_rsngroupmgmtcipher == IEEE80211_CIPHER_BIP_GMAC_128 ||
                ni->ni_rsngroupmgmtcipher == IEEE80211_CIPHER_BIP_GMAC_256) &&
-              !ic->ic_mld_gmac)))
+              !(ic->ic_mld_gmac || (ic->ic_caps & IEEE80211_C_GCMP_256)))))
             fail |= IEEE80211_NODE_ASSOCFAIL_WPA_PROTO;
         
         /* we do not support MFP but AP requires it */
@@ -1701,12 +1736,25 @@ ieee80211_choose_rsnparams(struct ieee80211com *ic)
     
     /* filter out unsupported AKMPs */
     ni->ni_rsnakms &= ic->ic_rsnakms;
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_WPA3_ONLY)
+        ni->ni_rsnakms &= IEEE80211_AKM_SHA256_8021X;
+    else if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_SUITE_B_192)
+        ni->ni_rsnakms &= IEEE80211_AKM_SHA384_8021X;
+#endif
     if ((ni->ni_rsnxecaps & IEEE80211_RSNXECAP_H2E) == 0 &&
         (ni->ni_chan == NULL ||
          !ieee80211_sae_hnp_compat_allowed(0, ni->ni_chan->ic_freq)))
         ni->ni_rsnakms &= ~IEEE80211_AKM_SAE;
     /* Prefer SAE only when the negotiated PWE method is available. */
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_SUITE_B_192 &&
+        (ni->ni_rsnakms & IEEE80211_AKM_SHA384_8021X))
+        ni->ni_rsnakms = IEEE80211_AKM_SHA384_8021X;
+    else if ((((ni->ni_rsnxecaps & IEEE80211_RSNXECAP_H2E) &&
+#else
     if ((((ni->ni_rsnxecaps & IEEE80211_RSNXECAP_H2E) &&
+#endif
           ic->ic_sae_pt_valid) ||
          ((ni->ni_rsnxecaps & IEEE80211_RSNXECAP_H2E) == 0 &&
           ic->ic_sae_password_len != 0 && ni->ni_chan != NULL &&
@@ -1727,22 +1775,35 @@ ieee80211_choose_rsnparams(struct ieee80211com *ic)
         else
             ni->ni_rsnakms = IEEE80211_AKM_SHA256_PSK;
     } else {
-        if (ni->ni_rsnakms & IEEE80211_AKM_SHA256_8021X)
+        if (ni->ni_rsnakms & IEEE80211_AKM_SHA384_8021X)
+            ni->ni_rsnakms = IEEE80211_AKM_SHA384_8021X;
+        else if (ni->ni_rsnakms & IEEE80211_AKM_SHA256_8021X)
             ni->ni_rsnakms = IEEE80211_AKM_SHA256_8021X;
         else
             ni->ni_rsnakms = IEEE80211_AKM_8021X;
         /* check if we have a cached PMK for this AP */
         if (ni->ni_rsnprotos == IEEE80211_PROTO_RSN &&
             (pmk = ieee80211_pmksa_find(ic, ni, NULL)) != NULL) {
-            memcpy(ni->ni_pmkid, pmk->pmk_pmkid,
-                   IEEE80211_PMKID_LEN);
-            ni->ni_flags |= IEEE80211_NODE_PMKID;
+            ieee80211_pmksa_get_pmkid(ic, ni, pmk, ni->ni_pmkid);
+            for (u_int i = 0; i < IEEE80211_PMKID_LEN; i++)
+                if (ni->ni_pmkid[i] != 0) {
+                    ni->ni_flags |= IEEE80211_NODE_PMKID;
+                    break;
+                }
         }
     }
     
     /* filter out unsupported pairwise ciphers */
     ni->ni_rsnciphers &= ic->ic_rsnciphers;
-    /* prefer CCMP over TKIP */
+    /* Suite-B-192 uses GCMP-256 exclusively; otherwise prefer CCMP. */
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_SUITE_B_192) {
+        if (ni->ni_rsnciphers & IEEE80211_CIPHER_GCMP_256)
+            ni->ni_rsnciphers = IEEE80211_CIPHER_GCMP_256;
+        else
+            ni->ni_rsnciphers = IEEE80211_CIPHER_NONE;
+    } else
+#endif
     if (ni->ni_rsnciphers & IEEE80211_CIPHER_CCMP)
         ni->ni_rsnciphers = IEEE80211_CIPHER_CCMP;
     else
@@ -1753,6 +1814,13 @@ ieee80211_choose_rsnparams(struct ieee80211com *ic)
     if ((ic->ic_caps & IEEE80211_C_MFP) &&
         (ni->ni_rsncaps & IEEE80211_RSNCAP_MFPC))
         ni->ni_flags |= IEEE80211_NODE_MFP;
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_WPA3_ONLY ||
+        ic->ic_wcl_enterprise_mode == IEEE80211_WCL_ENTERPRISE_SUITE_B_192) {
+        ni->ni_rsncaps |= IEEE80211_RSNCAP_MFPR;
+        ni->ni_flags |= IEEE80211_NODE_MFP;
+    }
+#endif
 }
 
 int
@@ -3403,6 +3471,7 @@ ieee80211_node_join_rsn(struct ieee80211com *ic, struct ieee80211_node *ni)
     
     if (!ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms)) {
         memcpy(ni->ni_pmk, ic->ic_psk, IEEE80211_PMK_LEN);
+        ni->ni_pmk_len = IEEE80211_PMK_LEN;
         ni->ni_flags |= IEEE80211_NODE_PMK;
         (void)ieee80211_send_4way_msg1(ic, ni);
     } else if (ni->ni_flags & IEEE80211_NODE_PMK) {

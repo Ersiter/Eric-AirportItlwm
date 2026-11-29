@@ -50,7 +50,9 @@ enum ieee80211_cipher {
 	IEEE80211_CIPHER_WEP104		= 0x00000010,
 	IEEE80211_CIPHER_BIP		= 0x00000020,	/* BIP-CMAC-128 */
 	IEEE80211_CIPHER_BIP_GMAC_128	= 0x00000040,
-	IEEE80211_CIPHER_BIP_GMAC_256	= 0x00000080
+	IEEE80211_CIPHER_BIP_GMAC_256	= 0x00000080,
+	IEEE80211_CIPHER_GCMP		= 0x00000100,
+	IEEE80211_CIPHER_GCMP_256	= 0x00000200
 };
 
 static __inline int
@@ -73,7 +75,8 @@ enum ieee80211_akm {
 	IEEE80211_AKM_SHA256_8021X	= 0x00000004,	/* 11w */
 	IEEE80211_AKM_SHA256_PSK	= 0x00000008,	/* 11w */
 	IEEE80211_AKM_SAE		= 0x00000010,
-	IEEE80211_AKM_OWE		= 0x00000020
+	IEEE80211_AKM_OWE		= 0x00000020,
+	IEEE80211_AKM_SHA384_8021X	= 0x00000040
 };
 
 #define IEEE80211_TKIP_HDRLEN	8
@@ -95,6 +98,19 @@ enum ieee80211_akm {
 #define IEEE80211_GCMP_PNLEN        6
 
 #define IEEE80211_PMK_LEN	32
+#define IEEE80211_PMK_MAX_LEN	48
+#define IEEE80211_PTK_KCK_MAX_LEN	24
+#define IEEE80211_PTK_KEK_MAX_LEN	32
+#define IEEE80211_PTK_TK_MAX_LEN	32
+
+static __inline int
+ieee80211_pmkid_is_set(const u_int8_t *pmkid)
+{
+	for (size_t i = 0; i < IEEE80211_PMKID_LEN; i++)
+		if (pmkid[i] != 0)
+			return 1;
+	return 0;
+}
 
 #ifdef _KERNEL 
 
@@ -105,7 +121,8 @@ static __inline int
 ieee80211_is_8021x_akm(enum ieee80211_akm akm)
 {
 	return akm == IEEE80211_AKM_8021X ||
-	    akm == IEEE80211_AKM_SHA256_8021X;
+	    akm == IEEE80211_AKM_SHA256_8021X ||
+	    akm == IEEE80211_AKM_SHA384_8021X;
 }
 
 static __inline int
@@ -114,6 +131,88 @@ ieee80211_is_sha256_akm(enum ieee80211_akm akm)
 	return akm == IEEE80211_AKM_SHA256_8021X ||
 	    akm == IEEE80211_AKM_SHA256_PSK || akm == IEEE80211_AKM_SAE ||
 	    akm == IEEE80211_AKM_OWE;
+}
+
+static __inline int
+ieee80211_is_sha384_akm(enum ieee80211_akm akm)
+{
+	return akm == IEEE80211_AKM_SHA384_8021X;
+}
+
+static __inline size_t
+ieee80211_akm_pmk_len(enum ieee80211_akm akm)
+{
+	return ieee80211_is_sha384_akm(akm) ? 48 : IEEE80211_PMK_LEN;
+}
+
+static __inline size_t
+ieee80211_akm_kck_len(enum ieee80211_akm akm)
+{
+	return ieee80211_is_sha384_akm(akm) ? 24 : 16;
+}
+
+static __inline size_t
+ieee80211_akm_kek_len(enum ieee80211_akm akm)
+{
+	return ieee80211_is_sha384_akm(akm) ? 32 : 16;
+}
+
+static __inline size_t
+ieee80211_eapol_key_mic_len(enum ieee80211_akm akm)
+{
+	return ieee80211_is_sha384_akm(akm) ? 24 : EAPOL_KEY_MIC_LEN;
+}
+
+#define IEEE80211_EAPOL_KEY_MIC_OFFSET	81
+
+static __inline u_int8_t *
+ieee80211_eapol_key_mic_ptr(struct ieee80211_eapol_key *key)
+{
+	return (u_int8_t *)key + IEEE80211_EAPOL_KEY_MIC_OFFSET;
+}
+
+static __inline const u_int8_t *
+ieee80211_eapol_key_mic_ptr_const(const struct ieee80211_eapol_key *key)
+{
+	return (const u_int8_t *)key + IEEE80211_EAPOL_KEY_MIC_OFFSET;
+}
+
+static __inline size_t
+ieee80211_eapol_key_header_len(enum ieee80211_akm akm)
+{
+	return IEEE80211_EAPOL_KEY_MIC_OFFSET +
+	    ieee80211_eapol_key_mic_len(akm) + 2;
+}
+
+static __inline u_int8_t *
+ieee80211_eapol_key_data(struct ieee80211_eapol_key *key,
+    enum ieee80211_akm akm)
+{
+	return (u_int8_t *)key + ieee80211_eapol_key_header_len(akm);
+}
+
+static __inline const u_int8_t *
+ieee80211_eapol_key_data_const(const struct ieee80211_eapol_key *key,
+    enum ieee80211_akm akm)
+{
+	return (const u_int8_t *)key + ieee80211_eapol_key_header_len(akm);
+}
+
+static __inline u_int16_t
+ieee80211_eapol_key_data_len(const struct ieee80211_eapol_key *key,
+    enum ieee80211_akm akm)
+{
+	const u_int8_t *p = ieee80211_eapol_key_data_const(key, akm);
+	return ((u_int16_t)p[0] << 8) | p[1];
+}
+
+static __inline void
+ieee80211_eapol_key_set_data_len(struct ieee80211_eapol_key *key,
+    enum ieee80211_akm akm, u_int16_t len)
+{
+	u_int8_t *p = ieee80211_eapol_key_data(key, akm) - 2;
+	p[0] = len >> 8;
+	p[1] = len;
 }
 
 struct ieee80211_key {
@@ -147,7 +246,10 @@ struct ieee80211_pmk {
 
 	u_int8_t		pmk_pmkid[IEEE80211_PMKID_LEN];
 	u_int8_t		pmk_macaddr[IEEE80211_ADDR_LEN];
-	u_int8_t		pmk_key[IEEE80211_PMK_LEN];
+	u_int8_t		pmk_len;
+	u_int8_t		pmk_key[IEEE80211_PMK_MAX_LEN];
+	u_int8_t		pmk_kck_len;
+	u_int8_t		pmk_kck[IEEE80211_PTK_KCK_MAX_LEN];
 
 	TAILQ_ENTRY(ieee80211_pmk) pmk_next;
 };
@@ -184,17 +286,22 @@ int	ieee80211_eapol_key_check_mic(struct ieee80211_eapol_key *,
 	    const u_int8_t *, u_int32_t);
 #ifndef IEEE80211_STA_ONLY
 void	ieee80211_eapol_key_encrypt(struct ieee80211com *,
-	    struct ieee80211_eapol_key *, const u_int8_t *);
+	    struct ieee80211_eapol_key *, const u_int8_t *, size_t, size_t);
 #endif
 int	ieee80211_eapol_key_decrypt(struct ieee80211_eapol_key *,
-	    const u_int8_t *);
+	    const u_int8_t *, size_t, size_t);
 
 struct	ieee80211_pmk *ieee80211_pmksa_add(struct ieee80211com *,
-	    enum ieee80211_akm, const u_int8_t *, const u_int8_t *, u_int32_t);
+	    enum ieee80211_akm, const u_int8_t *, const u_int8_t *, size_t,
+	    u_int32_t);
 struct	ieee80211_pmk *ieee80211_pmksa_find(struct ieee80211com *,
 	    struct ieee80211_node *, const u_int8_t *);
+void	ieee80211_pmksa_update_suite_b(struct ieee80211com *,
+	    struct ieee80211_node *);
+void	ieee80211_pmksa_get_pmkid(struct ieee80211com *,
+	    struct ieee80211_node *, const struct ieee80211_pmk *, u_int8_t *);
 void	ieee80211_derive_ptk(enum ieee80211_akm, const u_int8_t *,
-	    const u_int8_t *, const u_int8_t *, const u_int8_t *,
+	    size_t, const u_int8_t *, const u_int8_t *, const u_int8_t *,
 	    const u_int8_t *, struct ieee80211_ptk *);
 int	ieee80211_cipher_keylen(enum ieee80211_cipher);
 int ieee80211_owe_prepare(struct ieee80211_node *);
@@ -231,8 +338,21 @@ mbuf_t ieee80211_ccmp_encrypt(struct ieee80211com *, mbuf_t,
 	    struct ieee80211_key *);
 int    ieee80211_ccmp_get_pn(uint64_t *, uint64_t **, mbuf_t,
                              struct ieee80211_key *);
+int    ieee80211_gcmp_get_pn(uint64_t *, uint64_t **, mbuf_t,
+	    struct ieee80211_key *);
 mbuf_t ieee80211_ccmp_decrypt(struct ieee80211com *, mbuf_t,
 	    struct ieee80211_key *);
+
+int	ieee80211_gcmp_set_key(struct ieee80211com *, struct ieee80211_key *);
+void	ieee80211_gcmp_delete_key(struct ieee80211com *,
+	    struct ieee80211_key *);
+mbuf_t ieee80211_gcmp_encrypt(struct ieee80211com *, mbuf_t,
+	    struct ieee80211_key *);
+mbuf_t ieee80211_gcmp_decrypt(struct ieee80211com *, mbuf_t,
+	    struct ieee80211_key *);
+int	ieee80211_gmac(const u_int8_t *, size_t, const u_int8_t *,
+	    size_t, const u_int8_t *, size_t, const u_int8_t *, size_t,
+	    u_int8_t[16]);
 
 int	ieee80211_bip_set_key(struct ieee80211com *, struct ieee80211_key *);
 void	ieee80211_bip_delete_key(struct ieee80211com *,
