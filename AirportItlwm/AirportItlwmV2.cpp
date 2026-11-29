@@ -415,6 +415,7 @@ bool AirportItlwm::start(IOService *provider)
         fHalService->get80211Controller()->ic_awdl_action_handler = awdlActionFrameHandler;
         fHalService->get80211Controller()->ic_awdl_data_handler = awdlDataFrameHandler;
         fHalService->get80211Controller()->ic_awdl_umi_ack = awdlUnicastMIAck;
+        fHalService->get80211Controller()->ic_awdl_ba_tx_ready = awdlBaTxReady;
         fHalService->get80211Controller()->ic_awdl_ba_accept =
             itlAWDLBootFlag("-itlawdlbaaccept") ? 1 : 0;
     }
@@ -579,6 +580,12 @@ int AirportItlwm::awdlActionFrameHandler(struct ieee80211com *ic, mbuf_t m, stru
 }
 
 #ifdef ITL_AWDL_TARGET
+int AirportItlwm::awdlBaTxReady(struct ieee80211com *ic, const uint8_t *peer, uint8_t channel)
+{
+    auto *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);
+    return that && that->fAWDLIf && that->fAWDLIf->baTxReady(peer, channel);
+}
+
 void AirportItlwm::awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer)
 {
     auto *that = OSDynamicCast(AirportItlwm, ic->ic_ac.ac_if.controller);

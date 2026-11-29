@@ -1831,11 +1831,11 @@ findPeerSchedule(const uint8_t *address, uint64_t us) const
 }
 
 uint64_t AirportItlwmAWDLInterface::
-dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) const
+dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, bool shortFrame) const
 {
     const uint64_t guardUs = 2 * 1024;
     const bool group = IEEE80211_IS_MULTICAST(address);
-    const uint64_t marginUs = group ? guardUs : kDataMarginUs;
+    const uint64_t marginUs = group || shortFrame ? guardUs : kDataMarginUs;
     if (now >= end || end - now < marginUs)
         return end;
 
@@ -1923,6 +1923,14 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) con
         candidate = boundaryAfter(candidate);
     }
     return end;
+}
+
+bool AirportItlwmAWDLInterface::
+baTxReady(const uint8_t *peer, uint8_t channel) const
+{
+    const uint64_t now = hostUs();
+    return fAWRunning && channel == fTxChan && now >= fTxSlotUs && now < fTxEndUs &&
+        dataTxTime(peer, channel, now, fTxEndUs, true) == now;
 }
 
 const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
@@ -2518,7 +2526,7 @@ uint64_t AirportItlwmAWDLInterface::
 updatePeerPauses(ieee80211com *ic, uint64_t now)
 {
     if (!ic || !ic->ic_awdl_peer_pause || !ic->ic_awdl_listener_chan ||
-        ic->ic_state != IEEE80211_S_RUN)
+        (ic->ic_state != IEEE80211_S_RUN && !ic->ic_awdl_standalone_roc))
         return 0;
     const uint8_t channel = ic->ic_awdl_listener_chan;
     uint8_t away[nitems(fPeers)][IEEE80211_ADDR_LEN];
@@ -2543,7 +2551,7 @@ updatePeerPauses(ieee80211com *ic, uint64_t now)
     const int error = ic->ic_awdl_peer_pause(ic, away, count);
     if (error == ENOTSUP)
         return 0;
-    if (error)
+    if (error && (error != EAGAIN || now + 1024 < fTxEndUs))
         next = MIN(next, now + 1024);
     return next == UINT64_MAX ? 0 : next;
 }

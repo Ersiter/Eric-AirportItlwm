@@ -12295,6 +12295,12 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         if (result)
             error = result;
     }
+    if (!error && sc->sc_use_mld_api && sc->sc_awdl_ba_reply_pending &&
+        iwx_awdl_tx_ready(ic, ic->ic_awdl_listen_chan)) {
+        that->iwx_awdl_ba_reply(sc);
+        if (sc->sc_awdl_ba_reply_pending)
+            return EAGAIN;
+    }
     return error;
 }
 
@@ -12302,13 +12308,17 @@ void ItlIwx::
 iwx_awdl_ba_reply(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
+    const uint8_t chan = ic->ic_awdl_listen_chan;
     if (!sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_pending || sc->sc_awdl_peer_busy ||
         !sc->sc_awdl_peer_added || sc->sc_awdl_peer_paused ||
-        sc->sc_awdl_peer_mgmt_qid < 0 || !iwx_awdl_tx_ready(ic, sc->sc_awdl_ba_reply_chan) ||
-        !IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, sc->sc_awdl_peer_addr))
+        sc->sc_awdl_peer_mgmt_qid < 0 || !iwx_awdl_tx_ready(ic, chan) ||
+        !IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, sc->sc_awdl_peer_addr) ||
+        sc->txq[sc->sc_awdl_peer_mgmt_qid].queued ||
+        (ic->ic_awdl_ba_tx_ready &&
+         !ic->ic_awdl_ba_tx_ready(ic, sc->sc_awdl_ba_peer, chan)))
         return;
     int err = iwx_awdl_tx_frame(sc, sc->sc_awdl_ba_reply,
-        sizeof(sc->sc_awdl_ba_reply), sc->sc_awdl_peer_mgmt_qid, sc->sc_awdl_ba_reply_chan);
+        sizeof(sc->sc_awdl_ba_reply), sc->sc_awdl_peer_mgmt_qid, chan);
     if (!err) {
         sc->sc_awdl_ba_reply_pending = 0;
         ic->ic_awdl_ba_resp_sent++;
@@ -13823,6 +13833,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     struct iwx_tx_ring *ring = &sc->txq[qid];
     if (ring->ring_count == 0 || !ring->desc || !ring->cmd)
         return ENXIO;
+    // A discovery MPDU carries this window's sync timestamp. Let the scheduler
+    // build a fresh frame once firmware has consumed the previous descriptor.
+    if (qid == sc->sc_awdl_discovery_qid && ring->queued)
+        return EAGAIN;
     if (ring->queued >= ring->hi_mark)
         return ENOBUFS;
     int idx = ring->cur & (ring->ring_count - 1);
@@ -13853,7 +13867,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     const bool qosData = qosPeerData || legacyAggregate || secondarySequence;
     const bool ready = qid == sc->sc_awdl_peer_llw_qid ?
         sc->sc_awdl_peer_llw_rate_ready : sc->sc_awdl_peer_rate_ready;
-    const bool usePeerRate = legacyAggregate ||
+    const bool peerManagement = sc->sc_use_mld_api && !dataFrame &&
+        sc->sc_awdl_peer_added && qid == sc->sc_awdl_peer_mgmt_qid &&
+        sc->sc_awdl_peer_tlc_configured && IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr);
+    const bool usePeerRate = legacyAggregate || peerManagement ||
         (qosPeerData && sc->sc_awdl_peer_tlc_configured && ready) ||
         (secondaryPeer && secondaryPeer->tlc_configured && secondaryPeer->rate_ready);
     // Group discovery has no peer rate feedback. Use the mandatory OFDM rate.
@@ -13945,7 +13962,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
 
     // Gen3 derives ACK handling from the station/TID queue; the legacy ACK bit is not in this API.
     uint32_t flags = IWX_TX_FLAGS_ENCRYPT_DIS |
-        (usePeerRate ? 0 : IWX_TX_FLAGS_CMD_RATE);
+        (usePeerRate ? 0 : IWX_TX_FLAGS_CMD_RATE) |
+        (peerManagement ? IWX_TX_FLAGS_HIGH_PRI : 0);
     uint16_t offload_assist = itlTxOffloadHeader(hdrlen, amsdu);
     uint16_t cmd_size;
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
@@ -14469,7 +14487,7 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             cmd.ac[txf].aifsn = ac->ac_aifsn;
             cmd.ac[txf].fifos_mask = (1 << txf);
             cmd.ac[txf].edca_txop = htole16(ac->ac_txoplimit * 32);
-            if (go && i == EDCA_AC_VO)
+            if ((client || go) && i == EDCA_AC_VO)
                 cmd.ac[txf].fifos_mask |= 1 << IWX_TX_FIFO_MCAST;
         }
         cmd.modify_mask = htole32(changes);

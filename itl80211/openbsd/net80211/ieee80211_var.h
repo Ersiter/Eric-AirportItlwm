@@ -754,6 +754,7 @@ struct ieee80211com {
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
     uint8_t         ic_awdl_local_channel_slots[3]; /* same channels, in the native sequence */
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
+    int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);
     uint8_t         ic_awdl_listener_chan;  /* standing listener's channel, 0 = none */
     uint16_t        ic_awdl_listener_dwell_limit_tu; /* firmware session limit */
     uint8_t         ic_awdl_listener_rx_chan; /* separate receive-only AWDL channel */

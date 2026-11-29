@@ -152,6 +152,7 @@ public:
     // AWDL peer manager, packaged like AppleBCMWLANProximityInterface does.
     // Returns 1 when the frame was AWDL and has been consumed.
     int inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi);
+    bool baTxReady(const uint8_t *peer, uint8_t channel) const;
     void confirmUnicastMI(const uint8_t *peer);
     uint64_t rxActionFrames() const { return fRxAF; }
     // awdl0's own address, as this class stored it. Not IO80211SkywalkInterface::getSelfMacAddr(): see
@@ -216,7 +217,8 @@ private:
     PeerSchedule &peerRecord(const uint8_t *address);
     const PeerSchedule *findPeerSchedule(const uint8_t *address, uint64_t us) const;
     uint8_t observedPeerChannel(uint64_t now, const uint8_t *address = nullptr) const;
-    uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) const;
+    uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
+        bool shortFrame = false) const;
     void kickDataTx(uint64_t now, const uint8_t *destination);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
