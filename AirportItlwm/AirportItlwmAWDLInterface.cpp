@@ -1015,8 +1015,8 @@ static_assert(sizeof(AWDLAWEndEvent) == 0x28, "AW end event size");
 static const uint8_t kAWDLSyncParamsTLV = 4;
 static const uint8_t kAWDLChanSeqTLV = 18;
 static const int64_t kTimerEarlyUs = 2000;     // timer may fire this much early
-// Two protected-listen lead times cover normal work-loop timer jitter.
-static const uint64_t kListenAlignedGraceUs = 24 * 1024;
+// Recover a listen timer this long after its scheduled work-loop callback.
+static const uint64_t kListenAlignedGraceUs = 24 * 1000;
 
 static uint64_t hostUs()
 {
