@@ -1015,6 +1015,8 @@ static_assert(sizeof(AWDLAWEndEvent) == 0x28, "AW end event size");
 static const uint8_t kAWDLSyncParamsTLV = 4;
 static const uint8_t kAWDLChanSeqTLV = 18;
 static const int64_t kTimerEarlyUs = 2000;     // timer may fire this much early
+// Two protected-listen lead times cover normal work-loop timer jitter.
+static const uint64_t kListenAlignedGraceUs = 24 * 1024;
 
 static uint64_t hostUs()
 {
@@ -1300,6 +1302,18 @@ postAWEvents()
 {
     syncPeerManagerCounts();
     uint64_t now = hostUs();
+    if (fListenAlignedActive &&
+        (!fListenAlignedAtUs || now > fListenAlignedAtUs + kListenAlignedGraceUs)) {
+        const uint64_t lateUs = fListenAlignedAtUs && now > fListenAlignedAtUs ?
+            now - fListenAlignedAtUs : 0;
+        fListenAlignedActive = false;
+        fListenAlignedAtUs = 0;
+        if (fListenTimer)
+            fListenTimer->cancelTimeout();
+        fListenRecovered++;
+        publishListenState();
+        AWDL_LOG("listen timer recovered %llu us late", lateUs);
+    }
     int64_t slot = (int64_t)slotUs();
     uint16_t pm = presenceMode();
     int64_t since = (int64_t)now - fRefUs + kTimerEarlyUs;
@@ -1447,9 +1461,6 @@ enum : unsigned {
     kListenDwellMinTU = 16,
     kListenDwellMaxTU = 1000,
 };
-// Two protected-listen lead times cover normal work-loop timer jitter.
-static const uint64_t kListenAlignedGraceUs = 24 * 1024;
-
 IOReturn AirportItlwmAWDLInterface::
 setProperties(OSObject *properties)
 {
@@ -1639,23 +1650,10 @@ maybeListen(uint32_t slotChannel, uint16_t seq)
         fListenSkippedHome++;
         return;
     }
-    const uint64_t now = hostUs();
-    if (fListenAlignedActive &&
-        (!fListenAlignedAtUs || now > fListenAlignedAtUs + kListenAlignedGraceUs)) {
-        const uint64_t lateUs = fListenAlignedAtUs && now > fListenAlignedAtUs ?
-            now - fListenAlignedAtUs : 0;
-        fListenAlignedActive = false;
-        fListenAlignedAtUs = 0;
-        if (fListenTimer)
-            fListenTimer->cancelTimeout();
-        fListenRecovered++;
-        publishListenState();
-        AWDL_LOG("listen timer recovered %llu us late", lateUs);
-    }
     // The peer's timeline is known: the listen timer picks the moments instead.
     if (fListenAlignedActive)
         return;
-    if (awDataAllowed() && scheduleOwnListen(now))
+    if (awDataAllowed() && scheduleOwnListen(hostUs()))
         return;
     if (++fListenSlot % fListenEveryNth)
         return;
