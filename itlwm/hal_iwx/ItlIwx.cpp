@@ -11603,6 +11603,14 @@ iwx_awdl_record_uc(struct ieee80211com *ic, uint8_t chan, int qid, const uint8_t
 static void
 iwx_awdl_record_peer(struct ieee80211com *ic, uint8_t event, const uint8_t *addr, int err)
 {
+    static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
+    /*
+     * A peer task with no target still runs through its bookkeeping path.
+     * Recording that empty target as a peer made the diagnostic counters
+     * claim discovery activity and obscured the real radio gap.
+     */
+    if (!addr || IEEE80211_ADDR_EQ(addr, zero))
+        return;
     uint32_t n = __sync_add_and_fetch(&ic->ic_awdl_peer_record_count, 1);
     struct ieee80211_awdl_peer_record *record =
         &ic->ic_awdl_peer_records[(n - 1) % IEEE80211_AWDL_PEER_RECORDS];
@@ -15405,7 +15413,7 @@ fail:
 }
 
 int ItlIwx::
-iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
+iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool preserveClient)
 {
     const bool client = sc->sc_use_mld_api && sc->sc_listener_up &&
         !sc->sc_listener_go && iwx_awdl_client_enabled();
@@ -15413,6 +15421,16 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
         return 0;
     if (sc->sc_listener_setting_up || sc->sc_listener_refitting || sc->sc_awdl_peer_busy)
         return EBUSY;
+    /*
+     * AUTH and RUN_STOP reset the infrastructure station contexts. The
+     * standing P2P-client MAC, link and queues belong to the separate AWDL
+     * context and must survive that reset. Removing its listener queue while
+     * the link is still being reprogrammed produced the firmware SCD assert.
+     */
+    if (client && preserveClient) {
+        XYLog("AWDL P2P client retained across the station transition\n");
+        return 0;
+    }
 
     const int generation = sc->sc_generation;
     sc->sc_listener_refitting = 1;
