@@ -11867,8 +11867,14 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (standing) {
         if (sc->sc_listener_setting_up)
             return EBUSY;
-        /* Allow one initial setup and one restore of an established MLD listener per boot. */
-        if (!sc->sc_listener_up && (!sc->sc_listener_tries || sc->sc_listener_restore_pending) &&
+        /*
+         * A failed or externally torn-down standing listener must be rebuilt
+         * while AWDL remains active. The old two-attempt-per-boot limit left
+         * every later AW window with up=0 after one station transition.
+         */
+        const uint64_t listenNow = iwx_uptime_us();
+        if (!sc->sc_listener_up &&
+            (!sc->sc_listener_retry_us || listenNow >= sc->sc_listener_retry_us) &&
             (sc->sc_use_mld_api ? iwx_awdl_mld_standing_ready(sc) :
              (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
               ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC))) {
@@ -11950,9 +11956,12 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             }
             if (err) {
                 sc->sc_awdl_listen_fail++;
+                sc->sc_listener_retry_us = iwx_uptime_us() + 1000000;
+                ic->ic_awdl_listener_code = err;
                 // Setup can sleep across a firmware restart; do not start ROC from that failed call.
                 return err;
             }
+            sc->sc_listener_retry_us = 0;
         }
         if (sc->sc_listener_up) {
             if (sc->sc_use_mld_api ? !iwx_awdl_mld_standing_ready(sc) :
