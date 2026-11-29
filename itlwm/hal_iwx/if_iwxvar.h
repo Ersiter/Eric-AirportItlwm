@@ -668,6 +668,7 @@ struct iwx_awdl_secondary_peer {
     uint8_t tlc_configured;
     uint8_t rate_ready;
     uint16_t tx_seq;
+    uint64_t retry_us;
     uint64_t last_use_us;
 };
 
@@ -1031,6 +1032,7 @@ struct iwx_softc {
 	bool sc_awdl_peer_llw_rate_ready;
 	uint8_t sc_awdl_peer_rate_chan;
 	uint8_t sc_awdl_peer_rate_width;
+	uint64_t sc_awdl_peer_rate_retry_us;
 	uint16_t sc_awdl_peer_tx_seq;
 	uint16_t sc_awdl_peer_llw_tx_seq;
 	uint8_t sc_awdl_ba_pending;

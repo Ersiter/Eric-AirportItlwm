@@ -7751,8 +7751,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                     statusSlot = ring->tail;
             }
             awdlStatusKnown = statusSlot >= 0;
-            const int statusFrame = statusSlot >= 0 ? statusSlot : ring->tail;
-            txd = &ring->data[statusFrame];
+            const int statusFrame = statusSlot;
+            txd = statusSlot >= 0 ? &ring->data[statusSlot] : nullptr;
             const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
                 sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
             const bool peerDataQueue = qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid;
@@ -11472,46 +11472,52 @@ iwx_awdl_record_completion(struct iwx_softc *sc, int qid, int statusSlot, int fr
     const struct iwx_tx_resp *response, uint16_t responseStatus)
 {
     auto *ic = &sc->sc_ic;
-    if (qid < 0 || qid >= (int)nitems(sc->txq) ||
-        statusFrame < 0 || statusFrame >= (int)nitems(sc->txq[qid].data))
+    if (qid < 0 || qid >= (int)nitems(sc->txq))
         return;
-    const auto &txd = sc->txq[qid].data[statusFrame];
+    const bool attributed = statusSlot >= 0 && statusFrame >= 0 &&
+        statusFrame < (int)nitems(sc->txq[qid].data);
+    const auto *txd = attributed ? &sc->txq[qid].data[statusFrame] : nullptr;
     uint32_t n = __sync_add_and_fetch(&ic->ic_awdl_tx_completion_count, 1);
     auto *record = &ic->ic_awdl_tx_completions[(n - 1) % IEEE80211_AWDL_TX_COMPLETIONS];
     __atomic_store_n(&record->sequence, 0, __ATOMIC_RELEASE);
-    record->queued_us = txd.awdl_queued_us;
+    record->queued_us = txd ? txd->awdl_queued_us : 0;
     record->done_us = iwx_uptime_us();
-    record->cmd_rate = txd.awdl_cmd_rate;
+    record->cmd_rate = txd ? txd->awdl_cmd_rate : 0;
     record->initial_rate = le32toh(response->initial_rate);
     record->tlc_info = response->tlc_info;
-    record->token = txd.awdl_token;
-    record->generation = txd.awdl_generation;
+    record->token = txd ? txd->awdl_token : 0;
+    record->generation = txd ? txd->awdl_generation : -1;
     record->completion_generation = sc->sc_generation;
-    record->qid = (uint16_t)(qid < 0 ? 0xffff : qid);
+    record->qid = (uint16_t)qid;
     record->status_slot = (uint16_t)(statusSlot < 0 ? 0xffff : statusSlot);
     record->freed = (uint16_t)MIN(freed, 0xffff);
     record->frame_count = response->frame_count;
-    record->seq = txd.awdl_seq;
+    record->seq = txd ? txd->awdl_seq : 0;
     record->byte_count = le16toh(response->byte_cnt);
     record->status = responseStatus;
     record->failure_frame = response->failure_frame;
     record->failure_rts = response->failure_rts;
-    record->expected_tid = txd.awdl_tid;
+    record->expected_tid = txd ? txd->awdl_tid : 0xff;
     record->reported_tid = response->ra_tid & 0x0f;
-    record->expected_sta = txd.awdl_sta_id;
+    record->expected_sta = txd ? txd->awdl_sta_id : 0xff;
     record->reported_sta = response->ra_tid >> 4;
-    record->phy_id = txd.awdl_phy_id;
-    record->channel = txd.awdl_channel;
+    record->phy_id = txd ? txd->awdl_phy_id : 0;
+    record->channel = txd ? txd->awdl_channel : 0;
     record->acked = iwx_tx_status_is_acked(responseStatus);
-    record->attributed = statusSlot >= 0;
-    record->frame_type = txd.awdl_fc0;
-    record->frame_control1 = txd.awdl_fc1;
-    const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
-        sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
-    const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(
-        sc->txq[qid].cmd[statusFrame].data + txSize);
-    IEEE80211_ADDR_COPY(record->addr1, wh->i_addr1);
-    IEEE80211_ADDR_COPY(record->addr2, wh->i_addr2);
+    record->attributed = attributed;
+    record->frame_type = txd ? txd->awdl_fc0 : 0;
+    record->frame_control1 = txd ? txd->awdl_fc1 : 0;
+    if (attributed) {
+        const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+            sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
+        const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(
+            sc->txq[qid].cmd[statusFrame].data + txSize);
+        IEEE80211_ADDR_COPY(record->addr1, wh->i_addr1);
+        IEEE80211_ADDR_COPY(record->addr2, wh->i_addr2);
+    } else {
+        memset(record->addr1, 0, sizeof(record->addr1));
+        memset(record->addr2, 0, sizeof(record->addr2));
+    }
     if (!record->acked)
         __sync_add_and_fetch(&ic->ic_awdl_tx_completion_fail_count, 1);
     if ((record->expected_sta != 0xff && record->expected_sta != record->reported_sta) ||
@@ -11723,17 +11729,25 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         { "sec1data", sc->sc_awdl_secondary[1].data_qid },
         { "sec1mgmt", sc->sc_awdl_secondary[1].mgmt_qid },
     };
+    const uint64_t now = iwx_uptime_us();
+    const auto retryMs = [now](uint64_t retryUS) {
+        return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
+    };
     size_t used = snprintf(buf, len,
         "up=%d chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
         "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
-        "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d",
+        "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d "
+        "peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
         sc->sc_listener_up, sc->sc_listener_chan, sc->sc_listener_refitting, sc->sc_listener_retry_us != 0,
         sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
         sc->sc_awdl_peer_rate_width,
         sc->sc_awdl_peer_tlc_configured, sc->sc_awdl_peer_rate_ready, sc->sc_awdl_peer_llw_rate_ready,
         sc->sc_awdl_secondary[0].tlc_configured,
         sc->sc_awdl_secondary[0].rate_ready,
-        sc->sc_awdl_secondary[1].tlc_configured, sc->sc_awdl_secondary[1].rate_ready);
+        sc->sc_awdl_secondary[1].tlc_configured, sc->sc_awdl_secondary[1].rate_ready,
+        (unsigned long long)retryMs(sc->sc_awdl_peer_rate_retry_us),
+        (unsigned long long)retryMs(sc->sc_awdl_secondary[0].retry_us),
+        (unsigned long long)retryMs(sc->sc_awdl_secondary[1].retry_us));
     for (unsigned i = 0; i < nitems(queues) && used < len; i++) {
         const int qid = queues[i].qid;
         if (qid <= 0 || qid >= (int)nitems(sc->txq)) {
@@ -12999,6 +13013,43 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(mldTlc), &mldTlc);
 }
 
+static void
+iwx_awdl_peer_retry_schedule(struct iwx_softc *sc, uint64_t &retryUs, int error)
+{
+    if (!error) {
+        retryUs = 0;
+        return;
+    }
+    switch (error) {
+    case EAGAIN:
+    case EBUSY:
+    case EIO:
+    case ETIMEDOUT:
+    case ENOMEM:
+    case ENOSPC:
+        break;
+    default:
+        retryUs = 0;
+        return;
+    }
+    const uint64_t due = iwx_uptime_us() + 1000000;
+    if (!retryUs || due < retryUs)
+        retryUs = due;
+    if (sc->sc_ic.ic_if.if_flags & IFF_UP)
+        sc->sc_ic.ic_if.if_timer = 1;
+}
+
+static bool
+iwx_awdl_peer_retry_pending(struct iwx_softc *sc)
+{
+    bool pending = sc->sc_awdl_peer_rate_retry_us != 0;
+    for (const auto &peer : sc->sc_awdl_secondary)
+        pending |= peer.retry_us != 0;
+    if (pending && (sc->sc_ic.ic_if.if_flags & IFF_UP))
+        sc->sc_ic.ic_if.if_timer = 1;
+    return pending;
+}
+
 int ItlIwx::
 iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
 {
@@ -13033,6 +13084,9 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
             sc->sc_listener_phy.id, nullptr);
         if (generation != sc->sc_generation)
             return ENXIO;
+        iwx_awdl_peer_retry_schedule(sc, peer.retry_us, tlcErr);
+        if (tlcErr)
+            iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, tlcErr);
         peer.tlc_configured = tlcErr ? 0 : 1;
         peer.rate_ready = 0;
     }
@@ -13085,6 +13139,7 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data)
         freePeer->used = true;
         freePeer->data_qid = freePeer->mgmt_qid = -1;
         freePeer->tlc_configured = freePeer->rate_ready = 0;
+        freePeer->retry_us = 0;
         freePeer->last_use_us = now;
         IEEE80211_ADDR_COPY(freePeer->addr, addr);
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -13116,26 +13171,32 @@ iwx_awdl_peer_task(void *arg)
     if (sc->sc_awdl_peer_busy || sc->sc_listener_refitting || !sc->sc_listener_up ||
         (sc->sc_ic.ic_state != IEEE80211_S_RUN && !iwx_awdl_standalone_roc(sc)) ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
-                         IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+                         IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+        iwx_awdl_peer_retry_pending(sc);
         return;
+    }
 
     const int generation = sc->sc_generation;
     that->iwx_awdl_listener_refit(sc);
     if (generation != sc->sc_generation || sc->sc_listener_refitting ||
-        sc->sc_listener_retry_us || !sc->sc_listener_chan)
+        sc->sc_listener_retry_us || !sc->sc_listener_chan) {
+        iwx_awdl_peer_retry_pending(sc);
         return;
+    }
 
     sc->sc_awdl_peer_busy = true;
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
-        const auto &peer = sc->sc_awdl_secondary[i];
+        auto &peer = sc->sc_awdl_secondary[i];
         if (!peer.used || (!peer.remove && peer.tlc_configured &&
             peer.data_qid >= 0 && peer.mgmt_qid >= 0))
             continue;
         const int error = that->iwx_awdl_secondary_update(sc, i);
         if (generation != sc->sc_generation)
             return;
-        if (error)
+        if (error) {
             iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
+            iwx_awdl_peer_retry_schedule(sc, peer.retry_us, error);
+        }
         if (sc->sc_flags & IWX_FLAG_HW_ERR) {
             sc->sc_awdl_peer_busy = false;
             return;
@@ -13175,6 +13236,9 @@ iwx_awdl_peer_task(void *arg)
                     sc->sc_listener_phy.id, &vht);
                 if (generation != sc->sc_generation)
                     return;
+                iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
+                if (tlcErr)
+                    iwx_awdl_record_peer(&sc->sc_ic, 3, target, tlcErr);
                 if (!tlcErr) {
                     sc->sc_awdl_peer_tlc_configured = 1;
                     sc->sc_awdl_peer_rate_ready = false;
@@ -13299,6 +13363,9 @@ iwx_awdl_peer_task(void *arg)
                 sc->sc_listener_phy.id, &vht);
             if (generation != sc->sc_generation)
                 return;
+            iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
+            if (tlcErr)
+                iwx_awdl_record_peer(&sc->sc_ic, 3, target, tlcErr);
             if (!tlcErr)
                 sc->sc_awdl_peer_tlc_configured = 1;
         }
@@ -13382,6 +13449,7 @@ done:
         }
     }
     sc->sc_awdl_peer_busy = 0;
+    iwx_awdl_peer_retry_pending(sc);
     that->iwx_awdl_ba_reply(sc);
     if ((sc->sc_awdl_ba_pending && sc->sc_awdl_peer_added &&
          IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, sc->sc_awdl_peer_addr)) ||
@@ -19888,6 +19956,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;
     sc->sc_awdl_peer_rate_width = 0;
+    sc->sc_awdl_peer_rate_retry_us = 0;
     sc->sc_awdl_peer_tx_seq = 0;
     sc->sc_awdl_peer_llw_tx_seq = 0;
     sc->sc_awdl_peer_qid = -1;
@@ -19981,6 +20050,26 @@ iwx_watchdog(struct _ifnet *ifp)
         }
         ifp->if_timer = 1;
     }
+
+    const uint64_t nowUS = iwx_uptime_us();
+    bool rateRetryPending = false;
+    bool rateRetryDue = false;
+    const auto checkRateRetry = [&](uint64_t &retryUS) {
+        if (!retryUS)
+            return;
+        if (retryUS <= nowUS) {
+            rateRetryDue = true;
+        } else {
+            rateRetryPending = true;
+        }
+    };
+    checkRateRetry(sc->sc_awdl_peer_rate_retry_us);
+    for (auto &peer : sc->sc_awdl_secondary)
+        checkRateRetry(peer.retry_us);
+    if (rateRetryDue)
+        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    if (rateRetryPending)
+        ifp->if_timer = 1;
 
     // A regulatory update deferred during a scan or join runs once the radio is idle.
     if (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_driver_ready && sc->sc_nvm.lar_enabled &&

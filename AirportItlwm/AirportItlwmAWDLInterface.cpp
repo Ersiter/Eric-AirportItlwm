@@ -3455,7 +3455,8 @@ publishSyncState()
     setProperty("AWDLAWStarts", fAWStarts, 64);
     setProperty("AWDLAWSeq", fLastSeq, 32);
     setProperty("AWDLSyncUpdates", fSyncUpdates, 64);
-    setProperty("AWDLSyncErrUs", (uint64_t)fLastSyncErrUs, 32);
+    setProperty("AWDLSyncErrUs",
+        (uint64_t)(fLastSyncErrUs < 0 ? -fLastSyncErrUs : fLastSyncErrUs), 32);
     setProperty("AWDLPresenceMode", presenceMode(), 32);
 }
 
