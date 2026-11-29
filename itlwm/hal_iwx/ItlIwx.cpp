@@ -11212,6 +11212,19 @@ static bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
         (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
 }
 
+static bool iwx_awdl_mld_go_ready(const struct iwx_softc *sc)
+{
+    const auto &ic = sc->sc_ic;
+    if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
+                        IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
+        return false;
+    if (iwx_awdl_standalone_roc(sc))
+        return (!sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced) &&
+            !(sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE)) && !sc->sc_mld_phy_active;
+    return ic.ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
+        (sc->sc_flags & IWX_FLAG_STA_ACTIVE) && ic.ic_bss && ic.ic_bss->ni_port_valid;
+}
+
 /* uid of the AWDL listen scan (net80211 scans use 0); see iwx_awdl_listen. */
 #define IWX_AWDL_LISTEN_UID 1
 
@@ -11410,7 +11423,7 @@ static uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
 {
     auto &ic = sc->sc_ic;
     const auto *ni = ic.ic_bss;
-    if (sc->sc_mld_primary_link != 0 || !ni || !ni->ni_chan ||
+    if (ic.ic_state != IEEE80211_S_RUN || sc->sc_mld_primary_link != 0 || !ni || !ni->ni_chan ||
         ni->ni_chan == IEEE80211_CHAN_ANYC)
         return 0;
     const uint8_t primary = ieee80211_chan2ieee(&ic, ni->ni_chan);
@@ -11597,11 +11610,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     }
     int err;
     const bool standing = sc->sc_use_mld_api ?
-        (itlAWDLStandingFlag() && !iwx_awdl_standalone_roc(sc)) :
-        iwx_awdl_listener_enabled();
-    if (sc->sc_use_mld_api && !standing) {
-        memset(ic->ic_awdl_listener_why, 0x40, sizeof(ic->ic_awdl_listener_why));
-        ic->ic_awdl_listener_station = ic->ic_bss ?
+        itlAWDLStandingFlag() : iwx_awdl_listener_enabled();
+    if (sc->sc_use_mld_api) {
+        memset(ic->ic_awdl_listener_why, standing ? 0 : 0x40, sizeof(ic->ic_awdl_listener_why));
+        ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
     }
     if (standing) {
@@ -11609,28 +11621,26 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             return EBUSY;
         /* Allow one initial setup and one restore of an established MLD listener per boot. */
         if (!sc->sc_listener_up && (!sc->sc_listener_tries || sc->sc_listener_restore_pending) &&
-            ic->ic_state == IEEE80211_S_RUN &&
-            ic->ic_bss && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC) {
+            (sc->sc_use_mld_api ? iwx_awdl_mld_go_ready(sc) :
+             (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+              ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC))) {
             uint8_t target = 0;
             if (sc->sc_use_mld_api) {
                 target = that->iwx_awdl_standing_channel(sc);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
-                if (!target || (offHome && chan != target) ||
-                    iwx_uptime_us() < sc->sc_listener_retry_us)
+                if (!target || iwx_uptime_us() < sc->sc_listener_retry_us)
                     goto roc;
                 sc->sc_listener_retry_us = 0;
-                if (!(sc->sc_flags & IWX_FLAG_STA_ACTIVE) || !ic->ic_bss->ni_port_valid ||
-                    !ic->ic_awdl_addr_gen || sc->sc_mld_link_updates)
+                if (!ic->ic_awdl_addr_gen || sc->sc_mld_link_updates)
                     return EAGAIN;
                 if (sc->sc_aux_roc_pending || sc->sc_aux_roc_running) {
                     err = that->iwx_awdl_listen_abort(sc);
                     if (err)
                         return err;
-                    if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
-                        !ic->ic_bss->ni_port_valid || that->iwx_awdl_standing_channel(sc) != target)
+                    if (!iwx_awdl_mld_go_ready(sc) || that->iwx_awdl_standing_channel(sc) != target)
                         return EAGAIN;
                 }
-                if (offHome) {
+                if (offHome && ic->ic_state == IEEE80211_S_RUN) {
                     // iwlmld blocks EMLSR before assigning a second channel context to P2P.
                     const int generation = sc->sc_generation;
                     that->iwx_mld_roc_block_emlsr(sc);
@@ -11643,13 +11653,14 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             }
             if (sc->sc_use_mld_api) {
                 const int generation = sc->sc_generation;
+                const auto expectedState = sc->ns_nstate;
                 sc->sc_listener_setting_up = 1;
                 // Release the AUX station and queue before the GO allocates its own.
                 err = that->iwx_mld_p2p_stop(sc);
                 if (generation != sc->sc_generation)
                     return ENXIO;
-                if (!err && ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
-                    !sc->sc_listener_stop_after_setup && ic->ic_bss->ni_port_valid &&
+                if (!err && sc->ns_nstate == expectedState && iwx_awdl_mld_go_ready(sc) &&
+                    !sc->sc_listener_stop_after_setup &&
                     that->iwx_awdl_standing_channel(sc) == target) {
                     sc->sc_listener_restore_pending = false;
                     sc->sc_listener_tries++;
@@ -11667,7 +11678,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     if (generation != sc->sc_generation)
                         return ENXIO;
                 }
-                if (sc->ns_nstate != IEEE80211_S_RUN) {
+                if (sc->ns_nstate != expectedState) {
                     that->iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
                     return EAGAIN;
                 }
@@ -11696,7 +11707,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             }
         }
         if (sc->sc_listener_up) {
-            if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)
+            if (sc->sc_use_mld_api ? !iwx_awdl_mld_go_ready(sc) :
+                (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN))
                 return EBUSY;
             const uint8_t target = sc->sc_use_mld_api ? that->iwx_awdl_standing_channel(sc) : 0;
             if (sc->sc_use_mld_api && !sc->sc_listener_refitting) {
@@ -12840,8 +12852,9 @@ iwx_awdl_peer_task(void *arg)
         return;
     }
     if (sc->sc_awdl_peer_busy || sc->sc_listener_refitting || !sc->sc_listener_up ||
-        sc->sc_ic.ic_state != IEEE80211_S_RUN ||
-        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        (sc->sc_ic.ic_state != IEEE80211_S_RUN && !iwx_awdl_standalone_roc(sc)) ||
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
+                         IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return;
 
     const int generation = sc->sc_generation;
@@ -14076,12 +14089,14 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     if (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) != 2 ||
         iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) != 3)
         return ENOTSUP;
-    auto *node = reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss);
-    if (!node || !node->in_phyctxt)
-        return EAGAIN;
     const uint8_t chan = ieee80211_chan2ieee(&sc->sc_ic, sc->sc_listener_phy.channel);
-    const uint32_t phy = chan == iwx_awdl_go_home_channel(sc) ?
-        node->in_phyctxt->id : sc->sc_listener_phy.id;
+    uint32_t phy = sc->sc_listener_phy.id;
+    if (chan == iwx_awdl_go_home_channel(sc)) {
+        auto *node = reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss);
+        if (!node->in_phyctxt)
+            return EAGAIN;
+        phy = node->in_phyctxt->id;
+    }
     sc->sc_awdl_discovery_phy = phy;
     const int generation = sc->sc_generation;
     int err;
@@ -14670,9 +14685,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         setupStage(5);
     }
-    if (offHome && (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
-        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
-            IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) || sc->sc_mld_link_updates ||
+    if (go && (!iwx_awdl_mld_go_ready(sc) || sc->sc_mld_link_updates ||
         (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))) {
         char result[144];
         snprintf(result, sizeof(result),
@@ -15219,10 +15232,11 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     uint8_t chan;
     int err = 0;
 
-    if (!sc->sc_listener_up || !ic->ic_bss || !ic->ic_bss->ni_chan ||
-        ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC)
+    if (!sc->sc_listener_up)
         return;
     if (!sc->sc_use_mld_api) {
+        if (!ic->ic_bss || !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC)
+            return;
         /*
          * The country the firmware learned after the listener was placed can open 149 (or the station can
          * move off the 160 MHz group the listener sat in): move within the band while its queue is empty,

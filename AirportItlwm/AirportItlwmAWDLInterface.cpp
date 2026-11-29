@@ -2389,11 +2389,16 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             if (offChannel && homeTU)
                 dwell = MIN(dwell, homeTU);
             const uint64_t dwellEnd = now + (uint64_t)dwell * 1024;
+            const uint8_t previousListener = ic->ic_awdl_listener_chan;
             const int err = that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
                 that->fListenNextEndUs != end || that->fListenNextChan != chan ||
                 that->fListenNextTxStartUs != txStart || that->fListenNextResumeUs != resumeUs)
                 return;
+            if (!previousListener && ic->ic_awdl_listener_chan && ic->ic_awdl_listener_chan != chan) {
+                that->scheduleAlignedListen(hostUs());
+                return;
+            }
             if (huntGap)
                 that->fHuntNextUs = dwellEnd + huntGap;
             if (!err) {
