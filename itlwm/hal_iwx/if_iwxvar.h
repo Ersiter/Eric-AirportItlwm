@@ -844,6 +844,7 @@ struct iwx_softc {
 	int sc_scan_task_device_generation;
 	uint16_t sc_scan_next_channel;
 	uint8_t sc_scan_batch;
+	uint64_t sc_awdl_scan_resume_us;
 	uint8_t sc_scan_active;
 	uint8_t sc_scan_batch_pending;
 	uint8_t sc_scan_uid;

@@ -11376,8 +11376,9 @@ static bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
 static bool iwx_awdl_mld_standing_ready(const struct iwx_softc *sc)
 {
     const auto &ic = sc->sc_ic;
-    if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
-                        IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
+    if (sc->sc_scan_active ||
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
+                         IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return false;
     if (iwx_awdl_standalone_roc(sc))
         return (!sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced) &&
@@ -11728,6 +11729,10 @@ static void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &ce
 }
 
 static constexpr uint16_t kIWXAWDLDiscoveryMaxTU = 128;
+#ifdef AIRPORT_WCL
+// Leave enough airtime for a full 16-slot discovery sequence between automatic scans.
+static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
+#endif
 
 static bool iwx_awdl_go_channel_usable(const ieee80211com &ic, uint8_t chan)
 {
@@ -18507,6 +18512,17 @@ iwx_newstate_task(void *psc)
             break;
             
         case IEEE80211_S_SCAN:
+#ifdef AIRPORT_WCL
+            if (ostate == IEEE80211_S_SCAN &&
+                !ic->ic_wcl_scan_requested && !ic->ic_wcl_join_requested &&
+                ic->ic_awdl_want_data &&
+                iwx_uptime_us() < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)) {
+                IC2IFP(ic)->if_timer = 1;
+                splx(s);
+                return;
+            }
+            __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+#endif
             err = that->iwx_scan(sc);
             if (err)
                 break;
@@ -18589,6 +18605,10 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         iwx_setkey_queue_reset(sc);
     }
     
+#ifdef AIRPORT_WCL
+    if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested)
+        __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+#endif
     sc->ns_nstate = nstate;
     sc->ns_arg = arg;
     
@@ -18903,6 +18923,15 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
                           IEEE80211_F_DISABLE_BG_AUTO_CONNECT);
         return;
     }
+#ifdef AIRPORT_WCL
+    if (iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
+        ic->ic_awdl_want_data && !ic->ic_wcl_join_requested) {
+        __atomic_store_n(&sc->sc_awdl_scan_resume_us,
+            iwx_uptime_us() + kIWXAWDLScanGapUs, __ATOMIC_RELAXED);
+        iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);
+        IC2IFP(ic)->if_timer = 1;
+    }
+#endif
     ieee80211_end_scan(&ic->ic_if);
     if (sc->sc_mcc_request_pending)
         iwx_add_task(sc, systq, &sc->mcc_task);
@@ -20112,6 +20141,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_legacy_protection = false;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
+    __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;
     sc->sc_awdl_discovery_duration_tu = sc->sc_awdl_discovery_start_delay_tu = 0;
     sc->sc_awdl_discovery_qid = -1;
@@ -20186,6 +20216,26 @@ iwx_watchdog(struct _ifnet *ifp)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
     ifp->if_timer = 0;
+#ifdef AIRPORT_WCL
+    const uint64_t scanResumeUs = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
+    if (scanResumeUs && iwx_uptime_us() >= scanResumeUs)
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+                auto *sc = static_cast<struct iwx_softc *>(arg);
+                const uint64_t resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
+                if (!resume || iwx_uptime_us() < resume)
+                    return kIOReturnSuccess;
+                __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+                if (sc->sc_ic.ic_state == IEEE80211_S_SCAN && sc->ns_nstate == IEEE80211_S_SCAN &&
+                    !sc->sc_scan_active &&
+                    !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
+                                      IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+                    auto *that = container_of(sc, ItlIwx, com);
+                    that->iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
+                }
+                return kIOReturnSuccess;
+            }, sc);
+#endif
     /*
      * A queue that waits while another one is being served is not a hung device: the radio is shared between
      * links and stations, and the firmware may serve one at a time. Only when nothing at all completed for
