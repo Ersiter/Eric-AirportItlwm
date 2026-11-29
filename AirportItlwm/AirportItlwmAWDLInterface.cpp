@@ -1114,6 +1114,7 @@ stopAWTimeline(bool stopRadio)
     if (fAWTimer)
         fAWTimer->cancelTimeout();
     fListenAlignedActive = false;
+    fListenAlignedAtUs = 0;
     memset(fPeers, 0, sizeof(fPeers));
     fListenPeer = 0;
     fTxPeerUs = 0;
@@ -1155,6 +1156,7 @@ teardownAW()
     const bool wasRunning = fAWRunning;
     fAWRunning = false;
     fListenAlignedActive = false;
+    fListenAlignedAtUs = 0;
     if (wasRunning && fController) {
         ieee80211com *ic = fController->fHalService->get80211Controller();
         if (ic->ic_awdl_stop)
@@ -1445,6 +1447,8 @@ enum : unsigned {
     kListenDwellMinTU = 16,
     kListenDwellMaxTU = 1000,
 };
+// Two protected-listen lead times cover normal work-loop timer jitter.
+static const uint64_t kListenAlignedGraceUs = 24 * 1024;
 
 IOReturn AirportItlwmAWDLInterface::
 setProperties(OSObject *properties)
@@ -1479,6 +1483,7 @@ setProperties(OSObject *properties)
                 that->fListenAlign = (uint32_t)(uintptr_t)value;
                 if (!that->fListenAlign) {
                     that->fListenAlignedActive = false;
+                    that->fListenAlignedAtUs = 0;
                     if (that->fListenTimer)
                         that->fListenTimer->cancelTimeout();
                 } else if (!that->fListenAlignedActive) {
@@ -1528,6 +1533,7 @@ publishListenState()
     setProperty("AWDLListenHandover", fListenHandover, 64);
     setProperty("AWDLListenHunt", fListenHunt, 64);
     setProperty("AWDLListenAlignedActive", fListenAlignedActive);
+    setProperty("AWDLListenRecovered", fListenRecovered, 64);
     setProperty("AWDLPeerUpdates", fPeerUpdates, 64);
     setProperty("AWDLPeerPredHit", fPeerPredHit, 64);
     setProperty("AWDLPeerPredMiss", fPeerPredMiss, 64);
@@ -1633,10 +1639,23 @@ maybeListen(uint32_t slotChannel, uint16_t seq)
         fListenSkippedHome++;
         return;
     }
+    const uint64_t now = hostUs();
+    if (fListenAlignedActive &&
+        (!fListenAlignedAtUs || now > fListenAlignedAtUs + kListenAlignedGraceUs)) {
+        const uint64_t lateUs = fListenAlignedAtUs && now > fListenAlignedAtUs ?
+            now - fListenAlignedAtUs : 0;
+        fListenAlignedActive = false;
+        fListenAlignedAtUs = 0;
+        if (fListenTimer)
+            fListenTimer->cancelTimeout();
+        fListenRecovered++;
+        publishListenState();
+        AWDL_LOG("listen timer recovered %llu us late", lateUs);
+    }
     // The peer's timeline is known: the listen timer picks the moments instead.
     if (fListenAlignedActive)
         return;
-    if (awDataAllowed() && scheduleOwnListen(hostUs()))
+    if (awDataAllowed() && scheduleOwnListen(now))
         return;
     if (++fListenSlot % fListenEveryNth)
         return;
@@ -2125,6 +2144,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         fListenTimer->cancelTimeout();
         fListenTimer->wakeAtTime(abs);
         fListenAlignedActive = true;
+        fListenAlignedAtUs = start;
         if (huntGapUs)
             fListenHunt++;
         return true;
@@ -2304,6 +2324,7 @@ void AirportItlwmAWDLInterface::
 scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs)
 {
     fListenAlignedActive = false;
+    fListenAlignedAtUs = 0;
     fListenNextTxStartUs = fListenNextEndUs = fListenNextResumeUs = fListenNextHuntGapUs = 0;
     if (awDataAllowed()) {
         scheduleOwnListen(afterUs, requestAfterUs);
@@ -2337,11 +2358,13 @@ scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs)
             dwell = fListenDwellTU;
         fListenNextChan = (uint8_t)chan;
         fListenNextDwellTU = dwell;
+        const uint64_t scheduledUs = (uint64_t)(peer.refUs + k * slot - kListenLeadUs);
         uint64_t abs;
-        nanoseconds_to_absolutetime((uint64_t)(peer.refUs + k * slot - kListenLeadUs) * 1000, &abs);
+        nanoseconds_to_absolutetime(scheduledUs * 1000, &abs);
         fListenTimer->cancelTimeout();
         fListenTimer->wakeAtTime(abs);
         fListenAlignedActive = true;
+        fListenAlignedAtUs = scheduledUs;
         return;
     }
     fListenNoSlot++;
@@ -2351,8 +2374,13 @@ void AirportItlwmAWDLInterface::
 listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
 {
     AirportItlwmAWDLInterface *that = OSDynamicCast(AirportItlwmAWDLInterface, owner);
-    if (!that || !that->fListenAlignedActive || !that->fAWRunning || !that->fController)
+    if (!that)
         return;
+    if (!that->fListenAlignedActive || !that->fAWRunning || !that->fController) {
+        that->fListenAlignedActive = false;
+        that->fListenAlignedAtUs = 0;
+        return;
+    }
     const uint64_t now = hostUs();
     const uint8_t chan = that->fListenNextChan;
     const uint64_t txStart = that->fListenNextTxStartUs;
@@ -2428,6 +2456,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     uint64_t abs;
                     nanoseconds_to_absolutetime(retry * 1000, &abs);
                     timer->wakeAtTime(abs);
+                    that->fListenAlignedAtUs = retry;
                     return;
                 }
             }
@@ -3923,6 +3952,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fListenStarted = 0;
     fListenBusy = 0;
     fListenSkippedHome = 0;
+    fListenRecovered = 0;
+    fListenAlignedAtUs = 0;
     fListenDwellTU = kListenDwellTU;
     fListenEveryNth = kListenEveryNthSlot;
     fListenTimer = nullptr;

@@ -201,6 +201,8 @@ private:
     uint64_t fListenStarted;
     uint64_t fListenBusy;
     uint64_t fListenSkippedHome;
+    uint64_t fListenRecovered;
+    uint64_t fListenAlignedAtUs;
     uint32_t fListenDwellTU;        // AWDLListenDwellTU
     uint32_t fListenEveryNth;       // AWDLListenEveryNth: 1 = every eligible slot
     // Peer timeline, so a listen can start when the peer is on the channel.
