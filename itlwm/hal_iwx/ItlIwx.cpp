@@ -7408,9 +7408,9 @@ iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8
     *tid = 0xff;
     if (qid == sc->sc_aux_roc_qid) {
         if (sc->sc_use_mld_api && sc->sc_listener_up) {
-            *sta = sc->sc_listener_go ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
-            *tid = sc->sc_listener_go || iwx_awdl_client_enabled() ?
-                IWX_MGMT_TID : IWX_MAX_TID_COUNT;
+            /* The standing GO/client owns this management queue after setup. */
+            *sta = IWX_AWDL_BCAST_STA_ID;
+            *tid = IWX_MGMT_TID;
         } else {
             *sta = IWX_AUX_STA_ID;
             *tid = IWX_MAX_TID_COUNT;
@@ -9414,7 +9414,7 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
                 continue;
         } else if (sc->sc_use_mld_api && sta_id == IWX_LISTENER_STA_ID) {
             if (qid != sc->sc_awdl_listener_data_qid &&
-                (sc->sc_listener_go || qid != sc->sc_aux_roc_qid))
+                (iwx_awdl_client_enabled() || qid != sc->sc_aux_roc_qid))
                 continue;
         } else if (sc->sc_use_mld_api) {
             // MLD flush replies identify the hardware queue independently of the reported TID.
@@ -14961,9 +14961,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     const bool go = itlAWDLStandingFlag() && !iwx_awdl_standalone_roc(sc);
     const bool offHome = go && chan != iwx_awdl_go_home_channel(sc);
     const bool client = !go && iwx_awdl_client_enabled();
-    // iwlmld allocates BCAST_MGMT and MCAST stations only for AP/GO or IBSS.
-    const int mgmtSta = go ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
-    const int mgmtTid = go || client ? IWX_MGMT_TID : IWX_MAX_TID_COUNT;
+    const bool dedicatedGroup = go || client;
+    const int mgmtSta = dedicatedGroup ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
+    const int mgmtTid = dedicatedGroup ? IWX_MGMT_TID : IWX_MAX_TID_COUNT;
     const size_t staCmdSize = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD) == 2 ?
         sizeof(struct iwx_mld_sta_cfg_cmd_v2) : sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
     int generation = sc->sc_generation;
@@ -14978,8 +14978,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         sc->sc_pcitag->setProperty("AirportItlwm-AWDLSetupStage", value, 32);
     };
 
+    /* The client link needs one more station than the management one: the multicast station. */
     {
-        const int topSta = go ? IWX_AWDL_MCAST_STA_ID : mgmtSta;
+        const int topSta = dedicatedGroup ? IWX_AWDL_MCAST_STA_ID : mgmtSta;
         if (ic->ic_mld_link_count > 2 || sc->sc_capa_num_stations <= topSta || !chan)
             return ENOTSUP;
     }
@@ -15209,8 +15210,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         mac_associated = true;
     }
-    // GO registers the multicast station and its queue before broadcast management.
-    if (go) {
+    // The AWDL client also uses dedicated group queues for its direct-link frames.
+    if (dedicatedGroup) {
         setupStage(12);
         if (generation != sc->sc_generation) {
             err = ENXIO;
@@ -15252,7 +15253,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         mcast_queue_added = true;
     }
-    if (go) {
+    if (dedicatedGroup) {
         setupStage(11);
         if (generation != sc->sc_generation) {
             err = ENXIO;
@@ -15499,7 +15500,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool prese
         for (int sta : stations) {
             if (sta == IWX_AWDL_PEER_STA_ID && !sc->sc_awdl_peer_added)
                 continue;
-            if (sta != IWX_AWDL_PEER_STA_ID && (sta == IWX_LISTENER_STA_ID) != client)
+            if (sta == IWX_LISTENER_STA_ID && !client)
                 continue;
             err = iwx_flush_sta_tids(sc, sta, 0xffff);
             if (generation != sc->sc_generation)
@@ -15534,21 +15535,20 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool prese
             if (generation != sc->sc_generation)
                 return ENXIO;
         }
-        if (client) {
-            if ((err = removeQueue(sc->sc_aux_roc_qid, IWX_LISTENER_STA_ID, IWX_MGMT_TID)) ||
-                (err = removeQueue(sc->sc_awdl_listener_data_qid, IWX_LISTENER_STA_ID, 0)) ||
-                (err = removeStation(IWX_LISTENER_STA_ID)))
-                return err;
-        } else {
-            if ((err = removeQueue(sc->sc_aux_roc_qid, IWX_AWDL_BCAST_STA_ID, IWX_MGMT_TID)) ||
-                (err = removeStation(IWX_AWDL_BCAST_STA_ID)))
-                return err;
-            if (generation != sc->sc_generation)
-                return ENXIO;
-            if ((err = removeQueue(sc->sc_awdl_mcast_qid, IWX_AWDL_MCAST_STA_ID, 0)) ||
-                (err = removeStation(IWX_AWDL_MCAST_STA_ID)))
-                return err;
-        }
+        if ((err = removeQueue(sc->sc_aux_roc_qid, IWX_AWDL_BCAST_STA_ID, IWX_MGMT_TID)) ||
+            (err = removeStation(IWX_AWDL_BCAST_STA_ID)))
+            return err;
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if ((err = removeQueue(sc->sc_awdl_mcast_qid, IWX_AWDL_MCAST_STA_ID, 0)) ||
+            (err = removeStation(IWX_AWDL_MCAST_STA_ID)))
+            return err;
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (client &&
+            ((err = removeQueue(sc->sc_awdl_listener_data_qid, IWX_LISTENER_STA_ID, 0)) ||
+             (err = removeStation(IWX_LISTENER_STA_ID))))
+            return err;
         if (generation != sc->sc_generation)
             return ENXIO;
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
@@ -15782,7 +15782,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     sc->sc_aux_roc_running = 0;
     ic->ic_awdl_listen_chan = 0;
     if (sc->sc_listener_chan) {
-        const int mgmtSta = go ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
+        const int mgmtSta = (sc->sc_listener_go || iwx_awdl_client_enabled()) ?
+            IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
         const int owners[] = {IWX_LISTENER_STA_ID, IWX_AWDL_BCAST_STA_ID,
             IWX_AWDL_MCAST_STA_ID, IWX_AWDL_PEER_STA_ID};
         const auto hasPending = [&](int owner) {
