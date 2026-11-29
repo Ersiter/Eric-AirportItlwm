@@ -5940,6 +5940,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) == 1 :
         iwx_awdl_legacy_ba_enabled();
     sc->sc_ic.ic_awdl_peer_pause = canPausePeer ? iwx_awdl_peer_pause : nullptr;
+    sc->sc_ic.ic_awdl_service_ba = sc->sc_use_mld_api ? iwx_awdl_service_ba : nullptr;
     sc->sc_ic.ic_awdl_rx_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_rx_ba : NULL;
     sc->sc_ic.ic_awdl_peer_cache = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_peer_cache : NULL;
 #ifdef AIRPORT_VTD
@@ -11808,6 +11809,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     const struct { const char *name; int qid; } queues[] = {
         { "mgmt", sc->sc_aux_roc_qid }, { "data", sc->sc_awdl_listener_data_qid },
+        { "discovery", sc->sc_awdl_discovery_qid },
         { "mcast", sc->sc_awdl_mcast_qid },
         { "peer", sc->sc_awdl_peer_qid }, { "peerllw", sc->sc_awdl_peer_llw_qid },
         { "peermgmt", sc->sc_awdl_peer_mgmt_qid },
@@ -11826,7 +11828,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         "up=%d mode=%s chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
         "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
         "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d "
-        "peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
+        "ba_apply=%u ba_reply=%u ba_err=%d peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
         sc->sc_listener_up, mode,
         sc->sc_listener_chan, sc->sc_listener_refitting, sc->sc_listener_retry_us != 0,
         sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
@@ -11835,6 +11837,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         sc->sc_awdl_secondary[0].tlc_configured,
         sc->sc_awdl_secondary[0].rate_ready,
         sc->sc_awdl_secondary[1].tlc_configured, sc->sc_awdl_secondary[1].rate_ready,
+        sc->sc_awdl_ba_pending, sc->sc_awdl_ba_reply_pending, sc->sc_awdl_ba_error,
         (unsigned long long)retryMs(sc->sc_awdl_peer_rate_retry_us),
         (unsigned long long)retryMs(sc->sc_awdl_secondary[0].retry_us),
         (unsigned long long)retryMs(sc->sc_awdl_secondary[1].retry_us));
@@ -12295,13 +12298,16 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         if (result)
             error = result;
     }
-    if (!error && sc->sc_use_mld_api && sc->sc_awdl_ba_reply_pending &&
-        iwx_awdl_tx_ready(ic, ic->ic_awdl_listen_chan)) {
-        that->iwx_awdl_ba_reply(sc);
-        if (sc->sc_awdl_ba_reply_pending)
-            return EAGAIN;
-    }
     return error;
+}
+
+bool ItlIwx::
+iwx_awdl_service_ba(struct ieee80211com *ic)
+{
+    auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
+    auto *that = container_of(sc, ItlIwx, com);
+    that->iwx_awdl_ba_reply(sc);
+    return sc->sc_awdl_ba_reply_pending;
 }
 
 void ItlIwx::
@@ -13867,7 +13873,11 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     const bool qosData = qosPeerData || legacyAggregate || secondarySequence;
     const bool ready = qid == sc->sc_awdl_peer_llw_qid ?
         sc->sc_awdl_peer_llw_rate_ready : sc->sc_awdl_peer_rate_ready;
-    const bool peerManagement = sc->sc_use_mld_api && !dataFrame &&
+    const bool blockAckAction = (frame[0] & (IEEE80211_FC0_TYPE_MASK | IEEE80211_FC0_SUBTYPE_MASK)) ==
+        (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_ACTION) && len > hdrlen &&
+        frame[hdrlen] == IEEE80211_CATEG_BA;
+    // Block Ack management uses the basic OFDM rate, including before the first peer ACK.
+    const bool peerManagement = sc->sc_use_mld_api && !dataFrame && !blockAckAction &&
         sc->sc_awdl_peer_added && qid == sc->sc_awdl_peer_mgmt_qid &&
         sc->sc_awdl_peer_tlc_configured && IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr);
     const bool usePeerRate = legacyAggregate || peerManagement ||

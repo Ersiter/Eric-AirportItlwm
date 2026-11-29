@@ -457,6 +457,7 @@ public:
     static int iwx_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t, uint16_t, uint16_t, int, const uint8_t *, uint8_t);
     int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint16_t, uint16_t, int);
     void iwx_awdl_ba_reply(struct iwx_softc *);
+    static bool iwx_awdl_service_ba(struct ieee80211com *);
     void iwx_legacy_tx_ba_step(struct iwx_softc *);
     void iwx_legacy_tx_ba_rx(struct iwx_softc *, const struct ieee80211_frame *, size_t, uint8_t);
     void iwx_legacy_tx_ba_request(struct iwx_softc *);

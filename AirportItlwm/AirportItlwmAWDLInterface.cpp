@@ -869,6 +869,13 @@ noteRxGap(const uint8_t *src, uint64_t nowUs)
     e->count++;
 }
 
+enum : uint8_t {
+    kTxPendingPSF = 1 << 0,
+    kTxPendingData = 1 << 1,
+    kTxPendingMI = 1 << 2,
+    kTxPendingBA = 1 << 3,
+};
+
 int AirportItlwmAWDLInterface::
 inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
 {
@@ -884,8 +891,14 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     if (len >= hdr + 9 && af[0] == IEEE80211_CATEG_BA &&
         af[1] == IEEE80211_ACTION_ADDBA_REQ) {
         // A directed ADDBA can be the first frame we hear from this peer.
-        if (channel)
+        if (channel) {
             notePeerChannel(wh->i_addr2, channel);
+            if (ic->ic_awdl_service_ba && fAWRunning && fTxTimer &&
+                channel == fTxChan && hostUs() < fTxEndUs) {
+                fTxPending |= kTxPendingBA;
+                scheduleTxTimer();
+            }
+        }
         return 0;
     }
     if (len < hdr + kAWDLFixedHeaderLen)
@@ -1838,6 +1851,13 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
     const uint64_t marginUs = group || shortFrame ? guardUs : kDataMarginUs;
     if (now >= end || end - now < marginUs)
         return end;
+    if (shortFrame) {
+        for (const auto &peer : fPeers) {
+            if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
+                peer.observedUs && peer.observedUs <= now && now - peer.observedUs <= kPeerHeardUs)
+                return now;
+        }
+    }
 
     if (group) {
         const auto *peer = preferredPeerSchedule(now);
@@ -1873,6 +1893,8 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
 
     const auto *peer = findPeerSchedule(address, now);
     if (!peer) {
+        if (shortFrame)
+            return end;
         // A Bonjour response can precede the first usable synchronization frame.
         const uint8_t observed = observedPeerChannel(now, address);
         return !observed || observed == chan ? now : end;
@@ -2482,9 +2504,6 @@ static const uint8_t kAWDLBssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 static const uint32_t kTxPSFAtUs = 1000;
 static const uint32_t kTxDataAtUs = 4000;
 enum : uint8_t {
-    kTxPendingPSF = 1 << 0,
-    kTxPendingData = 1 << 1,
-    kTxPendingMI = 1 << 2,
     kAWDLSubtypePSF = 0,
     kAWDLSubtypeMI = 3,
 };
@@ -2510,6 +2529,8 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
         }
     }
     fTxPending = kTxPendingPSF | kTxPendingData;
+    if (fController->fHalService->get80211Controller()->ic_awdl_service_ba)
+        fTxPending |= kTxPendingBA;
     if (fMITmplLen && fChanSeqValid) {
         const int64_t k = floorDiv(static_cast<int64_t>(slotStartUs) - fRefUs,
             static_cast<int64_t>(slotUs()));
@@ -2551,7 +2572,7 @@ updatePeerPauses(ieee80211com *ic, uint64_t now)
     const int error = ic->ic_awdl_peer_pause(ic, away, count);
     if (error == ENOTSUP)
         return 0;
-    if (error && (error != EAGAIN || now + 1024 < fTxEndUs))
+    if (error)
         next = MIN(next, now + 1024);
     return next == UINT64_MAX ? 0 : next;
 }
@@ -2560,8 +2581,10 @@ void AirportItlwmAWDLInterface::
 scheduleTxTimer()
 {
     uint64_t nextUs = 0xffffffffffffffffULL;
+    if (fTxPending & kTxPendingBA)
+        nextUs = 0;
     if (fTxPending & kTxPendingPSF)
-        nextUs = kTxPSFAtUs;
+        nextUs = MIN(nextUs, kTxPSFAtUs);
     if ((fTxPending & kTxPendingData) && fTxDataUs < nextUs)
         nextUs = fTxDataUs;
     if ((fTxPending & kTxPendingMI) && (fMIFresh ? 0 : fTxMIOffsetUs) < nextUs)
@@ -2607,6 +2630,13 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         return;
     }
     that->fTxPollUs = 0;
+    if (that->fTxPending & kTxPendingBA) {
+        if (ic->ic_awdl_service_ba && ic->ic_awdl_service_ba(ic) &&
+            now + 1024 < that->fTxEndUs)
+            that->fTxPollUs = now + 1024;
+        else
+            that->fTxPending &= ~kTxPendingBA;
+    }
     uint64_t elapsed = now - that->fTxSlotUs;
     // An announcement whose content changed goes out at the start of the window, before the sync frame; otherwise at
     // the offset macOS asked for, after it.
@@ -3422,7 +3452,7 @@ publishTxState()
         snprintf(ls, sizeof(ls), "station=%u 149:0x%02x 44:0x%02x 6:0x%02x", ic->ic_awdl_listener_station,
             ic->ic_awdl_listener_why[0], ic->ic_awdl_listener_why[1], ic->ic_awdl_listener_why[2]);
         setProperty("AWDLListenerPick", ls);
-        char dump[320] = {};
+        char dump[640] = {};
         if (ic->ic_awdl_dump)
             ic->ic_awdl_dump(ic, dump, sizeof(dump));
         setProperty("AWDLQueues", dump);
