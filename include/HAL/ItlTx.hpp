@@ -52,7 +52,8 @@ inline bool itlTxCompletionValid(unsigned tail, unsigned queued,
     if (!size || tail >= size || index >= size || queued >= size)
         return false;
     const unsigned advance = index >= tail ? index - tail : size - tail + index;
-    return advance == 0 || advance < queued;
+    // The firmware reports the next read index, one slot past the last reclaimed frame.
+    return advance <= queued;
 }
 
 /*
