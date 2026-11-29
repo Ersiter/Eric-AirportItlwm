@@ -414,6 +414,7 @@ private:
     uint64_t fTxSlotUs;
     uint16_t fTxSeq;                // 802.11 sequence number
     uint32_t fMasterChannel;        // setAWDL_MASTER_CHANNEL
+    uint32_t fSecondaryMasterChannel;
     uint64_t fTxPSF;
     uint64_t fTxMI;
     uint64_t fTxRefused;            // driver refused (not dwelling, ring full)
@@ -430,6 +431,16 @@ private:
     ether_addr fMac;
     // Cached configuration, returned by the matching getters.
     apple80211_awdl_sync_params fSyncParams;
+    apple80211_awdl_extension_state_machine_parameter fExtensionStateMachineParameters;
+    apple80211_awdl_election_id fElectionId;
+    apple80211_awdl_election_metric fElectionMetric;
+    apple80211_awdl_election_rssi_thresholds fElectionRssiThresholds;
+    apple80211_awdl_min_rate fMinRate;
+    bool fExtensionStateMachineParametersValid;
+    bool fElectionIdValid;
+    bool fElectionMetricValid;
+    bool fElectionRssiThresholdsValid;
+    bool fMinRateValid;
     bool fSyncEnabled;
     uint32_t fSyncState;
     enum {

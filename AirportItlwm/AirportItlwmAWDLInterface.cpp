@@ -3914,6 +3914,16 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataPlane = nullptr;
     memcpy(&fMac, mac, sizeof(fMac));
     memset(&fSyncParams, 0, sizeof(fSyncParams));
+    memset(&fExtensionStateMachineParameters, 0, sizeof(fExtensionStateMachineParameters));
+    memset(&fElectionId, 0, sizeof(fElectionId));
+    memset(&fElectionMetric, 0, sizeof(fElectionMetric));
+    memset(&fElectionRssiThresholds, 0, sizeof(fElectionRssiThresholds));
+    memset(&fMinRate, 0, sizeof(fMinRate));
+    fExtensionStateMachineParametersValid = false;
+    fElectionIdValid = false;
+    fElectionMetricValid = false;
+    fElectionRssiThresholdsValid = false;
+    fMinRateValid = false;
     fSyncEnabled = false;
     fEncryptionType = APPLE80211_CIPHER_NONE;
     fSyncState = 0;
@@ -3995,6 +4005,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = fPeerPauseUs = 0;
     fTxSeq = 0;
     fMasterChannel = 0;
+    fSecondaryMasterChannel = 0;
     fTxPSF = 0;
     fTxMI = 0;
     fTxRefused = 0;
@@ -4113,15 +4124,19 @@ getBSSID(apple80211_bssid_data *d)
 IOReturn AirportItlwmAWDLInterface::
 getSTATE(apple80211_state_data *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
     memset(d, 0, sizeof(*d));
     d->version = APPLE80211_VERSION;
-    d->state = APPLE80211_S_INIT;
+    d->state = fAWRunning ? APPLE80211_S_RUN : APPLE80211_S_INIT;
     return kIOReturnSuccess;
 }
 
 IOReturn AirportItlwmAWDLInterface::
 getAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
     memcpy(d, &fSyncParams, sizeof(*d));
     return kIOReturnSuccess;
 }
@@ -4553,10 +4568,25 @@ IOReturn AirportItlwmAWDLInterface::
 setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *d)
 {
     fCallCount++;
+    if (!d)
+        return kIOReturnBadArgument;
     fMasterChannel = *(const uint32_t *)((const uint8_t *)d + 4);
     AWDL_LOG("channel %u", fMasterChannel);
     if (awTimelineAllowed())
         setProperty("AWDLMasterChannel", fMasterChannel, 32);
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *d)
+{
+    fCallCount++;
+    if (!d)
+        return kIOReturnBadArgument;
+    fSecondaryMasterChannel = *(const uint32_t *)((const uint8_t *)d + 4);
+    AWDL_LOG("secondary channel %u", fSecondaryMasterChannel);
+    if (awTimelineAllowed())
+        setProperty("AWDLSecondaryMasterChannel", fSecondaryMasterChannel, 32);
     return kIOReturnSuccess;
 }
 
@@ -4600,6 +4630,8 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
 IOReturn AirportItlwmAWDLInterface::
 getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
     if (!fChanSeqValid)
         return kIOReturnUnsupported;
     // IO80211Family reads back the programmed schedule. The host maps its active
@@ -4611,6 +4643,8 @@ getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
 IOReturn AirportItlwmAWDLInterface::
 getAWDL_PRESENCE_MODE(apple80211_awdl_presence_mode *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
     if (!awTimelineAllowed())
         return kIOReturnUnsupported;
     memset(d, 0, sizeof(*d));
@@ -4621,21 +4655,101 @@ getAWDL_PRESENCE_MODE(apple80211_awdl_presence_mode *d)
 
 #pragma mark - getters without a known layout
 
-AWDL_GET_STUB(AWDL_EXTENSION_STATE_MACHINE_PARAMETERS, apple80211_awdl_extension_state_machine_parameter)
-AWDL_GET_STUB(AWDL_ELECTION_ID, apple80211_awdl_election_id)
-AWDL_GET_STUB(AWDL_ELECTION_METRIC, apple80211_awdl_election_metric)
-AWDL_GET_STUB(AWDL_MASTER_CHANNEL, apple80211_awdl_master_channel)
-AWDL_GET_STUB(AWDL_ELECTION_RSSI_THRESHOLDS, apple80211_awdl_election_rssi_thresholds)
 AWDL_GET_STUB(AWDL_ELECTION_PARAMS, apple80211_awdl_election_params)
 AWDL_GET_STUB(AWDL_DEVICE_CAPABILITIES, apple80211_awdl_device_capabilities)
-AWDL_GET_STUB(AWDL_SECONDARY_MASTER_CHANNEL, apple80211_awdl_secondary_master_channel)
-AWDL_GET_STUB(AWDL_AF_TX_MODE, apple80211_awdl_af_tx_mode)
-AWDL_GET_STUB(AWDL_MIN_RATE, apple80211_awdl_min_rate)
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!fExtensionStateMachineParametersValid)
+        return kIOReturnNotReady;
+    *d = fExtensionStateMachineParameters;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_ELECTION_ID(apple80211_awdl_election_id *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!fElectionIdValid)
+        return kIOReturnNotReady;
+    *d = fElectionId;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_ELECTION_METRIC(apple80211_awdl_election_metric *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!fElectionMetricValid)
+        return kIOReturnNotReady;
+    *d = fElectionMetric;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_ELECTION_RSSI_THRESHOLDS(apple80211_awdl_election_rssi_thresholds *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!fElectionRssiThresholdsValid)
+        return kIOReturnNotReady;
+    *d = fElectionRssiThresholds;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_MIN_RATE(apple80211_awdl_min_rate *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!fMinRateValid)
+        return kIOReturnNotReady;
+    *d = fMinRate;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    memset(d, 0, sizeof(*d));
+    d->version = APPLE80211_VERSION;
+    d->master_channel = fMasterChannel;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    memset(d, 0, sizeof(*d));
+    d->version = APPLE80211_VERSION;
+    d->secondary_master_channel = fSecondaryMasterChannel;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+getAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *d)
+{
+    if (!d)
+        return kIOReturnBadArgument;
+    memset(d, 0, sizeof(*d));
+    d->version = APPLE80211_VERSION;
+    memcpy(reinterpret_cast<uint8_t *>(d) + 4, &fAfTxMode, sizeof(fAfTxMode));
+    return kIOReturnSuccess;
+}
 IOReturn AirportItlwmAWDLInterface::
 getAWDL_ENCRYPTION_TYPE(apple80211_encrypt *d)
 {
     if (!d)
         return kIOReturnBadArgument;
+    reinterpret_cast<uint32_t *>(d)[0] = APPLE80211_VERSION;
     reinterpret_cast<uint32_t *>(d)[1] = fEncryptionType;
     return kIOReturnSuccess;
 }
@@ -4673,11 +4787,55 @@ getLLW_PARAMS(apple80211_llw_params *d)
 
 AWDL_SET_STUB(SSID, apple80211_ssid_data)
 AWDL_SET_STUB(CHANNEL, apple80211_channel_data)
-AWDL_SET_STUB(AWDL_EXTENSION_STATE_MACHINE_PARAMETERS, apple80211_awdl_extension_state_machine_parameter)
-AWDL_SET_STUB(AWDL_ELECTION_ID, apple80211_awdl_election_id)
-AWDL_SET_STUB(AWDL_ELECTION_METRIC, apple80211_awdl_election_metric)
-AWDL_SET_STUB(AWDL_ELECTION_RSSI_THRESHOLDS, apple80211_awdl_election_rssi_thresholds)
 AWDL_SET_STUB(AWDL_ELECTION_PARAMS, apple80211_awdl_election_params)
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *d)
+{
+    fCallCount++;
+    if (!d || d->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    fExtensionStateMachineParameters = *d;
+    fExtensionStateMachineParameters.version = APPLE80211_VERSION;
+    fExtensionStateMachineParametersValid = true;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_ELECTION_ID(apple80211_awdl_election_id *d)
+{
+    fCallCount++;
+    if (!d || d->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    fElectionId = *d;
+    fElectionId.version = APPLE80211_VERSION;
+    fElectionIdValid = true;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_ELECTION_METRIC(apple80211_awdl_election_metric *d)
+{
+    fCallCount++;
+    if (!d || d->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    fElectionMetric = *d;
+    fElectionMetric.version = APPLE80211_VERSION;
+    fElectionMetricValid = true;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_ELECTION_RSSI_THRESHOLDS(apple80211_awdl_election_rssi_thresholds *d)
+{
+    fCallCount++;
+    if (!d || d->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    fElectionRssiThresholds = *d;
+    fElectionRssiThresholds.version = APPLE80211_VERSION;
+    fElectionRssiThresholdsValid = true;
+    return kIOReturnSuccess;
+}
+
 IOReturn AirportItlwmAWDLInterface::
 setAwdlTrafficReason(uint8_t reason, bool active)
 {
@@ -4740,8 +4898,18 @@ setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
         return kIOReturnSuccess;
     }, this, d, &serviceBit);
 }
-AWDL_SET_STUB(AWDL_SECONDARY_MASTER_CHANNEL, apple80211_awdl_secondary_master_channel)
-AWDL_SET_STUB(AWDL_MIN_RATE, apple80211_awdl_min_rate)
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_MIN_RATE(apple80211_awdl_min_rate *d)
+{
+    fCallCount++;
+    if (!d || d->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    fMinRate = *d;
+    fMinRate.version = APPLE80211_VERSION;
+    fMinRateValid = true;
+    return kIOReturnSuccess;
+}
+
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_ENCRYPTION_KEYS(apple80211_key *d)
 {
