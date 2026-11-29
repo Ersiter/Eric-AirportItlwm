@@ -2064,12 +2064,13 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const bool homeOnly = associated && ic->ic_awdl_home_chan != 0;
     const bool allowHome = !associated || homeOnly || awCanListenOnHome(ic, home);
     const uint8_t listener = ic->ic_awdl_listener_chan;
+    const bool mldRoc = ic->ic_awdl_standalone_roc && !listener;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !listener && !homeOnly;
+    const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
-    const bool resumeSlot = protectOwnSlots || standingLimit;
-    const bool protectedListen = standingLimit ||
-        (!listener && ic->ic_awdl_listen_home && itlAWDLStandingFlag());
+    const bool resumeSlot = mldRoc || protectOwnSlots || standingLimit;
+    const bool protectedListen = standingLimit || mldRoc;
     const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
@@ -2114,7 +2115,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     uint8_t huntChan = 0;
     uint64_t huntStart = 0;
     uint64_t huntGap = 0;
-    const bool huntAllowed = protectOwnSlots || awHuntAllowed();
+    const bool huntAllowed = mldRoc || protectOwnSlots || awHuntAllowed();
     if (huntAllowed && !fHuntStartUs) {
         fHuntStartUs = now;
         fHuntNextUs = now + kHuntGapUs;
@@ -2159,15 +2160,15 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             huntChan = list[((now - fHuntStartUs) / kHuntStepUs) % n];
         }
         huntGap = late ? kHuntLateGapUs : kHuntGapUs;
-        huntStart = protectOwnSlots ? MAX(from, fHuntNextUs) : from + huntGap;
+        huntStart = resumeSlot ? MAX(from, fHuntNextUs) : from + huntGap;
+        if (mldRoc && huntChan != home)
+            huntStart = MAX(huntStart, fInfraNextRocUs);
         // Keep the P2P receive filter open while looking for the first sync frame.
         ic->ic_awdl_want_data = 1;
-        if (huntChan && !protectOwnSlots)
+        if (huntChan && !mldRoc && !protectOwnSlots)
             return armListen(huntChan, kHuntDwellTU, huntStart, 0, huntGap);
-        // An advertised slot must not indefinitely suppress social-channel discovery.
-        if (huntChan && from >= fHuntNextUs)
-            return armListen(huntChan, kHuntDwellTU, huntStart, 0,
-                MAX(huntGap, kCoexHuntGapUs));
+        if (protectOwnSlots)
+            huntGap = MAX(huntGap, kCoexHuntGapUs);
     }
     const int64_t slot = (int64_t)slotUs();
     const uint16_t pm = presenceMode();
@@ -2244,6 +2245,13 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint64_t notBefore = standingLimit && requestAfterUs ? MAX(requestAfterUs, now) : from;
     auto window = findListen(from, notBefore);
     if (window.channel) {
+        // Fit a social-channel search between advertised windows, including the return home.
+        if (mldRoc && huntChan && huntStart < window.requestUs) {
+            const uint32_t gapTU = (uint32_t)((window.requestUs - huntStart) / 1024);
+            const uint32_t returnHomeTU = huntChan != home ? homeTU : 0;
+            if (gapTU >= returnHomeTU + kListenDwellMinTU)
+                return armListen(huntChan, MIN(kHuntDwellTU, gapTU - returnHomeTU), huntStart, 0, huntGap);
+        }
         uint64_t resumeUs = 0;
         const uint64_t dwellEnd = window.requestUs + uint64_t(window.dwell) * 1024;
         if (standingLimit && fListenEveryNth == 1 && window.endUs - dwellEnd < (uint64_t)lead) {
@@ -2348,10 +2356,11 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             that->fListenNextHuntGapUs = 0;
             const bool offChannel = associated && ic->ic_awdl_listen_home && !ic->ic_awdl_listener_chan &&
                 !ic->ic_awdl_home_chan && chan != home;
-            // Leave an uninterrupted home interval after each off-channel ROC.
+            // A full AW can fit within one beacon interval. Return home for
+            // the next full interval before asking for another foreign channel.
             const uint32_t homeTU = associated ? ic->ic_bss->ni_intval : 0;
             if (offChannel && homeTU)
-                dwell = MIN(dwell, MAX(kListenDwellMinTU, homeTU / 2));
+                dwell = MIN(dwell, homeTU);
             const uint64_t dwellEnd = now + (uint64_t)dwell * 1024;
             const int err = that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
@@ -2376,7 +2385,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
                 if (offChannel && !ic->ic_awdl_listener_chan) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
-                    nextListen = MAX(nextListen, that->fInfraNextRocUs);
+                    nextListen = dwellEnd;
                 }
             } else if (end && !huntGap && (err == EBUSY || err == EAGAIN)) {
                 // A previous ROC can still be waiting for its END notification.
@@ -2521,13 +2530,17 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
             that->scheduleTxTimer();
         return;
     }
+    if (now < that->fTxSlotUs) {
+        that->scheduleTxTimer();
+        return;
+    }
     if (!ic || (ic->ic_awdl_tx_ready && !ic->ic_awdl_tx_ready(ic, that->fTxChan))) {
         that->fTxPollUs = now + 1024;
         that->scheduleTxTimer();
         return;
     }
     that->fTxPollUs = 0;
-    uint64_t elapsed = now > that->fTxSlotUs ? now - that->fTxSlotUs : 0;
+    uint64_t elapsed = now - that->fTxSlotUs;
     // An announcement whose content changed goes out at the start of the window, before the sync frame; otherwise at
     // the offset macOS asked for, after it.
     const bool miFirst = that->fMIFresh;
