@@ -513,8 +513,10 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 #endif
     ifnet_t awdlIf = getBSDInterface();
     const auto deliver = [&](mbuf_t frame) {
-        fDataPlane->deliverRx(frame);
+        const bool submitted = fDataPlane->deliverRx(frame);
         mbuf_freem(frame);
+        if (!submitted)
+            publishDataState();
     };
     if (ieee80211_has_qos(wh)) {
         hdr = ieee80211_get_hdrlen(wh);
@@ -662,9 +664,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
     seedNeighbor(m);
     recordRxIp(m);
+    deliver(m);
     if (fDataRx <= 4 || (fDataRx & 0x1f) == 0)
         publishDataState();
-    deliver(m);
     return 1;
 }
 
@@ -1124,6 +1126,7 @@ stopAWTimeline(bool stopRadio)
         if (ieee80211com *ic = fController->fHalService->get80211Controller()) {
             ic->ic_awdl_want_data = 0;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
+            memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
             if (stopRadio && ic->ic_awdl_stop)
                 ic->ic_awdl_stop(ic);
         }
@@ -1780,7 +1783,7 @@ notePeerChannel(const uint8_t *address, uint8_t channel)
     peer.observedUs = hostUs();
     if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount) {
         fDataTxHeard++;
-        kickDataTx(peer.observedUs, address);
+        kickDataTx(peer.observedUs, nullptr);
     }
 }
 
@@ -1819,38 +1822,53 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end) con
     if (now >= end || end - now < marginUs)
         return end;
 
-    const auto *peer = group ? nullptr : findPeerSchedule(address, now);
-    if (!group && !peer) {
+    if (group) {
+        const auto *peer = preferredPeerSchedule(now);
+        for (const auto &record : fPeers)
+            if (record.observedChannel == chan && record.observedUs &&
+                record.observedUs <= now && now - record.observedUs <= kPeerHeardUs)
+                return now;
+
+        if (!fChanSeqValid)
+            return end;
+        const int64_t ownSlot = static_cast<int64_t>(slotUs());
+        const uint16_t pm = presenceMode();
+        const auto ownSlotAt = [&](uint64_t us) {
+            return floorDiv(static_cast<int64_t>(us) - fRefUs, ownSlot);
+        };
+        const auto onOwnChannel = [&](uint64_t us) {
+            return ownChannelAt(static_cast<uint16_t>(fRefSeq + ownSlotAt(us) * pm)) == chan;
+        };
+        const auto peerBoundaryAfter = [&](uint64_t us) {
+            const int64_t i = floorDiv(static_cast<int64_t>(us) - peer->refUs, peer->slotUs);
+            return static_cast<uint64_t>(peer->refUs + (i + 1) * peer->slotUs);
+        };
+        // Bonjour can also use a peer-only window while we are listening on its channel.
+        for (uint64_t at = now; at <= end - guardUs;) {
+            if ((onOwnChannel(at) && onOwnChannel(at + guardUs)) ||
+                (peer && peerChannelAt(*peer, at) == chan && peerChannelAt(*peer, at + guardUs) == chan))
+                return at;
+            const uint64_t next = static_cast<uint64_t>(fRefUs + (ownSlotAt(at) + 1) * ownSlot);
+            at = peer ? MIN(next, peerBoundaryAfter(at)) : next;
+        }
+        return end;
+    }
+
+    const auto *peer = findPeerSchedule(address, now);
+    if (!peer) {
         // A Bonjour response can precede the first usable synchronization frame.
         const uint8_t observed = observedPeerChannel(now, address);
         return !observed || observed == chan ? now : end;
     }
-    if (group && !fChanSeqValid)
-        return end;
 
-    const int64_t slot = peer ? peer->slotUs : static_cast<int64_t>(slotUs());
-    const int64_t reference = peer ? peer->refUs : fRefUs;
-    const auto channelAt = [&](uint64_t us) -> unsigned {
-        if (peer)
-            return peerChannelAt(*peer, us);
-        const int64_t i = floorDiv(static_cast<int64_t>(us) - reference, slot);
-        return ownChannelAt(static_cast<uint16_t>(fRefSeq + i * presenceMode()));
-    };
+    const int64_t slot = peer->slotUs;
+    const int64_t reference = peer->refUs;
+    const auto channelAt = [&](uint64_t us) { return peerChannelAt(*peer, us); };
     const auto boundaryAfter = [&](uint64_t us) -> uint64_t {
         const int64_t k = floorDiv(static_cast<int64_t>(us) - reference, slot);
         return static_cast<uint64_t>(reference + (k + 1) * slot);
     };
     uint64_t candidate = now;
-    if (group) {
-        // One cycle of the channel sequence suffices, within the current dwell.
-        for (unsigned i = 0; i <= 16 && candidate <= end - guardUs; i++) {
-            if (channelAt(candidate) == chan && channelAt(candidate + guardUs) == chan)
-                return candidate;
-            candidate = boundaryAfter(candidate);
-        }
-        return end;
-    }
-
     // Unicast to a peer whose schedule we follow: where the stretch on this channel ends and began.
     const auto runEnd = [&](uint64_t from) -> uint64_t {
         for (unsigned i = 0; i < 16 && from < end; i++) {
@@ -1918,7 +1936,7 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
     const auto *peer = preferredPeerSchedule(now);
     auto &slots = ic->ic_awdl_peer_channel_slots;
     memset(slots, 0, sizeof(slots));
-    const auto count = [&](uint8_t channel) {
+    const auto count = [](auto &slots, uint8_t channel) {
         if (channel == 149)
             slots[0]++;
         else if (channel == 44)
@@ -1928,10 +1946,19 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
     };
     if (peer) {
         for (const uint8_t channel : peer->channels)
-            count(channel);
+            count(slots, channel);
     } else {
-        count(observedPeerChannel(now));
+        count(slots, observedPeerChannel(now));
     }
+
+    auto &local = ic->ic_awdl_local_channel_slots;
+    memset(local, 0, sizeof(local));
+    if (!fChanSeqValid)
+        return;
+    const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
+    for (unsigned i = 0; i < fChanSeq[kChanSeqCount]; i++)
+        if (!(channels[i].flags & APPLE80211_C_FLAG_6GHZ))
+            count(local, channels[i].channel);
 }
 
 void AirportItlwmAWDLInterface::
@@ -2598,7 +2625,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
 // Sync parameters TLV as parsed by IO80211AWDLPeer::parseAwdlSyncParamsTlv
 // (same layout as OWL's awdl_sync_params_tlv), times from our AW timeline.
 size_t AirportItlwmAWDLInterface::
-buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint64_t nowUs,
+buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     const uint8_t *destination, const uint8_t *payload, size_t payloadLen)
 {
     const size_t tmplLen = payloadLen;
@@ -2715,7 +2742,9 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint64_t nowUs,
     p[0] = kAWDLSyncParamsTLV;
     put16(p + 1, (uint16_t)(syncLen - 3));
     uint8_t *v = p + 3;
-    v[0] = channelNumber(chanAt((uint16_t)(seq + pm)));    // next AW channel
+    // This field describes the current extended AW, whose sequence is below.
+    const uint8_t currentChannel = count ? chanAt(seq) : 0;
+    v[0] = channelNumber(currentChannel ? currentChannel : chan);
     put16(v + 1, down);                     // tx_down_counter
     v[3] = masterChan;
     v[4] = 0;                               // guard time
@@ -2752,7 +2781,7 @@ sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
     if (!ic || !ic->ic_awdl_tx)
         return ENXIO;
     static uint8_t frame[2048];             // work loop only
-    size_t len = buildAWDLFrame(frame, sizeof(frame), mi, hostUs(),
+    size_t len = buildAWDLFrame(frame, sizeof(frame), mi, chan, hostUs(),
         destination, payload, payloadLen);
     if (!len) {
         fTxLastErr = 0x100;
@@ -3139,6 +3168,7 @@ publishDataState()
     setProperty("AWDLDataRxBad", fDataRxBad, 64);
     setProperty("AWDLDataRxAmsdu", fDataRxAmsdu, 64);
     setProperty("AWDLDataRxNoBuf", fDataRxNoBuf, 64);
+    setProperty("AWDLDataRxSkywalkRejected", fDataPlane ? fDataPlane->rxBad() : 0, 64);
     setProperty("AWDLNdSeeded", fNdSeeded, 32);
     setProperty("AWDLNdSeedSkipped", fNdSeedSkipped, 32);
     setProperty("AWDLNdSeedFailed", fNdSeedFailed, 32);
@@ -3210,8 +3240,7 @@ publishTxState()
     setProperty("AWDLRxUcChan149", ic->ic_awdl_rx_uc_by_chan[2], 32);
     setProperty("AWDLRxUcChanOther", ic->ic_awdl_rx_uc_by_chan[3], 32);
     setProperty("AWDLBaAccept", ic->ic_awdl_ba_accept ? true : false);
-    // What was actually handed to the firmware, and where the listener stood: a report of "the iPhone does not list the
-    // Mac" shows from these whether our advertisement left and on which channel.
+    // Recent frames submitted to the firmware, including the AW sequence and channel.
     for (unsigned int i = 0; i < IEEE80211_AWDL_TX_RECORDS; i++) {
         const struct ieee80211_awdl_tx_record *record = &ic->ic_awdl_tx_records[i];
         uint32_t sequence = __atomic_load_n(&record->sequence, __ATOMIC_ACQUIRE);

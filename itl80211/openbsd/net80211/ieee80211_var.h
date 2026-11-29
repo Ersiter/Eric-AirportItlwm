@@ -447,7 +447,7 @@ struct ieee80211_mld_link_info {
  * interface on its counter timer.
  */
 #define IEEE80211_AWDL_TX_RECORDS 12
-#define IEEE80211_AWDL_TX_RECORD_BYTES 48
+#define IEEE80211_AWDL_TX_RECORD_BYTES 76
 #define IEEE80211_AWDL_LISTEN_RECORDS 8
 struct ieee80211_awdl_tx_record {
     uint64_t        rx_uptime;
@@ -691,6 +691,7 @@ struct ieee80211com {
     uint32_t        ic_awdl_ba_req;
     uint32_t        ic_awdl_ba_resp_sent;
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
+    uint8_t         ic_awdl_local_channel_slots[3]; /* same channels, in the native sequence */
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     uint8_t         ic_awdl_listener_chan;  /* standing listener's channel, 0 = none */
     uint16_t        ic_awdl_listener_dwell_limit_tu; /* firmware session limit */

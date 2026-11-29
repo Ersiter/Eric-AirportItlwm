@@ -326,7 +326,7 @@ private:
     uint64_t updatePeerPauses(ieee80211com *ic, uint64_t now);
     int sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
         const uint8_t *payload, size_t payloadLen);
-    size_t buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint64_t nowUs,
+    size_t buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         const uint8_t *destination, const uint8_t *payload, size_t payloadLen);
     void publishTxState();
     void publishAWDLAddress();

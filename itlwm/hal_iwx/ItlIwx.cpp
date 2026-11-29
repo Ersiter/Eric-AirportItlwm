@@ -11323,17 +11323,12 @@ iwx_bgscan(struct ieee80211com *ic)
  * and without IWX_FLAG_SCANNING/BGSCAN so net80211 never sees it.
  * Frames received off-channel reach ieee80211_inputm as usual.
  */
-/*
- * The first frames sent on AWDL, with the channel and queue they went to: a report of "the iPhone does not list the
- * Mac" then shows whether our advertisement left at all and where. Only the first frames of a boot are kept.
- */
+// Recent AWDL submissions with their channel and firmware queue.
 static void
 iwx_awdl_record_tx(struct ieee80211com *ic, uint8_t chan, int qid, const uint8_t *frame, size_t len)
 {
     uint32_t n = __sync_add_and_fetch(&ic->ic_awdl_tx_record_count, 1);
-    if (n > IEEE80211_AWDL_TX_RECORDS)
-        return;
-    struct ieee80211_awdl_tx_record *record = &ic->ic_awdl_tx_records[n - 1];
+    struct ieee80211_awdl_tx_record *record = &ic->ic_awdl_tx_records[(n - 1) % IEEE80211_AWDL_TX_RECORDS];
     __atomic_store_n(&record->sequence, 0, __ATOMIC_RELEASE);
     clock_get_uptime(&record->rx_uptime);
     record->len = (uint16_t)(len > 0xffff ? 0xffff : len);
@@ -11507,23 +11502,29 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
     const uint8_t home = iwx_awdl_go_home_channel(sc);
     static constexpr uint8_t social[] = {149, 44, 6};
     uint8_t best = 0, bestSlots = 0;
-    uint8_t currentOverlap = 0;
+    uint8_t local = 0, localSlots = 0;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
-        const uint8_t slots = ic.ic_awdl_peer_channel_slots[i];
-        if (!slots || !iwx_awdl_go_channel_usable(ic, chan))
+        if (!iwx_awdl_go_channel_usable(ic, chan))
             continue;
-        if (chan == home)
+        const uint8_t peerSlots = ic.ic_awdl_peer_channel_slots[i];
+        // Keep an established link while it still reaches the current peer.
+        if (peerSlots && chan == sc->sc_listener_chan)
             return chan;
-        if (chan == sc->sc_listener_chan)
-            currentOverlap = chan;
-        if (slots > bestSlots) {
+        if (peerSlots && (peerSlots > bestSlots || (peerSlots == bestSlots && chan == home))) {
             best = chan;
-            bestSlots = slots;
+            bestSlots = peerSlots;
+        }
+        const uint8_t slots = ic.ic_awdl_local_channel_slots[i];
+        if (slots && (!local || (chan != 6 && (slots > localSlots ||
+            (slots == localSlots && chan == home))))) {
+            local = chan;
+            localSlots = slots;
         }
     }
-    // Keep the channel-hopping ROC until a peer is heard on an eligible channel.
-    return currentOverlap ? currentOverlap : best;
+    // AUX ROC can complete without delivering a single group frame. Start on
+    // a permitted social channel in our own schedule before any peer is known.
+    return best ? best : local;
 }
 
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
@@ -11631,23 +11632,24 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 if (sc->sc_mld_emlsr_active || sc->sc_mld_link_updates ||
                     __builtin_popcount((unsigned)sc->sc_mld_active_links) > 1)
                     return EAGAIN;
-                const int qid = sc->sc_aux_roc_qid;
-                if (offHome && qid > 0 && sc->txq[qid].queued) {
-                    const int generation = sc->sc_generation;
-                    err = that->iwx_flush_sta_tids(sc, IWX_AUX_STA_ID, 0xffff);
-                    if (generation != sc->sc_generation)
-                        return ENXIO;
-                    if (err || sc->txq[qid].queued)
-                        return err ? err : EAGAIN;
-                }
             }
-            sc->sc_listener_restore_pending = false;
-            sc->sc_listener_tries++;
-            ic->ic_awdl_listener_tries = sc->sc_listener_tries;
             if (sc->sc_use_mld_api) {
                 const int generation = sc->sc_generation;
                 sc->sc_listener_setting_up = 1;
-                err = that->iwx_mld_listener_setup(sc, target);
+                // Release the AUX station and queue before the GO allocates its own.
+                err = that->iwx_mld_p2p_stop(sc);
+                if (generation != sc->sc_generation)
+                    return ENXIO;
+                if (!err && ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
+                    !sc->sc_listener_stop_after_setup && ic->ic_bss->ni_port_valid &&
+                    that->iwx_awdl_standing_channel(sc) == target) {
+                    sc->sc_listener_restore_pending = false;
+                    sc->sc_listener_tries++;
+                    ic->ic_awdl_listener_tries = sc->sc_listener_tries;
+                    err = that->iwx_mld_listener_setup(sc, target);
+                } else if (!err) {
+                    err = EAGAIN;
+                }
                 if (generation != sc->sc_generation)
                     return ENXIO;
                 sc->sc_listener_setting_up = 0;
@@ -11665,6 +11667,9 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     return EAGAIN;
             } else {
                 const int generation = sc->sc_generation;
+                sc->sc_listener_restore_pending = false;
+                sc->sc_listener_tries++;
+                ic->ic_awdl_listener_tries = sc->sc_listener_tries;
                 sc->sc_listener_setting_up = 1;
                 err = that->iwx_legacy_listener_setup(sc);
                 if (generation != sc->sc_generation)
@@ -13429,7 +13434,9 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
     const bool usePeerRate = legacyAggregate || (qosPeerData && sc->sc_awdl_peer_tlc_configured &&
         (!offHome || sc->sc_awdl_peer_rate_ready));
-    const bool basicPeerRate = qosPeerData && !usePeerRate;
+    // Group discovery has no peer rate feedback. Use the mandatory OFDM rate.
+    const bool basicRate = (qosPeerData && !usePeerRate) ||
+        (sc->sc_use_mld_api && IEEE80211_IS_MULTICAST(wh->i_addr1));
     const size_t qosExtra = qosData && subtype == IEEE80211_FC0_SUBTYPE_DATA ? 2 : 0;
     if (len + qosExtra > (amsdu ? kAwdlAmsduMaxMpdu : MCLBYTES))
         return EINVAL;
@@ -13504,11 +13511,11 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         rate_n_flags |= IWX_RATE_MCS_HE_MSK | IWX_RATE_MCS_HE_TYPE_SU;
     } else if (cmdver > 8 && cmdver != IWX_FW_CMD_VER_UNKNOWN) {
         const uint32_t legacy = rate_n_flags | IWX_RATE_MCS_LEGACY_OFDM_MSK |
-            (dataFrame && !basicPeerRate ? iwx_rate2idx(108) : 0);
-        rate_n_flags = dataFrame && !basicPeerRate ? iwx_awdl_data_rate(sc, rate_n_flags, legacy,
+            (dataFrame && !basicRate ? iwx_rate2idx(108) : 0);
+        rate_n_flags = dataFrame && !basicRate ? iwx_awdl_data_rate(sc, rate_n_flags, legacy,
             iwx_num_of_ant(iwx_fw_valid_tx_ant(sc)) >= 2) : legacy;
     } else
-        rate_n_flags |= dataFrame && !basicPeerRate ? IWX_RATE_54M_PLCP : IWX_RATE_6M_PLCP;
+        rate_n_flags |= dataFrame && !basicRate ? IWX_RATE_54M_PLCP : IWX_RATE_6M_PLCP;
 
     // Gen3 derives ACK handling from the station/TID queue; the legacy ACK bit is not in this API.
     uint32_t flags = IWX_TX_FLAGS_ENCRYPT_DIS |
@@ -14867,8 +14874,6 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         return ENXIO;
     if (err)
         goto fail;
-    if (go)
-        sc->sc_awdl_go_saved_roc_qid = sc->sc_p2p_queue ? sc->sc_aux_roc_qid : -1;
     sc->sc_p2p_queue = 1;
     sc->sc_aux_roc_qid = queue;
     sc->sc_awdl_listener_data_qid = dataQueue;
@@ -15134,9 +15139,8 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
         return err;
     }
 
-    sc->sc_aux_roc_qid = sc->sc_awdl_go_saved_roc_qid;
-    sc->sc_p2p_queue = sc->sc_aux_roc_qid >= 0;
-    sc->sc_ic.ic_awdl_roc_qid = sc->sc_aux_roc_qid;
+    sc->sc_p2p_queue = 0;
+    sc->sc_ic.ic_awdl_roc_qid = -1;
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_chan = sc->sc_listener_up = sc->sc_listener_refitting = 0;
@@ -15641,7 +15645,7 @@ iwx_mld_p2p_stop(struct iwx_softc *sc)
     if (sc->sc_listener_up)
         return 0;
 
-    // AUTH has stopped ROC and any GO before releasing its cached firmware resources.
+    // AUTH and GO setup stop the ROC before releasing its cached firmware resources.
     const int generation = sc->sc_generation;
     const int qid = sc->sc_aux_roc_qid;
     if (sc->sc_p2p_queue && qid >= 0) {

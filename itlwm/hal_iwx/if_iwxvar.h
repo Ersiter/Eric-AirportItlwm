@@ -976,7 +976,6 @@ struct iwx_softc {
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
 	int sc_awdl_discovery_qid;
-	int sc_awdl_go_saved_roc_qid;
 	uint8_t sc_listener_candidate;
 	uint64_t sc_listener_candidate_us;
 	uint64_t sc_listener_retry_us;
