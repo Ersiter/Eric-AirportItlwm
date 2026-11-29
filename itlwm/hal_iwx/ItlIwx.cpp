@@ -11716,7 +11716,7 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 }
 
 uint8_t ItlIwx::
-iwx_awdl_standing_channel(struct iwx_softc *sc)
+iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 {
     auto &ic = sc->sc_ic;
     if (sc->sc_listener_up && !sc->sc_listener_go && !iwx_awdl_client_enabled())
@@ -11753,11 +11753,15 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
         }
     }
     /*
-     * Before a peer is known, 149/44 give discovery the same 5 GHz duty cycle
-     * as the Apple channel sequence. Starting from a host request for channel
-     * 6 strands a persistent P2P client on the one social slot and loses the
-     * fifteen slots where nearby Apple devices normally listen.
+     * Before a peer is known, honor a host request for either 5 GHz social
+     * channel. A request for 6 can be the first 2.4 GHz sweep of the local
+     * sequence; starting the persistent P2P client there strands it on the
+     * one social slot and loses the fifteen slots where nearby Apple devices
+     * normally listen.
      */
+    if ((preferred == 149 || preferred == 44) &&
+        iwx_awdl_go_channel_usable(ic, preferred))
+        discovery = preferred;
     return best ? best : local ? local : discovery;
 }
 
@@ -11862,7 +11866,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
               ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC))) {
             uint8_t target = 0;
             if (sc->sc_use_mld_api) {
-                target = that->iwx_awdl_standing_channel(sc);
+                target = that->iwx_awdl_standing_channel(sc, chan);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target || iwx_uptime_us() < sc->sc_listener_retry_us)
                     goto roc;
