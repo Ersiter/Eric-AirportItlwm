@@ -11744,6 +11744,9 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         }
     }
 roc:
+    // MLD ROC cannot receive the group data needed for discovery. Retry GO next window.
+    if (standing && sc->sc_use_mld_api)
+        return EAGAIN;
     if (iwx_p2p_listen_enabled()) {
         err = that->iwx_p2p_roc(sc, chan, dwell_tu);
         if (!err)
