@@ -6336,6 +6336,29 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
         chanidx = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);
     
     wh = mtod(m, struct ieee80211_frame *);
+    /*
+     * ForbiddenItlwm forwards AWDL management frames from the receive entry
+     * point, before net80211 makes station/BSS decisions. The generic vendor
+     * action branch is gated by station state; discovery must survive while
+     * the infrastructure station is absent or changing.
+     */
+    if (ic->ic_awdl_action_handler && ic->ic_opmode == IEEE80211_M_STA &&
+        !mbuf_next(m) && mbuf_len(m) >= sizeof(struct ieee80211_frame)) {
+        const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+        const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+        const size_t hdrlen = ieee80211_get_hdrlen(wh);
+        if (type == IEEE80211_FC0_TYPE_MGT &&
+            (subtype == IEEE80211_FC0_SUBTYPE_ACTION ||
+             subtype == IEEE80211_FC0_SUBTYPE_ACTION_NOACK) &&
+            !(wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
+            IEEE80211_ADDR_EQ(wh->i_addr3, itlAWDLBssid(ic)) &&
+            mbuf_len(m) > hdrlen &&
+            mtod(m, const uint8_t *)[hdrlen] == IEEE80211_CATEG_VENDOR &&
+            (*ic->ic_awdl_action_handler)(ic, m, rxi)) {
+            mbuf_freem(m);
+            return;
+        }
+    }
     ni = ieee80211_find_rxnode(ic, wh);
     if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
         (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
@@ -7379,8 +7402,14 @@ iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8
     *sta = 0xff;
     *tid = 0xff;
     if (qid == sc->sc_aux_roc_qid) {
-        *sta = IWX_AUX_STA_ID;
-        *tid = IWX_MAX_TID_COUNT;
+        if (sc->sc_use_mld_api && sc->sc_listener_up) {
+            /* The standing GO/client owns this management queue after setup. */
+            *sta = IWX_AWDL_BCAST_STA_ID;
+            *tid = IWX_MGMT_TID;
+        } else {
+            *sta = IWX_AUX_STA_ID;
+            *tid = IWX_MAX_TID_COUNT;
+        }
     } else if (qid == sc->sc_awdl_discovery_qid) {
         *sta = IWX_AWDL_DISCOVERY_STA_ID;
         *tid = IWX_MGMT_TID;
@@ -11253,13 +11282,13 @@ static bool iwx_awdl_listener_enabled()
 }
 
 /*
- * -itlawdlclient: the standing MAC is a P2P client 'associated' to the AWDL BSSID instead of a
- * LISTENER. On hardware the LISTENER link came up and heard AWDL broadcasts (PeerUpdates 1 -> 14) only
- * while the station was not associated, and crashed the firmware (NMI_INTERRUPT_LMAC_FATAL) at link
- * activation every time a station was on another channel, in either band. Linux iwl-mld allows two
- * different channels only for the combination STATION + P2P_CLIENT/GO (num_different_channels = 2), and
- * a client MAC takes frames of its BSSID (the AWDL BSSID is in addr3 of every AWDL frame) and ACKs
- * to its address.
+ * The standing MAC is a P2P client 'associated' to the AWDL BSSID instead of a LISTENER. On
+ * hardware the LISTENER link came up and heard AWDL broadcasts (PeerUpdates 1 -> 14) only while the
+ * station was not associated, and crashed the firmware (NMI_INTERRUPT_LMAC_FATAL) at link activation
+ * every time a station was on another channel, in either band. Linux iwl-mld allows two different
+ * channels only for the combination STATION + P2P_CLIENT/GO (num_different_channels = 2), and a client
+ * MAC takes frames of its BSSID (the AWDL BSSID is in addr3 of every AWDL frame) and ACKs to its
+ * address. -itlawdllistener keeps the old construction for controlled comparisons.
  */
 /*
  * -itlawdllegacyba and -itlawdlcoexbatx enable legacy listener Block Ack.
@@ -11288,8 +11317,15 @@ static bool iwx_awdl_client_enabled()
 {
     static int enabled = -1;
     if (enabled < 0) {
-        int v;
-        enabled = itlAWDLBootFlag("-itlawdlclient") ? 1 : 0;
+        int listener = 0;
+        /*
+         * MLD discovery uses the P2P-client construction by default. A GO
+         * without an infrastructure station is torn down with the station
+         * context it silently depends on, and the monitor LISTENER context
+         * cannot coexist with infrastructure on another channel.
+         */
+        enabled = PE_parse_boot_argn("-itlawdllistener", &listener,
+            sizeof(listener)) ? 0 : 1;
     }
     return enabled == 1;
 }
@@ -11313,7 +11349,7 @@ static bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
         (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
 }
 
-static bool iwx_awdl_mld_go_ready(const struct iwx_softc *sc)
+static bool iwx_awdl_mld_standing_ready(const struct iwx_softc *sc)
 {
     const auto &ic = sc->sc_ic;
     if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
@@ -11680,20 +11716,27 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 }
 
 uint8_t ItlIwx::
-iwx_awdl_standing_channel(struct iwx_softc *sc)
+iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 {
     auto &ic = sc->sc_ic;
-    if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_BEACON_TEMPLATE_CMD) != 13 ||
-        (sc->sc_listener_up && !sc->sc_listener_go))
+    if (sc->sc_listener_up && !sc->sc_listener_go && !iwx_awdl_client_enabled())
         return 0;
     const uint8_t home = iwx_awdl_go_home_channel(sc);
     static constexpr uint8_t social[] = {149, 44, 6};
     uint8_t best = 0, bestSlots = 0;
-    uint8_t local = 0, localSlots = 0;
+    uint8_t local = 0, localSlots = 0, discovery = 0;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
         if (!iwx_awdl_go_channel_usable(ic, chan))
             continue;
+        /*
+         * macOS can ask for the first AWDL window before it has published a
+         * channel sequence.  Discovery still needs a legal social channel:
+         * returning zero makes iwx_awdl_listen() fail with EAGAIN and leaves
+         * the first, user-visible discovery attempt without a radio.
+         */
+        if (!discovery || (discovery == 44 && chan == 6))
+            discovery = chan;
         const uint8_t peerSlots = ic.ic_awdl_peer_channel_slots[i];
         // Keep an established link while it still reaches the current peer.
         if (peerSlots && chan == sc->sc_listener_chan)
@@ -11711,7 +11754,12 @@ iwx_awdl_standing_channel(struct iwx_softc *sc)
     }
     // AUX ROC can complete without delivering a single group frame. Start on
     // a permitted social channel in our own schedule before any peer is known.
-    return best ? best : local;
+    if (sc->sc_listener_up && sc->sc_listener_chan &&
+        iwx_awdl_go_channel_usable(ic, sc->sc_listener_chan))
+        discovery = sc->sc_listener_chan;
+    else if (preferred && iwx_awdl_go_channel_usable(ic, preferred))
+        discovery = preferred;
+    return best ? best : local ? local : discovery;
 }
 
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
@@ -11733,12 +11781,15 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     const auto retryMs = [now](uint64_t retryUS) {
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
+    const char *mode = !sc->sc_listener_up ? "none" : sc->sc_listener_go ? "go" :
+        sc->sc_use_mld_api && iwx_awdl_client_enabled() ? "client" : "listener";
     size_t used = snprintf(buf, len,
-        "up=%d chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
+        "up=%d mode=%s chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
         "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
         "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d "
         "peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
-        sc->sc_listener_up, sc->sc_listener_chan, sc->sc_listener_refitting, sc->sc_listener_retry_us != 0,
+        sc->sc_listener_up, mode,
+        sc->sc_listener_chan, sc->sc_listener_refitting, sc->sc_listener_retry_us != 0,
         sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
         sc->sc_awdl_peer_rate_width,
         sc->sc_awdl_peer_tlc_configured, sc->sc_awdl_peer_rate_ready, sc->sc_awdl_peer_llw_rate_ready,
@@ -11807,12 +11858,12 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             return EBUSY;
         /* Allow one initial setup and one restore of an established MLD listener per boot. */
         if (!sc->sc_listener_up && (!sc->sc_listener_tries || sc->sc_listener_restore_pending) &&
-            (sc->sc_use_mld_api ? iwx_awdl_mld_go_ready(sc) :
+            (sc->sc_use_mld_api ? iwx_awdl_mld_standing_ready(sc) :
              (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
               ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC))) {
             uint8_t target = 0;
             if (sc->sc_use_mld_api) {
-                target = that->iwx_awdl_standing_channel(sc);
+                target = that->iwx_awdl_standing_channel(sc, chan);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target || iwx_uptime_us() < sc->sc_listener_retry_us)
                     goto roc;
@@ -11823,7 +11874,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     err = that->iwx_awdl_listen_abort(sc);
                     if (err)
                         return err;
-                    if (!iwx_awdl_mld_go_ready(sc) || that->iwx_awdl_standing_channel(sc) != target)
+                    if (!iwx_awdl_mld_standing_ready(sc) || that->iwx_awdl_standing_channel(sc) != target)
                         return EAGAIN;
                 }
                 if (offHome && ic->ic_state == IEEE80211_S_RUN) {
@@ -11845,7 +11896,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 err = that->iwx_mld_p2p_stop(sc);
                 if (generation != sc->sc_generation)
                     return ENXIO;
-                if (!err && sc->ns_nstate == expectedState && iwx_awdl_mld_go_ready(sc) &&
+                if (!err && sc->ns_nstate == expectedState && iwx_awdl_mld_standing_ready(sc) &&
                     !sc->sc_listener_stop_after_setup &&
                     that->iwx_awdl_standing_channel(sc) == target) {
                     sc->sc_listener_restore_pending = false;
@@ -11893,7 +11944,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             }
         }
         if (sc->sc_listener_up) {
-            if (sc->sc_use_mld_api ? !iwx_awdl_mld_go_ready(sc) :
+            if (sc->sc_use_mld_api ? !iwx_awdl_mld_standing_ready(sc) :
                 (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN))
                 return EBUSY;
             const uint8_t target = sc->sc_use_mld_api ? that->iwx_awdl_standing_channel(sc) : 0;
@@ -14822,7 +14873,15 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     bool queue_added = false, data_queue_added = false;
     bool mcast_added = false, mcast_queue_added = false, sf_held = false;
     bool activationDeferred = false;
-    const bool go = itlAWDLStandingFlag();
+    /*
+     * A P2P GO needs an existing station context for the tested MLD teardown
+     * and queue lifetime.  When Wi-Fi is not associated, keep discovery on the
+     * P2P client link instead: Linux permits STATION + P2P_CLIENT, while the
+     * GO path is qualified only beside an associated station. Returning here
+     * through a GO produced a healthy activation followed by an infrastructure
+     * recovery that removed every AWDL queue.
+     */
+    const bool go = itlAWDLStandingFlag() && !iwx_awdl_standalone_roc(sc);
     const bool offHome = go && chan != iwx_awdl_go_home_channel(sc);
     const bool client = !go && iwx_awdl_client_enabled();
     const bool dedicatedGroup = go || client;
@@ -14995,7 +15054,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         setupStage(5);
     }
-    if (go && (!iwx_awdl_mld_go_ready(sc) || sc->sc_mld_link_updates ||
+    if (go && (!iwx_awdl_mld_standing_ready(sc) || sc->sc_mld_link_updates ||
         (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))) {
         char result[144];
         snprintf(result, sizeof(result),
@@ -15343,9 +15402,11 @@ fail:
 }
 
 int ItlIwx::
-iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
+iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
 {
-    if (!sc->sc_listener_go)
+    const bool client = sc->sc_use_mld_api && sc->sc_listener_up &&
+        !sc->sc_listener_go && iwx_awdl_client_enabled();
+    if (!sc->sc_listener_go && !client)
         return 0;
     if (sc->sc_listener_setting_up || sc->sc_listener_refitting || sc->sc_awdl_peer_busy)
         return EBUSY;
@@ -15389,9 +15450,12 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
             if (err || generation != sc->sc_generation)
                 return err ? err : ENXIO;
         }
-        const int stations[] = {IWX_AWDL_PEER_STA_ID, IWX_AWDL_BCAST_STA_ID, IWX_AWDL_MCAST_STA_ID};
+        const int stations[] = {IWX_AWDL_PEER_STA_ID, IWX_AWDL_BCAST_STA_ID,
+            IWX_AWDL_MCAST_STA_ID, IWX_LISTENER_STA_ID};
         for (int sta : stations) {
             if (sta == IWX_AWDL_PEER_STA_ID && !sc->sc_awdl_peer_added)
+                continue;
+            if (sta == IWX_LISTENER_STA_ID && !client)
                 continue;
             err = iwx_flush_sta_tids(sc, sta, 0xffff);
             if (generation != sc->sc_generation)
@@ -15428,6 +15492,12 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
             return err;
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (client &&
+            ((err = removeQueue(sc->sc_awdl_listener_data_qid, IWX_LISTENER_STA_ID, 0)) ||
+             (err = removeStation(IWX_LISTENER_STA_ID))))
+            return err;
+        if (generation != sc->sc_generation)
+            return ENXIO;
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
             IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
         if (generation != sc->sc_generation)
@@ -15458,7 +15528,7 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
     int err = stop();
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (!err && !isset(sc->sc_ucode_api, kSmartFifoOffload)) {
+    if (!err && sc->sc_listener_go && !isset(sc->sc_ucode_api, kSmartFifoOffload)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(restoreStation ? IWX_SF_FULL_ON : IWX_SF_INIT_OFF);
         iwx_fill_sf_command(sc, &cmd, restoreStation ? sc->sc_ic.ic_bss : nullptr);
@@ -15624,7 +15694,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
     if (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan)) {
-        iwx_awdl_go_stop(sc, true);
+        iwx_awdl_mld_standing_stop(sc, true);
         return;
     }
     if (chan == sc->sc_listener_chan) {
@@ -15650,7 +15720,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     if (go) {
         // Finish the current radio window, then let GO stop flush its queues.
         if (!sc->sc_awdl_discovery_requested || now >= sc->sc_awdl_discovery_deadline_us)
-            iwx_awdl_go_stop(sc, true);
+            iwx_awdl_mld_standing_stop(sc, true);
         return;
     }
 
@@ -16464,7 +16534,9 @@ iwx_awdl_stop(struct ieee80211com *ic)
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         }
     }
-    if (sc->sc_listener_go && that->iwx_awdl_go_stop(sc, ic->ic_state == IEEE80211_S_RUN) == EBUSY)
+    const bool standing = sc->sc_use_mld_api && sc->sc_listener_up &&
+        (sc->sc_listener_go || iwx_awdl_client_enabled());
+    if (standing && that->iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN) == EBUSY)
         iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
 }
 

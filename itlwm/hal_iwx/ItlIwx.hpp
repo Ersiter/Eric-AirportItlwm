@@ -480,14 +480,14 @@ public:
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);
     void   iwx_awdl_listener_refit(struct iwx_softc *);
-    uint8_t iwx_awdl_standing_channel(struct iwx_softc *);
+    uint8_t iwx_awdl_standing_channel(struct iwx_softc *, uint8_t preferred = 0);
     int    iwx_awdl_go_beacon(struct iwx_softc *);
     int    iwx_awdl_discovery_setup(struct iwx_softc *);
     int    iwx_awdl_discovery_cancel(struct iwx_softc *);
     int    iwx_awdl_discovery_stop(struct iwx_softc *);
     int    iwx_awdl_discovery_window(struct iwx_softc *, uint64_t, uint8_t);
     int    iwx_legacy_awdl_context(struct iwx_softc *, struct iwx_phy_ctxt *, uint8_t, bool);
-    int    iwx_awdl_go_stop(struct iwx_softc *, bool);
+    int    iwx_awdl_mld_standing_stop(struct iwx_softc *, bool);
     int    iwx_mld_listener_link(struct iwx_softc *, uint32_t, uint32_t, uint32_t);
     int    iwx_mld_roc_cmd(struct iwx_softc *, uint32_t, uint32_t, uint32_t);
     void   iwx_mld_roc_notif(struct iwx_softc *, struct iwx_rx_packet *);
