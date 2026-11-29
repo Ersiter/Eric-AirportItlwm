@@ -2111,11 +2111,46 @@ iwx_mld_wait_sta_queues_empty(struct iwx_softc *sc, int generation)
             if (generation != sc->sc_generation)
                 return ENXIO;
             if (result != THREAD_AWAKENED &&
-                ring->tail != IWX_AGG_SSN_TO_TXQ_IDX(ring->cur, ring->ring_count))
+                ring->tail != IWX_AGG_SSN_TO_TXQ_IDX(ring->cur, ring->ring_count)) {
+                XYLogE("MLD TX drain qid=%u tid=%d tail=%d cur=%d queued=%d gen=%d\n",
+                    qid, tid == IWX_MAX_TID_COUNT ? IWX_MGMT_TID : tid,
+                    ring->tail, ring->cur, ring->queued, generation);
                 return result == THREAD_TIMED_OUT ? EWOULDBLOCK : EINTR;
+            }
         }
     }
     return 0;
+}
+
+int ItlIwx::
+iwx_mld_flush_sta_queues(struct iwx_softc *sc)
+{
+    const int generation = sc->sc_generation;
+    uint32_t remaining = sc->sc_mld_active_sta_mask;
+    int err = 0;
+
+    sc->sc_flags |= IWX_FLAG_TXFLUSH;
+    while (remaining) {
+        const int sta = __builtin_ctz(remaining);
+        remaining &= remaining - 1;
+        err = iwx_flush_sta_tids(sc, sta, 0xffff);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err) {
+            iwx_mld_log_failure(sc, "disconnect", "station-tx-flush",
+                err, IWX_TXPATH_FLUSH, sta);
+            break;
+        }
+    }
+    if (!err) {
+        err = iwx_mld_wait_sta_queues_empty(sc, generation);
+        if (err)
+            iwx_mld_log_failure(sc, "disconnect", "station-tx-drain",
+                err, IWX_TXPATH_FLUSH, -1);
+    }
+    if (generation == sc->sc_generation)
+        sc->sc_flags &= ~IWX_FLAG_TXFLUSH;
+    return err;
 }
 
 /* Remove the station's firmware TX queues and release their rings. */
@@ -2269,28 +2304,13 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
     }
 
     if (sc->sc_flags & IWX_FLAG_STA_ACTIVE) {
-        err = iwx_flush_sta(sc, in);
-        if (err) {
-            iwx_mld_log_failure(sc, "deauth", "station-tx-flush",
-                err, IWX_TXPATH_FLUSH, -1);
+        err = iwx_mld_flush_sta_queues(sc);
+        if (err)
             return err;
-        }
-        for (int i = 1; i < IWX_MLD_MAX_LINKS; i++) {
-            uint8_t sta_id = sc->sc_mld_sta_ids[i];
-            if (sta_id == 0xff || !(sc->sc_mld_sta_mask & (1U << sta_id)))
-                continue;
-            err = iwx_flush_sta_tids(sc, sta_id, 0xffff);
-            if (err) {
-                iwx_mld_log_failure(sc, "deauth", "link-tx-flush",
-                    err, IWX_TXPATH_FLUSH, i);
-                return err;
-            }
-        }
-        err = iwx_mld_wait_sta_queues_empty(sc, generation);
-        if (err) {
-            iwx_mld_log_failure(sc, "deauth", "station-tx-drain",
-                err, IWX_TXPATH_FLUSH, -1);
-            return err;
+        if (sc->sc_mld_mac_associated) {
+            err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_MODIFY, 0);
+            if (err || generation != sc->sc_generation)
+                return err ? err : ENXIO;
         }
         err = iwx_mld_remove_sta_queues(sc);
         if (err)
@@ -2596,12 +2616,10 @@ iwx_mld_run_stop(struct iwx_softc *sc)
     err = iwx_awdl_mld_standing_stop(sc, false, true);
     if (err)
         return err;
-    err = iwx_flush_sta(sc, in);
-    if (err) {
-        iwx_mld_log_failure(sc, "run-stop", "tx-flush", err,
-            IWX_TXPATH_FLUSH, -1);
+    // Drain the active TX queues while their associated MAC can still service them.
+    err = iwx_mld_flush_sta_queues(sc);
+    if (err)
         return err;
-    }
     for (int i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
         if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
@@ -2612,17 +2630,6 @@ iwx_mld_run_stop(struct iwx_softc *sc)
             iwx_mld_log_failure(sc, "run-stop", "rx-ba-stop", err,
                 IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
                 rxba->tid);
-            return err;
-        }
-    }
-    for (int i = 1; i < sc->sc_ic.ic_mld_link_count; i++) {
-        struct ieee80211_mld_link_info *link = &sc->sc_ic.ic_mld_links[i];
-        if (!link->assoc_accepted || link->ni == NULL)
-            continue;
-        err = iwx_flush_sta_tids(sc, sc->sc_mld_sta_ids[i], 0xffff);
-        if (err) {
-            iwx_mld_log_failure(sc, "run-stop", "link-tx-flush", err,
-                IWX_TXPATH_FLUSH, i);
             return err;
         }
     }
@@ -2647,11 +2654,6 @@ iwx_mld_deauth(struct iwx_softc *sc)
             return err;
         }
         sc->sc_flags &= ~IWX_FLAG_TE_ACTIVE;
-    }
-    if (sc->sc_mld_mac_associated) {
-        err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_MODIFY, 0);
-        if (err)
-            return err;
     }
     err = iwx_mld_rm_sta_cmd(sc, in);
     if (err)

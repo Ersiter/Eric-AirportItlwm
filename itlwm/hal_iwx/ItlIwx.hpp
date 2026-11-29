@@ -476,6 +476,7 @@ public:
     int    iwx_mld_p2p_mac_cmd(struct iwx_softc *, uint32_t, bool);
     int    iwx_mld_aux_sta_add(struct iwx_softc *);
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
+    int    iwx_mld_listener_client_assoc(struct iwx_softc *, bool);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);
@@ -532,6 +533,7 @@ public:
     int iwx_mld_program_link_sta(iwx_softc *, iwx_node *, int, int, bool);
     int iwx_mld_add_sta_cmd(iwx_softc *, iwx_node *, int);
     int iwx_mld_wait_sta_queues_empty(iwx_softc *, int);
+    int iwx_mld_flush_sta_queues(iwx_softc *);
     int iwx_mld_remove_sta_queues(iwx_softc *);
     int iwx_mld_remove_sta_keys(iwx_softc *, iwx_node *);
     int iwx_mld_remove_link(iwx_softc *, iwx_node *, int);
