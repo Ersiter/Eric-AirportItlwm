@@ -846,6 +846,7 @@ struct iwx_softc {
 	uint8_t sc_scan_batch;
 	uint8_t sc_scan_active;
 	uint8_t sc_scan_batch_pending;
+	uint8_t sc_scan_uid;
 	uint32_t sc_scan_rx_mgmt;
 	uint32_t sc_scan_rx_bad_channel;
 	uint32_t sc_scan_rx_drop[4];   /* crc/overrun, hw decrypt, duplicate, other */

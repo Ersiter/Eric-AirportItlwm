@@ -10308,6 +10308,8 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
         bool start = !sc->sc_scan_active;
         if (start) {
             iwx_scan_state_reset(sc);
+            if (sc->sc_use_mld_api)
+                sc->sc_scan_uid ^= 2; // Keep UID 1 reserved for AWDL.
             sc->sc_scan_active = 1;
             sc->sc_scan_next_channel = 1;
             sc->sc_scan_bgscan = bgscan;
@@ -11369,7 +11371,7 @@ static bool iwx_awdl_mld_standing_ready(const struct iwx_softc *sc)
         (sc->sc_flags & IWX_FLAG_STA_ACTIVE) && ic.ic_bss && ic.ic_bss->ni_port_valid;
 }
 
-/* uid of the AWDL listen scan (net80211 scans use 0); see iwx_awdl_listen. */
+/* UID reserved for the AWDL listen scan; see iwx_awdl_listen. */
 #define IWX_AWDL_LISTEN_UID 1
 
 int ItlIwx::
@@ -11484,7 +11486,7 @@ iwx_bgscan(struct ieee80211com *ic)
  * AWDL listen. Uses the firmware scan engine as a short, passive visit to one
  * channel (the AWDL social channel) while staying associated: the same
  * off-channel mechanism a background scan uses, but with uid 1 so its
- * completion is told apart from net80211 scans (uid 0) in iwx_notif_intr,
+ * completion is told apart from net80211 scans in iwx_notif_intr,
  * and without IWX_FLAG_SCANNING/BGSCAN so net80211 never sees it.
  * Frames received off-channel reach ieee80211_inputm as usual.
  */
@@ -16733,7 +16735,7 @@ iwx_scan_abort(struct iwx_softc *sc)
         .data = { &cmd, },
         .flags = 0,
     };
-    uint32_t status = IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND;
+    uint32_t status = UINT32_MAX;
     AbsoluteTime deadline;
     int err;
 
@@ -16749,16 +16751,20 @@ iwx_scan_abort(struct iwx_softc *sc)
     }
 
     if (sc->sc_use_mld_api) {
+        cmd.uid = htole32(sc->sc_scan_uid);
         err = iwx_send_cmd_status(sc, &hcmd, &status);
         if (!err && status > IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND)
             err = EIO;
+        // iwlmld ends an absent scan without waiting for another completion.
+        if (!err && scan_v17 && status == IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND &&
+            generation == sc->sc_generation && !(sc->sc_flags & IWX_FLAG_SHUTDOWN))
+            iwx_endscan(sc, IWX_SCAN_OFFLOAD_COMPLETED, false);
     } else {
         err = iwx_umac_scan_abort(sc);
     }
     if (err)
         goto out;
 
-    // UID 0 is reusable only after terminal completion, including NOT_FOUND.
     clock_interval_to_deadline(1, kSecondScale,
         reinterpret_cast<uint64_t *>(&deadline));
     while ((sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) &&
@@ -16776,8 +16782,14 @@ iwx_scan_abort(struct iwx_softc *sc)
         (sc->sc_flags & IWX_FLAG_SHUTDOWN))
         err = ENXIO;
 out:
-    if (generation == sc->sc_generation)
+    if (generation == sc->sc_generation) {
+#ifdef AIRPORT_WCL
+        if (err)
+            iwx_record_diagnostic(sc, "scan-abort-error", __FUNCTION__, __LINE__,
+                err, hcmd.id, -1, -1, nullptr, status);
+#endif
         sc->sc_flags &= ~IWX_FLAG_SCAN_ABORTING;
+    }
     return err;
 }
 
@@ -20130,6 +20142,10 @@ iwx_watchdog(struct _ifnet *ifp)
             continue;
         if (--sc->sc_tx_timer[qid] == 0) {
             XYLogE("%s: device timeout on queue %d\n", DEVNAME(sc), qid);
+#ifdef AIRPORT_WCL
+            iwx_record_diagnostic(sc, "tx-queue-timeout", __FUNCTION__, __LINE__,
+                ETIMEDOUT, 0, -1, -1, nullptr, qid);
+#endif
 #ifdef IWX_DEBUG
             int i;
 
@@ -21039,7 +21055,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                     sc->sc_ic.ic_awdl_listen_done++;
                     break;
                 }
-                if (le32toh(notif->uid) == 0)
+                if (le32toh(notif->uid) == sc->sc_scan_uid)
                     iwx_endscan(sc, notif->status, true);
                 break;
             }
