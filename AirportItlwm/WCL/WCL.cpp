@@ -591,7 +591,8 @@ IOReturn AirportItlwmSkywalkInterface::programWCLScan()
     unsigned mappedCount = 0;
     for (unsigned index = 1; index <= IEEE80211_CHAN_MAX; ++index) {
         const auto channel = &ic->ic_channels[index];
-        if (!channel->ic_freq || !isset(ic->ic_chan_active, index))
+        if (!channel->ic_freq || !channel->ic_flags ||
+            !isset(ic->ic_chan_active, index))
             continue;
         bool sixGHz = IEEE80211_IS_CHAN_6GHZ(channel);
         const unsigned channelNumber = ieee80211_chan2number(ic, channel);
@@ -602,9 +603,21 @@ IOReturn AirportItlwmSkywalkInterface::programWCLScan()
         setbit(mapped, channelNumber);
         ++mappedCount;
     }
-    if (!mappedCount) {
-        return kIOReturnUnsupported;
+    const bool restricted = scan.channelCount && mappedCount;
+    if (!mappedCount && scan.channelCount) {
+        for (unsigned index = 1; index <= IEEE80211_CHAN_MAX; ++index) {
+            const auto channel = &ic->ic_channels[index];
+            if (!channel->ic_freq || !channel->ic_flags ||
+                !isset(ic->ic_chan_active, index))
+                continue;
+            const unsigned channelNumber = ieee80211_chan2number(ic, channel);
+            setbit(IEEE80211_IS_CHAN_6GHZ(channel) ? mappedChannels6GHz : mappedChannels,
+                channelNumber);
+            ++mappedCount;
+        }
     }
+    if (!mappedCount)
+        return kIOReturnUnsupported;
     if (scan.ssidLength && scan.channelCount == 1 &&
         AirportWCL::scanChannelSelected(scan.channels, true, 149) &&
         !getProperty("WCLHotspotTraceEnabled")) {
@@ -622,7 +635,7 @@ IOReturn AirportItlwmSkywalkInterface::programWCLScan()
     ic->ic_wcl_scan_active = scan.type != 2;
     ic->ic_wcl_scan_ssid_length = scan.type == 2 ? 0 : scan.ssidLength;
     memcpy(ic->ic_wcl_scan_ssid, scan.ssid, sizeof(scan.ssid));
-    ic->ic_wcl_scan_restricted = scan.channelCount != 0;
+    ic->ic_wcl_scan_restricted = restricted;
     memcpy(ic->ic_wcl_scan_channels, mappedChannels, sizeof(mappedChannels));
     memcpy(ic->ic_wcl_scan_channels6GHz, mappedChannels6GHz, sizeof(mappedChannels6GHz));
     ieee80211_seed_scan_rnr(ic);
