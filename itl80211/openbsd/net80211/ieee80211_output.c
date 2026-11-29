@@ -637,17 +637,22 @@ fallback:
     
     if ((ic->ic_flags & IEEE80211_F_QOS) &&
         (ni->ni_flags & IEEE80211_NODE_QOS) &&
-        /* do not QoS-encapsulate EAPOL frames */
-        eh.ether_type != htons(ETHERTYPE_PAE)) {
-        struct ieee80211_tx_ba *ba;
-        tid = ieee80211_classify(ic, m);
-        ba = &ni->ni_tx_ba[tid];
-        if (ba->ba_state != IEEE80211_BA_AGREED &&
-            (ic->ic_caps & IEEE80211_C_TX_AMPDU_SETUP_IN_RS) == 0 &&
-            ieee80211_can_use_ampdu(ic, ni))
-            ieee80211_node_trigger_addba_req(ni, tid);
-        /* MLD firmware has data TID queues before any Block Ack agreement. */
-        addqos = ic->ic_tx_qos_without_ba || ba->ba_state == IEEE80211_BA_AGREED;
+        (eh.ether_type != htons(ETHERTYPE_PAE) || ic->ic_tx_qos_without_ba)) {
+        if (eh.ether_type == htons(ETHERTYPE_PAE)) {
+            // mac80211 prioritizes WMM control-port traffic, with the AP's ACM downgrade.
+            static const uint8_t control_tid[EDCA_NUM_AC] = {3, 2, 5, 7};
+            tid = control_tid[ieee80211_up_to_ac(ic, 7)];
+            addqos = 1;
+        } else {
+            tid = ieee80211_classify(ic, m);
+            struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
+            if (ba->ba_state != IEEE80211_BA_AGREED &&
+                (ic->ic_caps & IEEE80211_C_TX_AMPDU_SETUP_IN_RS) == 0 &&
+                ieee80211_can_use_ampdu(ic, ni))
+                ieee80211_node_trigger_addba_req(ni, tid);
+            /* MLD firmware has data TID queues before any Block Ack agreement. */
+            addqos = ic->ic_tx_qos_without_ba || ba->ba_state == IEEE80211_BA_AGREED;
+        }
         hdrlen = addqos ? sizeof(struct ieee80211_qosframe) : sizeof(struct ieee80211_frame);
     } else {
         hdrlen = sizeof(struct ieee80211_frame);

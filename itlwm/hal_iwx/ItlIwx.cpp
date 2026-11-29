@@ -9342,13 +9342,15 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
         .sta_id = htole32(sta_id),
         .tid_mask = htole16(tids),
     };
-    uint8_t notif_ver = iwx_lookup_notif_ver(sc, IWX_LONG_GROUP, IWX_TXPATH_FLUSH);
+    const uint8_t notif_ver = iwx_lookup_notif_ver(sc, IWX_LONG_GROUP, IWX_TXPATH_FLUSH);
+    // MLD reclaims descriptors from the command reply even without a notification version TLV.
+    const bool want_resp = sc->sc_use_mld_api ||
+        (notif_ver != IWX_FW_CMD_VER_UNKNOWN && notif_ver > 0);
     struct iwx_host_cmd hcmd = {
         .id = IWX_TXPATH_FLUSH,
         .len = { sizeof(flush_cmd), },
         .data = { &flush_cmd, },
-        .flags = notif_ver != IWX_FW_CMD_VER_UNKNOWN && notif_ver > 0 ?
-            IWX_CMD_WANT_RESP : 0U,
+        .flags = want_resp ? IWX_CMD_WANT_RESP : 0U,
         .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
     };
     int err, resp_len, i, num_flushed_queues;
@@ -9357,7 +9359,7 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
     if (err)
         return err;
 
-    if (notif_ver == IWX_FW_CMD_VER_UNKNOWN || notif_ver == 0)
+    if (!want_resp)
         return 0;
 
     pkt = hcmd.resp_pkt;
@@ -9368,6 +9370,9 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 
     resp_len = iwx_rx_packet_payload_len(pkt);
     if (resp_len != sizeof(*resp)) {
+        if (sc->sc_use_mld_api)
+            XYLogE("MLD TXPATH_FLUSH sta=%d response bytes=%d expected=%zu\n",
+                sta_id, resp_len, sizeof(*resp));
         err = EIO;
         goto out;
     }
@@ -9431,6 +9436,9 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
             __FUNCTION__, sta_id, tid, qid, read_before, read_after));
         iwx_ampdu_txq_advance(sc, txq,
             IWX_AGG_SSN_TO_TXQ_IDX(read_after, txq->ring_count));
+        if (sc->sc_use_mld_api && (sc->sc_flags & IWX_FLAG_TXFLUSH) && txq->queued)
+            XYLog("MLD TXPATH_FLUSH sta=%d tid=%u qid=%u read-before=%u read-after=%u tail=%d cur=%d queued=%d\n",
+                sta_id, tid, qid, read_before, read_after, txq->tail, txq->cur, txq->queued);
     }
 out:
     iwx_free_resp(sc, &hcmd);
