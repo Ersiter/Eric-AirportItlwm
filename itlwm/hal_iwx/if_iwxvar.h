@@ -360,6 +360,17 @@ struct iwx_tx_data {
     uint8_t type;
     uint8_t tx_key_id;
     uint64_t host_tx_pn;
+    uint32_t awdl_token;
+    uint32_t awdl_cmd_rate;
+    uint64_t awdl_queued_us;
+    int32_t awdl_generation;
+    uint16_t awdl_seq;
+    uint8_t awdl_sta_id;
+    uint8_t awdl_tid;
+    uint8_t awdl_phy_id;
+    uint8_t awdl_channel;
+    uint8_t awdl_fc0;
+    uint8_t awdl_fc1;
 };
 
 struct iwx_tx_ring {
@@ -654,6 +665,8 @@ struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
     int data_qid, mgmt_qid;
+    uint8_t tlc_configured;
+    uint8_t rate_ready;
     uint16_t tx_seq;
     uint64_t last_use_us;
 };
@@ -1015,6 +1028,9 @@ struct iwx_softc {
 	uint8_t sc_awdl_peer_busy;
 	uint8_t sc_awdl_peer_tlc_configured;
 	bool sc_awdl_peer_rate_ready;
+	bool sc_awdl_peer_llw_rate_ready;
+	uint8_t sc_awdl_peer_rate_chan;
+	uint8_t sc_awdl_peer_rate_width;
 	uint16_t sc_awdl_peer_tx_seq;
 	uint16_t sc_awdl_peer_llw_tx_seq;
 	uint8_t sc_awdl_ba_pending;

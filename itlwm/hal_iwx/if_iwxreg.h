@@ -6252,7 +6252,7 @@ struct iwx_agg_tx_status {
  * @seq_ctl: sequence control from the Tx cmd
  * @byte_cnt: byte count from the Tx cmd
  * @tlc_info: TLC rate info
- * @ra_tid: bits [3:0] = ra, bits [7:4] = tid
+ * @ra_tid: bits [3:0] = tid, bits [7:4] = sta_id
  * @frame_ctrl: frame control
  * @status: for non-agg:  frame status IWX_TX_STATUS_*
  *    for agg: status of 1st frame, IWX_AGG_TX_STATE_*; other frame status fields
@@ -6309,7 +6309,7 @@ struct iwx_tx_resp_v3 {
  * @seq_ctl: sequence control from the Tx cmd
  * @byte_cnt: byte count from the Tx cmd
  * @tlc_info: TLC rate info
- * @ra_tid: bits [3:0] = ra, bits [7:4] = tid
+ * @ra_tid: bits [3:0] = tid, bits [7:4] = sta_id
  * @frame_ctrl: frame control
  * @tx_queue: TX queue for this response
  * @reserved2: reserved for padding/alignment

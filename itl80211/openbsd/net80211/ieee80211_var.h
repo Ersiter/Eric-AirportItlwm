@@ -455,7 +455,51 @@ struct ieee80211_awdl_tx_record {
     uint8_t         chan;
     uint8_t         qid;
     uint8_t         saved;
+    uint8_t         sta_id;
+    uint8_t         tid;
+    uint8_t         phy_id;
+    uint32_t        token;
+    uint32_t        rate;
     uint8_t         frame[IEEE80211_AWDL_TX_RECORD_BYTES];
+    volatile uint32_t sequence;
+};
+/*
+ * Completed AWDL transmissions. The firmware response identifies the TFD
+ * queue and the status, while the packet header index selects the descriptor
+ * whose status it reports. Keep both identities together so a later report
+ * does not reduce a failure to the global last-status counter.
+ */
+#define IEEE80211_AWDL_TX_COMPLETIONS 16
+struct ieee80211_awdl_tx_completion {
+    uint64_t        queued_us;
+    uint64_t        done_us;
+    uint32_t        cmd_rate;
+    uint32_t        initial_rate;
+    uint32_t        tlc_info;
+    uint32_t        token;
+    int32_t         generation;
+    int32_t         completion_generation;
+    uint16_t        qid;
+    uint16_t        status_slot;
+    uint16_t        freed;
+    uint16_t        frame_count;
+    uint16_t        seq;
+    uint16_t        byte_count;
+    uint16_t        status;
+    uint16_t        failure_frame;
+    uint16_t        failure_rts;
+    uint16_t        expected_tid;
+    uint16_t        reported_tid;
+    uint8_t         expected_sta;
+    uint8_t         reported_sta;
+    uint8_t         phy_id;
+    uint8_t         channel;
+    uint8_t         acked;
+    uint8_t         attributed;
+    uint8_t         frame_type;
+    uint8_t         frame_control1;
+    uint8_t         addr1[IEEE80211_ADDR_LEN];
+    uint8_t         addr2[IEEE80211_ADDR_LEN];
     volatile uint32_t sequence;
 };
 struct ieee80211_awdl_listen_record {
@@ -494,6 +538,14 @@ struct ieee80211_awdl_peer_record {
     int32_t         err;
     volatile uint32_t sequence;
 };
+#ifdef AIRPORT_WCL
+enum ieee80211_wcl_enterprise_mode {
+    IEEE80211_WCL_ENTERPRISE_NONE,
+    IEEE80211_WCL_ENTERPRISE_LEGACY,
+    IEEE80211_WCL_ENTERPRISE_WPA3_TRANSITION,
+    IEEE80211_WCL_ENTERPRISE_WPA3_ONLY,
+};
+#endif
 struct ieee80211com {
 	struct arpcom		ic_ac;
 	LIST_ENTRY(ieee80211com) ic_list;	/* chain of all ieee80211com */
@@ -542,6 +594,9 @@ struct ieee80211com {
     void            (*ic_update_chw)(struct ieee80211com *);
     bool ic_wcl_mac_reconfig;
     bool ic_wcl_enterprise;
+#ifdef AIRPORT_WCL
+    enum ieee80211_wcl_enterprise_mode ic_wcl_enterprise_mode;
+#endif
     bool ic_wcl_join_requested;
     bool ic_wcl_peer_is_mlo;
     uint8_t ic_wcl_peer_mld_addr[IEEE80211_ADDR_LEN];
@@ -660,6 +715,12 @@ struct ieee80211com {
     uint32_t        ic_awdl_tx_last_status;
     struct ieee80211_awdl_tx_record ic_awdl_tx_records[IEEE80211_AWDL_TX_RECORDS];
     volatile uint32_t ic_awdl_tx_record_count;
+    struct ieee80211_awdl_tx_completion ic_awdl_tx_completions[IEEE80211_AWDL_TX_COMPLETIONS];
+    volatile uint32_t ic_awdl_tx_submit_count;
+    volatile uint32_t ic_awdl_tx_completion_count;
+    volatile uint32_t ic_awdl_tx_completion_fail_count;
+    volatile uint32_t ic_awdl_tx_completion_mismatch_count;
+    volatile uint32_t ic_awdl_tx_completion_unattributed_count;
     struct ieee80211_awdl_listen_record ic_awdl_listen_records[IEEE80211_AWDL_LISTEN_RECORDS];
     volatile uint32_t ic_awdl_listen_record_count;
     struct ieee80211_awdl_uc_record ic_awdl_uc_records[IEEE80211_AWDL_UC_RECORDS];

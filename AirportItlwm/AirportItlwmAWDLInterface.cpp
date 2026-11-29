@@ -3070,6 +3070,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             continue;
         }
         if (err) {
+            if (sky && group && err == ETIMEDOUT)
+                fGroupExpired++;
             if (!lowLatency)
                 fDataTxErr++;
             else if (ifp)
@@ -3085,11 +3087,22 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
-            if (sky && group && fDataPlane->txRepeatCount(i) < 3) {
-                const unsigned target = kept++;
-                keepAt(i, target);
-                fDataPlane->txRepeatAfter(target, now + 64 * IEEE80211_DUR_TU);
-                continue;
+            if (sky && group) {
+                const unsigned repeats = fDataPlane->txRepeatCount(i);
+                if (repeats)
+                    fGroupRepeated++;
+                else
+                    fGroupInitial++;
+                if (repeats < 3) {
+                    const unsigned target = kept++;
+                    keepAt(i, target);
+                    const uint64_t due = now + 64 * IEEE80211_DUR_TU;
+                    retryAt = MIN(retryAt, due);
+                    fGroupRepeatQueued++;
+                    fGroupRepeatLastDueUs = due;
+                    fDataPlane->txRepeatAfter(target, due);
+                    continue;
+                }
             }
         }
         if (!sky) {
@@ -3224,6 +3237,11 @@ publishDataState()
     setProperty("AWDLDataTxAmsdu", fDataTxAmsdu, 64);
     setProperty("AWDLDataTxNotCommon", fDataTxNotCommon, 64);
     setProperty("AWDLDataTxHeard", fDataTxHeard, 64);
+    setProperty("AWDLGroupInitial", fGroupInitial, 64);
+    setProperty("AWDLGroupRepeated", fGroupRepeated, 64);
+    setProperty("AWDLGroupRepeatQueued", fGroupRepeatQueued, 64);
+    setProperty("AWDLGroupExpired", fGroupExpired, 64);
+    setProperty("AWDLGroupRepeatLastDueUs", fGroupRepeatLastDueUs, 64);
     setProperty("AWDLListenOwn", fListenOwn, 64);
     setProperty("AWDLListenPeerSlots", fListenPeerSlots, 64);
 }
@@ -3262,7 +3280,7 @@ publishTxState()
         uint32_t sequence = __atomic_load_n(&record->sequence, __ATOMIC_ACQUIRE);
         if (!sequence)
             continue;
-        char key[32], value[8 + 2 * IEEE80211_AWDL_TX_RECORD_BYTES + 96];
+        char key[32], value[8 + 2 * IEEE80211_AWDL_TX_RECORD_BYTES + 192];
         char hex[2 * IEEE80211_AWDL_TX_RECORD_BYTES + 1];
         for (unsigned int b = 0; b < record->saved; b++)
             snprintf(hex + 2 * b, 3, "%02x", record->frame[b]);
@@ -3270,11 +3288,47 @@ publishTxState()
         uint64_t nanos;
         absolutetime_to_nanoseconds(record->rx_uptime, &nanos);
         snprintf(key, sizeof(key), "AWDLTxFrame%02u", i);
-        snprintf(value, sizeof(value), "seq=%u uptime_us=%llu chan=%u qid=%u len=%u frame=%s",
-                 sequence, nanos / 1000, record->chan, record->qid, record->len, hex);
+        snprintf(value, sizeof(value),
+                 "seq=%u token=%u uptime_us=%llu chan=%u qid=%u sta=%u tid=%u phy=%u rate=0x%x len=%u frame=%s",
+                 sequence, record->token, nanos / 1000, record->chan, record->qid,
+                 record->sta_id, record->tid, record->phy_id, record->rate, record->len, hex);
         setProperty(key, value);
     }
     setProperty("AWDLTxFrames", __atomic_load_n(&ic->ic_awdl_tx_record_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxSubmissions", __atomic_load_n(&ic->ic_awdl_tx_submit_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxCompletions", __atomic_load_n(&ic->ic_awdl_tx_completion_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxCompletionFails",
+        __atomic_load_n(&ic->ic_awdl_tx_completion_fail_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxCompletionMismatches",
+        __atomic_load_n(&ic->ic_awdl_tx_completion_mismatch_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxCompletionUnattributed",
+        __atomic_load_n(&ic->ic_awdl_tx_completion_unattributed_count, __ATOMIC_ACQUIRE), 32);
+    for (unsigned int i = 0; i < IEEE80211_AWDL_TX_COMPLETIONS; i++) {
+        const struct ieee80211_awdl_tx_completion *record = &ic->ic_awdl_tx_completions[i];
+        uint32_t sequence = __atomic_load_n(&record->sequence, __ATOMIC_ACQUIRE);
+        if (!sequence)
+            continue;
+        char key[32], value[512];
+        snprintf(key, sizeof(key), "AWDLTxCompletion%02u", i);
+        snprintf(value, sizeof(value),
+            "seq=%u token=%u gen=%d/%d qid=%u slot=%d freed=%u hdr=%u status=0x%x acked=%u "
+            "sta=%u/%u tid=%u/%u seqctl=%u bytes=%u frame_count=%u retry=%u rts=%u rate=0x%x/0x%x "
+            "tlc=0x%x phy=%u chan=%u fc=%02x/%02x dst=%02x:%02x:%02x:%02x:%02x:%02x "
+            "src=%02x:%02x:%02x:%02x:%02x:%02x queued_us=%llu done_us=%llu",
+            sequence, record->token, record->generation, record->completion_generation, record->qid,
+            record->status_slot == 0xffff ? -1 : int(record->status_slot),
+            record->freed, unsigned(record->status_slot == 0xffff ? 0xff : record->status_slot),
+            record->status, record->acked, record->expected_sta, record->reported_sta,
+            record->expected_tid, record->reported_tid, record->seq, record->byte_count,
+            record->frame_count, record->failure_frame, record->failure_rts,
+            record->cmd_rate, record->initial_rate, record->tlc_info, record->phy_id,
+            record->channel, record->frame_type, record->frame_control1,
+            record->addr1[0], record->addr1[1], record->addr1[2], record->addr1[3],
+            record->addr1[4], record->addr1[5], record->addr2[0], record->addr2[1],
+            record->addr2[2], record->addr2[3], record->addr2[4], record->addr2[5],
+            (unsigned long long)record->queued_us, (unsigned long long)record->done_us);
+        setProperty(key, value);
+    }
     for (unsigned int i = 0; i < IEEE80211_AWDL_LISTEN_RECORDS; i++) {
         const struct ieee80211_awdl_listen_record *record = &ic->ic_awdl_listen_records[i];
         uint32_t sequence = __atomic_load_n(&record->sequence, __ATOMIC_ACQUIRE);
@@ -3940,6 +3994,11 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fPmState = 0;
     fDataTxDeferred = 0;
     fDataTxErr = 0;
+    fGroupInitial = 0;
+    fGroupRepeated = 0;
+    fGroupRepeatQueued = 0;
+    fGroupExpired = 0;
+    fGroupRepeatLastDueUs = 0;
     fListenOwn = 0;
     fListenPeerSlots = fListenHandover = 0;
     memset(fRxGap, 0, sizeof(fRxGap));

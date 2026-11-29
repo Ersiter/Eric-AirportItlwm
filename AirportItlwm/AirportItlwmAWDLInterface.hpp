@@ -388,6 +388,11 @@ public:
     uint64_t fDataTx;
     uint64_t fDataTxDeferred;
     uint64_t fDataTxErr;
+    uint64_t fGroupInitial;
+    uint64_t fGroupRepeated;
+    uint64_t fGroupRepeatQueued;
+    uint64_t fGroupExpired;
+    uint64_t fGroupRepeatLastDueUs;
     mbuf_t fLowLatencyDataQ[kLowLatencyQueueLen];
     uint64_t fLowLatencyDataQUs[kLowLatencyQueueLen];
     unsigned fLowLatencyDataQHead;

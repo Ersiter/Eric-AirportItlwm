@@ -123,6 +123,8 @@ static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static bool iwx_awdl_client_enabled();
 static uint64_t iwx_uptime_us();
+static void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
+    const struct iwx_tx_resp *, uint16_t);
 #include "if_iwxapi86.h"
 #include <linux/types.h>
 #include <linux/kernel.h>
@@ -7360,6 +7362,54 @@ iwx_awdl_peer_tx_queue(const struct iwx_softc *sc, int qid)
         qid == sc->sc_awdl_peer_llw_qid || qid == sc->sc_awdl_peer_mgmt_qid);
 }
 
+static int
+iwx_awdl_secondary_for_qid(const struct iwx_softc *sc, int qid, bool data)
+{
+    for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
+        const auto &peer = sc->sc_awdl_secondary[i];
+        if (peer.used && peer.added && qid == (data ? peer.data_qid : peer.mgmt_qid))
+            return (int)i;
+    }
+    return -1;
+}
+
+static void
+iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8_t *tid)
+{
+    *sta = 0xff;
+    *tid = 0xff;
+    if (qid == sc->sc_aux_roc_qid) {
+        *sta = IWX_AUX_STA_ID;
+        *tid = IWX_MAX_TID_COUNT;
+    } else if (qid == sc->sc_awdl_discovery_qid) {
+        *sta = IWX_AWDL_DISCOVERY_STA_ID;
+        *tid = IWX_MGMT_TID;
+    } else if (qid == sc->sc_awdl_listener_data_qid) {
+        *sta = IWX_LISTENER_STA_ID;
+        *tid = 0;
+    } else if (qid == sc->sc_awdl_mcast_qid) {
+        *sta = IWX_AWDL_MCAST_STA_ID;
+        *tid = 0;
+    } else if (qid == sc->sc_awdl_peer_qid) {
+        *sta = IWX_AWDL_PEER_STA_ID;
+        *tid = 0;
+    } else if (qid == sc->sc_awdl_peer_llw_qid) {
+        *sta = IWX_AWDL_PEER_STA_ID;
+        *tid = 6;
+    } else if (qid == sc->sc_awdl_peer_mgmt_qid) {
+        *sta = IWX_AWDL_PEER_STA_ID;
+        *tid = IWX_MGMT_TID;
+    } else {
+        const int data = iwx_awdl_secondary_for_qid(sc, qid, true);
+        const int mgmt = iwx_awdl_secondary_for_qid(sc, qid, false);
+        if (data >= 0 || mgmt >= 0) {
+            const int index = data >= 0 ? data : mgmt;
+            *sta = (uint8_t)(IWX_AWDL_SECONDARY_STA_ID + index);
+            *tid = data >= 0 ? 0 : IWX_MGMT_TID;
+        }
+    }
+}
+
 static bool
 iwx_awdl_tx_queue(const struct iwx_softc *sc, int qid)
 {
@@ -7424,8 +7474,16 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         if (awdl && ring->queued < queued) {
             reclaimedAwdl = true;
             if (done && (qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid)) {
-                sc->sc_awdl_peer_rate_ready = true;
+                if (qid == sc->sc_awdl_peer_qid)
+                    sc->sc_awdl_peer_rate_ready = true;
+                else
+                    sc->sc_awdl_peer_llw_rate_ready = true;
                 sc->sc_listener_last_data_us = iwx_uptime_us();
+            }
+            if (done && sc->sc_use_mld_api) {
+                const int secondary = iwx_awdl_secondary_for_qid(sc, qid, true);
+                if (secondary >= 0)
+                    sc->sc_awdl_secondary[secondary].rate_ready = 1;
             }
         }
         iwx_clear_oactive(sc, ring);
@@ -7671,39 +7729,81 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 if (updated) updated->release();
             }
         }
-        if (iwx_awdl_tx_queue(sc, qid)) {
+        const bool awdlQueue = iwx_awdl_tx_queue(sc, qid);
+        bool awdlStatusKnown = true;
+        if (awdlQueue) {
             const uint16_t txStatus = le16toh(tx_resp->status.status);
             const int st = txStatus & IWX_TX_STATUS_MSK;
             const int last = (idx + ring->ring_count - 1) % ring->ring_count;
-            const int first = sc->sc_use_mld_api ? ring->tail : last;
-            txd = &ring->data[first];
+            const int n = ring->ring_count;
+            const int freed = (idx - ring->tail + n) % n;
+            int statusSlot = sc->sc_use_mld_api ? ring->tail : last;
+            if (sc->sc_use_mld_api && freed > 0) {
+                statusSlot = -1;
+                for (int k = freed - 1; k >= 0; k--) {
+                    const int slot = (ring->tail + k) % n;
+                    if ((uint8_t)slot == pkt->hdr.idx) {
+                        statusSlot = slot;
+                        break;
+                    }
+                }
+                if (statusSlot < 0 && freed == 1)
+                    statusSlot = ring->tail;
+            }
+            awdlStatusKnown = statusSlot >= 0;
+            const int statusFrame = statusSlot >= 0 ? statusSlot : ring->tail;
+            txd = &ring->data[statusFrame];
             const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
                 sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
             const bool peerDataQueue = qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid;
+            const bool primaryDataQueue = qid == sc->sc_awdl_peer_qid;
+            const bool llwDataQueue = qid == sc->sc_awdl_peer_llw_qid;
+            const int secondary = sc->sc_use_mld_api ? iwx_awdl_secondary_for_qid(sc, qid, true) : -1;
+            iwx_awdl_record_completion(sc, qid, statusSlot, freed, statusFrame,
+                tx_resp, txStatus);
+            if (!awdlStatusKnown)
+                __sync_add_and_fetch(&sc->sc_ic.ic_awdl_tx_completion_unattributed_count, 1);
             // iwl_mld_handle_tx_resp: the reported status belongs to the first
-            // reclaimed frame. A later frame in the same batch was already ACKed.
-            for (int slot = first; slot != idx; slot = (slot + 1) % ring->ring_count) {
+            // reclaimed frame, but the response header names the submitted
+            // descriptor. Prefer that exact slot when it falls in this reclaim.
+            for (int slot = ring->tail; slot != idx; slot = (slot + 1) % ring->ring_count) {
                 const auto &completed = ring->data[slot];
                 if (!completed.m)
                     continue;
-                if (slot == first && !iwx_tx_status_is_acked(txStatus)) {
+                if (!awdlStatusKnown)
+                    continue;
+                if (slot == statusFrame && !iwx_tx_status_is_acked(txStatus)) {
                     sc->sc_ic.ic_awdl_tx_fail++;
                     sc->sc_ic.ic_awdl_tx_last_status = st;
-                    if (peerDataQueue && st == IWX_TX_STATUS_FAIL_LONG_LIMIT)
-                        sc->sc_awdl_peer_rate_ready = false;
+                    if (st == IWX_TX_STATUS_FAIL_LONG_LIMIT ||
+                        st == IWX_TX_STATUS_FAIL_SHORT_LIMIT ||
+                        st == IWX_TX_STATUS_FAIL_STA_INVALID ||
+                        st == IWX_TX_STATUS_FAIL_TID_DISABLE) {
+                        if (primaryDataQueue)
+                            sc->sc_awdl_peer_rate_ready = false;
+                        if (llwDataQueue)
+                            sc->sc_awdl_peer_llw_rate_ready = false;
+                        if (secondary >= 0)
+                            sc->sc_awdl_secondary[secondary].rate_ready = 0;
+                    }
                     continue;
                 }
                 sc->sc_ic.ic_awdl_tx_ok++;
-                if (slot == first && st != IWX_TX_STATUS_SUCCESS)
+                if (slot == statusFrame && st != IWX_TX_STATUS_SUCCESS)
                     continue;
                 if (completed.type == IEEE80211_FC0_TYPE_MGT) {
                     const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(ring->cmd[slot].data + txSize);
                     ieee80211_awdl_report_umi_ack(&sc->sc_ic, wh, completed.m);
                 }
                 if (peerDataQueue) {
-                    sc->sc_awdl_peer_rate_ready = true;
+                    if (primaryDataQueue)
+                        sc->sc_awdl_peer_rate_ready = true;
+                    if (llwDataQueue)
+                        sc->sc_awdl_peer_llw_rate_ready = true;
                     sc->sc_listener_last_data_us = iwx_uptime_us();
                 }
+                if (secondary >= 0)
+                    sc->sc_awdl_secondary[secondary].rate_ready = 1;
             }
             if (!sc->sc_use_mld_api && qid != sc->sc_awdl_peer_qid &&
                 (le16toh(tx_resp->frame_ctrl) & 0x0c) == 0x08) {
@@ -7723,7 +7823,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 }
             }
         }
-        iwx_rx_tx_cmd_single(sc, pkt, txd);
+        if (awdlStatusKnown)
+            iwx_rx_tx_cmd_single(sc, pkt, txd);
         DPRINTFN(3, ("%s tid=%d ssn=%d idx=%d\n", __FUNCTION__, tid, ssn, idx));
         iwx_ampdu_txq_advance(sc, ring, idx);
         iwx_clear_oactive(sc, ring);
@@ -11346,7 +11447,8 @@ iwx_bgscan(struct ieee80211com *ic)
  */
 // Recent AWDL submissions with their channel and firmware queue.
 static void
-iwx_awdl_record_tx(struct ieee80211com *ic, uint8_t chan, int qid, const uint8_t *frame, size_t len)
+iwx_awdl_record_tx(struct ieee80211com *ic, uint8_t chan, int qid, const uint8_t *frame, size_t len,
+    uint32_t token, uint8_t sta, uint8_t tid, uint8_t phy, uint32_t rate)
 {
     uint32_t n = __sync_add_and_fetch(&ic->ic_awdl_tx_record_count, 1);
     struct ieee80211_awdl_tx_record *record = &ic->ic_awdl_tx_records[(n - 1) % IEEE80211_AWDL_TX_RECORDS];
@@ -11356,7 +11458,65 @@ iwx_awdl_record_tx(struct ieee80211com *ic, uint8_t chan, int qid, const uint8_t
     record->chan = chan;
     record->qid = (uint8_t)(qid < 0 || qid > 0xff ? 0xff : qid);
     record->saved = (uint8_t)(len < IEEE80211_AWDL_TX_RECORD_BYTES ? len : IEEE80211_AWDL_TX_RECORD_BYTES);
+    record->sta_id = sta;
+    record->tid = tid;
+    record->phy_id = phy;
+    record->token = token;
+    record->rate = rate;
     memcpy(record->frame, frame, record->saved);
+    __atomic_store_n(&record->sequence, n, __ATOMIC_RELEASE);
+}
+
+static void
+iwx_awdl_record_completion(struct iwx_softc *sc, int qid, int statusSlot, int freed, int statusFrame,
+    const struct iwx_tx_resp *response, uint16_t responseStatus)
+{
+    auto *ic = &sc->sc_ic;
+    if (qid < 0 || qid >= (int)nitems(sc->txq) ||
+        statusFrame < 0 || statusFrame >= (int)nitems(sc->txq[qid].data))
+        return;
+    const auto &txd = sc->txq[qid].data[statusFrame];
+    uint32_t n = __sync_add_and_fetch(&ic->ic_awdl_tx_completion_count, 1);
+    auto *record = &ic->ic_awdl_tx_completions[(n - 1) % IEEE80211_AWDL_TX_COMPLETIONS];
+    __atomic_store_n(&record->sequence, 0, __ATOMIC_RELEASE);
+    record->queued_us = txd.awdl_queued_us;
+    record->done_us = iwx_uptime_us();
+    record->cmd_rate = txd.awdl_cmd_rate;
+    record->initial_rate = le32toh(response->initial_rate);
+    record->tlc_info = response->tlc_info;
+    record->token = txd.awdl_token;
+    record->generation = txd.awdl_generation;
+    record->completion_generation = sc->sc_generation;
+    record->qid = (uint16_t)(qid < 0 ? 0xffff : qid);
+    record->status_slot = (uint16_t)(statusSlot < 0 ? 0xffff : statusSlot);
+    record->freed = (uint16_t)MIN(freed, 0xffff);
+    record->frame_count = response->frame_count;
+    record->seq = txd.awdl_seq;
+    record->byte_count = le16toh(response->byte_cnt);
+    record->status = responseStatus;
+    record->failure_frame = response->failure_frame;
+    record->failure_rts = response->failure_rts;
+    record->expected_tid = txd.awdl_tid;
+    record->reported_tid = response->ra_tid & 0x0f;
+    record->expected_sta = txd.awdl_sta_id;
+    record->reported_sta = response->ra_tid >> 4;
+    record->phy_id = txd.awdl_phy_id;
+    record->channel = txd.awdl_channel;
+    record->acked = iwx_tx_status_is_acked(responseStatus);
+    record->attributed = statusSlot >= 0;
+    record->frame_type = txd.awdl_fc0;
+    record->frame_control1 = txd.awdl_fc1;
+    const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+        sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
+    const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(
+        sc->txq[qid].cmd[statusFrame].data + txSize);
+    IEEE80211_ADDR_COPY(record->addr1, wh->i_addr1);
+    IEEE80211_ADDR_COPY(record->addr2, wh->i_addr2);
+    if (!record->acked)
+        __sync_add_and_fetch(&ic->ic_awdl_tx_completion_fail_count, 1);
+    if ((record->expected_sta != 0xff && record->expected_sta != record->reported_sta) ||
+        (record->expected_tid != 0xff && record->expected_tid != record->reported_tid))
+        __sync_add_and_fetch(&ic->ic_awdl_tx_completion_mismatch_count, 1);
     __atomic_store_n(&record->sequence, n, __ATOMIC_RELEASE);
 }
 
@@ -11558,10 +11718,22 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         { "mcast", sc->sc_awdl_mcast_qid },
         { "peer", sc->sc_awdl_peer_qid }, { "peerllw", sc->sc_awdl_peer_llw_qid },
         { "peermgmt", sc->sc_awdl_peer_mgmt_qid },
+        { "sec0data", sc->sc_awdl_secondary[0].data_qid },
+        { "sec0mgmt", sc->sc_awdl_secondary[0].mgmt_qid },
+        { "sec1data", sc->sc_awdl_secondary[1].data_qid },
+        { "sec1mgmt", sc->sc_awdl_secondary[1].mgmt_qid },
     };
-    size_t used = snprintf(buf, len, "up=%d chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d peer_rate_ready=%d",
+    size_t used = snprintf(buf, len,
+        "up=%d chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
+        "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
+        "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d",
         sc->sc_listener_up, sc->sc_listener_chan, sc->sc_listener_refitting, sc->sc_listener_retry_us != 0,
-        sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_ready);
+        sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
+        sc->sc_awdl_peer_rate_width,
+        sc->sc_awdl_peer_tlc_configured, sc->sc_awdl_peer_rate_ready, sc->sc_awdl_peer_llw_rate_ready,
+        sc->sc_awdl_secondary[0].tlc_configured,
+        sc->sc_awdl_secondary[0].rate_ready,
+        sc->sc_awdl_secondary[1].tlc_configured, sc->sc_awdl_secondary[1].rate_ready);
     for (unsigned i = 0; i < nitems(queues) && used < len; i++) {
         const int qid = queues[i].qid;
         if (qid <= 0 || qid >= (int)nitems(sc->txq)) {
@@ -12022,7 +12194,7 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
         !IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, sc->sc_awdl_peer_addr))
         return;
     int err = iwx_awdl_tx_frame(sc, sc->sc_awdl_ba_reply,
-        sizeof(sc->sc_awdl_ba_reply), sc->sc_awdl_peer_mgmt_qid);
+        sizeof(sc->sc_awdl_ba_reply), sc->sc_awdl_peer_mgmt_qid, sc->sc_awdl_ba_reply_chan);
     if (!err) {
         sc->sc_awdl_ba_reply_pending = 0;
         ic->ic_awdl_ba_resp_sent++;
@@ -12393,7 +12565,7 @@ iwx_legacy_tx_ba_request(struct iwx_softc *sc)
     const unsigned amsdu = iwx_awdl_tx_amsdu_enabled() ? 1 : 0;
     LE_WRITE_2(body + 3, (kLegacyTxBaWindow << 6) | 2 | amsdu);
     LE_WRITE_2(body + 7, sc->sc_awdl_peer_tx_seq << 4);
-    if (iwx_awdl_tx_frame(sc, frame, sizeof(frame), sc->sc_aux_roc_qid) == 0) {
+    if (iwx_awdl_tx_frame(sc, frame, sizeof(frame), sc->sc_aux_roc_qid, sc->sc_listener_chan) == 0) {
         sc->sc_legacy_tx_ba = LegacyTxBa::Waiting;
         sc->sc_legacy_tx_ba_retry_us = now + 1000000;
     }
@@ -12706,7 +12878,8 @@ done:
         /* Sent once, or dropped: a phone that gets no answer asks again, and a stale one must not wait for a channel. */
         struct ieee80211com *ic = &sc->sc_ic;
         if (sc->sc_aux_roc_qid > 0 && sc->sc_listener_up && sc->sc_listener_chan == sc->sc_awdl_ba_reply_chan &&
-            iwx_awdl_tx_frame(sc, sc->sc_awdl_ba_reply, sizeof(sc->sc_awdl_ba_reply), sc->sc_aux_roc_qid) == 0)
+            iwx_awdl_tx_frame(sc, sc->sc_awdl_ba_reply, sizeof(sc->sc_awdl_ba_reply),
+                sc->sc_aux_roc_qid, sc->sc_listener_chan) == 0)
             ic->ic_awdl_ba_resp_sent++;
         else
             ic->ic_awdl_ba_resp_err++;
@@ -12752,6 +12925,81 @@ iwx_awdl_secondary_remove(struct iwx_softc *sc, unsigned slot)
 }
 
 int ItlIwx::
+iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, uint8_t phyId,
+    const struct ieee80211_ie_vhtcap *vht)
+{
+    const int version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+    if (version != 4 && version != 6)
+        return ENOTSUP;
+
+    struct iwx_tlc_config_cmd_v4 tlc = {};
+    tlc.sta_id = staId;
+    const uint8_t txAnt = iwx_fw_valid_tx_ant(sc);
+    const bool peerVht = vht && vht->ie;
+    const uint32_t caps = peerVht ? le32toh(vht->vht_cap_info) : 0;
+    const auto phyWidth = sc->sc_listener_phy.mld_width;
+    const auto peerWidth = caps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK;
+    uint8_t width = IWX_TLC_MNG_CH_WIDTH_20MHZ;
+    if (peerVht && (phyWidth == IEEE80211_CHAN_WIDTH_80 ||
+        phyWidth == IEEE80211_CHAN_WIDTH_160)) {
+        width = IWX_TLC_MNG_CH_WIDTH_80MHZ;
+        if (phyWidth == IEEE80211_CHAN_WIDTH_160 &&
+            (peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160MHZ ||
+             peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160_80P80MHZ))
+            width = IWX_TLC_MNG_CH_WIDTH_160MHZ;
+    } else if (peerVht && phyWidth == IEEE80211_CHAN_WIDTH_40) {
+        width = IWX_TLC_MNG_CH_WIDTH_40MHZ;
+    }
+    tlc.max_ch_width = width;
+    tlc.mode = peerVht ? IWX_TLC_MNG_MODE_VHT : IWX_TLC_MNG_MODE_HT;
+    tlc.chains = ((txAnt & IWX_ANT_A) ? IWX_TLC_MNG_CHAIN_A_MSK : 0) |
+        ((txAnt & IWX_ANT_B) ? IWX_TLC_MNG_CHAIN_B_MSK : 0);
+    if (caps & IEEE80211_VHTCAP_SHORT_GI_80)
+        tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_80MHZ;
+    if (caps & IEEE80211_VHTCAP_SHORT_GI_160)
+        tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_160MHZ;
+    tlc.non_ht_rates = htole16(IEEE80211_IS_CHAN_2GHZ(
+        sc->sc_listener_phy.channel) ? 0x0fff : 0x0ff0);
+    const unsigned streams = MIN((unsigned)iwx_num_of_ant(txAnt), (unsigned)IWX_TLC_NSS_MAX);
+    const uint16_t rxMcs = peerVht ? le16toh(vht->supp_mcs.rx_mcs_map) : 0;
+    const uint16_t txMcs = le16toh(sc->sc_ic.ic_vht_tx_mcs_map);
+    for (unsigned nss = 0; nss < streams; nss++) {
+        const unsigned rx = (rxMcs >> (2 * nss)) & 3;
+        const unsigned tx = (txMcs >> (2 * nss)) & 3;
+        if (peerVht && MAX(rx, tx) == IEEE80211_VHT_MCS_NOT_SUPPORTED)
+            continue;
+        const unsigned mcs = peerVht ? MIN(rx, tx) : 0;
+        const auto rates = htole16((1U << (8 + mcs)) - 1);
+        tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] =
+            width == IWX_TLC_MNG_CH_WIDTH_20MHZ ?
+            htole16(le16toh(rates) & 0x01ff) : rates;
+        if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
+            tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = rates;
+    }
+    tlc.max_mpdu_len = htole16(3839);
+    if (version == 4)
+        return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+            IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(tlc), &tlc);
+
+    struct iwx_tlc_config_cmd_v6 mldTlc = {};
+    mldTlc.sta_mask = htole32(staMask);
+    mldTlc.phy_id = htole32(phyId);
+    mldTlc.max_ch_width = tlc.max_ch_width;
+    mldTlc.mode = tlc.mode;
+    mldTlc.chains = tlc.chains;
+    mldTlc.sgi_ch_width_supp = tlc.sgi_ch_width_supp;
+    mldTlc.flags = tlc.flags;
+    mldTlc.non_ht_rates = tlc.non_ht_rates;
+    mldTlc.max_mpdu_len = tlc.max_mpdu_len;
+    mldTlc.max_tx_op = tlc.max_tx_op;
+    for (unsigned nss = 0; nss < IWX_TLC_NSS_MAX; nss++)
+        for (unsigned bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
+            mldTlc.ht_rates[nss][bw] = htole32(le16toh(tlc.ht_rates[nss][bw]));
+    return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+        IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(mldTlc), &mldTlc);
+}
+
+int ItlIwx::
 iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
 {
     auto &peer = sc->sc_awdl_secondary[slot];
@@ -12776,7 +13024,17 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         if (err || generation != sc->sc_generation)
             return err ? err : ENXIO;
         peer.added = true;
+        peer.tlc_configured = 0;
+        peer.rate_ready = 0;
         iwx_awdl_record_peer(&sc->sc_ic, 2, peer.addr, 0);
+    }
+    if (!peer.tlc_configured) {
+        const int tlcErr = iwx_awdl_configure_tlc(sc, 1U << sta, sta,
+            sc->sc_listener_phy.id, nullptr);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        peer.tlc_configured = tlcErr ? 0 : 1;
+        peer.rate_ready = 0;
     }
     const int tids[] = {0, IWX_MGMT_TID};
     int *const queues[] = {&peer.data_qid, &peer.mgmt_qid};
@@ -12826,6 +13084,7 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data)
     if (freePeer) {
         freePeer->used = true;
         freePeer->data_qid = freePeer->mgmt_qid = -1;
+        freePeer->tlc_configured = freePeer->rate_ready = 0;
         freePeer->last_use_us = now;
         IEEE80211_ADDR_COPY(freePeer->addr, addr);
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -12869,7 +13128,8 @@ iwx_awdl_peer_task(void *arg)
     sc->sc_awdl_peer_busy = true;
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
         const auto &peer = sc->sc_awdl_secondary[i];
-        if (!peer.used || (!peer.remove && peer.data_qid >= 0 && peer.mgmt_qid >= 0))
+        if (!peer.used || (!peer.remove && peer.tlc_configured &&
+            peer.data_qid >= 0 && peer.mgmt_qid >= 0))
             continue;
         const int error = that->iwx_awdl_secondary_update(sc, i);
         if (generation != sc->sc_generation)
@@ -12904,8 +13164,24 @@ iwx_awdl_peer_task(void *arg)
     }
 
     if (sc->sc_awdl_peer_added) {
-        if (IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr))
+        if (IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr) &&
+            sc->sc_awdl_peer_tlc_configured)
             goto ensure_llw_queue;
+        if (IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr)) {
+            if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target)) {
+                const auto &vht = sc->sc_awdl_peer_vht;
+                const int tlcErr = that->iwx_awdl_configure_tlc(sc,
+                    1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID,
+                    sc->sc_listener_phy.id, &vht);
+                if (generation != sc->sc_generation)
+                    return;
+                if (!tlcErr) {
+                    sc->sc_awdl_peer_tlc_configured = 1;
+                    sc->sc_awdl_peer_rate_ready = false;
+                }
+            }
+            goto ensure_llw_queue;
+        }
         if (queuesPending()) {
             err = that->iwx_flush_sta_tids(sc, IWX_AWDL_PEER_STA_ID, 0xffff);
             if (generation != sc->sc_generation)
@@ -12972,6 +13248,9 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_peer_added = 0;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
+        sc->sc_awdl_peer_llw_rate_ready = false;
+        sc->sc_awdl_peer_rate_chan = sc->sc_listener_chan;
+        sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
         sc->sc_awdl_peer_tx_seq = 0;
         sc->sc_awdl_peer_llw_tx_seq = 0;
         memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
@@ -13008,85 +13287,19 @@ iwx_awdl_peer_task(void *arg)
             goto failed;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
+        sc->sc_awdl_peer_llw_rate_ready = false;
+        sc->sc_awdl_peer_rate_chan = sc->sc_listener_chan;
+        sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
         sc->sc_awdl_peer_tx_seq = 0;
         sc->sc_awdl_peer_llw_tx_seq = 0;
-        const int tlc_version = that->iwx_lookup_cmd_ver(sc,
-            IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
-        if ((tlc_version == 4 || tlc_version == 6) &&
-            IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target)) {
-            struct iwx_tlc_config_cmd_v4 tlc = {};
-            tlc.sta_id = IWX_AWDL_PEER_STA_ID;
-            const uint8_t tx_ant = that->iwx_fw_valid_tx_ant(sc);
+        if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target)) {
             const auto &vht = sc->sc_awdl_peer_vht;
-            const bool peerVht = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target) && vht.ie;
-            const uint32_t caps = peerVht ? le32toh(vht.vht_cap_info) : 0;
-            const auto phyWidth = sc->sc_listener_phy.mld_width;
-            const auto peerWidth = caps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK;
-            uint8_t width = IWX_TLC_MNG_CH_WIDTH_20MHZ;
-            if (peerVht && (phyWidth == IEEE80211_CHAN_WIDTH_80 || phyWidth == IEEE80211_CHAN_WIDTH_160)) {
-                width = IWX_TLC_MNG_CH_WIDTH_80MHZ;
-                if (phyWidth == IEEE80211_CHAN_WIDTH_160 &&
-                    (peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160MHZ ||
-                     peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160_80P80MHZ))
-                    width = IWX_TLC_MNG_CH_WIDTH_160MHZ;
-            } else if (peerVht && phyWidth == IEEE80211_CHAN_WIDTH_40) {
-                width = IWX_TLC_MNG_CH_WIDTH_40MHZ;
-            }
-            tlc.max_ch_width = width;
-            tlc.mode = peerVht ? IWX_TLC_MNG_MODE_VHT : IWX_TLC_MNG_MODE_HT;
-            tlc.chains = ((tx_ant & IWX_ANT_A) ? IWX_TLC_MNG_CHAIN_A_MSK : 0) |
-                ((tx_ant & IWX_ANT_B) ? IWX_TLC_MNG_CHAIN_B_MSK : 0);
-            if (caps & IEEE80211_VHTCAP_SHORT_GI_80)
-                tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_80MHZ;
-            if (caps & IEEE80211_VHTCAP_SHORT_GI_160)
-                tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_160MHZ;
-            tlc.non_ht_rates = htole16(IEEE80211_IS_CHAN_2GHZ(
-                sc->sc_listener_phy.channel) ? 0x0fff : 0x0ff0);
-            const unsigned streams = MIN((unsigned)iwx_num_of_ant(tx_ant), (unsigned)IWX_TLC_NSS_MAX);
-            const uint16_t rxMcs = peerVht ? le16toh(vht.supp_mcs.rx_mcs_map) : 0;
-            const uint16_t txMcs = le16toh(sc->sc_ic.ic_vht_tx_mcs_map);
-            for (unsigned nss = 0; nss < streams; nss++) {
-                const unsigned rx = (rxMcs >> (2 * nss)) & 3;
-                const unsigned tx = (txMcs >> (2 * nss)) & 3;
-                if (peerVht && MAX(rx, tx) == IEEE80211_VHT_MCS_NOT_SUPPORTED)
-                    continue;
-                const unsigned mcs = peerVht ? MIN(rx, tx) : 0;
-                const auto rates = htole16((1U << (8 + mcs)) - 1);
-                tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = width == IWX_TLC_MNG_CH_WIDTH_20MHZ ?
-                    htole16(le16toh(rates) & 0x01ff) : rates;
-                if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
-                    tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = rates;
-            }
-            tlc.max_mpdu_len = htole16(3839);
-            // Peer TX can rely on TLC only after the firmware accepts it.
-            int tlc_err;
-            if (tlc_version == 4) {
-                tlc_err = that->iwx_send_cmd_pdu(sc,
-                    IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD),
-                    0, sizeof(tlc), &tlc);
-            } else {
-                struct iwx_tlc_config_cmd_v6 mld_tlc = {};
-                mld_tlc.sta_mask = htole32(1U << IWX_AWDL_PEER_STA_ID);
-                mld_tlc.phy_id = htole32(sc->sc_listener_phy.id);
-                mld_tlc.max_ch_width = tlc.max_ch_width;
-                mld_tlc.mode = tlc.mode;
-                mld_tlc.chains = tlc.chains;
-                mld_tlc.sgi_ch_width_supp = tlc.sgi_ch_width_supp;
-                mld_tlc.flags = tlc.flags;
-                mld_tlc.non_ht_rates = tlc.non_ht_rates;
-                mld_tlc.max_mpdu_len = tlc.max_mpdu_len;
-                mld_tlc.max_tx_op = tlc.max_tx_op;
-                for (unsigned nss = 0; nss < IWX_TLC_NSS_MAX; nss++)
-                    for (unsigned bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
-                        mld_tlc.ht_rates[nss][bw] =
-                            htole32(le16toh(tlc.ht_rates[nss][bw]));
-                tlc_err = that->iwx_send_cmd_pdu(sc,
-                    IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD),
-                    0, sizeof(mld_tlc), &mld_tlc);
-            }
+            const int tlcErr = that->iwx_awdl_configure_tlc(sc,
+                1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID,
+                sc->sc_listener_phy.id, &vht);
             if (generation != sc->sc_generation)
                 return;
-            if (!tlc_err)
+            if (!tlcErr)
                 sc->sc_awdl_peer_tlc_configured = 1;
         }
         sc->sc_awdl_peer_added = 1;
@@ -13347,7 +13560,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     if ((qos & IEEE80211_QOS_AMSDU) &&
         (qid != sc->sc_awdl_peer_qid || len > iwx_awdl_tx_amsdu_limit(ic, wh->i_addr1)))
         return ENOTSUP;
-    int err = that->iwx_awdl_tx_frame(sc, frame, len, qid);
+    int err = that->iwx_awdl_tx_frame(sc, frame, len, qid, chan);
     if (err == ENOBUFS) {
         ic->ic_awdl_tx_busy++;
         if (unicast || isData)
@@ -13378,7 +13591,6 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 sc->sc_pcitag->setProperty("AWDLGoTxState", state);
             }
         }
-        iwx_awdl_record_tx(ic, chan, qid, frame, len);
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 0);
     }
@@ -13406,7 +13618,7 @@ iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool
 
 /* Same descriptor layout as iwx_tx, for a frame that net80211 never saw. */
 int ItlIwx::
-iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qid)
+iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qid, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     size_t hdrlen;
@@ -13448,18 +13660,26 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     const bool amsdu = legacyAggregate && subtype == IEEE80211_FC0_SUBTYPE_QOS &&
         (ieee80211_get_qos(wh) & IEEE80211_QOS_AMSDU);
     uint16_t *secondarySequence = nullptr;
+    struct iwx_awdl_secondary_peer *secondaryPeer = nullptr;
     if (dataFrame && sc->sc_use_mld_api)
         for (auto &peer : sc->sc_awdl_secondary)
-            if (peer.added && qid == peer.data_qid)
+            if (peer.added && qid == peer.data_qid) {
+                secondaryPeer = &peer;
                 secondarySequence = &peer.tx_seq;
+            }
     const bool qosData = qosPeerData || legacyAggregate || secondarySequence;
     // A foreign-channel GO must establish ACKs before using firmware rate scaling.
     const bool offHome = sc->sc_listener_go &&
         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
-    const bool usePeerRate = legacyAggregate || (qosPeerData && sc->sc_awdl_peer_tlc_configured &&
-        (!offHome || sc->sc_awdl_peer_rate_ready));
+    const bool ready = !offHome || (qid == sc->sc_awdl_peer_llw_qid ?
+        sc->sc_awdl_peer_llw_rate_ready : sc->sc_awdl_peer_rate_ready);
+    const bool usePeerRate = legacyAggregate ||
+        (qosPeerData && sc->sc_awdl_peer_tlc_configured && ready) ||
+        (secondaryPeer && secondaryPeer->tlc_configured &&
+            (!offHome || secondaryPeer->rate_ready));
     // Group discovery has no peer rate feedback. Use the mandatory OFDM rate.
     const bool basicRate = (qosPeerData && !usePeerRate) ||
+        (secondaryPeer && !usePeerRate) ||
         (sc->sc_use_mld_api && IEEE80211_IS_MULTICAST(wh->i_addr1));
     const size_t qosExtra = qosData && subtype == IEEE80211_FC0_SUBTYPE_DATA ? 2 : 0;
     if (len + qosExtra > (amsdu ? kAwdlAmsduMaxMpdu : MCLBYTES))
@@ -13540,6 +13760,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
             iwx_num_of_ant(iwx_fw_valid_tx_ant(sc)) >= 2) : legacy;
     } else
         rate_n_flags |= dataFrame && !basicRate ? IWX_RATE_54M_PLCP : IWX_RATE_6M_PLCP;
+    const uint32_t sentRate = rate_n_flags;
 
     // Gen3 derives ACK handling from the station/TID queue; the legacy ACK bit is not in this API.
     uint32_t flags = IWX_TX_FLAGS_ENCRYPT_DIS |
@@ -13576,6 +13797,22 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     /* iwx_txd_done releases it. */
     data->in = (struct iwx_node *)ieee80211_ref_node(ic->ic_bss);
     data->type = tx_frame[0] & IEEE80211_FC0_TYPE_MASK;
+    uint8_t queueSta, queueTid;
+    iwx_awdl_queue_identity(sc, qid, &queueSta, &queueTid);
+    const uint8_t queuePhy = qid == sc->sc_awdl_discovery_qid ||
+        (qid == sc->sc_aux_roc_qid && !sc->sc_listener_up) ?
+        sc->sc_awdl_discovery_phy : sc->sc_listener_phy.id;
+    data->awdl_token = __sync_add_and_fetch(&ic->ic_awdl_tx_submit_count, 1);
+    data->awdl_cmd_rate = sentRate;
+    data->awdl_queued_us = iwx_uptime_us();
+    data->awdl_generation = sc->sc_generation;
+    data->awdl_seq = LE_READ_2(tx_frame + 22) >> 4;
+    data->awdl_sta_id = queueSta;
+    data->awdl_tid = queueTid;
+    data->awdl_phy_id = queuePhy;
+    data->awdl_channel = chan;
+    data->awdl_fc0 = tx_frame[0];
+    data->awdl_fc1 = tx_frame[1];
     
     uint16_t num_tbs = 2 + nsegs;
     desc->num_tbs = htole16(num_tbs);
@@ -13608,6 +13845,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         sc->sc_tx_timer[ring->qid] = 15;
         ic->ic_if.if_timer = 1;
     }
+    iwx_awdl_record_tx(ic, chan, qid, tx_frame, len, data->awdl_token,
+        queueSta, queueTid, queuePhy, sentRate);
     return 0;
 }
 
@@ -14907,6 +15146,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             sc->sc_listener_phy.mld_center_freq, iwx_phy_context_width(ic, &sc->sc_listener_phy));
     ic->ic_awdl_roc_qid = queue;
     sc->sc_listener_chan = chan;
+    sc->sc_awdl_peer_rate_chan = chan;
+    sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
     ic->ic_awdl_listener_dwell_limit_tu = offHome ? kIWXAWDLDiscoveryMaxTU : 0;
     sc->sc_listener_up = 1;
@@ -15168,6 +15409,12 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_chan = sc->sc_listener_up = sc->sc_listener_refitting = 0;
+    sc->sc_awdl_peer_rate_chan = 0;
+    sc->sc_awdl_peer_rate_width = 0;
+    sc->sc_awdl_peer_rate_ready = false;
+    sc->sc_awdl_peer_llw_rate_ready = false;
+    for (auto &peer : sc->sc_awdl_secondary)
+        peer.rate_ready = 0;
     sc->sc_listener_candidate = 0;
     sc->sc_listener_retry_us = sc->sc_listener_last_data_us = 0;
     sc->sc_listener_go = false;
@@ -15175,6 +15422,8 @@ iwx_awdl_go_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_restore_pending = false;
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_tlc_configured = 0;
     sc->sc_awdl_peer_rate_ready = false;
+    sc->sc_awdl_peer_llw_rate_ready = false;
+    sc->sc_awdl_peer_rate_chan = 0;
     sc->sc_awdl_peer_tx_seq = sc->sc_awdl_peer_llw_tx_seq = 0;
     sc->sc_awdl_peer_error = sc->sc_awdl_peer_llw_error = 0;
     sc->sc_awdl_peer_llw_requested = false;
@@ -15278,6 +15527,11 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
                 sc->sc_listener_width = width;
                 sc->sc_awdl_rate_step = 0;
                 sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
+                sc->sc_awdl_peer_rate_ready = false;
+                sc->sc_awdl_peer_llw_rate_ready = false;
+                sc->sc_awdl_peer_tlc_configured = 0;
+                sc->sc_awdl_peer_rate_chan = want;
+                sc->sc_awdl_peer_rate_width = width;
                 ic->ic_awdl_listener_chan = want;
             }
             if (generation != sc->sc_generation)
@@ -15402,7 +15656,30 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if (err)
             goto fail;
         sc->sc_listener_chan = chan;
+        const uint8_t rateWidth = sc->sc_listener_phy.mld_width;
+        if (sc->sc_awdl_peer_rate_chan != chan ||
+            sc->sc_awdl_peer_rate_width != rateWidth) {
+            sc->sc_awdl_peer_rate_ready = false;
+            sc->sc_awdl_peer_llw_rate_ready = false;
+            sc->sc_awdl_peer_tlc_configured = 0;
+            for (auto &peer : sc->sc_awdl_secondary) {
+                peer.rate_ready = 0;
+                peer.tlc_configured = 0;
+            }
+            sc->sc_awdl_peer_rate_chan = chan;
+            sc->sc_awdl_peer_rate_width = rateWidth;
+        }
         ic->ic_awdl_listener_chan = chan;
+    } else {
+        sc->sc_awdl_peer_rate_ready = false;
+        sc->sc_awdl_peer_llw_rate_ready = false;
+        sc->sc_awdl_peer_tlc_configured = 0;
+        for (auto &peer : sc->sc_awdl_secondary) {
+            peer.rate_ready = 0;
+            peer.tlc_configured = 0;
+        }
+        sc->sc_awdl_peer_rate_chan = 0;
+        sc->sc_awdl_peer_rate_width = 0;
     }
     if (sc->sc_awdl_ba_reply_pending && sc->sc_awdl_ba_reply_chan != chan)
         sc->sc_awdl_ba_reply_pending = 0;
@@ -19608,6 +19885,9 @@ iwx_stop(struct _ifnet *ifp)
     memset(sc->sc_awdl_secondary, 0, sizeof(sc->sc_awdl_secondary));
     sc->sc_awdl_peer_tlc_configured = 0;
     sc->sc_awdl_peer_rate_ready = false;
+    sc->sc_awdl_peer_llw_rate_ready = false;
+    sc->sc_awdl_peer_rate_chan = 0;
+    sc->sc_awdl_peer_rate_width = 0;
     sc->sc_awdl_peer_tx_seq = 0;
     sc->sc_awdl_peer_llw_tx_seq = 0;
     sc->sc_awdl_peer_qid = -1;

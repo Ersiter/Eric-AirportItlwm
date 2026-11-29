@@ -442,7 +442,9 @@ public:
     static int    iwx_awdl_set_low_latency(struct ieee80211com *, int);
     void   iwx_awdl_clear_keys(struct iwx_softc *);
     int    iwx_awdl_update_low_latency(struct iwx_softc *);
-    int    iwx_awdl_tx_frame(struct iwx_softc *, const uint8_t *, size_t, int);
+    int    iwx_awdl_tx_frame(struct iwx_softc *, const uint8_t *, size_t, int, uint8_t);
+    int    iwx_awdl_configure_tlc(struct iwx_softc *, uint32_t, uint8_t, uint8_t,
+               const struct ieee80211_ie_vhtcap *);
     static void iwx_awdl_peer_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
