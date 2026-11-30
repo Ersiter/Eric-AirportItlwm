@@ -20,7 +20,6 @@ Eric-AirportItlwm connects Intel Wi-Fi cards through the native macOS Wi-Fi inte
 
 | Feature | Cards | Status |
 | --- | --- | --- |
-| Scan, join, roam, private Wi-Fi address | all | 🧪 In development — connection stability regressions under investigation |
 | WPA2-Personal, WPA2-Enterprise (PEAP), WPA2/WPA3 transition networks | all | ✅ Works |
 | WPA3-Enterprise 128-bit / Suite-B-192 | all | 🧪 In development — requires adapter/firmware cipher support; hardware authentication and Apple PMK delivery pending |
 | WPA3-Personal (SAE, H2E), Enhanced Open (OWE) | all | ✅ Works — on BE200 |
@@ -35,7 +34,7 @@ Eric-AirportItlwm connects Intel Wi-Fi cards through the native macOS Wi-Fi inte
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
-Measured on a BE200: macOS 26, 6 GHz, 320 MHz, two streams. Rates are link rate and on the interface. 5 GHz HE at 160 MHz. Sleep: reconnects at once after any length of sleep (tester reports).
+Measured on a BE200 with a TP-Link Archer BE550 Pro and this project’s [Fix31 build](https://github.com/Ersiter/Eric-AirportItlwm/releases/tag/FIX31-20261109): macOS 26.7.3, 6 GHz, 320 MHz, two streams.
 
 <a id="cards"></a>
 
@@ -65,12 +64,11 @@ The firmware for every card is built into the kext. For the BE family the hardwa
 
 | Argument | Effect |
 | --- | --- |
-| `-itlawdl` | Enable experimental AWDL and the firmware path selected for the adapter. On MLD cards this includes the standing GO. |
-| `-itlawdlllw` | Enable experimental llw0 for Sidecar and Continuity Camera. Requires -itlawdl; off by default. |
+| **`-itlawdl`** | Enable experimental AWDL, including llw0, and the firmware path selected for the adapter. On MLD cards this includes the standing GO. |
 | `itlwm_cc=XX` | Request the local two-letter country code. Firmware regulatory permissions still apply. |
 | `itlwm_he=0` | Disable HE/EHT on WCL targets. Enabled by default when firmware supports it. |
-| `itlwm_log=1` | Enable verbose driver logging. Debug builds already include verbose logs. |
 | `-itlwpa2transition` | Opt in to WPA2-Personal selection on eligible WPA2/WPA3 transition networks. Off by default; excludes 6 GHz and MLO. |
+| `itlwm_log=1` | Enable verbose driver logging. Debug builds already include verbose logs. |
 
 <a id="continuity"></a>
 
@@ -109,7 +107,7 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration 
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-Build with Xcode and the pinned MacKernelSDK. [BE200.md](docs/BE200.md) describes firmware selection, MLD links and AWDL coexistence. [WPA3-Enterprise.md](docs/WPA3-Enterprise.md) covers authentication modes, cipher support, PMK delivery and hardware limits.
+Build with Xcode and the pinned MacKernelSDK. The Golden Gate target can embed the read-only 802.1X compatibility overlay for user-space components missing from macOS 27; see [GoldenGate.md](AirportItlwm/WCL/GoldenGate.md) for its pinned inputs and build command. [BE200.md](docs/BE200.md) describes firmware selection, MLD links and AWDL coexistence. [WPA3-Enterprise.md](docs/WPA3-Enterprise.md) covers authentication modes, cipher support, PMK delivery and hardware limits.
 
 <a id="lineage"></a>
 
@@ -119,14 +117,15 @@ Build with Xcode and the pinned MacKernelSDK. [BE200.md](docs/BE200.md) describe
 
 ### Credits
 
-- [zxystd](https://github.com/zxystd) and [OpenIntelWireless](https://github.com/OpenIntelWireless): itlwm and AirportItlwm
+- [zxystd](https://github.com/zxystd) and [OpenIntelWireless](https://github.com/OpenIntelWireless): itlwm, AirportItlwm for macOS 14 Sonoma, and the iwn/iwm/iwx HALs
 - [laobamac](https://github.com/laobamac/itlwm): the native IO80211 / Skywalk / WCL interface for Tahoe and Sequoia, and its review and direction
-- [OpenBSD](https://github.com/openbsd/src), Stefan Sperling and contributors: net80211, iwn, iwm, iwx and the SAE implementation
+- [OpenBSD](https://github.com/openbsd/src), Stefan Sperling and contributors: net80211 (including FreeBSD-origin portions), iwn, iwm, iwx and the SAE implementation
 - [BearSSL](https://bearssl.org/), Thomas Pornin: P-256 arithmetic for SAE
 - [Linux iwlwifi and mac80211](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi): the behavioural reference for every firmware command
 - [hostap / wpa_supplicant](https://w1.fi/): SAE, RSNXE and handshake behaviour
 - [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm): AWDL on Intel cards; the AX listener and the AWDL table check follow it
 - [crazyhulk](https://github.com/crazyhulk): AWDL interface groundwork and the BlueToolFixup BLE patches
+- [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) contributors and Apple: Golden Gate 802.1X component inputs, [Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) source, and the Apple-signed awdl_d2d bundle from Tahoe 26.7.3.
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl): open AWDL implementation used as a protocol reference
 - [Acidanthera](https://github.com/acidanthera): MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup
 - Mieze, for macOS receive-path guidance

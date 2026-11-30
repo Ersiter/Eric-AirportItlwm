@@ -20,7 +20,6 @@ Eric-AirportItlwm 通过 macOS 原生 Wi-Fi 界面连接 Intel 无线网卡，�
 
 | 功能 | 网卡 | 状态 |
 | --- | --- | --- |
-| 扫描、连接、漫游、私有 Wi-Fi 地址 | 全部 | 🧪 开发中 — 连接稳定性回归正在排查 |
 | WPA2 个人级、WPA2 企业级（PEAP）、WPA2/WPA3 过渡网络 | 全部 | ✅ 可用 |
 | WPA3-Enterprise 128-bit / Suite-B-192 | 全部 | 🧪 开发中 — 依网卡与固件密码套件能力开放，实机认证及 Apple PMK 下发待验证 |
 | WPA3 个人级（SAE、H2E）、增强型开放网络（OWE） | 全部 | ✅ 可用 — BE200 实机 |
@@ -35,7 +34,7 @@ Eric-AirportItlwm 通过 macOS 原生 Wi-Fi 界面连接 Intel 无线网卡，�
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
-BE200 实测：macOS 26，6 GHz，320 MHz，双流。数值为链路速率与接口实测。5 GHz HE 160 MHz。睡眠：任意时长睡眠后立即重连（测试者反馈）。
+BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.com/Ersiter/Eric-AirportItlwm/releases/tag/FIX31-20261109)实测：macOS 26.7.3，6 GHz，320 MHz，双流。
 
 <a id="cards"></a>
 
@@ -65,12 +64,11 @@ BE200 实测：macOS 26，6 GHz，320 MHz，双流。数值为链路速率与接
 
 | 参数 | 作用 |
 | --- | --- |
-| `-itlawdl` | 启用实验性 AWDL 及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。 |
-| `-itlawdlllw` | 启用用于随航与连续互通相机的实验性 llw0，需 -itlawdl，默认关闭。 |
+| **`-itlawdl`** | 启用实验性 AWDL（包括 llw0）及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。 |
 | `itlwm_cc=XX` | 请求所在地的双字母国家码，实际可用信道仍受固件监管权限约束。 |
 | `itlwm_he=0` | 在 WCL 目标上关闭 HE/EHT，固件支持时默认开启。 |
-| `itlwm_log=1` | 开启详细驱动日志，Debug 构建已包含详细日志。 |
 | `-itlwpa2transition` | 可选地在符合条件的 WPA2/WPA3 过渡网络选择 WPA2 个人级，默认关闭，不适用于 6 GHz 与 MLO。 |
+| `itlwm_log=1` | 开启详细驱动日志，Debug 构建已包含详细日志。 |
 
 <a id="continuity"></a>
 
@@ -109,7 +107,7 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration 
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-使用 Xcode 与固定版本的 MacKernelSDK 编译。[BE200.md](docs/BE200.md) 说明固件选择、MLD 链路和 AWDL 共存机制；[WPA3-Enterprise.md](docs/WPA3-Enterprise.md) 说明认证模式、密码套件、PMK 下发及硬件限制。
+使用 Xcode 与固定版本的 MacKernelSDK 编译。Golden Gate 目标可嵌入只读 802.1X 兼容层，补足 macOS 27 缺少的用户态组件；固定输入和构建命令见 [GoldenGate.md](AirportItlwm/WCL/GoldenGate.md)。[BE200.md](docs/BE200.md) 说明固件选择、MLD 链路和 AWDL 共存机制；[WPA3-Enterprise.md](docs/WPA3-Enterprise.md) 说明认证模式、密码套件、PMK 下发及硬件限制。
 
 <a id="lineage"></a>
 
@@ -119,14 +117,15 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration 
 
 ### 致谢
 
-- [zxystd](https://github.com/zxystd) 与 [OpenIntelWireless](https://github.com/OpenIntelWireless)：itlwm、AirportItlwm
+- [zxystd](https://github.com/zxystd) 与 [OpenIntelWireless](https://github.com/OpenIntelWireless)：itlwm、macOS 14 Sonoma 的 AirportItlwm，以及 iwn/iwm/iwx HAL
 - [laobamac](https://github.com/laobamac/itlwm)：Tahoe 与 Sequoia 的原生 IO80211 / Skywalk / WCL 接口，以及审阅与指导
-- [OpenBSD](https://github.com/openbsd/src)、Stefan Sperling 与贡献者：net80211、iwn、iwm、iwx 与 SAE 实现
+- [OpenBSD](https://github.com/openbsd/src)、Stefan Sperling 与贡献者：net80211（含源自 FreeBSD 的部分）、iwn、iwm、iwx 与 SAE 实现
 - [BearSSL](https://bearssl.org/)，Thomas Pornin：SAE 所用的 P-256 运算
 - [Linux iwlwifi 与 mac80211](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi)：每条固件命令的行为参照
 - [hostap / wpa_supplicant](https://w1.fi/)：SAE、RSNXE 与握手行为参照
 - [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm)：Intel 网卡上的 AWDL；AX 监听器与 AWDL 接口表检查参照它
 - [crazyhulk](https://github.com/crazyhulk)：AWDL 接口的前期工作和 BlueToolFixup 的 BLE 补丁
+- [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) 贡献者与 Apple：Golden Gate 802.1X 组件输入、[Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) 源码，以及 Tahoe 26.7.3 附带的 Apple 签名 awdl_d2d.bundle。
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl)：开源 AWDL 实现，用作协议参照
 - [Acidanthera](https://github.com/acidanthera)：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup
 - Mieze：macOS 接收路径方面的指导

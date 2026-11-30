@@ -97,7 +97,7 @@ def attr(s):
     return html.escape(s, quote=True)
 
 
-BOOT_CODES = ['-itlawdl', '-itlawdlllw', 'itlwm_cc=XX', 'itlwm_he=0', 'itlwm_log=1', '-itlwpa2transition']
+BOOT_CODES = ['-itlawdl', 'itlwm_cc=XX', 'itlwm_he=0', '-itlwpa2transition', 'itlwm_log=1']
 BUILD_COMMANDS = 'git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK\ngit -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164\npython3 scripts/prepare_tahoe_sdk.py\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build'
 
 
@@ -149,7 +149,8 @@ def page(code, folder, native, hl):
     cards_html = '\n'.join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
         '<span class="nw">%s</span>' % g, m, p, h) for g, m, p, h in cards_rows)
     boot_codes = BOOT_CODES
-    boot_rows = '\n'.join('<tr><td><code>%s</code></td><td>%s</td></tr>' % (c, md_(e))
+    boot_rows = '\n'.join('<tr><td>%s</td><td>%s</td></tr>' % (
+        ('<strong><code>%s</code></strong>' if c == '-itlawdl' else '<code>%s</code>') % c, md_(e))
                           for c, e in zip(boot_codes, t['boot']))
     cred = '\n'.join('<li>%s</li>' % md_(c) for c in t['cred'])
     steps = '\n'.join('<li>%s</li>' % md_(c) for c in t['steps'])
@@ -213,7 +214,7 @@ def page(code, folder, native, hl):
 <div><dt>{st[2]}</dt><dd><span class="num">1.84</span> <span class="unit">Gbit/s</span></dd></div>
 <div><dt>{st[3]}</dt><dd><span class="num">320</span> <span class="unit">{'ГГц' if code == 'ru' else 'MHz'}</span></dd></div>
 </dl><p class="note">{md_(t['note'])}</p>
-<ul class="chips"><li>macOS 14+ Sonoma</li><li>macOS 15.2+ Sequoia</li><li>macOS 26 Tahoe</li><li>macOS 27 Golden Gate</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
+<ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
 <section class="lineage" id="lineage"><div class="wrap">
 <h2>{md_(t['lin_h2'])}</h2>
@@ -266,6 +267,7 @@ def readme(code):
     t = S[code]
     targets = {'be200md': 'docs/BE200.md', 'enterprise': 'docs/WPA3-Enterprise.md',
                'plist': 'AirportItlwm/WCL/Info.plist', 'license': 'LICENSE',
+               'goldengate': 'AirportItlwm/WCL/GoldenGate.md',
                'fwlicense': 'iwlwifi-firmware-license'}
     def link(text):
         return re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
@@ -287,13 +289,14 @@ def readme(code):
     cards = {k: t['cards_' + k] for k in ['all', 'ac', 'axbe', 'ax210', 'be', 'awdl']}
     works = [(feature, cards[family], ('✅ ' + t['ok'] if status == 'ok' else '🧪 ' + t['dev']) +
               (' — ' + note if note else '')) for feature, family, status, note in t['works']]
-    out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + t['note']))
+    out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + link(t['note'])))
     rows = hardware_rows(t, link)
     rows = [tuple(re.sub(r'<code>(.*?)</code>', r'`\1`', cell) for cell in row) for row in rows]
     out.append(section('cards', t['cards_h2'], table(t['th_cards'], rows) + '\n\n' + link(t['cards_p'])))
     out.append(section('install', t['install_h2'], '\n'.join(str(i) + '. ' + link(step)
                for i, step in enumerate(t['steps'], 1)) + '\n\n### ' + t['boot_h3'] + '\n\n' +
-               table(t['th_boot'], [('`' + flag + '`', desc) for flag, desc in zip(BOOT_CODES, t['boot'])])))
+               table(t['th_boot'], [('**`' + flag + '`**' if flag == '-itlawdl' else '`' + flag + '`', desc)
+                                    for flag, desc in zip(BOOT_CODES, t['boot'])])))
     out.append(section('continuity', t['cont_h2'], '### ' + t['hot_h3'] + '\n\n' + link(t['hot_p']) +
                '\n\n### ' + t['awdl_h3'] + '\n\n' + link(t['awdl_p']) + '\n\n' +
                '\n'.join('- ' + link(item) for item in t['awdl_li']) + '\n\n' + link(t['awdl_p2'])))
