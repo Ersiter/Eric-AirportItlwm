@@ -11978,7 +11978,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     err = that->iwx_awdl_listen_abort(sc);
                     if (err)
                         return err;
-                    if (!iwx_awdl_mld_standing_ready(sc) || that->iwx_awdl_standing_channel(sc) != target)
+                    if (!iwx_awdl_mld_standing_ready(sc) || that->iwx_awdl_standing_channel(sc, chan) != target)
                         return EAGAIN;
                 }
                 if (offHome && ic->ic_state == IEEE80211_S_RUN) {
@@ -12002,7 +12002,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     return ENXIO;
                 if (!err && sc->ns_nstate == expectedState && iwx_awdl_mld_standing_ready(sc) &&
                     !sc->sc_listener_stop_pending &&
-                    that->iwx_awdl_standing_channel(sc) == target) {
+                    that->iwx_awdl_standing_channel(sc, chan) == target) {
                     sc->sc_listener_restore_pending = false;
                     sc->sc_listener_tries++;
                     ic->ic_awdl_listener_tries = sc->sc_listener_tries;
@@ -12058,7 +12058,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             if (sc->sc_use_mld_api && !sc->sc_listener_refitting) {
                 if (sc->sc_listener_candidate != target)
                     sc->sc_listener_candidate = 0;
-                if ((sc->sc_listener_retry_us || !iwx_awdl_go_matches_channel(sc, target)) &&
+                const bool retarget = sc->sc_listener_go ?
+                    !iwx_awdl_go_matches_channel(sc, target) :
+                    iwx_awdl_client_enabled() && target != sc->sc_listener_chan;
+                if ((sc->sc_listener_retry_us || retarget) &&
                     iwx_uptime_us() >= sc->sc_listener_retry_us)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             }
@@ -15429,7 +15432,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_peer_rate_chan = chan;
     sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
-    ic->ic_awdl_listener_dwell_limit_tu = offHome ? kIWXAWDLDiscoveryMaxTU : 0;
+    // A private discovery PHY needs bounded windows for both GO and P2P client.
+    ic->ic_awdl_listener_dwell_limit_tu = sc->sc_awdl_discovery_stage == 4 &&
+        sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id ? kIWXAWDLDiscoveryMaxTU : 0;
     sc->sc_listener_up = 1;
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
     ic->ic_awdl_tx_qos = 1;
