@@ -968,8 +968,8 @@ void AirportItlwmSkywalkInterface::postWCLScanResult(const ieee80211_node *node,
         }
     }
     const bool currentScan = scanPending && !scanDeferred && !ic->ic_wcl_scan_restart &&
-        AirportWCL::scanChannelSelected(sixGHz ? deferredScan.channels6GHz :
-            deferredScan.channels, deferredScan.channelCount != 0, channel);
+        AirportWCL::scanChannelSelected(sixGHz ? ic->ic_wcl_scan_channels6GHz :
+            ic->ic_wcl_scan_channels, ic->ic_wcl_scan_restricted, channel);
     if (currentScan)
         keepWCLScanResult(metadata, messageSize);
     if (scanPending && deferredScan.ssidLength == ssidBytes && ssidBytes &&
