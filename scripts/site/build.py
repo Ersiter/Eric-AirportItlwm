@@ -314,9 +314,11 @@ def redirect_page(lang, target, canonical):
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
             f'<meta http-equiv="refresh" content="0; url={target}">\n'
             f'<link rel="canonical" href="{canonical}">\n'
-            '<meta name="theme-color" content="#080d17">\n'
+            '<meta name="color-scheme" content="light dark">\n'
+            '<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">\n'
+            '<meta name="theme-color" content="#080d17" media="(prefers-color-scheme: dark)">\n'
             '<title>Eric-AirportItlwm</title>\n'
-            '<style>html,body{margin:0;min-height:100%;background:#080d17;color-scheme:dark}</style>\n'
+            '<style>html,body{margin:0;min-height:100%;background:#fbfcfe;color-scheme:light dark}@media(prefers-color-scheme:dark){html,body{background:#080d17}}</style>\n'
             '</head>\n<body></body>\n</html>\n')
 
 
