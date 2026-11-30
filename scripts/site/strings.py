@@ -2,7 +2,7 @@
 # Markup inside a string: [text](key) is a link (key from URLS, or #anchor), `x` is code, **x** is bold.
 # To add a language: copy the "en-US" block, translate it, and add one entry to LANGS.
 
-BASE = 'https://ersiter.github.io/Eric-AirportItlwm/'
+BASE = 'https://ersiter.github.io/Eric-AirportItlwm/web/'
 
 URLS = {
     'itlwm': 'https://github.com/OpenIntelWireless/itlwm',
@@ -27,10 +27,10 @@ URLS = {
     'bt_releases': 'https://github.com/Ersiter/Eric-BlueToolFixup/releases',
     'issues': 'https://github.com/Ersiter/Eric-AirportItlwm/issues',
     'newissue': 'https://github.com/Ersiter/Eric-AirportItlwm/issues/new',
-    'plist': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/AirportItlwm/WCL/Info.plist',
-    'be200md': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/BE200.md',
-    'license': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/LICENSE',
-    'fwlicense': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/iwlwifi-firmware-license',
+    'plist': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist',
+    'be200md': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/BE200.md',
+    'license': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/LICENSE',
+    'fwlicense': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license',
 }
 
 # code shown in the menu, folder under docs/ ('' = site root), native name, value for <html lang>
@@ -566,3 +566,11 @@ S['ru'] = dict(
     lic_p='GPL-2.0, унаследована от itlwm. Прошивка Intel распространяется по собственной лицензии: см. [лицензию на прошивки Intel](fwlicense). Полный текст: [LICENSE](license).',
     foot=['Репозиторий', 'Releases', 'Issues'],
 )
+
+# Unified candidate status.
+S['en-US']['build_p'] += ' The main branch integrates STA scan fixes, AWDL GO resource handling and WPA3-Enterprise/Suite-B-192. Joint hardware acceptance is pending.'
+S['zh-Hans']['build_p'] += ' main 分支已整合 STA 扫描修复、AWDL GO 资源管理和 WPA3-Enterprise／Suite-B-192，联合实机验收待完成。'
+S['zh-Hant']['build_p'] += ' main 分支已整合 STA 掃描修復、AWDL GO 資源管理和 WPA3-Enterprise／Suite-B-192，聯合實機驗收待完成。'
+S['de']['build_p'] += ' Der main-Zweig integriert STA-Scan-Korrekturen, AWDL-GO-Ressourcenverwaltung und WPA3-Enterprise/Suite-B-192. Der gemeinsame Hardwaretest steht aus.'
+S['fr']['build_p'] += ' La branche main intègre les correctifs de scan STA, la gestion des ressources AWDL GO et WPA3-Enterprise/Suite-B-192. La validation matérielle conjointe reste à effectuer.'
+S['ru']['build_p'] += ' Ветка main объединяет исправления сканирования STA, управление ресурсами AWDL GO и WPA3-Enterprise/Suite-B-192. Совместная проверка на оборудовании ещё не выполнена.'

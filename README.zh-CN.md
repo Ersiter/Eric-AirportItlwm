@@ -1,4 +1,4 @@
-<p align="center"><img src="Assets/be200-icon.png" width="160" alt="Eric-AirportItlwm"></p>
+<p align="center"><img src="Assets/logo.png" width="160" alt="Eric-AirportItlwm"></p>
 
 <h1 align="center">Eric-AirportItlwm</h1>
 <p align="center"><b>Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7</b><br>
@@ -12,6 +12,12 @@ macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201
 
 在 AirportItlwm 的 Wi-Fi 6 基础上做到了 Wi-Fi 7（BE200、BE201），并在做隔空投送、即时热点。
 原有网卡全部保留，用的是 macOS 自带的 Wi-Fi，不需要 HeliPort，也不需要 OCLP 的无线补丁。
+
+main 分支已整合 STA 扫描修复、AWDL GO 资源管理和 WPA3-Enterprise／Suite-B-192，联合实机验收待完成。
+
+[WPA3-Enterprise / Suite-B-192](docs/WPA3-Enterprise.md) · [Web](https://ersiter.github.io/Eric-AirportItlwm/web/)
+
+WPA3-Enterprise 128 位与 Suite-B-192 已整合，固件能力、48 字节 PMK 下发及实机连接状态详见企业认证说明。
 
 ## 功能
 
@@ -112,7 +118,7 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration 
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-Wi-Fi 7 的实现说明、各阶段实机状态与对应的 Linux 代码见 [BE200.md](BE200.md)。
+Wi-Fi 7 的实现说明、各阶段实机状态与对应的 Linux 代码见 [BE200.md](docs/BE200.md)。
 
 ## 源流
 

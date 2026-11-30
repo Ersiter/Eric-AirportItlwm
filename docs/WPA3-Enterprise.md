@@ -1,8 +1,6 @@
 # WPA3-Enterprise 128-bit and Suite-B-192
 
-This document describes the WPA3-Enterprise work on branch
-`feat/wpa3-enterprise-192`, based on commit
-`641913ceeb9a33c9a8da06a0b543c38274602219`.
+The main branch integrates the WPA3-Enterprise and Suite-B-192 implementation from `95b3b33`, STA scan corrections and AWDL GO resource handling. The original implementation base is `641913ceeb9a33c9a8da06a0b543c38274602219`. Joint hardware acceptance remains pending.
 
 The implementation separates what is statically established from what still
 requires Apple-private ABI or physical hardware evidence. It does not claim a

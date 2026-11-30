@@ -1,4 +1,4 @@
-<p align="center"><img src="Assets/be200-icon.png" width="160" alt="Eric-AirportItlwm"></p>
+<p align="center"><img src="Assets/logo.png" width="160" alt="Eric-AirportItlwm"></p>
 
 <h1 align="center">Eric-AirportItlwm</h1>
 <p align="center"><b>Native macOS Wi-Fi for Intel cards, from 802.11n to Wi-Fi 7</b><br>
@@ -20,12 +20,17 @@ macOS 14 Sonoma to 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 
 AirportItlwm taken from Wi-Fi 6 to Wi-Fi 7 (BE200, BE201), with AirDrop and Instant Hotspot on the way.
 Every card it supported still works, on macOS's own Wi-Fi, with no HeliPort and no OpenCore Legacy Patcher Wi-Fi patches.
 
+The main branch integrates STA scan fixes, AWDL GO resource handling and WPA3-Enterprise/Suite-B-192. Joint hardware acceptance is pending.
+
+[WPA3-Enterprise / Suite-B-192](docs/WPA3-Enterprise.md) · [Web](https://ersiter.github.io/Eric-AirportItlwm/web/)
+
 ## What works
 
 | Feature | Cards | Status |
 |---|---|---|
 | Scan, join, roam, private Wi-Fi address | all | ✅ |
 | WPA2-Personal, WPA2-Enterprise (PEAP), WPA2/WPA3 transition networks | all | ✅ |
+| WPA3-Enterprise / Suite-B-192 | eligible firmware | 🧪 integrated candidate, hardware acceptance pending |
 | WPA3-Personal (SAE, H2E), Enhanced Open (OWE) | all | ✅ on BE200 |
 | 802.11ac (VHT), 160 MHz | AC and newer | ✅ |
 | 802.11ax (HE) | AX and BE | ✅ on by default |
@@ -134,7 +139,7 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration 
 ```
 
 The Wi-Fi 7 implementation notes, the per-stage hardware status and the Linux references are in
-[BE200.md](BE200.md).
+[BE200.md](docs/BE200.md).
 
 ## Lineage
 

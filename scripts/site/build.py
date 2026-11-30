@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from strings import BASE, LANGS, S, URLS  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-DOCS = os.path.join(ROOT, 'docs')
+DOCS = os.path.join(ROOT, 'docs', 'web')
 STYLE_VERSION = hashlib.sha256(Path(DOCS, 'style.css').read_bytes()).hexdigest()[:12]
 
 try:
@@ -165,7 +165,7 @@ def page(code, folder, native, hl):
 <meta name="description" content="{attr(desc)}">
 <link rel="canonical" href="{BASE + (folder + '/' if folder else '')}">
 {alternates}
-<link rel="icon" type="image/png" href="{up}be200-icon.png">
+<link rel="icon" type="image/png" href="{up}logo.png">
 <link rel="stylesheet" href="{up}style.css?v={STYLE_VERSION}">
 {root_js}<script src="{up}lang.js"></script>
 <script defer src="{up}app.js"></script>
@@ -173,7 +173,7 @@ def page(code, folder, native, hl):
 <body>
 <a class="skip" href="#main">{attr(t['skip'])}</a>
 <header class="top"><div class="bar">
-<a class="brand" href="#top"><img src="{up}be200-icon.png" width="28" height="28" alt="">Eric-AirportItlwm</a>
+<a class="brand" href="#top"><img src="{up}logo.png" width="28" height="28" alt="">Eric-AirportItlwm</a>
 <button class="burger" type="button" aria-label="{attr(t['menu'])}" aria-expanded="false" aria-controls="sections"><span></span><span></span><span></span></button>
 <nav id="sections" aria-label="{attr(t['nav_aria'])}">
 {nav}
@@ -196,7 +196,7 @@ def page(code, folder, native, hl):
 <p class="credit-line">{md_(t['credit'])}</p>
 <p class="star-line">{md_(t['star'])}</p>
 </div>
-<div class="hero-art"><img src="{up}be200-icon.png" width="256" height="256" alt="Eric-AirportItlwm"></div>
+<div class="hero-art"><img src="{up}logo.png" width="256" height="256" alt="Eric-AirportItlwm"></div>
 </div>
 <div class="wrap"><dl class="stats">
 <div><dt>{st[0]}</dt><dd><span class="num">2882</span> <span class="unit">Mbit/s</span></dd></div>
