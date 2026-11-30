@@ -1,11 +1,10 @@
 # WPA3-Enterprise 128-bit and Suite-B-192
 
-The main branch integrates the WPA3-Enterprise and Suite-B-192 implementation from `95b3b33`, STA scan corrections and AWDL GO resource handling. The original implementation base is `641913ceeb9a33c9a8da06a0b543c38274602219`. Joint hardware acceptance remains pending.
-
-The implementation separates what is statically established from what still
-requires Apple-private ABI or physical hardware evidence. It does not claim a
-live connection, Wi-Fi Alliance certification, or a verified Apple EAP-TLS
-Suite-B policy.
+WPA3-Enterprise provides 128-bit Transition and Only modes, plus Suite-B-192
+where the adapter and firmware support GCMP-256 and BIP-GMAC-256. Apple’s
+supplicant performs EAP authentication and TLS policy selection. The driver
+handles RSN negotiation, key derivation, controlled-port state and firmware keys.
+Hardware validation of the new Enterprise modes is pending.
 
 ## Status
 
@@ -150,81 +149,6 @@ not projected onto older AC/AX families.
 
 Community repositories were not treated as cryptographic authorities.
 
-## First static review
-
-### Confirmed and fixed
-
-1. Suite-B PTK derivation passed a 23-byte label to the SHA-384 PRF. Hostap uses
-   `strlen("Pairwise key expansion")`, which is 22 bytes. The extra NUL produced
-   the wrong PTK and would break every AKM 12 handshake.
-2. IWM/IWX AX RX treated GCMP as `SEC_CCM`. Old mvm firmware reports GCMP as
-   `SEC_EXT`, so the packet was rejected after successful hardware decryption.
-3. BZ/MLD uses a different RX API and reports GCMP as `SEC_GCM`. A single RX
-   value for all iwx generations was incorrect.
-4. Hardware BIP-GMAC frames retain the MMIE for host replay processing and
-   removal. The hardware post-processing path cleared the Protected bit but did
-   not remove the MMIE.
-5. IGTK KDE construction and validation were fixed to use the actual 16- or
-   32-byte management key instead of a hard-coded 16 bytes.
-6. AES-GCM encryption now increments the initial counter before GCTR; GHASH
-   right-shift direction, QoS AAD masking, and BIP nonce byte order were fixed.
-7. `rsnHasGroupMgmtCipher()` read the group-management suite from an incorrect
-   pairwise-list offset.
-8. Non-WCL PMK/MSK/PMKSA key insertion no longer returns unconditional success
-   while ignoring the key.
-9. Non-WCL key logging now validates `key_len` and `key_rsc_len` before
-   `hexdump`, preventing a malformed or 64-byte MSK object from reading beyond
-   `apple80211_key`.
-10. Protected beacons now remove the hardware-validated MMIE before beacon
-    parsing, matching the multicast management-frame path.
-11. New GCM/SHA-384 scratch-buffer cleanup uses a non-elidable volatile wipe
-    instead of relying on optimizable `memset`.
-
-### Rejected or deliberately not changed
-
-- A 32-byte PMK is not padded, truncated, or expanded to 48 bytes. AKM 12
-  rejects a 32-byte PMK.
-- iwn was not given GCMP-256 or Suite-B capability merely because firmware
-  advertises MFP.
-- iwx AX was not given GCMP-256 when firmware lacks the multi-queue RX
-  capability used by Intel's upstream driver.
-- Existing WPA2, SAE, and OWE KDF/MIC selection was left unchanged except where
-  the new variable-length helpers required a mechanical length argument.
-- The driver does not try to replace Apple certificate validation or invent a
-  CNSA TLS policy.
-
-## Counter-review
-
-| Hypothesis | Counter-check | Result |
-| --- | --- | --- |
-| The SHA-384 label should include the terminating NUL | Hostap `sha384_prf_bits()` calls `os_strlen(label)` | Confirmed bug; fixed to 22 |
-| GCMP should use `SEC_CCM` on all Intel generations | Old mvm uses `SEC_EXT`; new MLD uses `SEC_GCM` | Confirmed; split by API |
-| Intel firmware strips the BIP MMIE | Linux MLD RX retains MMIE; mac80211 parses it under `RX_FLAG_DECRYPTED` and then trims it | Confirmed host trim required |
-| 48 might be the complete MSK | Open Apple code uses a 64-byte MSK; 48 is the Suite-B PMK length | Rejected |
-| A 48-byte PMK can be synthesized from the first 32 bytes | PMK length changes the SHA-384 KDF input and Suite-B security parameters | Rejected |
-| BIP-GMAC-256 can reuse the 16-byte IGTK KDE layout | IGTK KDE carries an explicit key length; Suite-B requires 32 bytes | Rejected |
-| Every Intel AC/AX device supports GCMP-256 | Upstream capability is firmware/family dependent | Rejected |
-| A successful compile proves the WCL passes 48 bytes | The private Apple conversion occurs before `installWCLKey` | Remains `BLOCKED_BY_APPLE_ABI` |
-
-## Verification
-
-The host verification harness was temporary and is intentionally not checked
-into this repository. It covered:
-
-- AES-128/256-GCM NIST-style ciphertext/tag vectors.
-- AES-GMAC-128/256 known-answer vectors.
-- A complete BIP-GMAC beacon-body/MMIE vector generated independently with
-  Node.js/OpenSSL, including timestamp masking, IPN/nonce byte order, MMIE
-  parsing, short/wrong-element rejection, and MIC failure.
-- SHA-384 PRF and HMAC-SHA384 vectors.
-- Suite-B PMKID known-answer test.
-- RFC 3394 section 4.3 AES Key Wrap with a 256-bit KEK and 128-bit key data.
-- WCL Enterprise classification, RSN selector parsing, 32/48-byte PMK policy,
-  downgrade rejection, and Suite-B capability requirements.
-
-Debug/x86_64 Xcode builds were run with `CODE_SIGNING_ALLOWED=NO`. Results are
-recorded at the end of this branch handoff.
-
 ## Remaining evidence required before a live-support claim
 
 1. Capture the private WCL key command on supported Apple silicon/Intel macOS and
@@ -238,6 +162,3 @@ recorded at the end of this branch handoff.
    `SEC_KEY` v1 firmware.
 5. Verify non-WCL Sonoma/Ventura Apple80211 association metadata before claiming
    WPA3-Enterprise support there.
-
-Until those checks are complete, this branch is a statically reviewed
-implementation, not a hardware-certified WPA3-Enterprise product.

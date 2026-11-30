@@ -1,4 +1,4 @@
-"""Generate docs/ (the GitHub Pages site) from strings.py.
+"""Generate the README files and docs/web site from strings.py.
 
     python3 scripts/site/build.py
 
@@ -97,6 +97,24 @@ def attr(s):
     return html.escape(s, quote=True)
 
 
+BOOT_CODES = ['-itlawdl', '-itlawdlllw', 'itlwm_cc=XX', 'itlwm_he=0', 'itlwm_log=1', '-itlwpa2transition']
+BUILD_COMMANDS = 'git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK\ngit -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164\npython3 scripts/prepare_tahoe_sdk.py\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build'
+
+
+def hardware_rows(t, md_):
+    def code_list(ids):
+        return ' '.join('<code>%s</code>' % i for i in ids.split())
+    cards_rows = [
+        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx, MLD API 92 (86)'),
+        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx, MLD API 92'),
+        ('Wi-Fi 6E', 'AX210, AX211, AX411', code_list('2725 2726 7A70 7AF0 51F0 51F1 54F0 7F70 2729 7E40'), 'iwx, API 68'),
+        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 2720 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
+        ('Wi-Fi 5', '9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160', md_(t['see_plist']), 'iwm'),
+        ('Wi-Fi 4', '6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135', md_(t['see_plist']), 'iwn'),
+    ]
+    return cards_rows
+
+
 def page(code, folder, native, hl):
     t = S[code]
     md_ = lambda x: md(x, code)           # noqa: E731
@@ -127,19 +145,10 @@ def page(code, folder, native, hl):
             cell += ' <span class="snote">%s</span>' % md_(note)
         works_rows.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (md_(feat), cardtxt[cards], cell))
 
-    def code_list(ids):
-        return ' '.join('<code>%s</code>' % i for i in ids.split())
-    cards_rows = [
-        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx, MLD API 92 (86)'),
-        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx, MLD API 92'),
-        ('Wi-Fi 6E', 'AX210, AX211, AX411', code_list('2725 2726 7A70 7AF0 51F0 51F1 54F0 7F70 2729 7E40'), 'iwx, API 68'),
-        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 2720 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
-        ('Wi-Fi 5', '9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160', md_(t['see_plist']), 'iwm'),
-        ('Wi-Fi 4', '6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135', md_(t['see_plist']), 'iwn'),
-    ]
+    cards_rows = hardware_rows(t, md_)
     cards_html = '\n'.join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
         '<span class="nw">%s</span>' % g, m, p, h) for g, m, p, h in cards_rows)
-    boot_codes = ['-itlawdl', '-itlawdlllw', 'itlwm_he=0', 'itlwm_log=1']
+    boot_codes = BOOT_CODES
     boot_rows = '\n'.join('<tr><td><code>%s</code></td><td>%s</td></tr>' % (c, md_(e))
                           for c, e in zip(boot_codes, t['boot']))
     cred = '\n'.join('<li>%s</li>' % md_(c) for c in t['cred'])
@@ -239,11 +248,7 @@ def page(code, folder, native, hl):
 </ul><p>{md_(t['awdl_p2'])}</p></div></section>
 <section id="report"><div class="wrap"><h2>{md_(t['rep_h2'])}</h2><p>{md_(t['rep_p'])}</p><p><a class="btn" href="{URLS['newissue']}">{t['rep_btn']}</a></p></div></section>
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
-<div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
-git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
-python3 scripts/prepare_tahoe_sdk.py
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build</code></pre></div>
+<div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
 <p>{md_(t['build_p'])}</p></div></section>
 <section id="license"><div class="wrap"><h2>{md_(t['lic_h2'])}</h2><p>{md_(t['lic_p'])}</p></div></section>
 </main>
@@ -256,7 +261,53 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration 
     return doc
 
 
+
+def readme(code):
+    t = S[code]
+    targets = {'be200md': 'docs/BE200.md', 'enterprise': 'docs/WPA3-Enterprise.md',
+               'plist': 'AirportItlwm/WCL/Info.plist', 'license': 'LICENSE',
+               'fwlicense': 'iwlwifi-firmware-license'}
+    def link(text):
+        return re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
+                      lambda m: '[' + m[1] + '](' + targets.get(m[2], URLS.get(m[2], m[2])) + ')', text)
+    def table(headers, rows):
+        return '\n'.join(['| ' + ' | '.join(headers) + ' |',
+                          '| ' + ' | '.join('---' for _ in headers) + ' |'] +
+                         ['| ' + ' | '.join(link(str(cell)).replace('|', '\\|') for cell in row) + ' |' for row in rows])
+    def section(anchor, title, body):
+        return '<a id="' + anchor + '"></a>\n\n## ' + title + '\n\n' + body
+    other = 'README.zh-CN.md' if code == 'en-US' else 'README.md'
+    other_name = '简体中文' if code == 'en-US' else 'English'
+    out = ['<p align="center"><img src="Assets/logo.png" width="160" alt="Eric-AirportItlwm"></p>',
+           '<h1 align="center">Eric-AirportItlwm</h1>',
+           '<p align="center"><b>' + t['h1'] + '</b><br>' + t['sub'] + '</p>',
+           '<p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14%20to%2027-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>',
+           '<p align="center"><a href="' + other + '">' + other_name + '</a></p>',
+           link(t['star']), '---', t['lead']]
+    cards = {k: t['cards_' + k] for k in ['all', 'ac', 'axbe', 'ax210', 'be', 'awdl']}
+    works = [(feature, cards[family], ('✅ ' + t['ok'] if status == 'ok' else '🧪 ' + t['dev']) +
+              (' — ' + note if note else '')) for feature, family, status, note in t['works']]
+    out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + t['note']))
+    rows = hardware_rows(t, link)
+    rows = [tuple(re.sub(r'<code>(.*?)</code>', r'`\1`', cell) for cell in row) for row in rows]
+    out.append(section('cards', t['cards_h2'], table(t['th_cards'], rows) + '\n\n' + link(t['cards_p'])))
+    out.append(section('install', t['install_h2'], '\n'.join(str(i) + '. ' + link(step)
+               for i, step in enumerate(t['steps'], 1)) + '\n\n### ' + t['boot_h3'] + '\n\n' +
+               table(t['th_boot'], [('`' + flag + '`', desc) for flag, desc in zip(BOOT_CODES, t['boot'])])))
+    out.append(section('continuity', t['cont_h2'], '### ' + t['hot_h3'] + '\n\n' + link(t['hot_p']) +
+               '\n\n### ' + t['awdl_h3'] + '\n\n' + link(t['awdl_p']) + '\n\n' +
+               '\n'.join('- ' + link(item) for item in t['awdl_li']) + '\n\n' + link(t['awdl_p2'])))
+    out.append(section('report', t['rep_h2'], link(t['rep_p'])))
+    out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p'])))
+    out.append(section('lineage', t['lin_h2'], link(t['lin_flow']) + '\n\n### ' + t['cred_h3'] +
+               '\n\n' + '\n'.join('- ' + link(item) for item in t['cred'])))
+    out.append(section('license', t['lic_h2'], link(t['lic_p'])))
+    return '\n\n'.join(out) + '\n'
+
+
 def main():
+    for code, name in [("en-US", "README.md"), ("zh-Hans", "README.zh-CN.md")]:
+        Path(ROOT, name).write_text(readme(code), encoding="utf-8")
     if not PARSERS:
         print('warning: budoux is not installed; Chinese pages get no line-break hints', file=sys.stderr)
     for code, folder, native, hl in LANGS:
