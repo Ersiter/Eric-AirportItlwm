@@ -5076,6 +5076,22 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
     
     s = splnet();
     
+    if (sc->sc_use_mld_api && !start) {
+        // DELBA and RUN teardown can both request removal of the same TID.
+        for (auto &entry : sc->sc_rxba_data) {
+            if (entry.baid != IWX_RX_REORDER_DATA_INVALID_BAID && entry.tid == tid &&
+                (entry.sta_mask & sc->sc_mld_sta_mask)) {
+                rxba = &entry;
+                sta_mask = entry.sta_mask;
+                break;
+            }
+        }
+        if (!rxba) {
+            splx(s);
+            return 0;
+        }
+    }
+
     if (start && (winsize == 0 || winsize > IEEE80211_RX_BA_MAX_WINSZ)) {
         splx(s);
         return EINVAL;
@@ -5191,6 +5207,8 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
             ba = &ni->ni_rx_ba[tid];
             ba->ba_timeout_val = 0;
         }
+    } else if (sc->sc_use_mld_api) {
+        iwx_clear_reorder_buffer(sc, rxba);
     } else {
         int i;
         for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
@@ -5382,6 +5400,13 @@ iwx_updatedtim(struct ieee80211com *ic)
         that->iwx_add_task(sc, systq, &sc->mac_ctxt_task);
 }
 
+static struct taskq *
+iwx_ba_task_queue(struct iwx_softc *sc)
+{
+    // Serialize MLD BAID commands with peer, link and RUN teardown across commandSleep().
+    return sc->sc_use_mld_api ? sc->sc_nswq : systq;
+}
+
 void ItlIwx::
 iwx_ba_task(void *arg)
 {
@@ -5417,6 +5442,23 @@ iwx_ba_task(void *arg)
         if (sc->sc_flags & IWX_FLAG_SHUTDOWN || ic->ic_state != IEEE80211_S_RUN ||
             sc->ns_nstate != IEEE80211_S_RUN)
             break;
+        if (sc->sc_use_mld_api && (sc->ba_rx.stop_tidmask & (1 << tid))) {
+            // A new ADDBA can arrive before a queued DELBA is processed.
+            sc->ba_rx.stop_tidmask &= ~(1 << tid);
+            const int stopError = that->iwx_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0);
+            if (generation != sc->sc_generation) {
+                splx(s);
+                return;
+            }
+            if (stopError) {
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                splx(s);
+                return;
+            }
+            if (sc->sc_flags & IWX_FLAG_SHUTDOWN || ic->ic_state != IEEE80211_S_RUN ||
+                sc->ns_nstate != IEEE80211_S_RUN)
+                break;
+        }
         if (sc->ba_rx.start_tidmask & (1 << tid)) {
             struct ieee80211_rx_ba *ba = &ni->ni_rx_ba[tid];
             XYLog("%s ba_rx_start tid=%d, ssn=%d\n", __FUNCTION__, tid, ba->ba_winstart);
@@ -5500,7 +5542,7 @@ iwx_ampdu_rx_start(struct ieee80211com *ic, struct ieee80211_node *ni,
         return EBUSY;
 
     sc->ba_rx.start_tidmask |= (1 << tid);
-    that->iwx_add_task(sc, systq, &sc->ba_task);
+    that->iwx_add_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
     
     return EBUSY;
 }
@@ -5523,7 +5565,7 @@ iwx_ampdu_rx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
         return;
 
     sc->ba_rx.stop_tidmask |= (1 << tid);
-    that->iwx_add_task(sc, systq, &sc->ba_task);
+    that->iwx_add_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
 }
 
 int ItlIwx::
@@ -5546,7 +5588,7 @@ iwx_ampdu_tx_start(struct ieee80211com *ic, struct ieee80211_node *ni, uint8_t t
     }
 
     sc->ba_tx.start_tidmask |= (1 << tid);
-    that->iwx_add_task(sc, systq, &sc->ba_task);
+    that->iwx_add_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
     return EBUSY;
 }
 
@@ -8511,6 +8553,15 @@ iwx_send_cmd_impl(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
     txdata->flags |= IWX_TXDATA_FLAG_CMD_PENDING;
 #ifdef AIRPORT_WCL
     sc->sc_cmd_trace[idx] = { iwx_uptime_us(), hcmd->id, 0 };
+    if (hcmd->id == IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) &&
+        paylen == sizeof(struct iwx_mld_rx_baid_cfg_cmd)) {
+        char value[160];
+        snprintf(value, sizeof(value),
+            "gen=%d slot=%d uptime_us=%llu op=%u payload=%08x/%08x/%08x",
+            generation, idx, sc->sc_cmd_trace[idx].sent_us,
+            LE_READ_4(data), LE_READ_4(data + 4), LE_READ_4(data + 8), LE_READ_4(data + 12));
+        sc->sc_pcitag->setProperty("AirportItlwm-RxBaidLast", value);
+    }
 #endif
     if (!async)
         txdata->flags |= IWX_TXDATA_FLAG_CMD_WAITING;
@@ -12075,7 +12126,8 @@ roc:
 }
 
 int ItlIwx::
-iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t tid, uint16_t ssn, uint16_t winsize, int start)
+iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t tid, uint16_t ssn, uint16_t winsize,
+    int start, uint8_t dialog)
 {
     struct iwx_rxba_data *rxba = NULL;
     const uint32_t mask = 1U << IWX_AWDL_PEER_STA_ID;
@@ -12106,9 +12158,8 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t tid, uint16_t ssn, uint16_t wins
     };
 
     if (rxba) {
-        if (start && rxba->start_sn == ssn &&
-            rxba->reorder_buf.buf_size == winsize)
-            return 0;
+        if (start && rxba->awdl_dialog == dialog)
+            return rxba->reorder_buf.buf_size == winsize ? 0 : EINVAL;
         int err = removeSession();
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -12141,15 +12192,10 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t tid, uint16_t ssn, uint16_t wins
         return ENXIO;
     if (err)
         return err;
-    if (baid >= nitems(sc->sc_rxba_data) ||
-        sc->sc_rxba_data[baid].baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
-        err = removeSession();
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err) {
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-            return err;
-        }
+    if (baid >= nitems(sc->sc_rxba_data))
+        return EIO;
+    if (sc->sc_rxba_data[baid].baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         return EIO;
     }
 
@@ -12158,6 +12204,7 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t tid, uint16_t ssn, uint16_t wins
     rxba->tid = tid;
     rxba->baid = baid;
     rxba->start_sn = ssn;
+    rxba->awdl_dialog = dialog;
     rxba->timeout = 0;
     getmicrouptime(&rxba->last_rx);
     timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired, rxba);
@@ -12322,7 +12369,8 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
     const uint8_t chan = ic->ic_awdl_listen_chan;
     if (!sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_pending || sc->sc_awdl_peer_busy ||
         !sc->sc_awdl_peer_added || sc->sc_awdl_peer_paused ||
-        sc->sc_awdl_peer_mgmt_qid < 0 || !iwx_awdl_tx_ready(ic, chan) ||
+        sc->sc_awdl_peer_mgmt_qid < 0 || chan != sc->sc_awdl_ba_reply_chan ||
+        !iwx_awdl_tx_ready(ic, chan) ||
         !IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, sc->sc_awdl_peer_addr) ||
         sc->txq[sc->sc_awdl_peer_mgmt_qid].queued ||
         (ic->ic_awdl_ba_tx_ready &&
@@ -13566,13 +13614,16 @@ done:
         const uint8_t start = sc->sc_awdl_ba_start;
         const uint16_t ssn = sc->sc_awdl_ba_ssn;
         const uint16_t winsize = sc->sc_awdl_ba_winsize;
-        err = that->iwx_awdl_ba_apply(sc, tid, ssn, winsize, start);
+        const auto &reply = sc->sc_awdl_ba_reply;
+        const uint8_t dialog = reply[sizeof(struct ieee80211_frame) + 2];
+        err = that->iwx_awdl_ba_apply(sc, tid, ssn, winsize, start, dialog);
         if (generation != sc->sc_generation)
             return;
         // A request or peer-cache removal may arrive while the command sleeps.
         if (sc->sc_awdl_ba_pending && IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, target) &&
             tid == sc->sc_awdl_ba_tid && start == sc->sc_awdl_ba_start &&
-            ssn == sc->sc_awdl_ba_ssn && winsize == sc->sc_awdl_ba_winsize) {
+            ssn == sc->sc_awdl_ba_ssn && winsize == sc->sc_awdl_ba_winsize &&
+            (!start || dialog == reply[sizeof(struct ieee80211_frame) + 2])) {
             sc->sc_awdl_ba_error = err;
             sc->sc_awdl_ba_pending = 0;
             if (err && sc->sc_awdl_ba_reply_pending) {
@@ -18599,7 +18650,7 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
             ieee80211_stop_ampdu_tx(ic, ni, -1);
             ieee80211_ba_del(ni);
         }
-        that->iwx_del_task(sc, systq, &sc->ba_task);
+        that->iwx_del_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
         that->iwx_del_task(sc, systq, &sc->mac_ctxt_task);
         that->iwx_del_task(sc, systq, &sc->chan_ctxt_task);
         iwx_setkey_queue_reset(sc);
@@ -20085,7 +20136,7 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_xflags &= ~IEEE80211_F_SAE_PWE;
 #endif
     iwx_scan_state_reset(sc);
-    iwx_del_task(sc, systq, &sc->ba_task);
+    iwx_del_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
     iwx_del_task(sc, systq, &sc->mac_ctxt_task);
     iwx_del_task(sc, systq, &sc->chan_ctxt_task);
     iwx_del_task(sc, systq, &sc->mcc_task);
@@ -20650,6 +20701,8 @@ iwx_nic_error(struct iwx_softc *sc)
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSetupStage", setup);
         if (auto queue = sc->sc_pcitag->getProperty("AirportItlwm-SCDQueueLast"))
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSCDQueue", queue);
+        if (auto baid = sc->sc_pcitag->getProperty("AirportItlwm-RxBaidLast"))
+            sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstRxBaid", baid);
     }
 #endif
     base = sc->sc_uc.uc_lmac_error_event_table[0];

@@ -455,7 +455,7 @@ public:
     int    iwx_legacy_ba_peer_remove(struct iwx_softc *);
     void   iwx_legacy_ba_publish(struct iwx_softc *);
     static int iwx_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t, uint16_t, uint16_t, int, const uint8_t *, uint8_t);
-    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint16_t, uint16_t, int);
+    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
     void iwx_awdl_ba_reply(struct iwx_softc *);
     static bool iwx_awdl_service_ba(struct ieee80211com *);
     void iwx_legacy_tx_ba_step(struct iwx_softc *);
