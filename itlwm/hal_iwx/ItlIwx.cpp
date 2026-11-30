@@ -11542,6 +11542,35 @@ iwx_bgscan(struct ieee80211com *ic)
         return ENXIO;
     if (err)
         return err;
+#ifdef AIRPORT_WCL
+    if (sc->sc_use_mld_api && sc->sc_listener_go && ic->ic_wcl_scan_requested) {
+        uint8_t homeChannels[sizeof(ic->ic_wcl_scan_channels)] = {};
+        setbit(homeChannels, sc->sc_listener_chan);
+        const uint8_t no6GHz[sizeof(ic->ic_wcl_scan_channels6GHz)] = {};
+        const bool homeOnly = ic->ic_wcl_scan_restricted &&
+            !memcmp(ic->ic_wcl_scan_channels, homeChannels, sizeof(homeChannels)) &&
+            !memcmp(ic->ic_wcl_scan_channels6GHz, no6GHz, sizeof(no6GHz)) &&
+            sc->sc_awdl_discovery_phy != sc->sc_listener_phy.id;
+        if (!homeOnly) {
+            if (sc->sc_flags & IWX_FLAG_BGSCAN) {
+                err = that->iwx_scan_abort(sc);
+                if (err)
+                    return err;
+            }
+            if (generation != sc->sc_generation || sc->ns_nstate != IEEE80211_S_RUN)
+                return ENXIO;
+            // A beaconing firmware GO retains its channel after the host window ends.
+            // Release it before an off-channel WCL scan; the next AW window rebuilds it.
+            const uint8_t goChannel = sc->sc_listener_chan;
+            err = that->iwx_awdl_mld_standing_stop(sc, true);
+            if (err)
+                return err;
+            if (generation != sc->sc_generation || sc->ns_nstate != IEEE80211_S_RUN)
+                return ENXIO;
+            iwx_record_diagnostic(sc, "scan-release-awdl-go", __FUNCTION__, __LINE__, 0, goChannel);
+        }
+    }
+#endif
     err = that->iwx_umac_scan(sc, 1);
     if (err) {
         XYLog("%s: could not initiate scan\n", DEVNAME(sc));
