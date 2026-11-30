@@ -123,7 +123,7 @@ def page(code, folder, native, hl):
     dev = '<span class="pill dev"><span aria-hidden="true">🧪</span> %s</span>' % t['dev']
     cardtxt = {'awdl': t['cards_awdl'], 'all': t['cards_all'], 'ac': t['cards_ac'], 'axbe': t['cards_axbe'], 'ax210': t['cards_ax210'],
                'be': t['cards_be']}
-    ids = ['lineage', 'works', 'cards', 'install', 'continuity', 'report', 'build', 'license']
+    ids = ['works', 'cards', 'install', 'continuity', 'report', 'build', 'lineage', 'license']
     nav = '\n'.join('<a href="#%s">%s</a>' % (i, attr(n)) for i, n in zip(ids, t['nav']))
 
     def href_to(c, f):
@@ -216,17 +216,6 @@ def page(code, folder, native, hl):
 </dl><p class="note">{md_(t['note'])}</p>
 <ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
-<section class="lineage" id="lineage"><div class="wrap">
-<h2>{md_(t['lin_h2'])}</h2>
-<p class="big">{md_(t['lin_big'])}</p>
-<ol class="chain">
-{chain}
-</ol>
-<p>{md_(t['lin_flow'])}</p>
-<h3>{md_(t['cred_h3'])}</h3>
-<ul class="credits">
-{cred}
-</ul></div></section>
 <section id="works"><div class="wrap"><h2>{md_(t['works_h2'])}</h2>
 <div class="table-wrap"><table><thead><tr>{th(t['th_works'])}</tr></thead><tbody>
 {chr(10).join(works_rows)}
@@ -251,6 +240,17 @@ def page(code, folder, native, hl):
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
 <div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
 <p>{md_(t['build_p'])}</p></div></section>
+<section class="lineage" id="lineage"><div class="wrap">
+<h2>{md_(t['lin_h2'])}</h2>
+<p class="big">{md_(t['lin_big'])}</p>
+<ol class="chain">
+{chain}
+</ol>
+<p>{md_(t['lin_flow'])}</p>
+<h3>{md_(t['cred_h3'])}</h3>
+<ul class="credits">
+{cred}
+</ul></div></section>
 <section id="license"><div class="wrap"><h2>{md_(t['lic_h2'])}</h2><p>{md_(t['lic_p'])}</p></div></section>
 </main>
 <footer><div class="wrap"><p>Eric-AirportItlwm · <a href="{URLS['repo']}">{t['foot'][0]}</a> · <a href="{URLS['releases']}">{t['foot'][1]}</a> · <a href="{URLS['issues']}">{t['foot'][2]}</a></p></div></footer>
@@ -308,6 +308,20 @@ def readme(code):
     return '\n\n'.join(out) + '\n'
 
 
+def redirect_page(lang, target, canonical):
+    return (f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n'
+            '<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f'<meta http-equiv="refresh" content="0; url={target}">\n'
+            f'<link rel="canonical" href="{canonical}">\n'
+            '<meta name="color-scheme" content="light dark">\n'
+            '<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">\n'
+            '<meta name="theme-color" content="#080d17" media="(prefers-color-scheme: dark)">\n'
+            '<title>Eric-AirportItlwm</title>\n'
+            '<style>html,body{margin:0;min-height:100%;background:#fbfcfe;color-scheme:light dark}@media(prefers-color-scheme:dark){html,body{background:#080d17}}</style>\n'
+            '</head>\n<body></body>\n</html>\n')
+
+
 def main():
     for code, name in [("en-US", "README.md"), ("zh-Hans", "README.zh-CN.md")]:
         Path(ROOT, name).write_text(readme(code), encoding="utf-8")
@@ -319,13 +333,13 @@ def main():
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, 'index.html'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(page(code, folder, native, hl))
+    # Redirect-only pages stay blank and match the main site's dark background.
+    Path(ROOT, 'docs', 'index.html').write_text(
+        redirect_page('en', 'web/', BASE), encoding='utf-8')
     # The first version of the Chinese page lived at /zh/.
     os.makedirs(os.path.join(DOCS, 'zh'), exist_ok=True)
     with open(os.path.join(DOCS, 'zh', 'index.html'), 'w', encoding='utf-8', newline='\n') as f:
-        f.write('<!DOCTYPE html>\n<html lang="zh-Hans"><head><meta charset="utf-8">'
-                '<meta http-equiv="refresh" content="0; url=../zh-hans/">'
-                '<link rel="canonical" href="%szh-hans/"><title>Eric-AirportItlwm</title></head>'
-                '<body><a href="../zh-hans/">简体中文</a></body></html>\n' % BASE)
+        f.write(redirect_page('zh-Hans', '../zh-hans/', BASE + 'zh-hans/'))
 
 
 if __name__ == '__main__':

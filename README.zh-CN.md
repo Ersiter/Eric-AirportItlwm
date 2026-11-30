@@ -55,7 +55,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 
 ## 安装
 
-1. 在 [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases) 下载对应系统的包：macOS 26 用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 及以上用 `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma14.0` / `Sonoma14.4`，macOS 27 用 `macOS27-GoldenGate`。日常用 **Release**；**Debug** 保留反馈问题所需的诊断日志。
+1. 在 [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases) 下载对应系统的包：macOS 26 用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 及以上用 `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later`，macOS 27 用 `GoldenGate-27`。日常用 **Release**；**Debug** 保留反馈问题所需的诊断日志。
 2. 放进 `EFI/OC/Kexts/`，在 `Kernel → Add` 里添加，每次启动只加载一份 Intel 无线驱动。一份配置同时引导两个系统时，各版本各自限定：Tahoe 26.0–26.3.x (`25.0.0`–`25.3.99`), Tahoe 26.4–26.x (`25.4.0`–`25.99.99`)，Sequoia 15.2–15.3.x (`24.2.0`–`24.3.99`), Sequoia 15.4–15.x (`24.4.0`–`24.99.99`)，Sonoma 14.0–14.3（`23.0.0`–`23.3.99`）、Sonoma 14.4–14.x（`23.4.0`–`23.99.99`），Golden Gate `27.0.0`–`27.99.99`。
 3. 不要与 OpenCore Legacy Patcher 的「Modern Wireless」根补丁或任何 IO80211 / Skywalk 替换混用：本驱动用的就是系统自带的无线栈。
 4. 保留一份能启动的 EFI，先用 U 盘测试。
