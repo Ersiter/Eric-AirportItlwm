@@ -713,6 +713,7 @@ struct ieee80211com {
     uint32_t        ic_awdl_tx_err;      /* refused: ring full, no mbuf, DMA */
     uint32_t        ic_awdl_tx_ok;       /* TX_CMD response success */
     uint32_t        ic_awdl_tx_fail;
+    uint32_t        ic_awdl_tx_uc_data;  /* acknowledged unicast data completions */
     uint32_t        ic_awdl_tx_last_status;
     struct ieee80211_awdl_tx_record ic_awdl_tx_records[IEEE80211_AWDL_TX_RECORDS];
     volatile uint32_t ic_awdl_tx_record_count;

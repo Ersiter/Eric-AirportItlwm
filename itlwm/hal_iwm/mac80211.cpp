@@ -1462,9 +1462,16 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
             const uint8_t sta_id = txd->in ? txd->in->in_sta_id : IWM_STATION_ID;
             if (sta_id == IWM_AWDL_STA_ID) {
                 if ((status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS ||
-                    (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_DIRECT_DONE)
+                    (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_DIRECT_DONE) {
                     sc->sc_ic.ic_awdl_tx_ok++;
-                else {
+                    if ((txd->fc & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA) {
+                        const auto *tx = reinterpret_cast<const struct iwm_tx_cmd *>(
+                            ring->cmd[ring->tail].data);
+                        const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(tx + 1);
+                        if (!IEEE80211_IS_MULTICAST(wh->i_addr1))
+                            sc->sc_ic.ic_awdl_tx_uc_data++;
+                    }
+                } else {
                     sc->sc_ic.ic_awdl_tx_fail++;
                     sc->sc_ic.ic_awdl_tx_last_status = status;
                 }

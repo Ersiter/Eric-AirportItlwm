@@ -122,6 +122,7 @@ static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
 static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static uint64_t iwx_uptime_us();
+static int iwx_awdl_mld_go_filter(struct iwx_softc *, uint32_t, bool);
 static void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
     const struct iwx_tx_resp *, uint16_t);
 #include "if_iwxapi86.h"
@@ -7582,6 +7583,12 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 // A BA releases acknowledged descriptors, but does not establish
                 // the first single-MPDU ACK for a newly selected channel.
                 sc->sc_ic.ic_awdl_tx_ok += queued - ring->queued;
+                const bool unicastSta = sta == IWX_AWDL_PEER_STA_ID ||
+                    (sta >= IWX_AWDL_SECONDARY_STA_ID &&
+                     sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary));
+                if (tid == 0 && done && unicastSta)
+                    sc->sc_ic.ic_awdl_tx_uc_data +=
+                        MIN(done, static_cast<uint32_t>(queued - ring->queued));
                 if ((qid == sc->sc_awdl_peer_qid && sc->sc_awdl_peer_rate_ready) ||
                     (qid == sc->sc_awdl_peer_llw_qid && sc->sc_awdl_peer_llw_rate_ready))
                     sc->sc_listener_last_data_us = iwx_uptime_us();
@@ -7890,6 +7897,9 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(ring->cmd[slot].data + txSize);
                 if (mld && IEEE80211_IS_MULTICAST(wh->i_addr1))
                     continue;
+                if (completed.type == IEEE80211_FC0_TYPE_DATA &&
+                    !IEEE80211_IS_MULTICAST(wh->i_addr1))
+                    sc->sc_ic.ic_awdl_tx_uc_data++;
                 if (completed.type == IEEE80211_FC0_TYPE_MGT)
                     ieee80211_awdl_report_umi_ack(&sc->sc_ic, wh, completed.m);
                 if (!currentChannel)
@@ -13530,6 +13540,17 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_peer_tx_seq = 0;
         sc->sc_awdl_peer_llw_tx_seq = 0;
         memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
+        if (sc->sc_listener_go) {
+            const int filterError = iwx_awdl_mld_go_filter(sc,
+                IWX_FW_CTXT_ACTION_MODIFY, true);
+            if (generation != sc->sc_generation)
+                return;
+            if (filterError) {
+                sc->sc_awdl_peer_error = filterError;
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                goto done;
+            }
+        }
     }
 
     if (IEEE80211_ADDR_EQ(target, zero))
@@ -13569,6 +13590,13 @@ configure_peer:
             sc->sc_awdl_peer_sta_config_dirty = true;
             peerConfigFailed = true;
         } else if (!sc->sc_awdl_peer_added) {
+            if (sc->sc_listener_go) {
+                err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_MODIFY, false);
+                if (generation != sc->sc_generation)
+                    return;
+                if (err)
+                    goto failed;
+            }
             sc->sc_awdl_peer_added = 1;
             sc->sc_awdl_peer_paused = false;
             sc->sc_awdl_peer_tlc_configured = 0;
@@ -14485,6 +14513,47 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc)
         0, sizeof(cmd), &cmd);
 }
 
+/*
+ * The MLD GO owns awdl0's MAC. Promiscuous receive is needed while no peer
+ * station exists, so shared-BSSID discovery frames can be heard. Once a peer
+ * is installed at that MAC, the firmware cannot acknowledge the peer's
+ * unicast frames with PROMISC enabled (the same firmware rule handled by the
+ * legacy LISTENER path). Keep management and group acceptance on throughout,
+ * so MI, mDNS and shared-BSSID group data continue to arrive.
+ */
+static int
+iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    struct iwx_mld_mac_config_cmd cmd = {};
+    cmd.id_and_color = htole32(IWX_LISTENER_MAC_ID);
+    cmd.action = htole32(action);
+    if (action == IWX_FW_CTXT_ACTION_REMOVE)
+        return that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+            IWX_MLD_MAC_CONFIG_CMD), 0, sizeof(cmd), &cmd);
+
+    uint32_t filter = IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
+        IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
+        IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON |
+        IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ;
+    if (promisc)
+        filter |= IWX_MLD_MAC_CFG_FILTER_PROMISC;
+    cmd.mac_type = htole32(IWX_FW_MAC_TYPE_GO);
+    if (ic->ic_awdl_addr_gen) {
+        IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_awdl_addr);
+    } else {
+        IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_myaddr);
+        cmd.local_mld_addr[0] ^= 0x02;
+    }
+    cmd.filter_flags = htole32(filter);
+    const int error = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+        IWX_MLD_MAC_CONFIG_CMD), 0, sizeof(cmd), &cmd);
+    if (!error)
+        sc->sc_pcitag->setProperty("AWDLGoPromisc", promisc);
+    return error;
+}
+
 /* iwl_mld_add_aux_sta(): AUX_STA_CMD, one TX queue for the frames sent during the ROC. */
 int ItlIwx::
 iwx_mld_aux_sta_add(struct iwx_softc *sc)
@@ -15112,8 +15181,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             cmd.local_mld_addr[0] ^= 0x02;
         }
         if (go) {
-            cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC | IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
-                IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON | IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ);
+            err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD, true);
+            if (err)
+                goto fail;
         } else {
             cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC |
                 IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
@@ -15123,11 +15193,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             /* iwl_mld_set_wifi_gen(): a sniffer MAC takes the hardware's capabilities. */
             cmd.he_support = htole16(1);
             cmd.eht_support = htole32(1);
+            err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(cmd), &cmd);
+            if (err)
+                goto fail;
         }
-        err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
-        if (err)
-            goto fail;
         mac_added = true;
     }
     setupStage(2);

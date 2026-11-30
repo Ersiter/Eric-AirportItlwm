@@ -8,6 +8,7 @@
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
 #include "AirportItlwmAWDLPlane.hpp"
+#include "AirportItlwmAWDLTimeline.hpp"
 #include "AirportItlwmSkywalkInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
@@ -18,6 +19,8 @@
 
 // Match the native-cache activity interval used by ForbiddenItlwm.
 static constexpr uint64_t kPeerCacheActiveUs = 2000000;
+// Without a frame from the peer for this long, go back to listening blindly.
+static constexpr uint64_t kPeerStaleUs = 6000000;
 
 // The protocol object is smaller than a proxy interface has any reason to be;
 // the 88304-byte object of 518e5b96 could not boot. Data lives behind pointers.
@@ -1109,6 +1112,8 @@ hostRxUs(const ieee80211_rxinfo *rxi)
 uint16_t AirportItlwmAWDLInterface::
 presenceMode() const
 {
+    if (!isSyncMaster() && fMasterPresenceMode)
+        return fMasterPresenceMode;
     // The peer manager steps AWSeqNum by its presence mode per channel slot and
     // tells us that through the channel sequence step count.
     if (fChanSeqValid && fChanSeq[kChanSeqStep] < 16)
@@ -1121,6 +1126,8 @@ presenceMode() const
 uint64_t AirportItlwmAWDLInterface::
 slotUs() const
 {
+    if (!isSyncMaster() && fMasterSlotUs)
+        return fMasterSlotUs;
     uint32_t period = fSyncParams.availability_window_period;
     if (period < 4 || period > 64)
         period = 16;
@@ -1145,6 +1152,8 @@ startAWTimeline()
     // peer manager only flags a sequence number stuck at 0.
     fRefUs = now;
     fRefSeq = (uint16_t)(((now / 1000) & 0x3fff) / pm * pm + pm);
+    fMasterPresenceMode = 0;
+    fMasterSlotUs = 0;
     fLastValid = false;
     fInAW = false;
     fAWRunning = true;
@@ -1177,6 +1186,11 @@ stopAWTimeline(bool stopRadio)
         fAWTimer->cancelTimeout();
     fListenAlignedActive = false;
     fListenAlignedAtUs = 0;
+    fAwaitingMasterSync = false;
+    fMasterPresenceMode = 0;
+    fMasterSlotUs = 0;
+    memset(&fSyncParent, 0, sizeof(fSyncParent));
+    memset(&fSyncMaster, 0, sizeof(fSyncMaster));
     memset(fPeers, 0, sizeof(fPeers));
     fListenPeer = 0;
     fTxPeerUs = 0;
@@ -1301,18 +1315,30 @@ extern "C" const uint8_t itlUnicastOutputCount[] __asm__("__ZN18IO80211PeerManag
 #endif
 
 /*
- * Add what awdl0 received and queued since the last call to the two counters macOS's peer manager keeps. Its
- * monitorAWDLDataMode reads them every availability window; with both at zero it never leaves "indatamode 0" and
- * never asks for the windows to be held open for a transfer (see ItlAWDLPeerCounts.hpp for the evidence).
+ * Add unicast AWDL data delivered to awdl0 and successfully completed by
+ * firmware to the two counters macOS's peer manager keeps. Its
+ * monitorAWDLDataMode reads them every availability window. Group traffic and
+ * queued frames do not represent the peer data path.
  * The counters' offsets are taken from the code of the running macOS, once; if they cannot be found, or the peer
  * manager is not the one expected, nothing is written and AWDLPeerCounts says why.
  */
 void AirportItlwmAWDLInterface::
 syncPeerManagerCounts()
 {
+    const ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (!ic)
+        return;
+    /*
+     * IO80211's monitor counts unicast data that crossed the AWDL data
+     * plane. Local group traffic and packets merely waiting in awdl0's
+     * Skywalk ring are not evidence of a peer data path.
+     */
+    const uint64_t rx = ic->ic_awdl_rx_uc_data;
+    const uint64_t tx = ic->ic_awdl_tx_uc_data;
+    fDataRxUnicast = rx;
+    fDataTxUnicast = tx;
     if (fPmState == 2)
         return;
-    const uint64_t rx = fDataRx, tx = fDataPlane ? fDataPlane->txQueued() : 0;
     if (rx == fPmRxSent && tx == fPmTxSent)
         return;
     auto off = [this](const char *why) {
@@ -1343,7 +1369,8 @@ syncPeerManagerCounts()
     uint8_t *state = *reinterpret_cast<uint8_t **>(pm + 0x18);
     if (reinterpret_cast<uintptr_t>(state) < 0xffffff8000000000ULL)
         return;
-    const uint32_t rxDelta = static_cast<uint32_t>(rx - fPmRxSent), txDelta = static_cast<uint32_t>(tx - fPmTxSent);
+    const uint32_t rxDelta = static_cast<uint32_t>(rx) - static_cast<uint32_t>(fPmRxSent);
+    const uint32_t txDelta = static_cast<uint32_t>(tx) - static_cast<uint32_t>(fPmTxSent);
     if (rxDelta)
         __atomic_fetch_add(reinterpret_cast<uint32_t *>(state + fPmRxOff), rxDelta, __ATOMIC_RELAXED);
     if (txDelta)
@@ -1354,7 +1381,8 @@ syncPeerManagerCounts()
     fPmTxAdded += txDelta;
     if (!(fPmFlushes++ & 31)) {
         char text[96];
-        snprintf(text, sizeof(text), "on rx@0x%x tx@0x%x added rx=%llu tx=%llu", fPmRxOff, fPmTxOff,
+        snprintf(text, sizeof(text), "on-unicast rx@0x%x tx@0x%x added rx=%llu tx=%llu",
+            fPmRxOff, fPmTxOff,
             (unsigned long long)fPmRxAdded, (unsigned long long)fPmTxAdded);
         setProperty("AWDLPeerCounts", text);
     }
@@ -1377,12 +1405,14 @@ postAWEvents()
         publishListenState();
         AWDL_LOG("listen timer recovered %llu us late", lateUs);
     }
-    int64_t slot = (int64_t)slotUs();
+    if (fAwaitingMasterSync)
+        return;
     uint16_t pm = presenceMode();
-    int64_t since = (int64_t)now - fRefUs + kTimerEarlyUs;
-    int64_t k = since >= 0 ? since / slot : -((-since + slot - 1) / slot);
-    int64_t start = fRefUs + k * slot;
-    uint16_t seq = (uint16_t)(fRefSeq + k * pm);
+    const ItlAWDL::TimelineClock clock{ fRefUs, fRefSeq, pm, (uint32_t)slotUs() };
+    int64_t start;
+    uint16_t seq;
+    if (!ItlAWDL::timelineNow(clock, now + kTimerEarlyUs, &start, &seq))
+        return;
     // A re-sync can map this boundary to the slot we already reported.
     if (fLastValid && seq == fLastSeq)
         return;
@@ -1420,9 +1450,12 @@ postAWEvents()
     AWDLAWStartEvent ev = {};
     ev.seq = seq;
     ev.role = isSyncMaster() ? 1 : 2;
-    const ether_addr &master = isSyncMaster() ? fMac : fSyncMaster;
+    static const ether_addr zero = {};
+    const ether_addr &master = isSyncMaster() ? fMac :
+        (!IEEE80211_ADDR_EQ(&fSyncParent, &zero) ? fSyncParent : fSyncMaster);
+    const ether_addr &topMaster = isSyncMaster() ? fMac : fSyncMaster;
     memcpy(ev.master, &master, sizeof(ev.master));
-    memcpy(ev.topMaster, &master, sizeof(ev.topMaster));
+    memcpy(ev.topMaster, &topMaster, sizeof(ev.topMaster));
     ev.startUsBE = OSSwapHostToBigInt32((uint32_t)start);
     // sanityCheckAWStart compares this event with the programmed schedule.
     // The firmware listener's channel is selected separately for radio work.
@@ -1447,7 +1480,11 @@ postAWEvents()
 void AirportItlwmAWDLInterface::
 syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
 {
-    if (!fAWRunning || isSyncMaster() || memcmp(src, &fSyncMaster, sizeof(fSyncMaster)))
+    static const ether_addr zero = {};
+    const ether_addr &syncAddress = !IEEE80211_ADDR_EQ(&fSyncParent, &zero) ?
+        fSyncParent : fSyncMaster;
+    if (!fAWRunning || isSyncMaster() ||
+        memcmp(src, &syncAddress, sizeof(syncAddress)))
         return;
     size_t off = kAWDLFixedHeaderLen;
     while (off + 3 <= len) {
@@ -1460,10 +1497,17 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
             if (tlen < 31)
                 return;
             uint16_t down = v[1] | (v[2] << 8);
+            uint16_t period = v[5] | (v[6] << 8);
             uint16_t tlvPm = v[27];
             uint16_t nextSeq = v[29] | (v[30] << 8);
-            uint16_t pm = presenceMode();
-            if (tlvPm && tlvPm != pm)
+            const uint16_t configuredPm = presenceMode();
+            uint16_t pm = tlvPm && tlvPm <= 16 ? tlvPm : configuredPm;
+            if (period < 4 || period > 64)
+                period = fSyncParams.availability_window_period;
+            if (period < 4 || period > 64)
+                period = 16;
+            if (tlvPm && tlvPm != configuredPm &&
+                (!fMasterPresenceMode || fMasterPresenceMode != tlvPm))
                 setProperty("AWDLMasterPresenceMode", tlvPm, 32);
             // Fixed header bytes 8..11 / 12..15 are phy_tx / target_tx (us,
             // little-endian). Their difference may be the delay between building
@@ -1478,7 +1522,7 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
             uint16_t seq = (uint16_t)(nextSeq / pm * pm + pm);
 
             // Error of our timeline at that boundary.
-            int64_t slot = (int64_t)slotUs();
+            const uint32_t slot = uint32_t(period) * pm * 1024;
             int64_t d = boundary - fRefUs;
             int64_t k = d >= 0 ? (d + slot / 2) / slot : -((-d + slot / 2) / slot);
             int64_t err = d - k * slot;
@@ -1500,6 +1544,9 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
 
             fRefUs = boundary;
             fRefSeq = seq;
+            fMasterPresenceMode = pm;
+            fMasterSlotUs = slot;
+            fAwaitingMasterSync = false;
             fSyncUpdates++;
             if (fSyncUpdates <= 4 || (fSyncUpdates & 0x3f) == 0 || seqErr) {
                 setProperty("AWDLSyncSeqErr", (uint64_t)(int64_t)seqErr, 32);
@@ -1510,6 +1557,112 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
         }
         off += 3 + tlen;
     }
+}
+
+/*
+ * programChipWithNewMaster changes the selected parent. Its next AW must use
+ * that parent's clock immediately, not after the next synchronization frame:
+ * the old clock and the elected one can differ by tens of thousands of AW
+ * sequence numbers, which IO80211 treats as a fatal Data-mode resync.
+ * Anchor from the newest TLV 4 already received from the parent, or from the
+ * elected root when this is a direct one-hop election.
+ */
+void AirportItlwmAWDLInterface::
+resyncMasterClock(uint64_t nowUs)
+{
+    static const ether_addr zero = {};
+    const auto resetWindow = [this]() {
+        fTxPending = 0;
+        fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = fPeerPauseUs = 0;
+        if (fTxTimer)
+            fTxTimer->cancelTimeout();
+    };
+    if (isSyncMaster()) {
+        fMasterPresenceMode = 0;
+        fMasterSlotUs = 0;
+        fAwaitingMasterSync = false;
+        const uint16_t pm = presenceMode();
+        if (fInAW) {
+            AWDLAWEndEvent end = {};
+            end.endUsBE = OSSwapHostToBigInt32((uint32_t)nowUs);
+            postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
+            fInAW = false;
+        }
+        fRefUs = nowUs;
+        fRefSeq = (uint16_t)(((nowUs / 1000) & 0x3fff) / pm * pm + pm);
+        fLastValid = false;
+        resetWindow();
+        postAWEvents();
+        scheduleNextAW(nowUs);
+        scheduleAlignedListen(nowUs);
+        return;
+    }
+
+    const PeerSchedule *clockPeer = nullptr;
+    const auto findClock = [&](const ether_addr &address) -> const PeerSchedule * {
+        if (IEEE80211_ADDR_EQ(&address, &zero))
+            return nullptr;
+        for (const auto &peer : fPeers) {
+            if (!IEEE80211_ADDR_EQ(&peer.mac, &address) || !peer.seenUs ||
+                peer.seenUs > nowUs || nowUs - peer.seenUs > kPeerStaleUs ||
+                !peer.pm || !peer.slotUs)
+                continue;
+            return &peer;
+        }
+        return nullptr;
+    };
+    if (!IEEE80211_ADDR_EQ(&fSyncParent, &fSyncMaster))
+        clockPeer = findClock(fSyncParent);
+    if (!clockPeer)
+        clockPeer = findClock(fSyncMaster);
+
+    if (!clockPeer) {
+        resetWindow();
+        if (fInAW) {
+            AWDLAWEndEvent end = {};
+            end.endUsBE = OSSwapHostToBigInt32((uint32_t)nowUs);
+            postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
+            fInAW = false;
+        }
+        fAwaitingMasterSync = true;
+        setProperty("AWDLMasterClock", "waiting for the elected parent");
+        return;
+    }
+
+    const ItlAWDL::TimelineClock peerClock{
+        clockPeer->refUs, clockPeer->refSeq, clockPeer->pm, clockPeer->slotUs
+    };
+    int64_t refUs;
+    uint16_t refSeq;
+    if (!ItlAWDL::timelineNow(peerClock, nowUs, &refUs, &refSeq))
+        return;
+
+    if (fInAW) {
+        AWDLAWEndEvent end = {};
+        end.endUsBE = OSSwapHostToBigInt32((uint32_t)refUs);
+        postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
+        fInAW = false;
+    }
+    fRefUs = refUs;
+    fRefSeq = refSeq;
+    fMasterPresenceMode = clockPeer->pm;
+    fMasterSlotUs = clockPeer->slotUs;
+    fAwaitingMasterSync = false;
+    fLastValid = false;
+    ++fSyncUpdates;
+    resetWindow();
+    char state[144];
+    snprintf(state, sizeof(state), "peer=%s seq=%u slot_us=%u parent_seq=%u",
+        ether_sprintf(clockPeer->mac.octet), refSeq, clockPeer->slotUs, clockPeer->refSeq);
+    setProperty("AWDLMasterClock", state);
+    /*
+     * Publish the current master slot now. Waiting for the next boundary
+     * would skip one sequence value during the master switch, which IO80211's
+     * sanityCheckAWStart reports as a Data-mode resync.
+     */
+    postAWEvents();
+    scheduleNextAW(nowUs);
+    scheduleAlignedListen(nowUs);
 }
 
 // 2b: the station stays on the AP channel. When that is not the channel of
@@ -1753,8 +1906,6 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
 // from the command to its START notification.
 static const int64_t kListenLeadUs = 6000;
 static const int64_t kProtectedListenLeadUs = 12000;
-// Without a frame from the peer for this long, go back to listening blindly.
-static const uint64_t kPeerStaleUs = 6000000;
 // Hunt: each social channel for this long, dwell and pause between listens. The pause keeps
 // the station link alive (a beacon every 100 TU still gets through). The first kHuntWindowUs of
 // each AWDL session (counted from its first listen) hunt at full pace, then at kHuntLateGapUs.
@@ -3331,6 +3482,7 @@ void AirportItlwmAWDLInterface::
 publishDataState()
 {
     setProperty("AWDLDataRx", fDataRx, 64);
+    setProperty("AWDLDataRxUnicast", fDataRxUnicast, 64);
     setProperty("AWDLDataRxBad", fDataRxBad, 64);
     setProperty("AWDLDataRxAmsdu", fDataRxAmsdu, 64);
     setProperty("AWDLDataRxNoBuf", fDataRxNoBuf, 64);
@@ -3366,6 +3518,7 @@ publishDataState()
     setProperty("AWDLDataRxLastLen", fDataRxLastLen, 32);
     setProperty("AWDLDataRxLastType", fDataRxLastType, 32);
     setProperty("AWDLDataTx", fDataTx, 64);
+    setProperty("AWDLDataTxUnicast", fDataTxUnicast, 64);
     setProperty("AWDLDataTxQueued", fDataPlane ? fDataPlane->txQueued() : 0, 64);
     setProperty("AWDLDataTxDropFull", fDataPlane ? fDataPlane->txDropFull() : 0, 64);
     setProperty("AWDLDataTxDeferred", fDataTxDeferred, 64);
@@ -3401,6 +3554,7 @@ publishTxState()
     setProperty("AWDLTxFwErr", ic->ic_awdl_tx_err, 32);
     setProperty("AWDLTxFwOk", ic->ic_awdl_tx_ok, 32);
     setProperty("AWDLTxFwFail", ic->ic_awdl_tx_fail, 32);
+    setProperty("AWDLTxUcData", ic->ic_awdl_tx_uc_data, 32);
     setProperty("AWDLTxFwLastStatus", ic->ic_awdl_tx_last_status, 32);
     setProperty("AWDLRxUcAction", ic->ic_awdl_rx_uc_action, 32);
     setProperty("AWDLRxUcData", ic->ic_awdl_rx_uc_data, 32);
@@ -4061,8 +4215,12 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fSyncUpdates = 0;
     fLastSyncErrUs = 0;
     memset(&fSyncMaster, 0, sizeof(fSyncMaster));
+    memset(&fSyncParent, 0, sizeof(fSyncParent));
     fSyncMode = 0;
     fPresenceMode = 0;
+    fMasterPresenceMode = 0;
+    fMasterSlotUs = 0;
+    fAwaitingMasterSync = false;
     memset(fChanSeq, 0, sizeof(fChanSeq));
     fChanSeqValid = false;
     fInAW = false;
@@ -4128,6 +4286,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxLastErr = 0;
     fTxLastLen = 0;
     fDataRx = 0;
+    fDataRxUnicast = 0;
+    fDataTxUnicast = 0;
     fDataRxBad = 0;
     fDataRxAmsdu = 0;
     fDataTxAmsdu = 0;
@@ -4328,10 +4488,25 @@ setAWDL_SYNC_STATE(apple80211_awdl_sync_state *d)
     AWDL_LOG("state %u", d->state);
     if (!awTimelineAllowed())
         return kIOReturnSuccess;
+    const ether_addr previousMaster = fSyncMaster;
     memcpy(&fSyncMaster, raw + 8, sizeof(fSyncMaster));
     fSyncMode = *(const uint32_t *)(raw + 16);
     AWDL_LOG("state %u master %s mode %u flags 0x%x", d->state, ether_sprintf(fSyncMaster.octet),
              fSyncMode, raw[20]);
+    if (fAWRunning &&
+        (!IEEE80211_ADDR_EQ(&previousMaster, &fSyncMaster) || fAwaitingMasterSync)) {
+        const auto action = [](OSObject *, void *owner, void *, void *, void *) -> IOReturn {
+            auto that = static_cast<AirportItlwmAWDLInterface *>(owner);
+            if (that->fAWRunning)
+                that->resyncMasterClock(hostUs());
+            return kIOReturnSuccess;
+        };
+        IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+        if (_fCommandGate && (!loop || !loop->inGate()))
+            _fCommandGate->runAction(action, this);
+        else
+            action(nullptr, this, nullptr, nullptr, nullptr);
+    }
     publishSyncState();
     return kIOReturnSuccess;
 }
@@ -5157,7 +5332,37 @@ setAWDL_ENCRYPTION_TYPE(apple80211_encrypt *d)
     }, this, (void *)(uintptr_t)type);
 }
 AWDL_SET_STUB(AWDL_TXCAL_PERIOD, apple80211_awdl_txcal_period)
-AWDL_SET_STUB(AWDL_AWDL_ADVERTISERS, awdl_peer_advert_add)
+IOReturn AirportItlwmAWDLInterface::
+setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add *d)
+{
+    fCallCount++;
+    if (!d)
+        return kIOReturnBadArgument;
+    if (!awTimelineAllowed())
+        return kIOReturnSuccess;
+    /*
+     * IO80211AWDLElectionParameters names the elected root and this ioctl
+     * carries the parent whose synchronization frames relay that clock.
+     * Its fixed address slot is +0x26 (25G229 programChipWithNewMaster).
+     */
+    const uint8_t *raw = reinterpret_cast<const uint8_t *>(d);
+    static const ether_addr zero = {};
+    ether_addr parent;
+    memcpy(&parent, raw + 0x26, sizeof(parent));
+    const ether_addr previousParent = fSyncParent;
+    if ((parent.octet[0] & 1) || IEEE80211_ADDR_EQ(&parent, &zero))
+        memset(&fSyncParent, 0, sizeof(fSyncParent));
+    else
+        fSyncParent = parent;
+    if (!IEEE80211_ADDR_EQ(&previousParent, &fSyncParent))
+        fAwaitingMasterSync = true;
+    char parentText[18], rootText[18], value[64];
+    snprintf(parentText, sizeof(parentText), "%s", ether_sprintf(fSyncParent.octet));
+    snprintf(rootText, sizeof(rootText), "%s", ether_sprintf(fSyncMaster.octet));
+    snprintf(value, sizeof(value), "%s root %s", parentText, rootText);
+    setProperty("AWDLAdvertisers", value);
+    return kIOReturnSuccess;
+}
 AWDL_SET_STUB(AWDL_DFSP_CONFIG, apple80211_awdl_dfsp_config)
 AWDL_SET_STUB(AWDL_DFSP_UCSA_CONFIG, apple80211_awdl_dfsp_ucsa_config)
 IOReturn AirportItlwmAWDLInterface::

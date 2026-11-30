@@ -171,6 +171,7 @@ private:
     void stopAWTimeline(bool stopRadio = true);
     void scheduleNextAW(uint64_t nowUs);
     void syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs);
+    void resyncMasterClock(uint64_t nowUs);
     void recordRxMIServiceTLVs(const uint8_t *af, size_t len, const uint8_t *src,
         uint8_t channel, uint64_t rxUs);
     void postAWEvents();
@@ -192,8 +193,12 @@ private:
     uint64_t fSyncUpdates;
     int64_t fLastSyncErrUs;
     ether_addr fSyncMaster;    // from setAWDL_SYNC_STATE; zero = none programmed
+    ether_addr fSyncParent;    // from setAWDL_AWDL_ADVERTISERS; the node whose clock to follow
     uint32_t fSyncMode;
     uint32_t fPresenceMode;    // from setAWDL_PRESENCE_MODE, 0 = not set
+    uint16_t fMasterPresenceMode;
+    uint32_t fMasterSlotUs;
+    bool fAwaitingMasterSync;
     bool fInAW;                // an AW start was posted without its end
     uint32_t fTsfOffset;       // host_us - rx TSF (mod 2^32), min-latency estimate
     bool fTsfValid;
@@ -349,11 +354,13 @@ private:
 public:
 #ifdef ITL_MACOS27
     // macOS 27's peer manager asks the interface for these when it reads its counts.
-    UInt64 getTotalUnicastInputPacketCount() override { return fDataRx; }
-    UInt64 getTotalUnicastOutputPacketCount() override { return fDataTx; }
+    UInt64 getTotalUnicastInputPacketCount() override { return fDataRxUnicast; }
+    UInt64 getTotalUnicastOutputPacketCount() override { return fDataTxUnicast; }
 #endif
     // Stage 4 datapath counters, updated by the AWDL protocol.
     uint64_t fDataRx;
+    uint64_t fDataRxUnicast;
+    uint64_t fDataTxUnicast;
     uint64_t fDataRxBad;
     uint64_t fDataRxAmsdu;
     uint64_t fDataRxNoBuf;

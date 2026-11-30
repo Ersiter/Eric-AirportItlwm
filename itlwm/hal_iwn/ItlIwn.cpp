@@ -3063,8 +3063,15 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     if (sc->cmdqid == IWN_PAN_CMD_QUEUE && qid == IWN_PAN_DATA_QUEUE) {
         if (txfail)
             ic->ic_awdl_tx_fail++;
-        else
+        else {
             ic->ic_awdl_tx_ok++;
+            const auto *tx = reinterpret_cast<const struct iwn_tx_cmd *>(
+                ring->cmd[desc->idx].data);
+            const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(tx + 1);
+            if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA &&
+                !IEEE80211_IS_MULTICAST(wh->i_addr1))
+                ic->ic_awdl_tx_uc_data++;
+        }
         iwn_tx_done_free_txdata(sc, data);
         ring->queued--;
         return;
