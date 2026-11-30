@@ -16,6 +16,9 @@
 
 #ifdef ITL_AWDL_TARGET
 
+// Match the native-cache activity interval used by ForbiddenItlwm.
+static constexpr uint64_t kPeerCacheActiveUs = 2000000;
+
 // The protocol object is smaller than a proxy interface has any reason to be;
 // the 88304-byte object of 518e5b96 could not boot. Data lives behind pointers.
 static_assert(sizeof(AirportItlwmAWDLInterface) <= 32768, "AWDL protocol object stays small");
@@ -512,8 +515,10 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     ifnet_t llwIf = nullptr;
 #endif
     ifnet_t awdlIf = getBSDInterface();
-    const auto deliver = [&](mbuf_t frame) {
+    const auto deliver = [&](mbuf_t frame, const uint8_t *ethernetHeader) {
         const bool submitted = fDataPlane->deliverRx(frame);
+        if (submitted && fNativePeerCache && IEEE80211_ADDR_EQ(ethernetHeader, &fMac))
+            notePeerCacheData(ethernetHeader + IEEE80211_ADDR_LEN, hostUs());
         mbuf_freem(frame);
         if (!submitted)
             publishDataState();
@@ -597,7 +602,7 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
                     mbuf_freem(sub);
 #endif
                 } else {
-                    deliver(sub);
+                    deliver(sub, eh);
                 }
                 offset += (consumed + 3) & ~size_t(3);
             }
@@ -664,7 +669,7 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
     seedNeighbor(m);
     recordRxIp(m);
-    deliver(m);
+    deliver(m, eh);
     if (fDataRx <= 4 || (fDataRx & 0x1f) == 0)
         publishDataState();
     return 1;
@@ -1237,7 +1242,10 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
     if (!that || !that->fAWRunning)
         return;
     that->postAWEvents();
-    that->scheduleNextAW(hostUs());
+    const uint64_t now = hostUs();
+    that->scheduleNextAW(now);
+    if (that->fNativePeerCache)
+        that->requestNativePeerCache(now);
 }
 
 // IO80211SkywalkInterface::getPeerManager is exported and non-virtual; the peer manager is the object whose vtable is
@@ -3149,6 +3157,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (!lowLatency) {
                 fDataSeq += sent;
                 fDataTx += sent;
+                if (fNativePeerCache && !group)
+                    notePeerCacheData(eh, hostUs());
             }
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
@@ -3911,6 +3921,10 @@ withController(AirportItlwm *controller, ether_addr *mac)
         AWDL_LOG("peer cache timer setup failed");
         OSSafeReleaseNULL(ifp->fPeerCacheTimer);
     }
+#if __IO80211_TARGET == __MAC_26_0 && !defined(ITL_MACOS27)
+    const auto *ic = controller->fHalService->get80211Controller();
+    ifp->fNativePeerCache = ic->ic_awdl_standalone_roc && ic->ic_awdl_peer_cache;
+#endif
     if (awUmiAckAllowed()) {
         ifp->fUmiAckTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
                                                                  ifp, &AirportItlwmAWDLInterface::umiAckTimerFired);
@@ -4310,9 +4324,17 @@ setPEER_CACHE_CONTROL(apple80211_peer_cache_control *d)
              r[16], r[17], r[45], r[60]);
     setProperty("AWDLPeerCacheLast", s);
     setProperty("AWDLPeerCacheOps", fPeerCacheOps, 64);
-    if (_fCommandGate && fController && (op == 0 || op == 2 || op == 6))
-        _fCommandGate->runAction([](OSObject *, void *owner, void *data, void *operation, void *) -> IOReturn {
+    if (op == 0 || op == 2 || op == 6) {
+        if (!_fCommandGate || !fController)
+            return fNativePeerCache ? kIOReturnNotReady : kIOReturnSuccess;
+        const IOReturn result = _fCommandGate->runAction([](OSObject *, void *owner, void *data, void *operation,
+                                                            void *) -> IOReturn {
             auto that = static_cast<AirportItlwmAWDLInterface *>(owner);
+            if (that->fNativePeerCache &&
+                (!that->fPeerCacheTimer || that->fPeerCacheDoneCount == kPeerCacheQueueDepth)) {
+                that->setProperty("AWDLPeerCacheDropped", ++that->fPeerCacheDropped, 32);
+                return kIOReturnNoResources;
+            }
             ieee80211com *ic = that->fController->fHalService->get80211Controller();
             if (ic && ic->ic_awdl_peer_cache) {
                 const auto *peer = static_cast<const uint8_t *>(data);
@@ -4331,13 +4353,17 @@ setPEER_CACHE_CONTROL(apple80211_peer_cache_control *d)
                     memcpy(slot, (const uint8_t *)data - 8, kPeerCacheBytes);
                     const uint32_t result = (uint32_t)(uintptr_t)operation == 2 ? 3 : 1;
                     memcpy(slot + 4, &result, sizeof(result));
-                    that->fPeerCacheTimer->setTimeoutMS(10);
+                    if (that->fPeerCacheDoneCount == 1 || !that->fNativePeerCache)
+                        that->fPeerCacheTimer->setTimeoutMS(10);
                 } else {
                     that->fPeerCacheDropped++;
                 }
             }
             return kIOReturnSuccess;
         }, this, (void *)(r + 8), (void *)(uintptr_t)op);
+        if (fNativePeerCache)
+            return result;
+    }
     return kIOReturnSuccess;
 }
 
@@ -4389,17 +4415,72 @@ peerCacheTimerFired(OSObject *owner, IOTimerEventSource *)
 }
 
 void AirportItlwmAWDLInterface::
+notePeerCacheData(const uint8_t *address, uint64_t now)
+{
+    if (!fAWRunning)
+        return;
+    auto &peer = peerRecord(address);
+    if ((!peer.seenUs && !peer.observedUs) || !IEEE80211_ADDR_EQ(&peer.mac, address))
+        return;
+    if (peer.cacheDataUs && now - peer.cacheDataUs > kPeerCacheActiveUs)
+        peer.cacheConfirmed = false;
+    peer.cacheDataUs = now;
+}
+
+void AirportItlwmAWDLInterface::
+requestNativePeerCache(uint64_t now)
+{
+#if __IO80211_TARGET == __MAC_26_0 && !defined(ITL_MACOS27)
+    static constexpr uint64_t kPeerCacheRetryUs = 1000000;
+    if (!fPeerCacheTimer || fPeerCacheDoneCount)
+        return;
+    for (auto &peer : fPeers) {
+        if (!peer.cacheDataUs || now < peer.cacheDataUs || now - peer.cacheDataUs > kPeerCacheActiveUs ||
+            peer.cacheConfirmed || (peer.cacheAskedUs && now - peer.cacheAskedUs < kPeerCacheRetryUs))
+            continue;
+        // Skywalk injection bypasses the native hooks that cache a peer on first data.
+        ether_addr address = peer.mac;
+        peer.cacheAskedUs = now;
+        unsigned alreadyCached = 0;
+        cachePeer(&address, &alreadyCached);
+        setProperty("AWDLPeerCacheAsked", ++fNativePeerCacheAsked, 32);
+        if (alreadyCached && IEEE80211_ADDR_EQ(&peer.mac, &address)) {
+            peer.cacheConfirmed = true;
+            setProperty("AWDLPeerCacheAlready", ++fNativePeerCacheAlready, 32);
+        }
+        break;
+    }
+#endif
+}
+
+void AirportItlwmAWDLInterface::
 postPeerCacheCompletions()
 {
 #ifndef APPLE80211_M_PEER_CACHE_CONTROL
 #define APPLE80211_M_PEER_CACHE_CONTROL 51
 #endif
-    unsigned count = fPeerCacheDoneCount;
-    fPeerCacheDoneCount = 0;
-    for (unsigned i = 0; i < count; i++) {
+    const unsigned count = fPeerCacheDoneCount;
+    for (unsigned i = 0; i < count && fPeerCacheDoneCount; i++) {
         uint8_t record[kPeerCacheBytes];
-        memcpy(record, fPeerCacheDone[i], sizeof(record));
-        postMessage(APPLE80211_M_PEER_CACHE_CONTROL, record, sizeof(record), false);
+        memcpy(record, fPeerCacheDone[0], sizeof(record));
+        --fPeerCacheDoneCount;
+        memmove(fPeerCacheDone, fPeerCacheDone + 1, fPeerCacheDoneCount * sizeof(record));
+        if (fNativePeerCache) {
+            uint32_t operation;
+            ether_addr address;
+            memcpy(&operation, record + 4, sizeof(operation));
+            memcpy(&address, record + 8, sizeof(address));
+            reportDataPathEvents(APPLE80211_M_PEER_CACHE_CONTROL, record, sizeof(record), false);
+            if (operation == 3) {
+                auto &peer = peerRecord(address.octet);
+                if (IEEE80211_ADDR_EQ(&peer.mac, &address)) {
+                    peer.cacheConfirmed = false;
+                    peer.cacheAskedUs = 0;
+                }
+            }
+        } else {
+            postMessage(APPLE80211_M_PEER_CACHE_CONTROL, record, sizeof(record), false);
+        }
         fPeerCacheCompleted++;
     }
     if (count) {

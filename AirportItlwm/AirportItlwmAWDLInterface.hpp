@@ -240,6 +240,8 @@ private:
     uint8_t fPeerCacheDone[kPeerCacheQueueDepth][kPeerCacheBytes];
     unsigned fPeerCacheDoneCount, fPeerCacheCompleted, fPeerCacheDropped;
     IOTimerEventSource *fPeerCacheTimer;
+    bool fNativePeerCache = false;
+    unsigned fNativePeerCacheAsked = 0, fNativePeerCacheAlready = 0;
     // macOS waits up to 3 s after setAWDL_OOB_REQUEST for event 69.
     // A firmware TX completion that confirms the peer ACK supplies this event.
     static constexpr unsigned kUmiAckDepth = 8;
@@ -250,6 +252,8 @@ private:
     void postUmiAcks();
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
+    void notePeerCacheData(const uint8_t *address, uint64_t now);
+    void requestNativePeerCache(uint64_t now);
     uint32_t fEncryptionType;
     uint64_t fDataTxAmsdu;
     uint64_t fDataTxNotCommon;      // data held: peer not on our channel now
@@ -271,12 +275,14 @@ private:
         ether_addr mac;
         uint64_t seenUs;
         uint64_t observedUs;
+        uint64_t cacheDataUs, cacheAskedUs;
         uint8_t observedChannel;
         int64_t refUs;
         uint16_t refSeq, pm;
         uint32_t slotUs;
         uint8_t channels[16];
         bool hasChannels;
+        bool cacheConfirmed;
     };
     PeerSchedule fPeers[8];
     unsigned fListenPeer;
