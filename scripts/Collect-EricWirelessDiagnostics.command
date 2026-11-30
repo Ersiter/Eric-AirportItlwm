@@ -36,6 +36,7 @@ stream_pid=
 timeline_pid=
 mdns_pid=
 mdns_drop_pid=
+awdl_tcp_pid=
 hotspot_pids=()
 
 stop_recording() {
@@ -45,7 +46,7 @@ stop_recording() {
         /bin/kill -TERM "$pid" 2>/dev/null
         pids+=("$pid")
     done
-    for pid in "$stream_pid" "$timeline_pid" "$mdns_pid" "$mdns_drop_pid"; do
+    for pid in "$stream_pid" "$timeline_pid" "$mdns_pid" "$mdns_drop_pid" "$awdl_tcp_pid"; do
         if [ -n "$pid" ]; then
             /bin/kill "$pid" 2>/dev/null
             pids+=("$pid")
@@ -64,6 +65,7 @@ stop_recording() {
     timeline_pid=
     mdns_pid=
     mdns_drop_pid=
+    awdl_tcp_pid=
     hotspot_pids=()
 }
 trap 'stop_recording; /bin/rm -r -- "$work"' EXIT
@@ -247,6 +249,15 @@ if [ "$focus" = wireless ]; then
     /usr/sbin/tcpdump -ni droptap -l -k ID -Q 'if=awdl0 and dir=in' 'udp dst port 5353' \
         > "$work/awdl-mdns-drops.txt" 2>&1 &
     mdns_drop_pid=$!
+    if [ "$stream_level" = debug ]; then
+        (
+            while ! /sbin/ifconfig awdl0 >/dev/null 2>&1; do
+                /bin/sleep 1
+            done
+            exec /usr/sbin/tcpdump -p -ni awdl0 -el -s 128 'tcp'
+        ) > "$work/awdl-tcp.txt" 2>&1 &
+        awdl_tcp_pid=$!
+    fi
 fi
 
 echo "Recording now."
@@ -299,7 +310,11 @@ if [ "$focus" = wireless ]; then
             fi
             /bin/cat "$work/hotspot-$interface-capture.txt"
         done
-        for capture in awdl-mdns awdl-mdns-drops; do
+        awdl_captures=(awdl-mdns awdl-mdns-drops)
+        if [ "$stream_level" = debug ]; then
+            awdl_captures+=(awdl-tcp)
+        fi
+        for capture in "${awdl_captures[@]}"; do
             echo "[$capture]"
             if [ -s "$work/$capture.txt" ]; then
                 /usr/bin/grep -E 'listening on|packets? (captured|received|dropped)|tcpdump:' "$work/$capture.txt"
