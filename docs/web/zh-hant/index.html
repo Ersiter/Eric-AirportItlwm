@@ -15,7 +15,7 @@
 <link rel="alternate" hreflang="ru" href="https://ersiter.github.io/Eric-AirportItlwm/web/ru/">
 <link rel="alternate" hreflang="x-default" href="https://ersiter.github.io/Eric-AirportItlwm/web/">
 <link rel="icon" type="image/png" href="../logo.png">
-<link rel="stylesheet" href="../style.css?v=d4097a50ce25">
+<link rel="stylesheet" href="../style.css?v=37b6945d50d6">
 <script src="../lang.js"></script>
 <script defer src="../app.js"></script>
 </head>
@@ -25,13 +25,13 @@
 <a class="brand" href="#top"><img src="../logo.png" width="28" height="28" alt="">Eric-AirportItlwm</a>
 <button class="burger" type="button" aria-label="選單" aria-expanded="false" aria-controls="sections"><span></span><span></span><span></span></button>
 <nav id="sections" aria-label="目錄">
-<a href="#lineage">源流</a>
 <a href="#works">功能</a>
 <a href="#cards">網卡</a>
 <a href="#install">安裝</a>
 <a href="#continuity">連續互通</a>
 <a href="#report">回報</a>
 <a href="#build">編譯</a>
+<a href="#lineage">源流</a>
 <a href="#license">授權</a>
 </nav>
 <details class="lang">
@@ -67,33 +67,6 @@
 </dl><p class="note">BE200 使用 <span class="nw">TP-Link</span> Archer BE550 Pro 和本專案<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/tag/FIX31-20261109">Fix31版本</a>實測：macOS 26.7.3，6 GHz，320 MHz，雙串流。</p>
 <ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
-<section class="lineage" id="lineage"><div class="wrap">
-<h2>源流與致謝</h2>
-<p class="big">本專案的存在完全仰賴他人的原始碼。它保留 itlwm 與 AirportItlwm 的全部內容並在其上增加功能，並非取代。感謝下列所有人。</p>
-<ol class="chain">
-<li><strong>itlwm</strong><span><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a></span></li>
-<li><strong>laobamac/itlwm</strong><span><span class="nw">Tahoe/Sequoia</span> 原生 Apple 無線介面</span></li>
-<li><strong>Eric-AirportItlwm</strong><span>本儲存庫</span></li>
-</ol>
-<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a> 的 <strong>itlwm</strong> → <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac/itlwm</a>（<span class="nw">Tahoe/Sequoia</span> 原生 Apple 無線介面）→ 本儲存庫：保留以上全部，並新增 <span class="nw">Wi-Fi 7</span> 傳輸層與 MLD 韌體路徑、WPA3 SAE/H2E 與 OWE、6 GHz、320 MHz 和多連結，依 Linux <code>iwlwifi</code>（<code>mld</code>、<code>mvm</code>）與 <code>mac80211</code> 逐條指令實作。</p>
-<h3>致謝</h3>
-<ul class="credits">
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> 與 <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless">OpenIntelWireless</a>：itlwm、macOS 14 Sonoma 的 AirportItlwm，以及 iwn/iwm/iwx HAL</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac</a>：Tahoe 與 Sequoia 的原生 IO80211 / Skywalk / WCL 介面，以及審閱與指導</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/openbsd/src">OpenBSD</a>、Stefan Sperling 與貢獻者：net80211（含源自 FreeBSD 的部分）、iwn、iwm、iwx 與 SAE 實作</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://bearssl.org/">BearSSL</a>，Thomas Pornin：SAE 所用的 <span class="nw">P-256</span> 運算</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi">Linux iwlwifi 與 mac80211</a>：每條韌體指令的行為參照</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://w1.fi/">hostap / wpa_supplicant</a>：SAE、RSNXE 與交握行為參照</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">retropineaple/ForbiddenItlwm</a>：Intel 網卡上的 AWDL；AX 監聽器與 AWDL 介面表檢查參照它</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>：AWDL 介面的前期工作與 BlueToolFixup 的 BLE 修補</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> 貢獻者與 Apple：Golden Gate 802.1X 元件輸入、<a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> 原始碼，以及 Tahoe 26.7.3 隨附的 Apple 簽署 awdl_d2d.bundle。</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>：開源 AWDL 實作，作為協定參照</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup</li>
-<li>Mieze：macOS 接收路徑方面的指導</li>
-<li>itlwm 原有致謝的專案：<a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>、<span class="nw">usr-sse2</span> 等</li>
-<li>Intel：韌體，依 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">Intel 韌體授權</a>散布</li>
-<li>所有提供路由器、硬體與日誌的測試者</li>
-</ul></div></section>
 <section id="works"><div class="wrap"><h2>功能</h2>
 <div class="table-wrap"><table><thead><tr><th>功能</th><th>網卡</th><th>狀態</th></tr></thead><tbody>
 <tr><td>WPA2 個人級、WPA2 企業級（PEAP）、WPA2/WPA3 過渡網路</td><td>全部</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
@@ -147,6 +120,33 @@ python3 scripts/prepare_tahoe_sdk.py
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build</code></pre></div>
 <p>使用 Xcode 與固定版本的 MacKernelSDK 編譯。Golden Gate 目標可嵌入唯讀 802.1X 相容層，補足 macOS 27 缺少的使用者空間元件；固定輸入與建置命令請見 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md">GoldenGate.md</a>。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/BE200.md">BE200.md</a> 說明韌體選擇、MLD 鏈路及 AWDL 共存機制；<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md"><span class="nw">WPA3-Enterprise</span>.md</a> 說明驗證模式、密碼套件、PMK 傳遞及硬體限制。</p></div></section>
+<section class="lineage" id="lineage"><div class="wrap">
+<h2>源流與致謝</h2>
+<p class="big">本專案的存在完全仰賴他人的原始碼。它保留 itlwm 與 AirportItlwm 的全部內容並在其上增加功能，並非取代。感謝下列所有人。</p>
+<ol class="chain">
+<li><strong>itlwm</strong><span><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a></span></li>
+<li><strong>laobamac/itlwm</strong><span><span class="nw">Tahoe/Sequoia</span> 原生 Apple 無線介面</span></li>
+<li><strong>Eric-AirportItlwm</strong><span>本儲存庫</span></li>
+</ol>
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a> 的 <strong>itlwm</strong> → <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac/itlwm</a>（<span class="nw">Tahoe/Sequoia</span> 原生 Apple 無線介面）→ 本儲存庫：保留以上全部，並新增 <span class="nw">Wi-Fi 7</span> 傳輸層與 MLD 韌體路徑、WPA3 SAE/H2E 與 OWE、6 GHz、320 MHz 和多連結，依 Linux <code>iwlwifi</code>（<code>mld</code>、<code>mvm</code>）與 <code>mac80211</code> 逐條指令實作。</p>
+<h3>致謝</h3>
+<ul class="credits">
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> 與 <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless">OpenIntelWireless</a>：itlwm、macOS 14 Sonoma 的 AirportItlwm，以及 iwn/iwm/iwx HAL</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac</a>：Tahoe 與 Sequoia 的原生 IO80211 / Skywalk / WCL 介面，以及審閱與指導</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/openbsd/src">OpenBSD</a>、Stefan Sperling 與貢獻者：net80211（含源自 FreeBSD 的部分）、iwn、iwm、iwx 與 SAE 實作</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://bearssl.org/">BearSSL</a>，Thomas Pornin：SAE 所用的 <span class="nw">P-256</span> 運算</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi">Linux iwlwifi 與 mac80211</a>：每條韌體指令的行為參照</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://w1.fi/">hostap / wpa_supplicant</a>：SAE、RSNXE 與交握行為參照</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">retropineaple/ForbiddenItlwm</a>：Intel 網卡上的 AWDL；AX 監聽器與 AWDL 介面表檢查參照它</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>：AWDL 介面的前期工作與 BlueToolFixup 的 BLE 修補</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> 貢獻者與 Apple：Golden Gate 802.1X 元件輸入、<a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> 原始碼，以及 Tahoe 26.7.3 隨附的 Apple 簽署 awdl_d2d.bundle。</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>：開源 AWDL 實作，作為協定參照</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup</li>
+<li>Mieze：macOS 接收路徑方面的指導</li>
+<li>itlwm 原有致謝的專案：<a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>、<span class="nw">usr-sse2</span> 等</li>
+<li>Intel：韌體，依 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">Intel 韌體授權</a>散布</li>
+<li>所有提供路由器、硬體與日誌的測試者</li>
+</ul></div></section>
 <section id="license"><div class="wrap"><h2>授權</h2><p><span class="nw">GPL-2</span>.0，沿襲 itlwm。Intel 韌體依其自身授權散布，請見 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">Intel 韌體授權</a>。全文：<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/LICENSE">LICENSE</a>。</p></div></section>
 </main>
 <footer><div class="wrap"><p>Eric-AirportItlwm · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm">儲存庫</a> · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases">Releases</a> · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">Issues</a></p></div></footer>

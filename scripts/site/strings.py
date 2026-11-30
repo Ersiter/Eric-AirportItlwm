@@ -53,7 +53,7 @@ S = {}
 S['en-US'] = dict(
     title='Eric-AirportItlwm: native macOS Wi-Fi for Intel cards, 802.11n to Wi-Fi 7',
     skip='Skip to content', menu='Menu', nav_aria='Sections',
-    nav=['Lineage', 'What works', 'Cards', 'Install', 'Continuity', 'Report', 'Build', 'License'],
+    nav=['What works', 'Cards', 'Install', 'Continuity', 'Report', 'Build', 'Lineage', 'License'],
     eyebrow='Open source · GPL-2.0 · x86_64',
     h1='Native macOS Wi-Fi for Intel cards, from 802.11n to Wi-Fi 7',
     sub='macOS 14 Sonoma to 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 and every card itlwm supports',
@@ -171,7 +171,7 @@ S['en-US'] = dict(
 S['zh-Hans'] = dict(
     title='Eric-AirportItlwm：Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7',
     skip='跳到正文', menu='菜单', nav_aria='目录',
-    nav=['源流', '功能', '网卡', '安装', '接续互通', '反馈', '编译', '许可'],
+    nav=['功能', '网卡', '安装', '接续互通', '反馈', '编译', '源流', '许可'],
     eyebrow='开源 · GPL-2.0 · x86_64',
     h1='Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7',
     sub='macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 以及 itlwm 支持的全部网卡',
@@ -264,7 +264,7 @@ S['zh-Hans'] = dict(
 S['zh-Hant'] = dict(
     title='Eric-AirportItlwm：Intel 無線網卡的 macOS 原生驅動程式，從 802.11n 到 Wi-Fi 7',
     skip='跳到內文', menu='選單', nav_aria='目錄',
-    nav=['源流', '功能', '網卡', '安裝', '連續互通', '回報', '編譯', '授權'],
+    nav=['功能', '網卡', '安裝', '連續互通', '回報', '編譯', '源流', '授權'],
     eyebrow='開放原始碼 · GPL-2.0 · x86_64',
     h1='Intel 無線網卡的 macOS 原生驅動程式，從 802.11n 到 Wi-Fi 7',
     sub='macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 以及 itlwm 支援的所有網卡',
@@ -357,7 +357,7 @@ S['zh-Hant'] = dict(
 S['de'] = dict(
     title='Eric-AirportItlwm: natives macOS-WLAN für Intel-Karten, von 802.11n bis Wi-Fi 7',
     skip='Zum Inhalt springen', menu='Menü', nav_aria='Abschnitte',
-    nav=['Herkunft', 'Funktionen', 'Karten', 'Installation', 'Continuity', 'Fehler melden', 'Bauen', 'Lizenz'],
+    nav=['Funktionen', 'Karten', 'Installation', 'Continuity', 'Fehler melden', 'Bauen', 'Herkunft', 'Lizenz'],
     eyebrow='Open Source · GPL-2.0 · x86_64',
     h1='Natives macOS-WLAN für Intel-Karten, von 802.11n bis Wi-Fi 7',
     sub='macOS 14 Sonoma bis 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 und alle Karten, die itlwm unterstützt',
@@ -476,7 +476,7 @@ S['de'] = dict(
 S['fr'] = dict(
     title='Eric-AirportItlwm : le Wi-Fi natif de macOS pour les cartes Intel, du 802.11n au Wi-Fi 7',
     skip='Aller au contenu', menu='Menu', nav_aria='Sections',
-    nav=['Origines', 'Fonctions', 'Cartes', 'Installation', 'Continuité', 'Signaler', 'Compiler', 'Licence'],
+    nav=['Fonctions', 'Cartes', 'Installation', 'Continuité', 'Signaler', 'Compiler', 'Origines', 'Licence'],
     eyebrow='Open source · GPL-2.0 · x86_64',
     h1='Le Wi-Fi natif de macOS pour les cartes Intel, du 802.11n au Wi-Fi 7',
     sub='de macOS 14 Sonoma à 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 et toutes les cartes prises en charge par itlwm',
@@ -601,7 +601,7 @@ S['fr'] = dict(
 S['ru'] = dict(
     title='Eric-AirportItlwm: нативный Wi-Fi macOS для карт Intel, от 802.11n до Wi-Fi 7',
     skip='Перейти к содержимому', menu='Меню', nav_aria='Разделы',
-    nav=['Происхождение', 'Возможности', 'Карты', 'Установка', 'Continuity', 'Сообщить', 'Сборка', 'Лицензия'],
+    nav=['Возможности', 'Карты', 'Установка', 'Continuity', 'Сообщить', 'Сборка', 'Происхождение', 'Лицензия'],
     eyebrow='Открытый код · GPL-2.0 · x86_64',
     h1='Нативный Wi-Fi macOS для карт Intel, от 802.11n до Wi-Fi 7',
     sub='macOS 14 Sonoma — 27 Golden Gate · WPA3 · 6 ГГц · 802.11be · BE200 / BE201 и все карты, которые поддерживает itlwm',

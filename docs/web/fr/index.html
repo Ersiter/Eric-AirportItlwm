@@ -15,7 +15,7 @@
 <link rel="alternate" hreflang="ru" href="https://ersiter.github.io/Eric-AirportItlwm/web/ru/">
 <link rel="alternate" hreflang="x-default" href="https://ersiter.github.io/Eric-AirportItlwm/web/">
 <link rel="icon" type="image/png" href="../logo.png">
-<link rel="stylesheet" href="../style.css?v=d4097a50ce25">
+<link rel="stylesheet" href="../style.css?v=37b6945d50d6">
 <script src="../lang.js"></script>
 <script defer src="../app.js"></script>
 </head>
@@ -25,13 +25,13 @@
 <a class="brand" href="#top"><img src="../logo.png" width="28" height="28" alt="">Eric-AirportItlwm</a>
 <button class="burger" type="button" aria-label="Menu" aria-expanded="false" aria-controls="sections"><span></span><span></span><span></span></button>
 <nav id="sections" aria-label="Sections">
-<a href="#lineage">Origines</a>
 <a href="#works">Fonctions</a>
 <a href="#cards">Cartes</a>
 <a href="#install">Installation</a>
 <a href="#continuity">Continuité</a>
 <a href="#report">Signaler</a>
 <a href="#build">Compiler</a>
+<a href="#lineage">Origines</a>
 <a href="#license">Licence</a>
 </nav>
 <details class="lang">
@@ -67,33 +67,6 @@
 </dl><p class="note">Mesure sur BE200 avec <span class="nw">TP-Link</span> Archer BE550 Pro et la version <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/tag/FIX31-20261109">Fix31</a> de ce projet : macOS 26.7.3, 6 GHz, 320 MHz, deux flux.</p>
 <ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
-<section class="lineage" id="lineage"><div class="wrap">
-<h2>Origines et remerciements</h2>
-<p class="big">Ce projet n'existe que grâce au code source des autres. Il conserve tout itlwm et AirportItlwm et y ajoute des fonctions ; il ne les remplace pas. Merci à toutes les personnes citées <span class="nw">ci-dessous</span>.</p>
-<ol class="chain">
-<li><strong>itlwm</strong><span><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a></span></li>
-<li><strong>laobamac/itlwm</strong><span>L'interface sans fil native d'Apple pour <span class="nw">Tahoe/Sequoia</span></span></li>
-<li><strong>Eric-AirportItlwm</strong><span>Ce dépôt</span></li>
-</ol>
-<p><strong>itlwm</strong> de <a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a> → <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac/itlwm</a> (l'interface sans fil native d'Apple pour <span class="nw">Tahoe/Sequoia</span>) → ce dépôt : il conserve tout cela et ajoute la couche de transport <span class="nw">Wi-Fi 7</span> et le chemin du micrologiciel MLD, WPA3 SAE/H2E et OWE, le 6 GHz, le 320 MHz et le <span class="nw">multi-lien</span>, en suivant Linux <code>iwlwifi</code> (<code>mld</code>, <code>mvm</code>) et <code>mac80211</code> commande par commande.</p>
-<h3>Remerciements</h3>
-<ul class="credits">
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> et <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless">OpenIntelWireless</a> : itlwm, AirportItlwm pour macOS 14 Sonoma et les HAL iwn/iwm/iwx</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac</a> : l'interface native IO80211 / Skywalk / WCL pour Tahoe et Sequoia, ainsi que relectures et orientation</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/openbsd/src">OpenBSD</a>, Stefan Sperling et les contributeurs : net80211 (y compris les portions issues de FreeBSD), iwn, iwm, iwx et l'implémentation de SAE</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://bearssl.org/">BearSSL</a>, Thomas Pornin : arithmétique <span class="nw">P-256</span> pour SAE</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi">Linux iwlwifi et mac80211</a> : le comportement de référence pour chaque commande du micrologiciel</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://w1.fi/">hostap / wpa_supplicant</a> : référence pour SAE, RSNXE et le comportement de la poignée de main</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">retropineaple/ForbiddenItlwm</a> : AWDL sur les cartes Intel ; l'écouteur AX et la vérification de la table AWDL s'en inspirent</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a> : travaux préparatoires sur l'interface AWDL et correctifs BLE de BlueToolFixup</li>
-<li>Contributeurs de <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> et Apple : composants 802.1X de Golden Gate, source <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">EAP8021X d’Apple</a> et bundle awdl_d2d signé par Apple depuis Tahoe 26.7.3.</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a> : implémentation ouverte d'AWDL, utilisée comme référence du protocole</li>
-<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a> : MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
-<li>Mieze, pour ses conseils sur le chemin de réception sous macOS</li>
-<li>Les projets cités par itlwm : <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> et d'autres</li>
-<li>Intel, pour le micrologiciel, distribué sous la <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">licence de micrologiciel d'Intel</a></li>
-<li>Toutes les personnes qui ont fourni routeurs, matériel et journaux</li>
-</ul></div></section>
 <section id="works"><div class="wrap"><h2>Fonctions</h2>
 <div class="table-wrap"><table><thead><tr><th>Fonction</th><th>Cartes</th><th>État</th></tr></thead><tbody>
 <tr><td>WPA2 Personnel, WPA2 Entreprise (PEAP), réseaux de transition WPA2/WPA3</td><td>toutes</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Fonctionne</span></td></tr>
@@ -147,6 +120,33 @@ python3 scripts/prepare_tahoe_sdk.py
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build</code></pre></div>
 <p>Compiler avec Xcode et la version fixée de MacKernelSDK. La cible Golden Gate peut intégrer une couche de compatibilité 802.1X en lecture seule pour les composants de l’espace utilisateur absents de macOS 27 ; les entrées épinglées et la commande figurent dans <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md">GoldenGate.md</a>. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/BE200.md">BE200.md</a> décrit le firmware, les liens MLD et la coexistence AWDL. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md"><span class="nw">WPA3-Enterprise</span>.md</a> présente les modes d’authentification, les suites cryptographiques, la transmission de la PMK et les limites matérielles.</p></div></section>
+<section class="lineage" id="lineage"><div class="wrap">
+<h2>Origines et remerciements</h2>
+<p class="big">Ce projet n'existe que grâce au code source des autres. Il conserve tout itlwm et AirportItlwm et y ajoute des fonctions ; il ne les remplace pas. Merci à toutes les personnes citées <span class="nw">ci-dessous</span>.</p>
+<ol class="chain">
+<li><strong>itlwm</strong><span><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a></span></li>
+<li><strong>laobamac/itlwm</strong><span>L'interface sans fil native d'Apple pour <span class="nw">Tahoe/Sequoia</span></span></li>
+<li><strong>Eric-AirportItlwm</strong><span>Ce dépôt</span></li>
+</ol>
+<p><strong>itlwm</strong> de <a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> / <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">OpenIntelWireless</a> → <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac/itlwm</a> (l'interface sans fil native d'Apple pour <span class="nw">Tahoe/Sequoia</span>) → ce dépôt : il conserve tout cela et ajoute la couche de transport <span class="nw">Wi-Fi 7</span> et le chemin du micrologiciel MLD, WPA3 SAE/H2E et OWE, le 6 GHz, le 320 MHz et le <span class="nw">multi-lien</span>, en suivant Linux <code>iwlwifi</code> (<code>mld</code>, <code>mvm</code>) et <code>mac80211</code> commande par commande.</p>
+<h3>Remerciements</h3>
+<ul class="credits">
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/zxystd">zxystd</a> et <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless">OpenIntelWireless</a> : itlwm, AirportItlwm pour macOS 14 Sonoma et les HAL iwn/iwm/iwx</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac</a> : l'interface native IO80211 / Skywalk / WCL pour Tahoe et Sequoia, ainsi que relectures et orientation</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/openbsd/src">OpenBSD</a>, Stefan Sperling et les contributeurs : net80211 (y compris les portions issues de FreeBSD), iwn, iwm, iwx et l'implémentation de SAE</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://bearssl.org/">BearSSL</a>, Thomas Pornin : arithmétique <span class="nw">P-256</span> pour SAE</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi">Linux iwlwifi et mac80211</a> : le comportement de référence pour chaque commande du micrologiciel</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://w1.fi/">hostap / wpa_supplicant</a> : référence pour SAE, RSNXE et le comportement de la poignée de main</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">retropineaple/ForbiddenItlwm</a> : AWDL sur les cartes Intel ; l'écouteur AX et la vérification de la table AWDL s'en inspirent</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a> : travaux préparatoires sur l'interface AWDL et correctifs BLE de BlueToolFixup</li>
+<li>Contributeurs de <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> et Apple : composants 802.1X de Golden Gate, source <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">EAP8021X d’Apple</a> et bundle awdl_d2d signé par Apple depuis Tahoe 26.7.3.</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a> : implémentation ouverte d'AWDL, utilisée comme référence du protocole</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a> : MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
+<li>Mieze, pour ses conseils sur le chemin de réception sous macOS</li>
+<li>Les projets cités par itlwm : <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> et d'autres</li>
+<li>Intel, pour le micrologiciel, distribué sous la <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">licence de micrologiciel d'Intel</a></li>
+<li>Toutes les personnes qui ont fourni routeurs, matériel et journaux</li>
+</ul></div></section>
 <section id="license"><div class="wrap"><h2>Licence</h2><p><span class="nw">GPL-2</span>.0, héritée d'itlwm. Le micrologiciel Intel est distribué sous sa propre licence : voir la <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license">licence de micrologiciel d'Intel</a>. Texte complet : <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/LICENSE">LICENSE</a>.</p></div></section>
 </main>
 <footer><div class="wrap"><p>Eric-AirportItlwm · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm">Dépôt</a> · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases">Releases</a> · <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">Issues</a></p></div></footer>
