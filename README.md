@@ -95,10 +95,10 @@ radio (Wi-Fi 7 eMLSR is single radio too), so the firmware time-shares the two:
 - **AX cards** (pre-MLD firmware): a standing listener with its own channel context, the construction
   [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) runs on the AX211 with AirDrop working
   both ways.
-- **BE cards** (MLD firmware): the same idea in the MLD command set, as a P2P client link next to the
-  station link (the combination Linux allows on two channels). On a test machine (BE200, iPhone, macOS 15,
-  2.4 GHz) files sent from the iPhone arrive at the Mac; the Mac to iPhone direction, discovery reliability
-  and speed are still in progress.
+- **BE cards** (MLD firmware): a standing P2P GO with separate multicast and unicast stations, with or
+  without an infrastructure connection. It releases the radio before scans and joins. This resource model
+  replaces the P2P client path, whose multicast queue stalled. The GO path without a Wi-Fi connection awaits
+  hardware verification; discovery and transfer reliability are still in progress.
 - **iwm cards** (7000, 8000 and 9000 series): the standing listener starts after joining Wi-Fi. All bundled iwm firmware advertises the required P2P and DQA capabilities. The expanded hardware coverage is experimental and awaits hardware results.
 - **iwn cards with PAN and P2P** (first targets: 6205 and 6235): connect to a Wi-Fi network on channel 6 and boot with `-itlawdl`. The driver checks firmware and EEPROM capabilities and uses the PAN context on that same channel. AirDrop is experimental and awaits hardware verification.
 

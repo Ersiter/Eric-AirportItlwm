@@ -2391,7 +2391,7 @@ iwx_mld_auth(struct iwx_softc *sc)
         return ENXIO;
     if (err)
         return err;
-    err = iwx_awdl_mld_standing_stop(sc, false, true);
+    err = iwx_awdl_mld_standing_stop(sc, false);
     if (err)
         return err;
     err = iwx_mld_p2p_stop(sc);
@@ -2613,7 +2613,7 @@ iwx_mld_run_stop(struct iwx_softc *sc)
 #ifdef AIRPORT_WCL
     iwx_mld_emlsr_stop(sc);
 #endif
-    err = iwx_awdl_mld_standing_stop(sc, false, true);
+    err = iwx_awdl_mld_standing_stop(sc, false);
     if (err)
         return err;
     // Drain the active TX queues while their associated MAC can still service them.

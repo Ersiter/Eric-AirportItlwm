@@ -6,7 +6,7 @@
 /*
  * -itlawdl alone turns on everything AirDrop needs; the single flags that were once listed one by one in the
  * boot-args (-itlawdllisten, -itlawdltx, -itlawdldata, -itlawdlpromisc, -itlawdlp2p, -itlawdlaw, -itlawdlhunt,
- * -itlawdlbaaccept, -itlawdllistener, -itlawdlclient) still work for a test that wants one of them without
+ * -itlawdlbaaccept, -itlawdllistener) still work for a test that wants one of them without
  * the rest.
  *
  * ForbiddenItlwm users already carry -itlawdliface (its "tell macOS the card can do AWDL" switch, the one every

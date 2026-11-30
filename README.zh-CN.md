@@ -81,8 +81,7 @@ macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201
 
 - **AX 系列**（非 MLD 固件）：常驻监听器，有自己的信道上下文，与 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm)
   在 AX211 上实现双向隔空的做法相同。
-- **BE 系列**（MLD 固件）：同样的思路换成 MLD 命令集，在主链路旁加一条 P2P 客户端链路（Linux 允许两条
-  不同信道的组合）。测试机上（BE200、iPhone、macOS 15、2.4G）已能从 iPhone 收到文件；Mac 到 iPhone 的方向、发现稳定性和速度仍在做。
+- **BE 系列**（MLD 固件）：使用常驻 P2P GO，以独立的组播、单播站点承载数据，可在连接或未连接普通 Wi-Fi 时建立，扫描和关联前让出射频。这取代了组播队列积压的 P2P 客户端路径。未连接 Wi-Fi 的 GO 路径仍待实机验证，发现和传输稳定性仍在开发。
 - **iwm 网卡**（7000、8000 和 9000 系列）在连上 Wi-Fi 后启动常驻监听器。随驱动提供的 iwm 固件均声明监听器所需的 P2P 和 DQA 能力。新增型号仍待实机验证。
 - **支持 PAN 和 P2P 的 iwn 网卡**（首批目标为 6205、6235）用 `-itlawdl` 启动并连接信道 6 的 Wi-Fi。驱动检查固件和 EEPROM 能力后，在同一信道使用 PAN 上下文。隔空投送待实机验证。
 
