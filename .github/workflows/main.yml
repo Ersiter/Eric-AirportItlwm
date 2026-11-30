@@ -1,16 +1,6 @@
 name: BE200 Tahoe build
 
 on:
-  push:
-    branches: [be200-tahoe]
-    paths:
-      - 'itlwm/**'
-      - 'itl80211/**'
-      - 'AirportItlwm/**'
-      - 'include/**'
-      - 'itlwm.xcodeproj/**'
-      - 'scripts/**'
-      - '.github/workflows/main.yml'
   workflow_dispatch:
     inputs:
       configuration:
