@@ -847,6 +847,47 @@ static_assert(offsetof(AWDLRxMeta, rssi) == 0x2c, "AWDL rx meta rssi");
 // IO80211AWDLPeerManager::actionFrameHasCorrectOUI over the first 16 bytes.
 static const uint8_t kAWDLFixedHeaderLen = 16;
 
+static size_t awdlType2TLVHex(const uint8_t *bytes, size_t length, char *hex, size_t hexLength,
+    size_t &type2Length)
+{
+    size_t offset = 0, written = 0;
+    type2Length = 0;
+    hex[0] = 0;
+    while (offset + 3 <= length) {
+        const size_t tlvLength = bytes[offset + 1] | (bytes[offset + 2] << 8);
+        const size_t totalLength = 3 + tlvLength;
+        if (totalLength > length - offset)
+            break;
+        if (bytes[offset] == 2) {
+            type2Length += totalLength;
+            for (size_t i = 0; i < totalLength && written + 2 < hexLength; i++)
+                written += snprintf(hex + written, hexLength - written, "%02x", bytes[offset + i]);
+        }
+        offset += totalLength;
+    }
+    return offset;
+}
+
+void AirportItlwmAWDLInterface::
+recordRxMIServiceTLVs(const uint8_t *af, size_t len, const uint8_t *src, uint8_t channel, uint64_t rxUs)
+{
+    if (len < kAWDLFixedHeaderLen || af[6] != 3)
+        return;
+    char hex[1025], value[1400], address[24];
+    size_t type2Length = 0;
+    const size_t parsed = awdlType2TLVHex(af + kAWDLFixedHeaderLen,
+        len - kAWDLFixedHeaderLen, hex, sizeof(hex), type2Length);
+    snprintf(address, sizeof(address), "%s", ether_sprintf(src));
+    const size_t hexBytes = strlen(hex) / 2;
+    snprintf(value, sizeof(value),
+        "seq=%llu uptime_us=%llu peer=%s channel=%u payload_len=%zu type2_len=%zu stored=%zu%s hex=%s",
+        (unsigned long long)++fRxMIServiceFrames, (unsigned long long)rxUs, address,
+        channel, len - kAWDLFixedHeaderLen, type2Length, hexBytes,
+        parsed == len - kAWDLFixedHeaderLen ? "" : " malformed_or_truncated", hex);
+    setProperty("AWDLRxMIServiceLast", value);
+    setProperty("AWDLRxMIServiceFrames", fRxMIServiceFrames, 64);
+}
+
 void AirportItlwmAWDLInterface::
 noteRxGap(const uint8_t *src, uint64_t nowUs)
 {
@@ -916,6 +957,7 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     const bool timeline = awTimelineAllowed();
     const uint64_t rxUs = timeline ? hostRxUs(rxi) : 0;
     syncFromFrame(af, payload, wh->i_addr2, rxUs);
+    recordRxMIServiceTLVs(af, payload, wh->i_addr2, rxi->rxi_chan, rxUs);
     const bool receivedOn6GHz = rxi->rxi_band == IEEE80211_CHAN_6GHZ;
     const unsigned listenChannel = receivedOn6GHz ? 0 : rxi->rxi_chan;
     trackPeer(af, payload, wh->i_addr2, rxUs, channel);
@@ -1869,33 +1911,45 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
     }
 
     if (group) {
-        const auto *peer = preferredPeerSchedule(now);
         for (const auto &record : fPeers)
             if (record.observedChannel == chan && record.observedUs &&
                 record.observedUs <= now && now - record.observedUs <= kPeerHeardUs)
                 return now;
-
+        uint64_t common = end;
+        bool haveSchedule = false;
+        for (const auto &record : fPeers) {
+            if (!peerScheduleFresh(record, now))
+                continue;
+            haveSchedule = true;
+            if (!record.slotUs || !record.pm)
+                continue;
+            for (uint64_t at = now; at <= end - guardUs;) {
+                const int64_t slot = floorDiv(static_cast<int64_t>(at) - record.refUs, record.slotUs);
+                const uint64_t start = static_cast<uint64_t>(record.refUs + slot * record.slotUs);
+                const uint64_t candidate = MAX(at, start + kPeerLeadUs);
+                if (candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
+                    peerChannelAt(record, candidate + guardUs) == chan) {
+                    common = MIN(common, candidate);
+                    break;
+                }
+                at = start + record.slotUs;
+            }
+        }
+        // Our advertised window alone does not put a known receiver on this channel.
+        if (haveSchedule)
+            return common;
         if (!fChanSeqValid)
             return end;
         const int64_t ownSlot = static_cast<int64_t>(slotUs());
         const uint16_t pm = presenceMode();
-        const auto ownSlotAt = [&](uint64_t us) {
-            return floorDiv(static_cast<int64_t>(us) - fRefUs, ownSlot);
-        };
-        const auto onOwnChannel = [&](uint64_t us) {
-            return ownChannelAt(static_cast<uint16_t>(fRefSeq + ownSlotAt(us) * pm)) == chan;
-        };
-        const auto peerBoundaryAfter = [&](uint64_t us) {
-            const int64_t i = floorDiv(static_cast<int64_t>(us) - peer->refUs, peer->slotUs);
-            return static_cast<uint64_t>(peer->refUs + (i + 1) * peer->slotUs);
-        };
-        // Bonjour can also use a peer-only window while we are listening on its channel.
         for (uint64_t at = now; at <= end - guardUs;) {
-            if ((onOwnChannel(at) && onOwnChannel(at + guardUs)) ||
-                (peer && peerChannelAt(*peer, at) == chan && peerChannelAt(*peer, at + guardUs) == chan))
+            const int64_t slot = floorDiv(static_cast<int64_t>(at) - fRefUs, ownSlot);
+            const uint16_t seq = static_cast<uint16_t>(fRefSeq + slot * pm);
+            const int64_t lastSlot = floorDiv(static_cast<int64_t>(at + guardUs) - fRefUs, ownSlot);
+            if (ownChannelAt(seq) == chan &&
+                ownChannelAt(static_cast<uint16_t>(fRefSeq + lastSlot * pm)) == chan)
                 return at;
-            const uint64_t next = static_cast<uint64_t>(fRefUs + (ownSlotAt(at) + 1) * ownSlot);
-            at = peer ? MIN(next, peerBoundaryAfter(at)) : next;
+            at = static_cast<uint64_t>(fRefUs + (slot + 1) * ownSlot);
         }
         return end;
     }
@@ -2530,6 +2584,7 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
         fPeerPauseUs = hostUs();
     fTxPollUs = 0;
     fTxUnicastMIUs = 0;
+    fTxMIRetryUs = 0;
     for (const auto &request : fPendingUnicastMI) {
         if (request.expiresUs > slotStartUs) {
             fTxUnicastMIUs = slotStartUs;
@@ -2595,9 +2650,9 @@ scheduleTxTimer()
         nextUs = MIN(nextUs, kTxPSFAtUs);
     if ((fTxPending & kTxPendingData) && fTxDataUs < nextUs)
         nextUs = fTxDataUs;
-    if ((fTxPending & kTxPendingMI) && (fMIFresh ? 0 : fTxMIOffsetUs) < nextUs)
-        nextUs = fMIFresh ? 0 : fTxMIOffsetUs;
     uint64_t next = nextUs == UINT64_MAX ? fTxEndUs : fTxSlotUs + nextUs;
+    if (fTxPending & kTxPendingMI)
+        next = MIN(next, MAX(fTxSlotUs + (fMIFresh ? 0 : fTxMIOffsetUs), fTxMIRetryUs));
     if (fTxUnicastMIUs)
         next = MIN(next, fTxUnicastMIUs);
     next = (fTxPending || fTxUnicastMIUs) ? MIN(fTxEndUs, MAX(next, fTxPollUs)) : UINT64_MAX;
@@ -2650,10 +2705,17 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     // the offset macOS asked for, after it.
     const bool miFirst = that->fMIFresh;
     auto announce = [&]() {
-        if (!(that->fTxPending & kTxPendingMI) || elapsed < (that->fMIFresh ? 0 : that->fTxMIOffsetUs))
+        if (!(that->fTxPending & kTxPendingMI) || now < that->fTxMIRetryUs ||
+            elapsed < (that->fMIFresh ? 0 : that->fTxMIOffsetUs))
             return;
         int err = 0;
         if (that->fMITmplLen && (that->fTxMIBitmap & (1U << that->fTxMISlot))) {
+            static const uint8_t group[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+            const uint64_t at = that->dataTxTime(group, that->fTxChan, now, that->fTxEndUs);
+            if (at != now) {
+                that->fTxMIRetryUs = at;
+                return;
+            }
             err = that->sendAWDLFrame(true, that->fTxChan, nullptr, that->fMITmpl, that->fMITmplLen);
             if (!err && that->fMIFresh) {
                 that->fMIFresh = false;
@@ -4051,6 +4113,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxChan = 0;
     fTxPending = 0;
     fTxMIOffsetUs = 0;
+    fTxMIRetryUs = 0;
     fTxMIBitmap = 0;
     fMIFresh = false;
     fTxMIFirst = 0;
@@ -4597,12 +4660,23 @@ recordOOB(const void *req, bool autoReq)
     char tlvs[200];
     awdlTLVList(p, len, tlvs, sizeof(tlvs));
     setProperty(autoReq ? "AWDLTxOOBAutoTLVs" : "AWDLTxOOBTLVs", tlvs);
+    char type2Hex[1025];
+    size_t type2Length = 0;
+    awdlType2TLVHex(p, len, type2Hex, sizeof(type2Hex), type2Length);
+    setProperty(autoReq ? "AWDLTxOOBAutoType2" : "AWDLTxOOBType2", type2Hex);
+    setProperty(autoReq ? "AWDLTxOOBAutoType2Len" : "AWDLTxOOBType2Len", type2Length, 32);
     setProperty(autoReq ? "AWDLTxOOBAutoLen" : "AWDLTxOOBLen", len, 32);
     if (autoReq) {
         if (oldMILen != len || memcmp(fMITmpl, p, len))
             fMIFresh = true;
         memcpy(fMITmpl, p, len);
         fMITmplLen = len;
+        if (fMIFresh && fAWRunning && fTxTimer && hostUs() < fTxEndUs) {
+            fTxPending |= kTxPendingMI;
+            fTxMIRetryUs = 0;
+            fTxPollUs = 0;
+            scheduleTxTimer();
+        }
     }
 }
 

@@ -15057,7 +15057,9 @@ iwx_mld_listener_client_assoc(struct iwx_softc *sc, bool associated)
         IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic.ic_myaddr);
         cmd.local_mld_addr[0] ^= 0x02;
     }
-    cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
+    // AWDL group frames use a shared BSSID and neither ToDS nor FromDS.
+    // ACCEPT_GRP alone still applies the P2P client's BSS receive filter.
+    cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC | IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ |
         (associated ? 0 : IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON));
@@ -15152,11 +15154,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             cmd.local_mld_addr[0] ^= 0x02;
         }
         if (go) {
-            cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
+            cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC | IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
                 IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON | IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ);
         } else if (client) {
-            /* iwl_mld_fill_mac_cmd_sta(): GRP, and beacons until associated. */
-            cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
+            /* Keep the shared-BSSID data filter through the association MODIFY too. */
+            cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC | IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
                 IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON |
                 IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
                 IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ);

@@ -171,6 +171,8 @@ private:
     void stopAWTimeline(bool stopRadio = true);
     void scheduleNextAW(uint64_t nowUs);
     void syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs);
+    void recordRxMIServiceTLVs(const uint8_t *af, size_t len, const uint8_t *src,
+        uint8_t channel, uint64_t rxUs);
     void postAWEvents();
     // The packet counts macOS's peer manager reads to decide that data is flowing (monitorAWDLDataMode).
     void syncPeerManagerCounts();
@@ -315,6 +317,7 @@ private:
     uint64_t fSyncTmplSets;
     uint8_t fMITmpl[1200];          // MI payload TLVs (OOB_AUTO_REQUEST)
     uint16_t fMITmplLen;
+    uint64_t fRxMIServiceFrames = 0;
     struct PendingUnicastMI {
         uint64_t expiresUs;
         uint8_t peer[6];
@@ -415,6 +418,7 @@ private:
     uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs;
     uint8_t fTxPending;              // Pending PSF, data and MI events
     uint32_t fTxMIOffsetUs;
+    uint64_t fTxMIRetryUs = 0;
     uint32_t fTxMIBitmap;
     bool fMIFresh;                  // the MI content changed and has not gone out yet
     uint64_t fTxMIFirst;            // changed MIs sent at the start of a window
