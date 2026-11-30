@@ -1028,6 +1028,9 @@ ieee80211_add_rsn_body(u_int8_t *frm, struct ieee80211com *ic,
     case IEEE80211_CIPHER_CCMP:
         *frm++ = 4;
         break;
+    case IEEE80211_CIPHER_GCMP_256:
+        *frm++ = 9;
+        break;
     case IEEE80211_CIPHER_WEP104:
         *frm++ = 5;
         break;
@@ -1054,6 +1057,11 @@ ieee80211_add_rsn_body(u_int8_t *frm, struct ieee80211com *ic,
         *frm++ = 4;
         count++;
     }
+    if (ni->ni_rsnciphers & IEEE80211_CIPHER_GCMP_256) {
+        memcpy(frm, oui, 3); frm += 3;
+        *frm++ = 9;
+        count++;
+    }
     /* write Pairwise Cipher Suite Count field */
     LE_WRITE_2(pcount, count);
 
@@ -1073,6 +1081,11 @@ ieee80211_add_rsn_body(u_int8_t *frm, struct ieee80211com *ic,
     if (!wpa && (ni->ni_rsnakms & IEEE80211_AKM_SHA256_8021X)) {
         memcpy(frm, oui, 3); frm += 3;
         *frm++ = 5;
+        count++;
+    }
+    if (!wpa && (ni->ni_rsnakms & IEEE80211_AKM_SHA384_8021X)) {
+        memcpy(frm, oui, 3); frm += 3;
+        *frm++ = 12;
         count++;
     }
     if (!wpa && (ni->ni_rsnakms & IEEE80211_AKM_SHA256_PSK)) {

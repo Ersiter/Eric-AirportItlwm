@@ -51,8 +51,10 @@
 
 #include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_crypto.h>
+#include <net80211/ieee80211_priv.h>
 
 #include <crypto/aes.h>
+#include <crypto/gcm.h>
 
 /* CCMP software crypto context */
 struct ieee80211_ccmp_ctx {
@@ -513,4 +515,281 @@ ieee80211_ccmp_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	mbuf_freem(m0);
 	mbuf_freem(n0);
 	return NULL;
+}
+
+/* GCMP uses AES-GCM with the 802.11 AAD/nonce layout. */
+struct ieee80211_gcmp_ctx {
+	AES_CTX aesctx;
+	int key_len;
+};
+
+static void
+ieee80211_gcmp_aad(const struct ieee80211_frame *wh, u_int64_t pn,
+    u_int8_t j0[16], u_int8_t aad[32], size_t *aad_len)
+{
+	u_int8_t *p = aad + 2;
+	u_int16_t len;
+
+	*p++ = wh->i_fc[0];
+	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
+	    IEEE80211_FC0_TYPE_DATA)
+		*p &= ~(IEEE80211_FC0_SUBTYPE_MASK &
+		    ~IEEE80211_FC0_SUBTYPE_QOS);
+	*p = wh->i_fc[1];
+	*p &= ~(IEEE80211_FC1_RETRY | IEEE80211_FC1_PWR_MGT |
+	    IEEE80211_FC1_MORE_DATA);
+	if (ieee80211_has_qos(wh))
+		*p &= ~IEEE80211_FC1_ORDER;
+	p++;
+	memcpy(p, wh->i_addr1, IEEE80211_ADDR_LEN); p += IEEE80211_ADDR_LEN;
+	memcpy(p, wh->i_addr2, IEEE80211_ADDR_LEN); p += IEEE80211_ADDR_LEN;
+	memcpy(p, wh->i_addr3, IEEE80211_ADDR_LEN); p += IEEE80211_ADDR_LEN;
+	*p++ = wh->i_seq[0] & ~0xf0;
+	*p++ = 0;
+	if (ieee80211_has_addr4(wh)) {
+		memcpy(p, ((const struct ieee80211_frame_addr4 *)wh)->i_addr4,
+		    IEEE80211_ADDR_LEN);
+		p += IEEE80211_ADDR_LEN;
+	}
+	if (ieee80211_has_qos(wh)) {
+		*p++ = ieee80211_get_qos(wh) & IEEE80211_QOS_TID;
+		*p++ = 0;
+	}
+	len = p - aad - 2;
+	BE_WRITE_2(aad, len);
+	*aad_len = len + 2;
+	memset(p, 0, 32 - *aad_len);
+
+	memcpy(j0, wh->i_addr2, IEEE80211_ADDR_LEN);
+	j0[6] = pn >> 40;
+	j0[7] = pn >> 32;
+	j0[8] = pn >> 24;
+	j0[9] = pn >> 16;
+	j0[10] = pn >> 8;
+	j0[11] = pn;
+	memset(j0 + 12, 0, 3);
+	j0[15] = 1;
+}
+
+int
+ieee80211_gcmp_set_key(struct ieee80211com *ic, struct ieee80211_key *k)
+{
+	struct ieee80211_gcmp_ctx *ctx;
+	int key_len = ieee80211_cipher_keylen(k->k_cipher);
+
+	if (key_len != 16 && key_len != 32)
+		return EINVAL;
+	ctx = (struct ieee80211_gcmp_ctx *)malloc(sizeof(*ctx), 0, 0);
+	if (ctx == NULL)
+		return ENOMEM;
+	AES_Setkey(&ctx->aesctx, k->k_key, key_len);
+	ctx->key_len = key_len;
+	k->k_priv = ctx;
+	return 0;
+}
+
+void
+ieee80211_gcmp_delete_key(struct ieee80211com *ic, struct ieee80211_key *k)
+{
+	if (k->k_priv != NULL) {
+		explicit_bzero(k->k_priv, sizeof(struct ieee80211_gcmp_ctx));
+		free(k->k_priv);
+	}
+	k->k_priv = NULL;
+}
+
+int
+ieee80211_gcmp_get_pn(u_int64_t *pn, u_int64_t **prsc, mbuf_t m,
+    struct ieee80211_key *k)
+{
+	struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
+	int hdrlen = ieee80211_get_hdrlen(wh);
+	const u_int8_t *ivp;
+
+	if (mbuf_pkthdr_len(m) < hdrlen + IEEE80211_GCMP_HDRLEN)
+		return EINVAL;
+	ivp = (const u_int8_t *)wh + hdrlen;
+	if (!(ivp[3] & IEEE80211_WEP_EXTIV))
+		return EINVAL;
+	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
+	    IEEE80211_FC0_TYPE_DATA) {
+		u_int8_t tid = ieee80211_has_qos(wh) ?
+		    ieee80211_get_qos(wh) & IEEE80211_QOS_TID : 0;
+		*prsc = &k->k_rsc[tid];
+	} else {
+		*prsc = &k->k_mgmt_rsc;
+	}
+	*pn = (u_int64_t)ivp[0] |
+	    (u_int64_t)ivp[1] << 8 |
+	    (u_int64_t)ivp[4] << 16 |
+	    (u_int64_t)ivp[5] << 24 |
+	    (u_int64_t)ivp[6] << 32 |
+	    (u_int64_t)ivp[7] << 40;
+	return 0;
+}
+
+mbuf_t
+ieee80211_gcmp_encrypt(struct ieee80211com *ic, mbuf_t m0,
+    struct ieee80211_key *k)
+{
+	struct ieee80211_gcmp_ctx *ctx = (struct ieee80211_gcmp_ctx *)k->k_priv;
+	struct ieee80211_frame *wh;
+	mbuf_t n0 = NULL;
+	u_int8_t *body = NULL, *out;
+	u_int8_t j0[16], aad[32], tag[16];
+	size_t hdrlen, body_len = 0, aad_len, total;
+	u_int64_t pn;
+
+	if (ctx == NULL || mbuf_pullup(&m0, mbuf_pkthdr_len(m0)) != 0)
+		goto nospace;
+	wh = mtod(m0, struct ieee80211_frame *);
+	hdrlen = ieee80211_get_hdrlen(wh);
+	body_len = mbuf_pkthdr_len(m0) - hdrlen;
+	total = hdrlen + IEEE80211_GCMP_HDRLEN + body_len +
+	    IEEE80211_GCMP_MICLEN;
+	if (total > MCLBYTES)
+		goto nospace;
+	body = (u_int8_t *)malloc(body_len, 0, M_NOWAIT);
+	if (body == NULL)
+		goto nospace;
+	memcpy(body, (u_int8_t *)wh + hdrlen, body_len);
+	pn = ++k->k_tsc;
+	ieee80211_gcmp_aad(wh, pn, j0, aad, &aad_len);
+	aes_gcm_encrypt(&ctx->aesctx, j0, aad, aad_len, body, body_len,
+	    body, tag);
+	if (mbuf_gethdr(MBUF_DONTWAIT, mbuf_type(m0), &n0) != 0)
+		goto nospace;
+	if (m_dup_pkthdr(n0, m0, MBUF_DONTWAIT) != 0)
+		goto nospace;
+	if (total > mbuf_get_mhlen() &&
+	    mbuf_mclget(MBUF_DONTWAIT, mbuf_type(n0), &n0) != 0)
+		goto nospace;
+	mbuf_setlen(n0, total);
+	mbuf_pkthdr_setlen(n0, total);
+	out = mtod(n0, u_int8_t *);
+	memcpy(out, wh, hdrlen);
+	out[hdrlen + 0] = pn;
+	out[hdrlen + 1] = pn >> 8;
+	out[hdrlen + 2] = 0;
+	out[hdrlen + 3] = (k->k_id << 6) | IEEE80211_WEP_EXTIV;
+	out[hdrlen + 4] = pn >> 16;
+	out[hdrlen + 5] = pn >> 24;
+	out[hdrlen + 6] = pn >> 32;
+	out[hdrlen + 7] = pn >> 40;
+	memcpy(out + hdrlen + IEEE80211_GCMP_HDRLEN, body, body_len);
+	memcpy(out + hdrlen + IEEE80211_GCMP_HDRLEN + body_len, tag, 16);
+	explicit_bzero(body, body_len);
+	free(body);
+	mbuf_freem(m0);
+	return n0;
+
+nospace:
+	if (body != NULL) {
+		explicit_bzero(body, body_len);
+		free(body);
+	}
+	if (n0 != NULL)
+		mbuf_freem(n0);
+	else if (m0 != NULL)
+		mbuf_freem(m0);
+	ic->ic_stats.is_tx_nombuf++;
+	return NULL;
+}
+
+mbuf_t
+ieee80211_gcmp_decrypt(struct ieee80211com *ic, mbuf_t m0,
+    struct ieee80211_key *k)
+{
+	struct ieee80211_gcmp_ctx *ctx = (struct ieee80211_gcmp_ctx *)k->k_priv;
+	struct ieee80211_frame *wh;
+	mbuf_t n0 = NULL;
+	u_int8_t *body = NULL, *out;
+	u_int8_t j0[16], aad[32], tag[16];
+	size_t hdrlen, body_len = 0, aad_len, total;
+	u_int64_t pn, *prsc;
+
+	if (ctx == NULL || mbuf_pullup(&m0, mbuf_pkthdr_len(m0)) != 0)
+		goto nospace;
+	wh = mtod(m0, struct ieee80211_frame *);
+	hdrlen = ieee80211_get_hdrlen(wh);
+	if (mbuf_pkthdr_len(m0) < hdrlen + IEEE80211_GCMP_HDRLEN +
+	    IEEE80211_GCMP_MICLEN ||
+	    ieee80211_gcmp_get_pn(&pn, &prsc, m0, k) != 0)
+		goto nospace;
+	if (pn <= *prsc)
+		goto replay;
+	body_len = mbuf_pkthdr_len(m0) - hdrlen - IEEE80211_GCMP_HDRLEN -
+	    IEEE80211_GCMP_MICLEN;
+	body = (u_int8_t *)malloc(body_len, 0, M_NOWAIT);
+	if (body == NULL)
+		goto nospace;
+	memcpy(tag, (u_int8_t *)wh + mbuf_pkthdr_len(m0) - 16, sizeof(tag));
+	ieee80211_gcmp_aad(wh, pn, j0, aad, &aad_len);
+	if (aes_gcm_decrypt(&ctx->aesctx, j0, aad, aad_len,
+	    (u_int8_t *)wh + hdrlen + IEEE80211_GCMP_HDRLEN, body_len,
+	    tag, body) != 0) {
+		explicit_bzero(body, body_len);
+		free(body);
+		body = NULL;
+		goto mic_error;
+	}
+	total = hdrlen + body_len;
+	if (mbuf_gethdr(MBUF_DONTWAIT, mbuf_type(m0), &n0) != 0)
+		goto nospace;
+	if (m_dup_pkthdr(n0, m0, MBUF_DONTWAIT) != 0)
+		goto nospace;
+	if (total > mbuf_get_mhlen() &&
+	    mbuf_mclget(MBUF_DONTWAIT, mbuf_type(n0), &n0) != 0)
+		goto nospace;
+	mbuf_setlen(n0, total);
+	mbuf_pkthdr_setlen(n0, total);
+	out = mtod(n0, u_int8_t *);
+	memcpy(out, wh, hdrlen);
+	out[1] &= ~IEEE80211_FC1_PROTECTED;
+	memcpy(out + hdrlen, body, body_len);
+	*prsc = pn;
+	explicit_bzero(body, body_len);
+	free(body);
+	mbuf_freem(m0);
+	return n0;
+
+replay:
+	ic->ic_stats.is_ccmp_replays++;
+	goto drop;
+mic_error:
+	ic->ic_stats.is_ccmp_dec_errs++;
+	goto drop;
+nospace:
+	ic->ic_stats.is_rx_nombuf++;
+drop:
+	if (body != NULL && body_len != 0) {
+		explicit_bzero(body, body_len);
+		free(body);
+	}
+	if (n0 != NULL)
+		mbuf_freem(n0);
+	else if (m0 != NULL)
+		mbuf_freem(m0);
+	return NULL;
+}
+
+int
+ieee80211_gmac(const u_int8_t *key, size_t key_len, const u_int8_t *nonce,
+    size_t nonce_len, const u_int8_t *aad, size_t aad_len,
+    const u_int8_t *data, size_t data_len, u_int8_t tag[16])
+{
+	AES_CTX aes;
+	u_int8_t j0[16];
+
+	if ((key_len != 16 && key_len != 32) || nonce == NULL ||
+	    nonce_len != 12)
+		return EINVAL;
+	AES_Setkey(&aes, key, key_len);
+	memcpy(j0, nonce, 12);
+	memset(j0 + 12, 0, 3);
+	j0[15] = 1;
+	aes_gmac_tag(&aes, j0, aad, aad_len, data, data_len, tag);
+	explicit_bzero(&aes, sizeof(aes));
+	explicit_bzero(j0, sizeof(j0));
+	return 0;
 }

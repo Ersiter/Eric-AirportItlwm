@@ -1261,6 +1261,7 @@ enum {
 #define EAPOL_KEY_NONCE_LEN	32
 #define EAPOL_KEY_IV_LEN	16
 #define EAPOL_KEY_MIC_LEN	16
+#define EAPOL_KEY_MIC_MAX_LEN	24
 
 struct ieee80211_eapol_key {
 	u_int8_t	version;
@@ -1313,9 +1314,12 @@ struct ieee80211_eapol_key {
 
 /* Pairwise Transient Key (see 8.5.1.2) */
 struct ieee80211_ptk {
-	u_int8_t	kck[16];	/* Key Confirmation Key */
-	u_int8_t	kek[16];	/* Key Encryption Key */
-	u_int8_t	tk[32];		/* Temporal Key */
+	u_int8_t	kck[24];
+	u_int8_t	kek[32];
+	u_int8_t	tk[32];
+	u_int8_t	kck_len;
+	u_int8_t	kek_len;
+	u_int8_t	tk_len;
 } __packed;
 
 #define IEEE80211_PMKID_LEN	16

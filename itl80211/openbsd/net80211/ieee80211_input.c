@@ -509,6 +509,8 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
     */
    switch (k->k_cipher) {
    case IEEE80211_CIPHER_CCMP:
+   case IEEE80211_CIPHER_GCMP:
+   case IEEE80211_CIPHER_GCMP_256:
        if (!(wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
            /*
             * If the protected bit is clear then hardware has
@@ -517,7 +519,9 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
             */
            break;
        }
-           if (ieee80211_ccmp_get_pn(&pn, &prsc, m, k) != 0)
+           if ((k->k_cipher == IEEE80211_CIPHER_CCMP ?
+               ieee80211_ccmp_get_pn(&pn, &prsc, m, k) :
+               ieee80211_gcmp_get_pn(&pn, &prsc, m, k)) != 0)
                return NULL;
            if (rxi->rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN) {
                if (pn < *prsc) {
@@ -538,6 +542,20 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
        mbuf_adj(m, IEEE80211_CCMP_HDRLEN);
        /* Drivers are expected to strip the MIC. */
        break;
+   case IEEE80211_CIPHER_BIP:
+   case IEEE80211_CIPHER_BIP_GMAC_128:
+   case IEEE80211_CIPHER_BIP_GMAC_256: {
+       /*
+        * Intel validates the MMIE but leaves it in the frame for the
+        * host-side replay update and removal performed by the driver.
+        */
+       size_t mmie_len = ieee80211_cipher_mmie_len(k->k_cipher);
+       if (mmie_len == 0 || mbuf_len(m) < hdrlen + mmie_len)
+           return NULL;
+       wh->i_fc[1] &= ~IEEE80211_FC1_PROTECTED;
+       mbuf_adj(m, -mmie_len);
+       break;
+   }
     case IEEE80211_CIPHER_TKIP:
        if (!(wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
            /*
@@ -1133,8 +1151,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                         goto out;
                     }
                     if (rxi->rxi_flags & IEEE80211_RXI_HWDEC) {
-                        if (!IEEE80211_IS_MULTICAST(wh->i_addr1))
-                            m = ieee80211_input_hwdecrypt(ic, ni, m, rxi);
+                        m = ieee80211_input_hwdecrypt(ic, ni, m, rxi);
                     } else
                         m = ieee80211_decrypt(ic, m, ni);
                     if (m == NULL) {
@@ -1150,11 +1167,20 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             }
 
             if (subtype == IEEE80211_FC0_SUBTYPE_BEACON &&
-                (security_ni->ni_flags & IEEE80211_NODE_BEACON_PROT) &&
-                !(rxi->rxi_flags & IEEE80211_RXI_HWDEC)) {
-                struct ieee80211_key *keys = ieee80211_get_rxgroupkeys(ic, wh->i_addr2);
-                if (keys != NULL && ((keys[6].k_flags | keys[7].k_flags) & IEEE80211_KEY_BIGTK))
-                    goto out;
+                (security_ni->ni_flags & IEEE80211_NODE_BEACON_PROT)) {
+                if (rxi->rxi_flags & IEEE80211_RXI_HWDEC) {
+                    m = ieee80211_input_hwdecrypt(ic, ni, m, rxi);
+                    if (m == NULL)
+                        goto out;
+                    wh = mtod(m, struct ieee80211_frame *);
+                } else {
+                    struct ieee80211_key *keys =
+                        ieee80211_get_rxgroupkeys(ic, wh->i_addr2);
+                    if (keys != NULL &&
+                        ((keys[6].k_flags | keys[7].k_flags) &
+                         IEEE80211_KEY_BIGTK))
+                        goto out;
+                }
             }
             
 #if NBPFILTER > 0
@@ -1946,6 +1972,10 @@ ieee80211_parse_rsn_cipher(const u_int8_t selector[4])
                 return IEEE80211_CIPHER_WEP104;
             case 6:    /* BIP */
                 return IEEE80211_CIPHER_BIP;
+            case 8:    /* GCMP */
+                return IEEE80211_CIPHER_GCMP;
+            case 9:    /* GCMP-256 */
+                return IEEE80211_CIPHER_GCMP_256;
             case 11:   /* BIP-GMAC-128 */
                 return IEEE80211_CIPHER_BIP_GMAC_128;
             case 12:   /* BIP-GMAC-256 */
@@ -1978,6 +2008,8 @@ ieee80211_parse_rsn_akm(const u_int8_t selector[4])
                 return IEEE80211_AKM_SHA256_PSK;
             case 8:    /* SAE */
                 return IEEE80211_AKM_SAE;
+            case 12:   /* IEEE 802.1X with SHA384 KDF */
+                return IEEE80211_AKM_SHA384_8021X;
             case 18:   /* OWE */
                 return IEEE80211_AKM_OWE;
         }
@@ -2093,7 +2125,7 @@ ieee80211_parse_rsn_body(struct ieee80211com *ic, const u_int8_t *frm,
     if (!ieee80211_is_bip_cipher(rsn->rsn_groupmgmtcipher) ||
         ((rsn->rsn_groupmgmtcipher == IEEE80211_CIPHER_BIP_GMAC_128 ||
           rsn->rsn_groupmgmtcipher == IEEE80211_CIPHER_BIP_GMAC_256) &&
-         !ic->ic_mld_gmac))
+         !(ic->ic_mld_gmac || (ic->ic_caps & IEEE80211_C_GCMP_256))))
         return IEEE80211_STATUS_BAD_GROUP_CIPHER;
     
     return IEEE80211_STATUS_SUCCESS;
@@ -3835,10 +3867,9 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
                 pmkid += IEEE80211_PMKID_LEN;
             }
             if (pmk != NULL) {
-                memcpy(ni->ni_pmk, pmk->pmk_key,
-                       IEEE80211_PMK_LEN);
-                memcpy(ni->ni_pmkid, pmk->pmk_pmkid,
-                       IEEE80211_PMKID_LEN);
+                memcpy(ni->ni_pmk, pmk->pmk_key, pmk->pmk_len);
+                ni->ni_pmk_len = pmk->pmk_len;
+                ieee80211_pmksa_get_pmkid(ic, ni, pmk, ni->ni_pmkid);
                 ni->ni_flags |= IEEE80211_NODE_PMK;
             }
         }

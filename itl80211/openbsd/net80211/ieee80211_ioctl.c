@@ -149,6 +149,8 @@ ieee80211_node2req(struct ieee80211com *ic, const struct ieee80211_node *ni,
 		nr->nr_rsnakms |= IEEE80211_WPA_AKM_PSK;
 	if (ni->ni_supported_rsnakms & IEEE80211_AKM_SHA256_8021X)
 		nr->nr_rsnakms |= IEEE80211_WPA_AKM_SHA256_8021X;
+	if (ni->ni_supported_rsnakms & IEEE80211_AKM_SHA384_8021X)
+		nr->nr_rsnakms |= IEEE80211_WPA_AKM_SHA384_8021X;
 	if (ni->ni_supported_rsnakms & IEEE80211_AKM_SHA256_PSK)
 		nr->nr_rsnakms |= IEEE80211_WPA_AKM_SHA256_PSK;
 	if (ni->ni_supported_rsnakms & IEEE80211_AKM_OWE)
@@ -230,6 +232,10 @@ ieee80211_disable_rsn(struct ieee80211com *ic)
 	ic->ic_rsnakms = 0;
 	ic->ic_rsngroupcipher = (enum ieee80211_cipher)0;
 	ic->ic_rsnciphers = 0;
+	ic->ic_rsngroupmgmtcipher = IEEE80211_CIPHER_BIP;
+#ifdef AIRPORT_WCL
+	ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+#endif
 }
 
 /* Keep in sync with ieee80211_node.c:ieee80211_ess_setnwkeys() */
@@ -350,6 +356,8 @@ ieee80211_ioctl_setwpaparms(struct ieee80211com *ic,
 		ic->ic_rsnakms |= IEEE80211_AKM_8021X;
 	if (wpa->i_akms & IEEE80211_WPA_AKM_SHA256_8021X)
 		ic->ic_rsnakms |= IEEE80211_AKM_SHA256_8021X;
+	if (wpa->i_akms & IEEE80211_WPA_AKM_SHA384_8021X)
+		ic->ic_rsnakms |= IEEE80211_AKM_SHA384_8021X;
 	if (wpa->i_akms & IEEE80211_WPA_AKM_SAE)
 		ic->ic_rsnakms |= IEEE80211_AKM_SAE;
 	if (wpa->i_akms & IEEE80211_WPA_AKM_OWE)
@@ -363,6 +371,8 @@ ieee80211_ioctl_setwpaparms(struct ieee80211com *ic,
 		ic->ic_rsngroupcipher = IEEE80211_CIPHER_TKIP;
 	else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_CCMP)
 		ic->ic_rsngroupcipher = IEEE80211_CIPHER_CCMP;
+	else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_GCMP_256)
+		ic->ic_rsngroupcipher = IEEE80211_CIPHER_GCMP_256;
 	else if (wpa->i_groupcipher == IEEE80211_WPA_CIPHER_WEP104)
 		ic->ic_rsngroupcipher = IEEE80211_CIPHER_WEP104;
 	else  {	/* set to default */
@@ -377,6 +387,8 @@ ieee80211_ioctl_setwpaparms(struct ieee80211com *ic,
 		ic->ic_rsnciphers |= IEEE80211_CIPHER_TKIP;
 	if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_CCMP)
 		ic->ic_rsnciphers |= IEEE80211_CIPHER_CCMP;
+	if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_GCMP_256)
+		ic->ic_rsnciphers |= IEEE80211_CIPHER_GCMP_256;
 	if (wpa->i_ciphers & IEEE80211_WPA_CIPHER_USEGROUP)
 		ic->ic_rsnciphers = IEEE80211_CIPHER_USEGROUP;
 	if (ic->ic_rsnciphers == 0) { /* set to default (CCMP, TKIP if WPA1) */
@@ -411,6 +423,8 @@ ieee80211_ioctl_getwpaparms(struct ieee80211com *ic,
 		wpa->i_akms |= IEEE80211_WPA_AKM_8021X;
 	if (ic->ic_rsnakms & IEEE80211_AKM_SHA256_8021X)
 		wpa->i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
+	if (ic->ic_rsnakms & IEEE80211_AKM_SHA384_8021X)
+		wpa->i_akms |= IEEE80211_WPA_AKM_SHA384_8021X;
 	if (ic->ic_rsnakms & IEEE80211_AKM_SAE)
 		wpa->i_akms |= IEEE80211_WPA_AKM_SAE;
 	if (ic->ic_rsnakms & IEEE80211_AKM_OWE)
@@ -422,6 +436,8 @@ ieee80211_ioctl_getwpaparms(struct ieee80211com *ic,
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_TKIP;
 	else if (ic->ic_rsngroupcipher == IEEE80211_CIPHER_CCMP)
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
+	else if (ic->ic_rsngroupcipher == IEEE80211_CIPHER_GCMP_256)
+		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_GCMP_256;
 	else if (ic->ic_rsngroupcipher == IEEE80211_CIPHER_WEP104)
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_WEP104;
 	else
@@ -432,6 +448,8 @@ ieee80211_ioctl_getwpaparms(struct ieee80211com *ic,
 		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_TKIP;
 	if (ic->ic_rsnciphers & IEEE80211_CIPHER_CCMP)
 		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_CCMP;
+	if (ic->ic_rsnciphers & IEEE80211_CIPHER_GCMP_256)
+		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_GCMP_256;
 	if (ic->ic_rsnciphers & IEEE80211_CIPHER_USEGROUP)
 		wpa->i_ciphers = IEEE80211_WPA_CIPHER_USEGROUP;
 
@@ -459,6 +477,8 @@ ieee80211_ess_getwpaparms(struct ieee80211_ess *ess,
 		wpa->i_akms |= IEEE80211_WPA_AKM_8021X;
 	if (ess->rsnakms & IEEE80211_AKM_SHA256_8021X)
 		wpa->i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
+	if (ess->rsnakms & IEEE80211_AKM_SHA384_8021X)
+		wpa->i_akms |= IEEE80211_WPA_AKM_SHA384_8021X;
 	if (ess->rsnakms & IEEE80211_AKM_SAE)
 		wpa->i_akms |= IEEE80211_WPA_AKM_SAE;
 
@@ -468,6 +488,8 @@ ieee80211_ess_getwpaparms(struct ieee80211_ess *ess,
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_TKIP;
 	else if (ess->rsngroupcipher == IEEE80211_CIPHER_CCMP)
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
+	else if (ess->rsngroupcipher == IEEE80211_CIPHER_GCMP_256)
+		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_GCMP_256;
 	else if (ess->rsngroupcipher == IEEE80211_CIPHER_WEP104)
 		wpa->i_groupcipher = IEEE80211_WPA_CIPHER_WEP104;
 	else
@@ -478,6 +500,8 @@ ieee80211_ess_getwpaparms(struct ieee80211_ess *ess,
 		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_TKIP;
 	if (ess->rsnciphers & IEEE80211_CIPHER_CCMP)
 		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_CCMP;
+	if (ess->rsnciphers & IEEE80211_CIPHER_GCMP_256)
+		wpa->i_ciphers |= IEEE80211_WPA_CIPHER_GCMP_256;
 	if (ess->rsnciphers & IEEE80211_CIPHER_USEGROUP)
 		wpa->i_ciphers = IEEE80211_WPA_CIPHER_USEGROUP;
 }
@@ -696,7 +720,7 @@ ieee80211_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
 //			break;
 		ka = (struct ieee80211_keyavail *)data;
 		(void)ieee80211_pmksa_add(ic, IEEE80211_AKM_8021X,
-		    ka->i_macaddr, ka->i_key, ka->i_lifetime);
+		    ka->i_macaddr, ka->i_key, IEEE80211_PMK_LEN, ka->i_lifetime);
 		break;
 	case SIOCS80211KEYRUN:
 //		if ((error = suser(curproc)) != 0)

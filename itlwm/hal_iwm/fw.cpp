@@ -624,8 +624,16 @@ out:
         fw->fw_status = IWM_FW_STATUS_NONE;
         if (fw->fw_rawdata != NULL)
             iwm_fw_info_free(fw);
-    } else
+    } else {
         fw->fw_status = IWM_FW_STATUS_DONE;
+        /*
+         * Intel's iwlwifi mvm driver advertises GCMP only with the
+         * multi-queue RX firmware API.
+         */
+        if (isset(sc->sc_enabled_capa,
+            IWM_UCODE_TLV_CAPA_MULTI_QUEUE_RX_SUPPORT))
+            sc->sc_ic.ic_caps |= IEEE80211_C_GCMP_256;
+    }
     wakeupOn(&sc->sc_fw);
     
     OSSafeReleaseNULL(fwData);

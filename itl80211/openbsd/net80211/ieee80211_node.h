@@ -432,7 +432,8 @@ struct ieee80211_node {
 	u_int8_t		ni_rsnxe_len;
 	enum ieee80211_cipher	ni_rsncipher;
 	u_int8_t		ni_nonce[EAPOL_KEY_NONCE_LEN];
-	u_int8_t		ni_pmk[IEEE80211_PMK_LEN];
+	u_int8_t		ni_pmk_len;
+	u_int8_t		ni_pmk[IEEE80211_PMK_MAX_LEN];
 	u_int8_t		ni_pmkid[IEEE80211_PMKID_LEN];
 	u_int64_t		ni_replaycnt;
 	u_int8_t		ni_replaycnt_ok;

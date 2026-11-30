@@ -338,6 +338,9 @@ void AirportItlwmSkywalkInterface::stopWCL()
         ieee80211com *ic = fHalService->get80211Controller();
         ic->ic_wcl_join_requested = false;
         ic->ic_wcl_scan_requested = ic->ic_wcl_scan_restart = false;
+        ic->ic_wcl_enterprise = false;
+        ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+        ic->ic_flags &= ~IEEE80211_F_MFPR;
         explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
         clearWCLSAE(ic);
     }
@@ -1015,6 +1018,8 @@ IOReturn AirportItlwmSkywalkInterface::setCLEAR_PMKSA_CACHE(void *)
 IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
 {
     static_assert(sizeof(apple80211_key) == 0x94, "WCL cipher key layout");
+    static_assert(APPLE80211_KEY_BUFF_LEN + sizeof(key->pad) >=
+        IEEE80211_PMK_MAX_LEN, "Suite-B PMK exceeds apple80211_key storage");
     if (!key || !AirportWCL::validCipherKey(key->key_cipher_type, key->key_len,
             key->key_flags, key->key_index, key->key_rsc_len))
         return kIOReturnBadArgument;
@@ -1034,7 +1039,7 @@ IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
         if (any && !IEEE80211_ADDR_EQ(key->key_ea.octet, ni->ni_bssid))
             return kIOReturnBadArgument;
         auto pmk = ieee80211_pmksa_add(ic, (enum ieee80211_akm)ni->ni_rsnakms,
-                                     ni->ni_macaddr, key->key, 0);
+                                     ni->ni_macaddr, key->key, key->key_len, 0);
         IOReturn result = pmk ? kIOReturnSuccess : kIOReturnNoMemory;
         return result;
     }
@@ -1075,7 +1080,8 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLJoin(apple80211AssocCandidates *r
 
 // WPA/RSN parameters for net80211 from the authentication types WCL requested.
 static ieee80211_wpaparams wclJoinWpaParams(const AirportWCL::JoinRequest &join,
-                                            bool sae, bool owe)
+                                            bool sae, bool owe,
+                                            AirportWCL::EnterpriseMode enterpriseMode)
 {
     ieee80211_wpaparams wpa = {};
     wpa.i_enabled = 1;
@@ -1083,7 +1089,9 @@ static ieee80211_wpaparams wclJoinWpaParams(const AirportWCL::JoinRequest &join,
         wpa.i_protos |= IEEE80211_WPA_PROTO_WPA1;
     if ((join.upperAuth & (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK |
                            APPLE80211_AUTHTYPE_SHA256_PSK | APPLE80211_AUTHTYPE_SHA256_8021X)) ||
-        sae || owe)
+        sae || owe || enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only ||
+        enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
         wpa.i_protos |= IEEE80211_WPA_PROTO_WPA2;
     if (join.upperAuth & (APPLE80211_AUTHTYPE_WPA_PSK | APPLE80211_AUTHTYPE_WPA2_PSK))
         wpa.i_akms |= IEEE80211_WPA_AKM_PSK;
@@ -1093,20 +1101,49 @@ static ieee80211_wpaparams wclJoinWpaParams(const AirportWCL::JoinRequest &join,
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_PSK | IEEE80211_WPA_AKM_PSK;
     if (join.upperAuth & APPLE80211_AUTHTYPE_SHA256_8021X)
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
+    if (enterpriseMode != AirportWCL::EnterpriseMode::None)
+        wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
+    if (enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
+        wpa.i_akms |= IEEE80211_WPA_AKM_SHA384_8021X;
     if (sae)
         wpa.i_akms |= IEEE80211_WPA_AKM_SAE;
     if (owe)
         wpa.i_akms |= IEEE80211_WPA_AKM_OWE;
-    wpa.i_ciphers = sae || owe ? IEEE80211_WPA_CIPHER_CCMP :
+    wpa.i_ciphers = sae || owe ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only ?
+        IEEE80211_WPA_CIPHER_CCMP :
         IEEE80211_WPA_CIPHER_CCMP | IEEE80211_WPA_CIPHER_TKIP;
+    if (enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
+        wpa.i_ciphers = IEEE80211_WPA_CIPHER_GCMP_256;
     if (join.rsnLength >= 8 && join.rsn[0] == IEEE80211_ELEMID_RSN &&
         join.rsn[4] == 0 && join.rsn[5] == 0x0f && join.rsn[6] == 0xac) {
         if (join.rsn[7] == 2)
             wpa.i_groupcipher = IEEE80211_WPA_CIPHER_TKIP;
         if (join.rsn[7] == 4)
             wpa.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
+        if (join.rsn[7] == 9)
+            wpa.i_groupcipher = IEEE80211_WPA_CIPHER_GCMP_256;
     }
     return wpa;
+}
+
+static enum ieee80211_wcl_enterprise_mode wclEnterpriseMode(
+    AirportWCL::EnterpriseMode mode)
+{
+    switch (mode) {
+    case AirportWCL::EnterpriseMode::Legacy:
+        return IEEE80211_WCL_ENTERPRISE_LEGACY;
+    case AirportWCL::EnterpriseMode::WPA3Transition:
+        return IEEE80211_WCL_ENTERPRISE_WPA3_TRANSITION;
+    case AirportWCL::EnterpriseMode::WPA3Only:
+        return IEEE80211_WCL_ENTERPRISE_WPA3_ONLY;
+    case AirportWCL::EnterpriseMode::SuiteB192:
+        return IEEE80211_WCL_ENTERPRISE_SUITE_B_192;
+    case AirportWCL::EnterpriseMode::None:
+        break;
+    }
+    return IEEE80211_WCL_ENTERPRISE_NONE;
 }
 
 // Keep the request until the HAL reports READY; the join timer still bounds it.
@@ -1146,6 +1183,8 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     bool sae = auth == AirportWCL::LegacyAuth::PersonalSAE;
     bool owe = auth == AirportWCL::LegacyAuth::EnhancedOpen;
     bool enterprise = auth == AirportWCL::LegacyAuth::Enterprise;
+    auto enterpriseMode = enterprise ? AirportWCL::enterpriseMode(join) :
+        AirportWCL::EnterpriseMode::None;
     bool supported = auth != AirportWCL::LegacyAuth::Invalid;
     if (joinPending) {
         explicit_bzero(&join, sizeof(join));
@@ -1171,6 +1210,46 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     if (!supported || !(ic->ic_if.if_flags & IFF_RUNNING) || scanPending) {
         explicit_bzero(&join, sizeof(join));
         return !supported ? kIOReturnUnsupported : kIOReturnBusy;
+    }
+    if (enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192) {
+        bool hasAkm12 = AirportWCL::rsnHasAkm(join.rsn, join.rsnLength, 12);
+        bool hasGcmp256 = AirportWCL::rsnHasPairwiseCipher(join.rsn,
+            join.rsnLength, 9);
+        bool hasBipGmac256 = AirportWCL::rsnHasGroupMgmtCipher(join.rsn,
+            join.rsnLength, 12);
+        if (!hasAkm12 && !join.rsnLength) {
+            auto node = ieee80211_find_node(ic, join.bssid);
+            hasAkm12 = node && (node->ni_rsnakms &
+                IEEE80211_AKM_SHA384_8021X);
+            hasGcmp256 = node && (node->ni_rsnciphers &
+                IEEE80211_CIPHER_GCMP_256);
+            hasBipGmac256 = node && (node->ni_rsngroupmgmtcipher ==
+                IEEE80211_CIPHER_BIP_GMAC_256);
+        }
+        if (!(ic->ic_caps & IEEE80211_C_MFP) ||
+            !(ic->ic_caps & IEEE80211_C_GCMP_256) ||
+            !hasAkm12 || !hasGcmp256 || !hasBipGmac256) {
+            XYLog("%s Suite-B-192 requires AKM 12, GCMP-256, BIP-GMAC-256 and PMF\n",
+                __FUNCTION__);
+            explicit_bzero(&join, sizeof(join));
+            return kIOReturnUnsupported;
+        }
+        ic->ic_rsngroupmgmtcipher = IEEE80211_CIPHER_BIP_GMAC_256;
+    } else if (enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only) {
+        bool hasAkm5 = AirportWCL::rsnHasAkm(join.rsn, join.rsnLength, 5);
+        if (!hasAkm5 && !join.rsnLength) {
+            auto node = ieee80211_find_node(ic, join.bssid);
+            hasAkm5 = node &&
+                (node->ni_rsnakms & IEEE80211_AKM_SHA256_8021X);
+        }
+        if (!(ic->ic_caps & IEEE80211_C_MFP) ||
+            !hasAkm5) {
+            XYLog("%s WPA3 Enterprise requires AKM 5 and a native PMF path\n",
+                __FUNCTION__);
+            explicit_bzero(&join, sizeof(join));
+            return kIOReturnUnsupported;
+        }
     }
     unsigned joinChannel = 0;
     AirportWCL::ChannelBand joinBand = AirportWCL::ChannelBand::GHz2;
@@ -1204,11 +1283,19 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     clearWCLPMKSA();
     ic->ic_flags &= ~(IEEE80211_F_AUTO_JOIN | IEEE80211_F_PSK);
     ic->ic_wcl_enterprise = enterprise;
+    ic->ic_wcl_enterprise_mode = wclEnterpriseMode(enterpriseMode);
+    if (enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only ||
+        enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
+        ic->ic_flags |= IEEE80211_F_MFPR;
+    else
+        ic->ic_flags &= ~IEEE80211_F_MFPR;
 
     if (personal || sae || enterprise || owe) {
-        ieee80211_wpaparams wpa = wclJoinWpaParams(join, sae, owe);
+        ieee80211_wpaparams wpa = wclJoinWpaParams(join, sae, owe, enterpriseMode);
         int error = ieee80211_ioctl_setwpaparms(ic, &wpa);
         if (error && error != ENETRESET) {
+            ieee80211_disable_rsn(ic);
             clearWCLSAE(ic);
             clearWCLDerivedCredential();
             explicit_bzero(&join, sizeof(join));
@@ -1259,12 +1346,27 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
                 memcpy(ic->ic_psk, join.key, sizeof(ic->ic_psk));
             }
             ic->ic_flags |= IEEE80211_F_PSK;
-        } else if (!sae && join.keyLength == IEEE80211_PMK_LEN) {
+        } else if (!sae && (join.keyLength == IEEE80211_PMK_LEN ||
+                   join.keyLength == IEEE80211_PMK_MAX_LEN)) {
             bool cached = true;
+            enum ieee80211_akm akm = IEEE80211_AKM_8021X;
+            if (enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
+                akm = IEEE80211_AKM_SHA384_8021X;
+            else if (enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only ||
+                     enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition)
+                akm = IEEE80211_AKM_SHA256_8021X;
             if (join.upperAuth & (APPLE80211_AUTHTYPE_WPA | APPLE80211_AUTHTYPE_WPA2))
-                cached = ieee80211_pmksa_add(ic, IEEE80211_AKM_8021X, join.bssid, join.key, 0) != nullptr;
+                cached = ieee80211_pmksa_add(ic, akm, join.bssid, join.key,
+                    join.keyLength, 0) != nullptr;
             if (cached && (join.upperAuth & APPLE80211_AUTHTYPE_SHA256_8021X))
-                cached = ieee80211_pmksa_add(ic, IEEE80211_AKM_SHA256_8021X, join.bssid, join.key, 0) != nullptr;
+                cached = ieee80211_pmksa_add(ic, IEEE80211_AKM_SHA256_8021X,
+                    join.bssid, join.key, join.keyLength, 0) != nullptr;
+            if (cached && enterpriseMode != AirportWCL::EnterpriseMode::None &&
+                !(join.upperAuth & (APPLE80211_AUTHTYPE_WPA |
+                    APPLE80211_AUTHTYPE_WPA2 |
+                    APPLE80211_AUTHTYPE_SHA256_8021X)))
+                cached = ieee80211_pmksa_add(ic, akm, join.bssid, join.key,
+                    join.keyLength, 0) != nullptr;
             if (!cached) {
                 clearWCLPMKSA();
                 explicit_bzero(&join, sizeof(join));
@@ -1314,6 +1416,8 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
         ic->ic_wcl_join_requested = false;
         clearWCLPMKSA();
         ic->ic_wcl_enterprise = false;
+        ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+        ic->ic_flags &= ~IEEE80211_F_MFPR;
         explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
         clearWCLSAE(ic);
         clearWCLDerivedCredential();
@@ -1363,6 +1467,8 @@ void AirportItlwmSkywalkInterface::finishWCLJoin(uint16_t status, uint16_t reaso
         bzero(ic->ic_wcl_peer_mld_addr, sizeof(ic->ic_wcl_peer_mld_addr));
         clearWCLPMKSA();
         ic->ic_wcl_enterprise = false;
+        ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+        ic->ic_flags &= ~IEEE80211_F_MFPR;
         explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
         clearWCLSAE(ic);
     }
@@ -1409,7 +1515,9 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
     clearWCLSAE(ic);
     clearWCLPMKSA();
     ic->ic_wcl_enterprise = false;
-    ic->ic_flags &= ~(IEEE80211_F_PSK | IEEE80211_F_DESBSSID);
+    ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+    ic->ic_flags &= ~(IEEE80211_F_PSK | IEEE80211_F_DESBSSID |
+        IEEE80211_F_MFPR);
     ic->ic_des_esslen = 0;
     bzero(ic->ic_des_essid, sizeof(ic->ic_des_essid));
     return kIOReturnSuccess;
@@ -1497,6 +1605,8 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                 ic->ic_wcl_join_requested = false;
                 clearWCLPMKSA();
                 ic->ic_wcl_enterprise = false;
+                ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
+                ic->ic_flags &= ~IEEE80211_F_MFPR;
                 explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
                 clearWCLSAE(ic);
             }

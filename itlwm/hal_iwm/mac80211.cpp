@@ -916,9 +916,15 @@ iwm_rx_hwdecrypt(struct iwm_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
     ni = ieee80211_find_rxnode(ic, wh);
     /* Handle hardware decryption. */
     if ((ni->ni_flags & IEEE80211_NODE_RXPROT) &&
-        ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_CCMP) {
+        (ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_CCMP ||
+         (ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_GCMP_256 &&
+          (ic->ic_caps & IEEE80211_C_GCMP_256)))) {
+        uint32_t expected_sec =
+            ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_GCMP_256 ?
+            IWM_RX_MPDU_RES_STATUS_SEC_EXT_ENC :
+            IWM_RX_MPDU_RES_STATUS_SEC_CCM_ENC;
         if ((rx_pkt_status & IWM_RX_MPDU_RES_STATUS_SEC_ENC_MSK) !=
-            IWM_RX_MPDU_RES_STATUS_SEC_CCM_ENC) {
+            expected_sec) {
             ic->ic_stats.is_ccmp_dec_errs++;
             ret = 1;
             goto out;
@@ -1870,7 +1876,9 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     } else if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
         k = ieee80211_get_txkey(ic, wh, ni);
         if ((k->k_flags & IEEE80211_KEY_GROUP) ||
-            (k->k_cipher != IEEE80211_CIPHER_CCMP)) {
+            (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+             (k->k_cipher != IEEE80211_CIPHER_GCMP_256 ||
+              !(ic->ic_caps & IEEE80211_C_GCMP_256)))) {
             if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
                 return ENOBUFS;
             /* 802.11 header may have moved. */
@@ -1878,7 +1886,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
             totlen = mbuf_pkthdr_len(m);
             k = NULL; /* skip hardware crypto below */
         } else {
-            /* HW appends CCMP MIC */
+            /* HW appends CCMP/GCMP MIC. */
             totlen += IEEE80211_CCMP_HDRLEN;
         }
     }
@@ -1942,8 +1950,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     /* Copy 802.11 header in TX command. */
     memcpy(((uint8_t *)tx) + sizeof(*tx), wh, hdrlen);
     
-    if  (k != NULL && k->k_cipher == IEEE80211_CIPHER_CCMP) {
-        /* Trim 802.11 header and prepend CCMP IV. */
+    if (k != NULL) {
+        /* Trim 802.11 header and prepend CCMP/GCMP IV. */
         mbuf_adj(m, hdrlen - IEEE80211_CCMP_HDRLEN);
         ivp = mtod(m, u_int8_t *);
         k->k_tsc++;    /* increment the 48-bit PN */
@@ -1956,8 +1964,14 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         ivp[6] = k->k_tsc >> 32; /* PN4 */
         ivp[7] = k->k_tsc >> 40; /* PN5 */
         
-        tx->sec_ctl = IWM_TX_CMD_SEC_CCM;
-        memcpy(tx->key, k->k_key, MIN(sizeof(tx->key), k->k_len));
+        if (k->k_cipher == IEEE80211_CIPHER_GCMP_256) {
+            tx->sec_ctl = IWM_TX_CMD_SEC_GCMP |
+                IWM_TX_CMD_SEC_KEY_FROM_TABLE;
+            tx->key[0] = k->k_id;
+        } else {
+            tx->sec_ctl = IWM_TX_CMD_SEC_CCM;
+            memcpy(tx->key, k->k_key, MIN(sizeof(tx->key), k->k_len));
+        }
     } else {
         /* Trim 802.11 header. */
         mbuf_adj(m, hdrlen);
@@ -3901,22 +3915,34 @@ iwm_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     ItlIwm *that = container_of(sc, ItlIwm, com);
     
     if ((k->k_flags & IEEE80211_KEY_GROUP) ||
-        k->k_cipher != IEEE80211_CIPHER_CCMP)  {
+        (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+         k->k_cipher != IEEE80211_CIPHER_GCMP_256) ||
+        (k->k_cipher == IEEE80211_CIPHER_GCMP_256 &&
+         !(ic->ic_caps & IEEE80211_C_GCMP_256)))  {
         /* Fallback to software crypto for other ciphers. */
         return (ieee80211_set_key(ic, ni, k));
     }
     
+    if (!isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_TKIP_MIC_KEYS) &&
+        k->k_cipher == IEEE80211_CIPHER_GCMP_256)
+        return ieee80211_set_key(ic, ni, k);
     if (!isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_TKIP_MIC_KEYS))
         return that->iwm_set_key_v1(ic, ni, k);
     
     memset(&cmd, 0, sizeof(cmd));
     
-    cmd.common.key_flags = htole16(IWM_STA_KEY_FLG_CCM |
+    cmd.common.key_flags = htole16(
+                                   (k->k_cipher == IEEE80211_CIPHER_GCMP_256 ?
+                                    IWM_STA_KEY_FLG_GCMP : IWM_STA_KEY_FLG_CCM) |
                                    IWM_STA_KEY_FLG_WEP_KEY_MAP |
                                    ((k->k_id << IWM_STA_KEY_FLG_KEYID_POS) &
                                     IWM_STA_KEY_FLG_KEYID_MSK));
     if (k->k_flags & IEEE80211_KEY_GROUP)
         cmd.common.key_flags |= htole16(IWM_STA_KEY_MULTICAST);
+    if (k->k_cipher == IEEE80211_CIPHER_GCMP_256)
+        cmd.common.key_flags |= htole16(IWM_STA_KEY_FLG_KEY_32BYTES);
+    if (ni != NULL && (ni->ni_flags & IEEE80211_NODE_MFP))
+        cmd.common.key_flags |= htole16(IWM_STA_KEY_MFP);
     
     memcpy(cmd.common.key, k->k_key, MIN(sizeof(cmd.common.key), k->k_len));
     cmd.common.key_offset = 0;
@@ -3957,7 +3983,10 @@ iwm_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     ItlIwm *that = container_of(sc, ItlIwm, com);
     
     if ((k->k_flags & IEEE80211_KEY_GROUP) ||
-        (k->k_cipher != IEEE80211_CIPHER_CCMP)) {
+        (k->k_cipher != IEEE80211_CIPHER_CCMP &&
+         k->k_cipher != IEEE80211_CIPHER_GCMP_256) ||
+        (k->k_cipher == IEEE80211_CIPHER_GCMP_256 &&
+         !(ic->ic_caps & IEEE80211_C_GCMP_256))) {
         /* Fallback to software crypto for other ciphers. */
         ieee80211_delete_key(ic, ni, k);
         return;
@@ -3966,6 +3995,11 @@ iwm_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     if ((sc->sc_flags & IWM_FLAG_STA_ACTIVE) == 0)
         return;
     
+    if (!isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_TKIP_MIC_KEYS) &&
+        k->k_cipher == IEEE80211_CIPHER_GCMP_256) {
+        ieee80211_delete_key(ic, ni, k);
+        return;
+    }
     if (!isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_TKIP_MIC_KEYS))
         return that->iwm_delete_key_v1(ic, ni, k);
     
@@ -6146,6 +6180,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     ic->ic_caps =
     IEEE80211_C_WEP |        /* WEP */
     IEEE80211_C_RSN |        /* WPA/RSN */
+    IEEE80211_C_MFP |        /* Intel mvm firmware supports 802.11w */
     IEEE80211_C_SCANALL |    /* device scans all channels at once */
     IEEE80211_C_SCANALLBAND |    /* device scans all bands at once */
     IEEE80211_C_MONITOR |    /* monitor mode supported */

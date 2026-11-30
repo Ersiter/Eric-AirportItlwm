@@ -3693,6 +3693,7 @@ struct iwx_rx_mpdu_res_start {
 #define IWX_RX_MPDU_RES_STATUS_SEC_CCM_ENC        (2 << 8)
 #define IWX_RX_MPDU_RES_STATUS_SEC_TKIP_ENC        (3 << 8)
 #define IWX_RX_MPDU_RES_STATUS_SEC_EXT_ENC        (4 << 8)
+#define IWX_RX_MPDU_RES_STATUS_SEC_GCM_ENC        (5 << 8)
 #define IWX_RX_MPDU_RES_STATUS_SEC_CCM_CMAC_ENC        (6 << 8)
 #define IWX_RX_MPDU_RES_STATUS_SEC_ENC_ERR        (7 << 8)
 #define IWX_RX_MPDU_RES_STATUS_SEC_ENC_MSK        (7 << 8)
@@ -5940,10 +5941,12 @@ struct iwx_tlc_update_notif {
 #define IWX_TX_CMD_SEC_CCM        0x02
 #define IWX_TX_CMD_SEC_TKIP        0x03
 #define IWX_TX_CMD_SEC_EXT        0x04
+#define IWX_TX_CMD_SEC_GCMP        0x05
 #define IWX_TX_CMD_SEC_MSK        0x07
 #define IWX_TX_CMD_SEC_WEP_KEY_IDX_POS    6
 #define IWX_TX_CMD_SEC_WEP_KEY_IDX_MSK    0xc0
 #define IWX_TX_CMD_SEC_KEY128        0x08
+#define IWX_TX_CMD_SEC_KEY_FROM_TABLE    0x10
 
 /* TODO: how does these values are OK with only 16 bit variable??? */
 /*
@@ -7610,6 +7613,7 @@ struct iwx_umac_scan_iter_complete_notif {
 #define IWX_STA_KEY_FLG_CCM        (2 << 0)
 #define IWX_STA_KEY_FLG_TKIP        (3 << 0)
 #define IWX_STA_KEY_FLG_EXT        (4 << 0)
+#define IWX_STA_KEY_FLG_GCMP        (5 << 0)
 #define IWX_STA_KEY_FLG_CMAC        (6 << 0)
 #define IWX_STA_KEY_FLG_ENC_UNKNOWN    (7 << 0)
 #define IWX_STA_KEY_FLG_EN_MSK        (7 << 0)
@@ -7618,6 +7622,7 @@ struct iwx_umac_scan_iter_complete_notif {
 #define IWX_STA_KEY_FLG_KEYID_MSK    (3 << IWX_STA_KEY_FLG_KEYID_POS)
 #define IWX_STA_KEY_NOT_VALID        (1 << 11)
 #define IWX_STA_KEY_FLG_WEP_13BYTES    (1 << 12)
+#define IWX_STA_KEY_FLG_KEY_32BYTES    (1 << 12)
 #define IWX_STA_KEY_MULTICAST        (1 << 14)
 #define IWX_STA_KEY_MFP            (1 << 15)
 
