@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: be200-tahoe-build
+  group: eric-airportitlwm-build
   cancel-in-progress: false
 
 jobs:
@@ -48,8 +48,12 @@ jobs:
             scripts/Collect-EricWirelessDiagnostics.command > "$collector"
           grep -qx "wireless_log_level=$collector_level" "$collector"
           chmod 755 "$collector"
-          for variant in Sonoma14.0 Sonoma14.4 Sequoia-15.2-15.3 Sequoia-15.4-and-later Tahoe-26.0-26.3 Tahoe-26.4-and-later GoldenGate; do
-            platform="${variant%%-*}"
+          for variant in Sonoma-14.0-14.3 Sonoma-14.4-and-later Sequoia-15.2-15.3 Sequoia-15.4-and-later Tahoe-26.0-26.3 Tahoe-26.4-and-later GoldenGate-27; do
+            case "$variant" in
+              Sonoma-14.0-14.3) platform=Sonoma14.0 ;;
+              Sonoma-14.4-and-later) platform=Sonoma14.4 ;;
+              *) platform="${variant%%-*}" ;;
+            esac
             flags=()
             if [[ "$variant" == Tahoe-26.0-26.3 ]]; then
               flags+=('OTHER_CPLUSPLUSFLAGS=$(inherited) -DITL_TAHOE_25D2140')
@@ -67,12 +71,14 @@ jobs:
                 exit 1
               }
             product="$PWD/build/$variant/products/$CONFIGURATION/$platform/AirportItlwm.kext"
-            dwarfdump --uuid "$product/Contents/MacOS/AirportItlwm" > "artifacts/UUID-$variant.txt"
-            ditto -c -k --keepParent "$product" "artifacts/AirportItlwm-$variant.zip"
-            zip -q -j "artifacts/AirportItlwm-$variant.zip" "$collector"
+            metadata="$PWD/build/$variant/metadata"
+            mkdir -p "$metadata"
+            dwarfdump --uuid "$product/Contents/MacOS/AirportItlwm" > "$metadata/UUID.txt"
+            package="$PWD/artifacts/AirportItlwm-$variant-$CONFIGURATION.zip"
+            ditto -c -k --keepParent "$product" "$package"
+            zip -q -j "$package" "$collector" "$metadata/UUID.txt" logs/source-commit.txt LICENSE iwlwifi-firmware-license
+            unzip -tq "$package"
           done
-          cp logs/source-commit.txt artifacts/
-          cp LICENSE iwlwifi-firmware-license docs/BE200.md artifacts/
       - name: Upload compiler logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -80,94 +86,59 @@ jobs:
           name: build-logs-${{ github.sha }}
           path: logs/
           retention-days: 7
-      - name: Upload Sonoma14.0 build
+      - name: Upload Sonoma-14.0-14.3 build
         uses: actions/upload-artifact@v4
         with:
-          name: AirportItlwm-Sonoma14.0-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Sonoma14.0.zip
-            artifacts/UUID-Sonoma14.0.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          name: AirportItlwm-Sonoma-14.0-14.3-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: artifacts/AirportItlwm-Sonoma-14.0-14.3-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
-      - name: Upload Sonoma14.4 build
+      - name: Upload Sonoma-14.4-and-later build
         uses: actions/upload-artifact@v4
         with:
-          name: AirportItlwm-Sonoma14.4-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Sonoma14.4.zip
-            artifacts/UUID-Sonoma14.4.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          name: AirportItlwm-Sonoma-14.4-and-later-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: artifacts/AirportItlwm-Sonoma-14.4-and-later-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Upload Sequoia-15.2-15.3 build
         uses: actions/upload-artifact@v4
         with:
           name: AirportItlwm-Sequoia-15.2-15.3-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Sequoia-15.2-15.3.zip
-            artifacts/UUID-Sequoia-15.2-15.3.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          path: artifacts/AirportItlwm-Sequoia-15.2-15.3-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Upload Sequoia-15.4-and-later build
         uses: actions/upload-artifact@v4
         with:
           name: AirportItlwm-Sequoia-15.4-and-later-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Sequoia-15.4-and-later.zip
-            artifacts/UUID-Sequoia-15.4-and-later.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          path: artifacts/AirportItlwm-Sequoia-15.4-and-later-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Upload Tahoe-26.0-26.3 build
         uses: actions/upload-artifact@v4
         with:
           name: AirportItlwm-Tahoe-26.0-26.3-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Tahoe-26.0-26.3.zip
-            artifacts/UUID-Tahoe-26.0-26.3.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          path: artifacts/AirportItlwm-Tahoe-26.0-26.3-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Upload Tahoe-26.4-and-later build
         uses: actions/upload-artifact@v4
         with:
           name: AirportItlwm-Tahoe-26.4-and-later-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-Tahoe-26.4-and-later.zip
-            artifacts/UUID-Tahoe-26.4-and-later.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          path: artifacts/AirportItlwm-Tahoe-26.4-and-later-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
-      - name: Upload GoldenGate build
+      - name: Upload GoldenGate-27 build
         uses: actions/upload-artifact@v4
         with:
-          name: AirportItlwm-GoldenGate-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: |
-            artifacts/AirportItlwm-GoldenGate.zip
-            artifacts/UUID-GoldenGate.txt
-            artifacts/source-commit.txt
-            artifacts/LICENSE
-            artifacts/iwlwifi-firmware-license
-            artifacts/BE200.md
+          name: AirportItlwm-GoldenGate-27-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: artifacts/AirportItlwm-GoldenGate-27-${{ inputs.configuration || 'Debug' }}.zip
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error

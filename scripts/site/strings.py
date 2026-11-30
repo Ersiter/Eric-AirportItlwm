@@ -16,7 +16,7 @@ URLS = {
     'forbidden': 'https://github.com/retropineaple/ForbiddenItlwm',
     'simplebcm': 'https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0',
     'apple_eap8021x': 'https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f',
-    'goldengate': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/AirportItlwm/WCL/GoldenGate.md',
+    'goldengate': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md',
     'crazyhulk': 'https://github.com/crazyhulk',
     'owl': 'https://github.com/seemoo-lab/owl',
     'acidanthera': 'https://github.com/acidanthera',
@@ -31,11 +31,11 @@ URLS = {
     'bt_releases': 'https://github.com/Ersiter/Eric-BlueToolFixup/releases',
     'issues': 'https://github.com/Ersiter/Eric-AirportItlwm/issues',
     'newissue': 'https://github.com/Ersiter/Eric-AirportItlwm/issues/new',
-    'plist': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/AirportItlwm/WCL/Info.plist',
-    'enterprise': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/docs/WPA3-Enterprise.md',
-    'be200md': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/docs/BE200.md',
-    'license': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/LICENSE',
-    'fwlicense': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/be200-tahoe/iwlwifi-firmware-license',
+    'plist': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist',
+    'enterprise': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md',
+    'be200md': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/BE200.md',
+    'license': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/LICENSE',
+    'fwlicense': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/iwlwifi-firmware-license',
 }
 
 # code shown in the menu, folder under docs/ ('' = site root), native name, value for <html lang>
@@ -123,7 +123,7 @@ S['en-US'] = dict(
     install_h2='Install',
     steps=['Download the package for your macOS from [Releases](releases): `Tahoe-26.0-26.3` / '
      '`Tahoe-26.4-and-later` for macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` for macOS 15.2 or '
-     'later, `Sonoma14.0` / `Sonoma14.4` for macOS 14, `macOS27-GoldenGate` for macOS 27. **Release** for '
+     'later, `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later` for macOS 14, `GoldenGate-27` for macOS 27. **Release** for '
      'daily use; **Debug** keeps the diagnostic logs a report needs.',
      'Put the kext in `EFI/OC/Kexts/` and add it to `Kernel → Add`. Enable only one Intel Wi-Fi kext per '
      'boot. If one config boots both systems, limit each kext to its system: Tahoe 26.0–26.3.x '
@@ -225,8 +225,8 @@ S['zh-Hans'] = dict(
     cards_p='所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。暂不支持：Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`），它需要本项目尚未提供的固件。',
     install_h2='安装',
     steps=['在 [Releases](releases) 下载对应系统的包：macOS 26 用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 及以上用 '
-     '`Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma14.0` / `Sonoma14.4`，macOS 27 用 '
-     '`macOS27-GoldenGate`。日常用 **Release**；**Debug** 保留反馈问题所需的诊断日志。',
+     '`Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later`，macOS 27 用 '
+     '`GoldenGate-27`。日常用 **Release**；**Debug** 保留反馈问题所需的诊断日志。',
      '放进 `EFI/OC/Kexts/`，在 `Kernel → Add` 里添加，每次启动只加载一份 Intel 无线驱动。一份配置同时引导两个系统时，各版本各自限定：Tahoe 26.0–26.3.x '
      '(`25.0.0`–`25.3.99`), Tahoe 26.4–26.x (`25.4.0`–`25.99.99`)，Sequoia 15.2–15.3.x (`24.2.0`–`24.3.99`), '
      'Sequoia 15.4–15.x (`24.4.0`–`24.99.99`)，Sonoma 14.0–14.3（`23.0.0`–`23.3.99`）、Sonoma '
@@ -318,8 +318,8 @@ S['zh-Hant'] = dict(
     cards_p='所有網卡的韌體都已內建。BE 系列依硬體版本選擇韌體，先嘗試最高的已適配 API。暫不支援：Wi-Fi 7 的「SC」世代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`），它需要本專案尚未提供的韌體。',
     install_h2='安裝',
     steps=['在 [Releases](releases) 下載對應系統的套件：macOS 26 使用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 '
-     '以上使用 `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 使用 `Sonoma14.0` / `Sonoma14.4`，macOS 27 '
-     '使用 `macOS27-GoldenGate`。日常使用 **Release**；**Debug** 保留回報問題所需的診斷日誌。',
+     '以上使用 `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 使用 `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later`，macOS 27 '
+     '使用 `GoldenGate-27`。日常使用 **Release**；**Debug** 保留回報問題所需的診斷日誌。',
      '放進 `EFI/OC/Kexts/`，並在 `Kernel → Add` 中加入，每次開機只載入一份 Intel 無線驅動。同一份設定同時開機兩個系統時，各版本各自限定：Tahoe '
      '26.0–26.3.x (`25.0.0`–`25.3.99`), Tahoe 26.4–26.x (`25.4.0`–`25.99.99`)，Sequoia 15.2–15.3.x '
      '(`24.2.0`–`24.3.99`), Sequoia 15.4–15.x (`24.4.0`–`24.99.99`)，Sonoma 14.0–14.3 (`23.0.0`–`23.3.99`), '
@@ -428,7 +428,7 @@ S['de'] = dict(
     install_h2='Installation',
     steps=['Lade das Paket für dein macOS von [Releases](releases) herunter: `Tahoe-26.0-26.3` / '
      '`Tahoe-26.4-and-later` für macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` für macOS 15.2 '
-     'oder neuer, `Sonoma14.0` / `Sonoma14.4` für macOS 14, `macOS27-GoldenGate` für macOS 27. **Release** '
+     'oder neuer, `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later` für macOS 14, `GoldenGate-27` für macOS 27. **Release** '
      'für den Alltag; **Debug** behält die Diagnose-Logs, die ein Fehlerbericht braucht.',
      'Lege die Kext in `EFI/OC/Kexts/` und trage sie unter `Kernel → Add` ein. Lade pro Start nur eine '
      'Intel-WLAN-Kext. Startet eine Konfiguration beide Systeme, begrenze jede Kext auf ihr System: Tahoe '
@@ -550,7 +550,7 @@ S['fr'] = dict(
     install_h2='Installation',
     steps=['Téléchargez le paquet correspondant à votre macOS depuis [Releases](releases) : `Tahoe-26.0-26.3` / '
      '`Tahoe-26.4-and-later` pour macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` pour macOS 15.2 '
-     'ou ultérieur, `Sonoma14.0` / `Sonoma14.4` pour macOS 14, `macOS27-GoldenGate` pour macOS 27. '
+     'ou ultérieur, `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later` pour macOS 14, `GoldenGate-27` pour macOS 27. '
      '**Release** pour un usage quotidien ; **Debug** conserve les journaux de diagnostic dont un rapport a '
      'besoin.',
      "Placez la kext dans `EFI/OC/Kexts/` et ajoutez-la dans `Kernel → Add`. Ne chargez qu'une seule kext "
@@ -669,8 +669,8 @@ S['ru'] = dict(
     cards_p='Прошивка каждой карты встроена в кекст. Для семейства BE прошивку выбирает ревизия оборудования, и сначала пробуется самая высокая из адаптированных версий API. Пока не поддерживается: поколение «SC» Wi-Fi 7 (BE211/BE213, `6E70` `D240` `D340` `E340` `E440` `9327`), которому нужна прошивка, не входящая в этот проект.',
     install_h2='Установка',
     steps=['Скачайте в [Releases](releases) пакет для вашей macOS: `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later` для '
-     'macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` для macOS 15.2 и новее, `Sonoma14.0` / '
-     '`Sonoma14.4` для macOS 14, `macOS27-GoldenGate` для macOS 27. **Release** — для повседневной работы; '
+     'macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` для macOS 15.2 и новее, `Sonoma-14.0-14.3` / '
+     '`Sonoma-14.4-and-later` для macOS 14, `GoldenGate-27` для macOS 27. **Release** — для повседневной работы; '
      '**Debug** сохраняет диагностические журналы, нужные для отчёта.',
      'Положите кекст в `EFI/OC/Kexts/` и добавьте его в `Kernel → Add`. Загружайте только один кекст Wi-Fi '
      'от Intel при каждом запуске. Если одна конфигурация загружает обе системы, ограничьте каждый кекст '

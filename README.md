@@ -55,7 +55,7 @@ The firmware for every card is built into the kext. For the BE family the hardwa
 
 ## Install
 
-1. Download the package for your macOS from [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases): `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later` for macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` for macOS 15.2 or later, `Sonoma14.0` / `Sonoma14.4` for macOS 14, `macOS27-GoldenGate` for macOS 27. **Release** for daily use; **Debug** keeps the diagnostic logs a report needs.
+1. Download the package for your macOS from [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases): `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later` for macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` for macOS 15.2 or later, `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later` for macOS 14, `GoldenGate-27` for macOS 27. **Release** for daily use; **Debug** keeps the diagnostic logs a report needs.
 2. Put the kext in `EFI/OC/Kexts/` and add it to `Kernel → Add`. Enable only one Intel Wi-Fi kext per boot. If one config boots both systems, limit each kext to its system: Tahoe 26.0–26.3.x (`25.0.0`–`25.3.99`), Tahoe 26.4–26.x (`25.4.0`–`25.99.99`), Sequoia 15.2–15.3.x (`24.2.0`–`24.3.99`), Sequoia 15.4–15.x (`24.4.0`–`24.99.99`), Sonoma 14.0–14.3 (`23.0.0`–`23.3.99`), Sonoma 14.4–14.x (`23.4.0`–`23.99.99`), Golden Gate `27.0.0`–`27.99.99`.
 3. Do not combine it with OpenCore Legacy Patcher's "Modern Wireless" root patches or any IO80211 / Skywalk replacement: this driver uses the system's own Wi-Fi stack.
 4. Keep a bootable copy of your EFI and test from a USB stick first.
