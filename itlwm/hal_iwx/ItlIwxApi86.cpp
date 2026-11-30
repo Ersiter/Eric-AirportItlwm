@@ -39,7 +39,9 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     uint16_t gen_flags = 0;
 #ifdef AIRPORT_WCL
     struct ieee80211com *ic = &sc->sc_ic;
-    const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
+    // A standing P2P link still needs home time after infrastructure disconnects.
+    const bool activeLink = bgscan || (sc->sc_use_mld_api && sc->sc_listener_up);
+    const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, activeLink,
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN));
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
