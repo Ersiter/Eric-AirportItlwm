@@ -1859,7 +1859,8 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
     const uint64_t marginUs = group || shortFrame ? guardUs : kDataMarginUs;
     if (now >= end || end - now < marginUs)
         return end;
-    if (shortFrame) {
+    if (!group) {
+        // A frame we just received on this channel is newer than the predicted peer boundary.
         for (const auto &peer : fPeers) {
             if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
                 peer.observedUs && peer.observedUs <= now && now - peer.observedUs <= kPeerHeardUs)
@@ -1936,19 +1937,11 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         }
         return from;
     };
-    // A frame from the peer on this channel a moment ago: it is here whatever the prediction says.
-    bool heard = false;
-    for (const auto &record : fPeers)
-        if (IEEE80211_ADDR_EQ(&record.mac, address) && record.observedChannel == chan && record.observedUs &&
-            record.observedUs <= now && now - record.observedUs <= kPeerHeardUs)
-            heard = true;
     for (unsigned i = 0; i <= 16 && candidate + marginUs <= end; i++) {
         if (channelAt(candidate) == chan) {
-            const uint64_t at = heard && candidate == now ? now : MAX(candidate, runStart(candidate) + kPeerLeadUs);
+            const uint64_t at = MAX(candidate, runStart(candidate) + kPeerLeadUs);
             if (at + marginUs <= runEnd(candidate))
                 return at;
-        } else if (heard && candidate == now) {
-            return now;
         }
         candidate = boundaryAfter(candidate);
     }
@@ -2147,10 +2140,11 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const bool allowHome = !associated || homeOnly || awCanListenOnHome(ic, home);
     const uint8_t listener = ic->ic_awdl_listener_chan;
     const bool mldRoc = ic->ic_awdl_standalone_roc && !listener;
-    const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !listener && !homeOnly;
-    const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
+    const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
+        (!listener || standingLimit);
+    const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
     const bool resumeSlot = mldRoc || protectOwnSlots || standingLimit;
     const bool protectedListen = standingLimit || mldRoc;
     const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
@@ -2445,8 +2439,14 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             // RX can run while the firmware command is waiting for its reply.
             // Only a hunt still waiting on its timer may be replaced by RX.
             that->fListenNextHuntGapUs = 0;
-            const bool offChannel = associated && ic->ic_awdl_listen_home && !ic->ic_awdl_listener_chan &&
+            const bool offChannel = associated && ic->ic_awdl_listen_home &&
+                (!ic->ic_awdl_listener_chan || ic->ic_awdl_listener_dwell_limit_tu) &&
                 !ic->ic_awdl_home_chan && chan != home;
+            if (offChannel && now < that->fInfraNextRocUs) {
+                --that->fListenSlot;
+                that->scheduleAlignedListen(that->fInfraNextRocUs);
+                return;
+            }
             // A full AW can fit within one beacon interval. Return home for
             // the next full interval before asking for another foreign channel.
             const uint32_t homeTU = associated ? ic->ic_bss->ni_intval : 0;
