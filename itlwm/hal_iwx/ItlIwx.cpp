@@ -4838,8 +4838,8 @@ iwx_reorder_timer_expired(void *arg)
          * pointing to the first unexpired frame - modify reorder timeout
          * accordingly.
          */
-        timeout_add_usec(&buf->reorder_timer,
-                         RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+        timersub(&expiry, &now, &timeout);
+        timeout_add_msec(&buf->reorder_timer, (timeout.tv_usec + 999) / 1000);
     }
     
     splx(s);
@@ -6605,8 +6605,9 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
 
 set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
-        timeout_add_usec(&reorder_buf->reorder_timer,
-            RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+        // New frames must not postpone a gap that is already being timed.
+        if (!timeout_pending(&reorder_buf->reorder_timer))
+            timeout_add_usec(&reorder_buf->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
     } else
         timeout_del(&reorder_buf->reorder_timer);
 }
@@ -6833,12 +6834,12 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
         entries[index].rate_n_flags = rate_n_flags;
         entries[index].device_timestamp = device_timestamp;
         memcpy(&entries[index].rxi, rxi, sizeof(entries[index].rxi));
+        getmicrouptime(&entries[index].reorder_time);
     }
 
     /* put in reorder buffer */
     ml_enqueue(&entries[index].frames, m);
     buffer->num_stored++;
-    getmicrouptime(&entries[index].reorder_time);
 
     if (is_amsdu) {
         buffer->last_amsdu = sn;
@@ -6858,6 +6859,8 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
      */
     if (!is_amsdu || last_subframe)
         iwx_release_frames(sc, ni, rxba, buffer, nssn, ml);
+    else if (!timeout_pending(&buffer->reorder_timer))
+        timeout_add_usec(&buffer->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
 
     ieee80211_release_node(ic, ni);
     return 1;
