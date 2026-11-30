@@ -80,10 +80,94 @@ jobs:
           name: build-logs-${{ github.sha }}
           path: logs/
           retention-days: 7
-      - name: Upload experimental build
+      - name: Upload Sonoma14.0 build
         uses: actions/upload-artifact@v4
         with:
-          name: AirportItlwm-Sonoma-through-GoldenGate-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
-          path: artifacts/
+          name: AirportItlwm-Sonoma14.0-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Sonoma14.0.zip
+            artifacts/UUID-Sonoma14.0.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload Sonoma14.4 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-Sonoma14.4-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Sonoma14.4.zip
+            artifacts/UUID-Sonoma14.4.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload Sequoia-15.2-15.3 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-Sequoia-15.2-15.3-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Sequoia-15.2-15.3.zip
+            artifacts/UUID-Sequoia-15.2-15.3.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload Sequoia-15.4-and-later build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-Sequoia-15.4-and-later-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Sequoia-15.4-and-later.zip
+            artifacts/UUID-Sequoia-15.4-and-later.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload Tahoe-26.0-26.3 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-Tahoe-26.0-26.3-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Tahoe-26.0-26.3.zip
+            artifacts/UUID-Tahoe-26.0-26.3.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload Tahoe-26.4-and-later build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-Tahoe-26.4-and-later-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-Tahoe-26.4-and-later.zip
+            artifacts/UUID-Tahoe-26.4-and-later.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload GoldenGate build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirportItlwm-GoldenGate-${{ inputs.configuration || 'Debug' }}-${{ github.sha }}
+          path: |
+            artifacts/AirportItlwm-GoldenGate.zip
+            artifacts/UUID-GoldenGate.txt
+            artifacts/source-commit.txt
+            artifacts/LICENSE
+            artifacts/iwlwifi-firmware-license
+            artifacts/BE200.md
           retention-days: 7
           if-no-files-found: error
