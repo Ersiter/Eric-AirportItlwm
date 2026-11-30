@@ -1,4 +1,4 @@
-name: BE200 Tahoe build
+name: Eric-AirportItlwm Build
 
 on:
   workflow_dispatch:
