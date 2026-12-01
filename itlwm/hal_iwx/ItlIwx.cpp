@@ -8164,6 +8164,16 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.ci.channel = htole32(ieee80211_chan2number(ic, chan));
     cmd.ci.width = iwx_phy_context_width(ic, ctxt);
     cmd.ci.ctrl_pos = iwx_phy_context_ctrl_pos(ic, ctxt);
+    const uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_PHY_CONTEXT_CMD);
+    /*
+     * iwl_mld_phy_fw_action() sets this even without NPCA. PHY command v5
+     * uses it when more than one PHY context is active, including the
+     * infrastructure and AWDL links; keep it zero on the older layouts.
+     */
+    if (phy_ver >= 5 && phy_ver != IWX_FW_CMD_VER_UNKNOWN)
+        cmd.secondary_ctrl_chnl_loc = cmd.ci.ctrl_pos ^
+            IWX_PHY_VHT_CTRL_POS_1_ABOVE;
 
     XYLog("%s: 2ghz=%d, channel=%d, channel_width=%d pos=%d chains static=0x%x, dynamic=0x%x, "
           "rx_ant=0x%x, tx_ant=0x%x\n",
@@ -8198,7 +8208,7 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.rxchain_info |= htole32(active_cnt <<
                                 IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
     /* v4 reserves this word; v5 reuses it for optional SBB parameters. */
-    if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD) >= 4)
+    if (phy_ver >= 4)
         cmd.rxchain_info = 0;
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||

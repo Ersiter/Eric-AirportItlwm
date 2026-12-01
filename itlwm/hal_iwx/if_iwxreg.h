@@ -3535,8 +3535,9 @@ struct iwx_phy_context_cmd_v1 {
  * @action: action to perform, one of FW_CTXT_ACTION_*
  * @lmac_id: the lmac id the phy context belongs to
  * @ci: channel info
- * @rxchain_info: ???
+ * @rxchain_info: reserved in v4; optional SBB parameters in v5
  * @dsp_cfg_flags: set to 0
+ * @secondary_ctrl_chnl_loc: location of the secondary control channel
  * @reserved: reserved to align to 64 bit
  */
 struct iwx_phy_context_cmd {
@@ -3548,9 +3549,16 @@ struct iwx_phy_context_cmd {
     uint32_t lmac_id;
     uint32_t rxchain_info;
     uint32_t dsp_cfg_flags;
-    uint32_t reserved;
+    uint8_t secondary_ctrl_chnl_loc;
+    uint8_t reserved[3];
 } __packed; /* PHY_CONTEXT_CMD_API_VER_3/4/5; rxchain_info reserved/zero in v4/v5 */
 static_assert(sizeof(iwx_phy_context_cmd) == 32, "PHY context v3/v4/v5 command ABI");
+static_assert(offsetof(iwx_phy_context_cmd, lmac_id) == 16,
+    "PHY context lmac_id offset");
+static_assert(offsetof(iwx_phy_context_cmd, rxchain_info) == 20,
+    "PHY context rxchain_info offset");
+static_assert(offsetof(iwx_phy_context_cmd, secondary_ctrl_chnl_loc) == 28,
+    "PHY context secondary control offset");
 
 
 #define IWX_RX_INFO_PHY_CNT 8
