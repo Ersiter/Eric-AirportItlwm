@@ -16938,7 +16938,7 @@ iwx_scan_abort(struct iwx_softc *sc)
         if (!err && status > IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND)
             err = EIO;
         // iwlmld ends an absent scan without waiting for another completion.
-        if (!err && scan_v17 && status == IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND &&
+        if (!err && status == IWX_UMAC_SCAN_ABORT_STATUS_NOT_FOUND &&
             generation == sc->sc_generation && !(sc->sc_flags & IWX_FLAG_SHUTDOWN))
             iwx_endscan(sc, IWX_SCAN_OFFLOAD_COMPLETED, false);
     } else {
