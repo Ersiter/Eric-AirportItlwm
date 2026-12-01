@@ -23690,7 +23690,6 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_caps =
     IEEE80211_C_WEP |        /* WEP */
     IEEE80211_C_RSN |        /* WPA/RSN */
-    IEEE80211_C_MFP |        /* Intel iwlwifi supports 802.11w */
     IEEE80211_C_SCANALL |    /* device scans all channels at once */
     IEEE80211_C_SCANALLBAND |    /* device scans all bands at once */
     IEEE80211_C_MONITOR |    /* monitor mode supported */

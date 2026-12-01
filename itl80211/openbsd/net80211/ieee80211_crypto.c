@@ -541,8 +541,14 @@ ieee80211_derive_ptk(enum ieee80211_akm akm, const u_int8_t *pmk,
     memset(ptk, 0, sizeof(*ptk));
     ptk->kck_len = ieee80211_akm_kck_len(akm);
     ptk->kek_len = ieee80211_akm_kek_len(akm);
-    ptk->tk_len = ieee80211_is_sha384_akm(akm) ?
-        IEEE80211_PTK_TK_MAX_LEN : 16;
+    /*
+     * Preserve the pre-Suite-B output sizes exactly. SHA1 PRF derived a
+     * 32-byte TK for TKIP as well as CCMP; SHA256 KDF used a 48-byte PTK.
+     */
+    if (ieee80211_is_sha384_akm(akm) || !ieee80211_is_sha256_akm(akm))
+        ptk->tk_len = IEEE80211_PTK_TK_MAX_LEN;
+    else
+        ptk->tk_len = 16;
     ptk_len = ptk->kck_len + ptk->kek_len + ptk->tk_len;
 
     /* Min(AA,SPA) || Max(AA,SPA) */
@@ -864,6 +870,7 @@ ieee80211_eapol_key_encrypt(struct ieee80211com *ic,
         break;
     case EAPOL_KEY_DESC_V2:
     case EAPOL_KEY_DESC_V3:
+    case EAPOL_KEY_DESC_USE_AKM:
         if (len < 16 || (len & 7) != 0) {
             /* insert padding */
             n = (len < 16) ? 16 - len : 8 - (len & 7);

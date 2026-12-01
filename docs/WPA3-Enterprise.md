@@ -14,7 +14,7 @@ Hardware validation of the new Enterprise modes is pending.
 | WPA3-Enterprise Only/AKM 5 | `IMPLEMENTED_STATIC_VERIFIED` for the WCL path | AKM 5 and CCMP are forced; MFPC/MFPR are required; AKM 1, TKIP, and WEP downgrade paths fail closed |
 | Suite-B-192/AKM 12 protocol chain | `IMPLEMENTED_STATIC_VERIFIED` | 48-byte PMK, SHA-384 PRF, 24/32/32-byte KCK/KEK/TK, 24-byte EAPOL MIC, GCMP-256, BIP-GMAC-256, and Suite-B PMKID |
 | Intel GCMP-256/BIP-GMAC drivers | `IMPLEMENTED_UNVERIFIED` | Source interfaces and Linux upstream behavior agree; no affected Intel hardware was exercised |
-| Apple MSK/PMK delivery through WCL | `IMPLEMENTED_UNVERIFIED` | Open Apple code supplies a 64-byte MSK; the driver now extracts the 32/48-byte AKM PMK prefix at the WCL boundary, matching `wpa_supplicant` before Linux `nl80211_set_pmk()` |
+| Apple MSK/PMK delivery through WCL | `IMPLEMENTED_UNVERIFIED` | The FIX33 diagnostic showed WCL delivering cipher 9 with a 32-byte value. The driver accepts the observed 32/48-byte PMK form and retains prefix extraction for the older 64-byte Apple EAP MSK form |
 | Apple EAP-TLS/802.1X Suite-B certificate policy | `BLOCKED_BY_EAP_SECURITY_POLICY` | TLS versions, groups, signatures, and certificate constraints are implemented inside Apple's closed supplicant and cannot be proven from this driver |
 | Non-WCL WPA3-Enterprise mode selection | `PARTIAL` | PMK/MSK insertion works, but WPA3-only classification is not proven across the older Apple80211 association ABI |
 | iwn Suite-B-192 | `UNSUPPORTED_BY_HARDWARE` | Firmware can advertise PMF, but the iwn hardware key interface has no GCMP-256 install path |
@@ -84,6 +84,10 @@ the PMKID from the current authenticator/supplicant addresses.
 - Added management-frame MMIE construction/parsing, beacon timestamp masking,
   IPN replay checks, and hardware-path MMIE removal.
 - Added Suite-B PMKSA KCK storage and address-bound PMKID regeneration.
+- Corrected the Key Data Length accessor to read the two bytes immediately
+  before Key Data rather than the first two Key Data bytes.
+- Restored the pre-Suite-B SHA1/SHA256 PTK output sizes and enabled AES Key
+  Wrap for the AKM-defined Suite-B descriptor.
 
 ### WCL and Apple key handoff
 
@@ -92,22 +96,27 @@ the PMKID from the current authenticator/supplicant addresses.
 - WPA3-Enterprise Only is restricted to AKM 5, CCMP, and MFPC/MFPR.
 - Suite-B-192 is restricted to AKM 12, GCMP-256, BIP-GMAC-256, MFPC/MFPR, and
   hardware/firmware GCMP-256 capability.
-- WCL PMK/PMKSA objects accept 32- or 48-byte PMKs. MSK objects accept the
-  64-byte EAP key and pass the 32/48-byte AKM prefix that Linux
-  `nl80211_set_pmk()` expects; PTK/GTK lengths remain unchanged.
+- WCL PMK/PMKSA objects accept 32- or 48-byte PMKs. The measured Tahoe WCL
+  path delivers cipher 9 with 32 bytes; the code also accepts 48 bytes and
+  extracts the AKM prefix from an older 64-byte EAP MSK form.
 - The 48-byte value fits the existing `apple80211_key` `key[32]` plus `pad[30]`
   storage. No private Apple structure length was changed.
+- Legacy WPA2-Enterprise keeps its original AKM 1 set. AKM 5 is added only for
+  WPA3-Enterprise Transition or Only, preventing ordinary WPA2 from being
+  upgraded solely because the AP advertises both AKMs.
 
 ### Intel
 
-- iwm/iwx AX advertises GCMP-256 only when firmware exposes the multi-queue RX
-  capability used by Linux iwlwifi for GCMP.
+- iwm/iwx AX enables GCMP-256 only when firmware exposes the multi-queue RX
+  capability used by Linux iwlwifi for GCMP. MFP is not globally advertised.
 - iwm/iwx AX installs GCMP-256 with the firmware GCMP cipher and 32-byte key
   flag.
-- iwx BZ/GL/BE MLD installs GCMP-256 and BIP-GMAC through `SEC_KEY` version 1.
+- iwx BZ/GL/BE MLD enables MFP, GCMP-256, and BIP-GMAC only when `SEC_KEY`
+  version 1 is available.
 - RX distinguishes old mvm `SEC_EXT` GCMP from new MLD `SEC_GCM`.
-- iwn advertises MFP only when the firmware TLV advertises MFP. Its hardware
-  key API remains CCMP-only, so Suite-B-192 is not advertised.
+- iwn and non-MLD AX paths do not advertise the global MFP capability added by
+  the Enterprise change. iwn's hardware key API remains CCMP-only, so
+  Suite-B-192 is not advertised.
 
 ## Capability matrix
 
@@ -126,9 +135,9 @@ the PMKID from the current authenticator/supplicant addresses.
 
 | Family | PMF | GCMP-256 | BIP-GMAC-256 | WPA3-Enterprise 128 | Suite-B-192 |
 | --- | --- | --- | --- | --- | --- |
-| iwn | firmware `IWN_UCODE_TLV_FLAGS_MFP` | No | Software only | Conditional on firmware PMF and CCMP | `UNSUPPORTED_BY_HARDWARE` |
-| iwm/mvm | `IEEE80211_C_MFP` | Multi-queue RX firmware capability | Software or firmware path | Conditional on firmware | Hardware path conditional on multi-queue RX |
-| iwx AX, non-MLD | `IEEE80211_C_MFP` | Multi-queue RX firmware capability | Software or firmware path | Conditional on firmware | Hardware path conditional on multi-queue RX |
+| iwn | Not advertised | No | Software only | Not advertised | `UNSUPPORTED_BY_HARDWARE` |
+| iwm/mvm | Not advertised | Multi-queue RX firmware capability | Software or firmware path | Not advertised | Hardware path conditional on multi-queue RX |
+| iwx AX, non-MLD | Not advertised | Multi-queue RX firmware capability | Software or firmware path | Not advertised | Hardware path conditional on multi-queue RX |
 | iwx BZ/GL/BE MLD | `IEEE80211_C_MFP` when `SEC_KEY` v1 | `SEC_KEY` v1 | `SEC_KEY` v1 | Conditional on firmware | Conditional on MLD API and `SEC_KEY` v1 |
 
 Intel ARK pages did not expose a machine-checkable WPA3-Enterprise Only field.

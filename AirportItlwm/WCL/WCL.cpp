@@ -1129,7 +1129,8 @@ static ieee80211_wpaparams wclJoinWpaParams(const AirportWCL::JoinRequest &join,
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_PSK | IEEE80211_WPA_AKM_PSK;
     if (join.upperAuth & APPLE80211_AUTHTYPE_SHA256_8021X)
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
-    if (enterpriseMode != AirportWCL::EnterpriseMode::None)
+    if (enterpriseMode == AirportWCL::EnterpriseMode::WPA3Transition ||
+        enterpriseMode == AirportWCL::EnterpriseMode::WPA3Only)
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA256_8021X;
     if (enterpriseMode == AirportWCL::EnterpriseMode::SuiteB192)
         wpa.i_akms |= IEEE80211_WPA_AKM_SHA384_8021X;

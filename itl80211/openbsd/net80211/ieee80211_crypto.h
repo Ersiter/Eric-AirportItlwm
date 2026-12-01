@@ -202,7 +202,8 @@ static __inline u_int16_t
 ieee80211_eapol_key_data_len(const struct ieee80211_eapol_key *key,
     enum ieee80211_akm akm)
 {
-	const u_int8_t *p = ieee80211_eapol_key_data_const(key, akm);
+	/* Key Data Length immediately precedes the variable-length Key Data. */
+	const u_int8_t *p = ieee80211_eapol_key_data_const(key, akm) - 2;
 	return ((u_int16_t)p[0] << 8) | p[1];
 }
 
