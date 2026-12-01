@@ -474,7 +474,7 @@ public:
     void   iwx_p2p_roc_event(struct iwx_softc *, uint32_t, uint32_t);
     int    iwx_mld_p2p_setup(struct iwx_softc *);
     int    iwx_mld_p2p_stop(struct iwx_softc *);
-    int    iwx_mld_p2p_mac_cmd(struct iwx_softc *, uint32_t, bool);
+    int    iwx_mld_p2p_mac_cmd(struct iwx_softc *, uint32_t, bool, bool);
     int    iwx_mld_aux_sta_add(struct iwx_softc *);
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
     int    iwx_legacy_listener_setup(struct iwx_softc *);

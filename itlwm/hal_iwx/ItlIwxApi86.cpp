@@ -30,6 +30,21 @@ static constexpr uint16_t IWX_SCAN_ADWELL_MAX_BUDGET_FULL_SCAN = 300;
 static constexpr uint8_t IWX_SCAN_ADWELL_N_APS_GO_FRIENDLY = 10;
 static constexpr uint8_t IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS = 2;
 
+static bool
+iwx_awdl_scan_respect_go(struct iwx_softc *sc)
+{
+    return sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go;
+}
+
+static bool
+iwx_awdl_scan_p2p_go_concurrent(struct iwx_softc *sc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    return iwx_awdl_scan_respect_go(sc) && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
+        ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) != sc->sc_listener_chan;
+}
+
 /* General parameters of a v17 UMAC scan, after iwl_mvm_scan_umac_fill_general_p_v12(). */
 static void
 iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
@@ -42,7 +57,8 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     // A standing P2P link still needs home time after infrastructure disconnects.
     const bool activeLink = bgscan || (sc->sc_use_mld_api && sc->sc_listener_up);
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, activeLink,
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
+        iwx_awdl_scan_p2p_go_concurrent(sc));
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -75,6 +91,9 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
         IWX_SCAN_ADWELL_MAX_BUDGET_FULL_SCAN);
 
     general_params->scan_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
+    if (iwx_awdl_scan_respect_go(sc))
+        general_params->flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB |
+            IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB;
     general_params->max_out_of_time[IWX_SCAN_LB_LMAC_IDX] = maxOut;
     general_params->suspend_time[IWX_SCAN_LB_LMAC_IDX] = timeout;
     if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT)) {
@@ -143,6 +162,9 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     }
     cp = &req->scan_params.channel_params;
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
+    if (iwx_awdl_scan_p2p_go_concurrent(sc) &&
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN))
+        cp->flags |= IWX_SCAN_CHANNEL_FLAG_FORCE_EBS;
 #ifdef AIRPORT_WCL
     bool explicitWclChannels = ic->ic_wcl_scan_restricted &&
         (ic->ic_wcl_scan_requested || (ic->ic_wcl_join_requested && !bgscan));
@@ -353,10 +375,11 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     unsigned channelsByBand[3] = {};
     for (unsigned i = 0; i < cp->count; ++i)
         channelsByBand[le32toh(cp->channel_config[i].flags) >> 30]++;
-    XYLog("scan v17 generation=%u channels 2g=%u 5g=%u 6g=%u next=%u flags=0x%x bg=%d\n",
+    XYLog("scan v17 generation=%u channels 2g=%u 5g=%u 6g=%u next=%u flags=0x%x flags2=0x%x bg=%d\n",
         sc->sc_scan_generation, channelsByBand[IWX_PHY_BAND_24],
         channelsByBand[IWX_PHY_BAND_5], channelsByBand[IWX_PHY_BAND_6],
-        sc->sc_scan_next_channel, le16toh(req->scan_params.general_params.flags), bgscan);
+        sc->sc_scan_next_channel, le16toh(req->scan_params.general_params.flags),
+        req->scan_params.general_params.flags2, bgscan);
     sc->sc_scan_rx_mgmt = 0;
     sc->sc_scan_rx_bad_channel = 0;
     memset(sc->sc_scan_rx_drop, 0, sizeof(sc->sc_scan_rx_drop));

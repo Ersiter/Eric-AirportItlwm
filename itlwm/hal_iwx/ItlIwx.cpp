@@ -10401,6 +10401,21 @@ iwx_get_scan_req_umac_data(struct iwx_softc *sc, struct iwx_scan_req_umac *req)
 /* adaptive dwell number of APs override for social channels */
 #define IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS 2
 
+static bool
+iwx_awdl_scan_respect_go(struct iwx_softc *sc)
+{
+    return sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go;
+}
+
+static bool
+iwx_awdl_scan_p2p_go_concurrent(struct iwx_softc *sc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    return iwx_awdl_scan_respect_go(sc) && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
+        ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) != sc->sc_listener_chan;
+}
+
 int ItlIwx::
 iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 {
@@ -10671,7 +10686,8 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     uint16_t gen_flags = 0;
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
+        iwx_awdl_scan_p2p_go_concurrent(sc));
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -10718,6 +10734,9 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     }
 #endif
     req->scan_params.general_params.flags = gen_flags;
+    if (iwx_awdl_scan_respect_go(sc))
+        general_params->flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB |
+            IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB;
     
     general_params->adwell_default_social_chn =
         IWX_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL;
@@ -10767,6 +10786,9 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     cp = &req->scan_params.channel_params;
     
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
+    if (iwx_awdl_scan_p2p_go_concurrent(sc) &&
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN))
+        cp->flags |= IWX_SCAN_CHANNEL_FLAG_FORCE_EBS;
     cp->count = iwx_umac_scan_fill_channels(sc,
                                             (struct iwx_scan_channel_cfg_umac *)cp->channel_config,
                                             scanActive, bgscan);
@@ -10801,7 +10823,8 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     struct iwx_scan_channel_params_v6 *cp;
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
+        iwx_awdl_scan_p2p_go_concurrent(sc));
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -10846,6 +10869,9 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     }
 #endif
     req->scan_params.general_params.flags = gen_flags;
+    if (iwx_awdl_scan_respect_go(sc))
+        general_params->flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB |
+            IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB;
     
     general_params->adwell_default_social_chn =
         IWX_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL;
@@ -10891,6 +10917,9 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     cp = &req->scan_params.channel_params;
     
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
+    if (iwx_awdl_scan_p2p_go_concurrent(sc) &&
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN))
+        cp->flags |= IWX_SCAN_CHANNEL_FLAG_FORCE_EBS;
     cp->count = iwx_umac_scan_fill_channels(sc,
                                             (struct iwx_scan_channel_cfg_umac *)cp->channel_config,
                                             scanActive, bgscan);
@@ -11566,41 +11595,11 @@ iwx_bgscan(struct ieee80211com *ic)
         return ENXIO;
     if (err)
         return err;
-    if (sc->sc_use_mld_api && sc->sc_listener_go) {
-        const auto expectedState = sc->ns_nstate;
-        bool homeOnly = false;
-#ifdef AIRPORT_WCL
-        uint8_t homeChannels[sizeof(ic->ic_wcl_scan_channels)] = {};
-        setbit(homeChannels, sc->sc_listener_chan);
-        const uint8_t no6GHz[sizeof(ic->ic_wcl_scan_channels6GHz)] = {};
-        homeOnly = ic->ic_wcl_scan_requested && ic->ic_wcl_scan_restricted &&
-            !memcmp(ic->ic_wcl_scan_channels, homeChannels, sizeof(homeChannels)) &&
-            !memcmp(ic->ic_wcl_scan_channels6GHz, no6GHz, sizeof(no6GHz)) &&
-            sc->sc_awdl_discovery_phy != sc->sc_listener_phy.id;
-#endif
-        if (!homeOnly) {
-            if (sc->sc_flags & IWX_FLAG_BGSCAN) {
-                err = that->iwx_scan_abort(sc);
-                if (err)
-                    return err;
-            }
-            if (generation != sc->sc_generation || sc->ns_nstate != expectedState)
-                return ENXIO;
-            // A beaconing firmware GO retains its channel after the host window ends.
-            // Release it before an off-channel scan; the next AW window rebuilds it.
-#ifdef AIRPORT_WCL
-            const uint8_t goChannel = sc->sc_listener_chan;
-#endif
-            err = that->iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
-            if (err)
-                return err;
-            if (generation != sc->sc_generation || sc->ns_nstate != expectedState)
-                return ENXIO;
-#ifdef AIRPORT_WCL
-            iwx_record_diagnostic(sc, "scan-release-awdl-go", __FUNCTION__, __LINE__, 0, goChannel);
-#endif
-        }
-    }
+    /*
+     * Keep an active GO while scanning. Linux marks the scan fast-balance and
+     * RESPECT_P2P_GO in the firmware request, which schedules off-channel
+     * visits without tearing down the GO's beacon and TIM engine.
+     */
     err = that->iwx_umac_scan(sc, 1);
     if (err) {
         XYLog("%s: could not initiate scan\n", DEVNAME(sc));
@@ -12653,16 +12652,18 @@ iwx_awdl_update_low_latency(struct iwx_softc *sc)
     if (!sc->sc_use_mld_api || (!sc->sc_listener_up && !sc->sc_listener_setting_up))
         return 0;
     const int generation = sc->sc_generation;
+    const bool lowLatency = sc->sc_awdl_low_latency || sc->sc_listener_go;
     struct iwx_mac_low_latency_cmd lowLatencyCmd = {};
     lowLatencyCmd.mac_id = htole32(IWX_LISTENER_MAC_ID);
-    lowLatencyCmd.low_latency_rx = sc->sc_awdl_low_latency;
-    lowLatencyCmd.low_latency_tx = sc->sc_awdl_low_latency;
+    lowLatencyCmd.low_latency_rx = lowLatency;
+    lowLatencyCmd.low_latency_tx = lowLatency;
     int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_LOW_LATENCY_CMD),
         0, sizeof(lowLatencyCmd), &lowLatencyCmd);
     if (generation != sc->sc_generation)
         return ENXIO;
     if (err)
         return err;
+    sc->sc_pcitag->setProperty("AWDLLowLatency", lowLatency);
     return 0;
 }
 
@@ -14491,8 +14492,11 @@ iwx_awdl_mcast_variant(struct iwx_softc *sc, uint8_t variant)
 
 /* iwl_mld_fill_mac_cmd_p2p_dev(), with the filters AWDL needs on top of the management frames. */
 int ItlIwx::
-iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc)
+iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
+    bool extendedDiscoverability)
 {
+    static_assert(offsetof(iwx_mld_mac_config_cmd, p2p_dev) == 36,
+        "MLD P2P Device data offset");
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_mld_mac_config_cmd cmd;
     uint32_t filter = IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
@@ -14508,6 +14512,8 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc)
         return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
             0, sizeof(cmd), &cmd);
     cmd.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_DEVICE);
+    if (extendedDiscoverability)
+        cmd.p2p_dev.is_disc_extended = htole32(1);
     /* Peers send unicast AWDL frames to awdl0's address. */
     if (ic->ic_awdl_addr_gen) {
         IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_awdl_addr);
@@ -14519,8 +14525,12 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc)
         cmd.nic_not_ack_enabled = htole32(
             (ic->ic_he_cap_elem.mac_cap_info[2] & IEEE80211_HE_MAC_CAP2_ACK_EN) ? 0 : 1);
     cmd.filter_flags = htole32(filter);
-    return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+    const int error = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+        IWX_MLD_MAC_CONFIG_CMD),
         0, sizeof(cmd), &cmd);
+    if (!error)
+        sc->sc_pcitag->setProperty("AWDLP2PExtended", extendedDiscoverability);
+    return error;
 }
 
 /*
@@ -14721,10 +14731,12 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     int err;
     // The foreign PHY must also receive group frames for AWDL's shared BSSID.
     const bool wantPromisc = phy == sc->sc_listener_phy.id;
+    const bool wantExtDisc = sc->sc_listener_go;
     if (!sc->sc_p2p_mac || sc->sc_p2p_addr_gen != sc->sc_ic.ic_awdl_addr_gen ||
-        sc->sc_p2p_promisc != wantPromisc) {
+        sc->sc_p2p_promisc != wantPromisc ||
+        sc->sc_p2p_ext_disc != wantExtDisc) {
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
-            IWX_FW_CTXT_ACTION_ADD, wantPromisc);
+            IWX_FW_CTXT_ACTION_ADD, wantPromisc, wantExtDisc);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
@@ -14732,6 +14744,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         sc->sc_p2p_mac = 1;
         sc->sc_p2p_addr_gen = sc->sc_ic.ic_awdl_addr_gen;
         sc->sc_p2p_promisc = wantPromisc;
+        sc->sc_p2p_ext_disc = wantExtDisc;
     }
 
     struct iwx_mld_link_config_cmd link = {};
@@ -15457,6 +15470,19 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         return ENXIO;
     if (err)
         goto fail;
+    /*
+     * iwl_mld_start_ap_ibss() refreshes the PHY from the channel context after
+     * the AP is active. Repeat that after all stations and low latency exist,
+     * so the GO's second PHY is scheduled with the final channel definition.
+     */
+    if (go) {
+        err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1,
+            IWX_FW_CTXT_ACTION_MODIFY, 0);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
+            goto fail;
+    }
     sc->sc_p2p_queue = 1;
     sc->sc_aux_roc_qid = queue;
     sc->sc_awdl_listener_data_qid = dataQueue;
@@ -15492,6 +15518,13 @@ fail:
             return err;
         }
         int cleanup = go ? iwx_awdl_discovery_stop(sc) : 0;
+        if (!cleanup && generation == sc->sc_generation &&
+            sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
+            cleanup = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
+                sc->sc_p2p_promisc, false);
+            if (!cleanup)
+                sc->sc_p2p_ext_disc = 0;
+        }
         if (!cleanup && queue_added && generation == sc->sc_generation) {
             cleanup = iwx_mld_queue_cmd(sc, 1U << mgmtSta,
                 mgmtTid, 1, 0, 0, 0, NULL, NULL);
@@ -15620,6 +15653,15 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
             return ENXIO;
         if (err)
             return err;
+        if (sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
+            err = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
+                sc->sc_p2p_promisc, false);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err)
+                return err;
+            sc->sc_p2p_ext_disc = 0;
+        }
         for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
             if (!sc->sc_awdl_secondary[i].used)
                 continue;
@@ -16210,10 +16252,10 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
     const bool wantPromisc = ic->ic_awdl_addr_gen && ic->ic_awdl_want_data;
     if (!sc->sc_p2p_mac ||
         (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen) ||
-        sc->sc_p2p_promisc != wantPromisc) {
+        sc->sc_p2p_promisc != wantPromisc || sc->sc_p2p_ext_disc) {
         stage = sc->sc_p2p_mac ? 9 : 4;
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
-            IWX_FW_CTXT_ACTION_ADD, wantPromisc);
+            IWX_FW_CTXT_ACTION_ADD, wantPromisc, false);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
@@ -16227,6 +16269,7 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
         sc->sc_p2p_mac = 1;
         sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
         sc->sc_p2p_promisc = wantPromisc;
+        sc->sc_p2p_ext_disc = 0;
     }
     if (!sc->sc_p2p_queue) {
         stage = 7;
@@ -16287,12 +16330,12 @@ iwx_mld_p2p_stop(struct iwx_softc *sc)
         sc->sc_aux_roc_sta = 0;
     }
     if (sc->sc_p2p_mac) {
-        const int err = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_REMOVE, false);
+        const int err = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_REMOVE, false, false);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
             return err;
-        sc->sc_p2p_mac = sc->sc_p2p_promisc = 0;
+        sc->sc_p2p_mac = sc->sc_p2p_promisc = sc->sc_p2p_ext_disc = 0;
         sc->sc_p2p_addr_gen = 0;
     }
     sc->sc_p2p_roc_chan = 0;
@@ -20217,6 +20260,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_aux_roc_sta = 0;
     sc->sc_p2p_mac = 0;
     sc->sc_p2p_promisc = 0;
+    sc->sc_p2p_ext_disc = 0;
     sc->sc_p2p_bound = 0;
     sc->sc_p2p_sta = 0;
     sc->sc_p2p_queue = 0;

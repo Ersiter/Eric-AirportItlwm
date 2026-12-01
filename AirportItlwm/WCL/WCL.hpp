@@ -400,14 +400,19 @@ struct ScanTiming {
 // types: a 120 TU visit fits a whole passive dwell (110 TU), followed by 120 TU
 // back on the home channel. Passive dwells are split into short fragments
 // (44 TU out, 95 TU home) only when the caller asks for a short away time,
-// i.e. low latency. Splitting by default made each passive channel cost
-// ~0.8 s and full scans ~20 s. A 30 TU home time on quiet links (Linux's
-// lighter setting) coincided with firmware resets on AX210, so it is not used.
+// i.e. low latency. A station scanning beside a different-channel P2P GO uses
+// Linux's fast-balance split (37 TU out, 30 TU home); that branch is limited to
+// the MLD path. Splitting by default made each passive channel cost ~0.8 s and
+// full scans ~20 s, and the 30 TU quiet-link timing reset AX210 firmware.
 inline ScanTiming scanTiming(uint32_t awayMilliseconds, bool associated,
-                             bool supportsFragmentation)
+                             bool supportsFragmentation, bool p2pGoConcurrent = false)
 {
     if (!associated)
         return {0, false, 0};
+    // Linux fast-balance scans while station and P2P GO use different chanctxs.
+    if (p2pGoConcurrent)
+        return supportsFragmentation ? ScanTiming{37, true, 30} :
+            ScanTiming{120, false, 120};
     uint64_t requested = uint64_t(awayMilliseconds) * 1000 / 1024;
     if (awayMilliseconds && requested < 100 && supportsFragmentation)
         return {requested < 44 ? 44 : uint32_t(requested), true, 95};

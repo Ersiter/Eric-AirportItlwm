@@ -108,5 +108,6 @@ struct iwx_api86_scan_req {
 static_assert(sizeof(iwx_api86_scan_channel) == 8, "scan v17 channel wire size");
 static_assert(sizeof(iwx_api86_scan_general) == 36, "scan v17 general wire size");
 static_assert(sizeof(iwx_api86_scan_channels) == 540, "scan v17 channel array wire size");
+static_assert(offsetof(iwx_api86_scan_general, flags2) == 9, "scan v17 flags2 offset");
 
 #endif

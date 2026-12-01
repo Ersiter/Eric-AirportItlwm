@@ -6986,6 +6986,11 @@ struct iwx_scan_config {
 #define IWX_UMAC_SCAN_GEN_FLAGS2_NOTIF_PER_CHNL        (1 << 0)
 #define IWX_UMAC_SCAN_GEN_FLAGS2_ALLOW_CHNL_REORDER    (1 << 1)
 
+/* SCAN_GENERAL_PARAMS_API flags2 for version 11 and later. */
+#define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB (1 << 0)
+#define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB (1 << 1)
+#define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_DONT_TOGGLE_ANT   (1 << 2)
+
 /**
  * UMAC scan general flags version 2
  *
@@ -7324,7 +7329,8 @@ struct iwx_scan_channel_params_v6 {
  *                        for 5GHz channels
  * @adwell_default_social_chn: adaptive dwell default number of
  *                             APs per social channel
- * @reserved1: reserved for future
+ * @flags2: reserved before general params version 11, then
+ *          &enum iwl_umac_scan_general_params_flags2
  * @adwell_max_budget: the maximal number of TUs that adaptive dwell
  *                     can add to the total scan time
  * @max_out_of_time: max out of serving channel time, per LMAC
@@ -7343,7 +7349,7 @@ struct iwx_scan_general_params_v10 {
     uint8_t adwell_default_2g;
     uint8_t adwell_default_5g;
     uint8_t adwell_default_social_chn;
-    uint8_t reserved1;
+    uint8_t flags2;
     uint16_t adwell_max_budget;
     uint32_t max_out_of_time[IWX_SCAN_TWO_LMACS];
     uint32_t suspend_time[IWX_SCAN_TWO_LMACS];
@@ -7351,6 +7357,11 @@ struct iwx_scan_general_params_v10 {
     uint8_t passive_dwell[IWX_SCAN_TWO_LMACS];
     uint8_t num_of_fragments[IWX_SCAN_TWO_LMACS];
 } __packed; /* SCAN_GENERAL_PARAMS_API_S_VER_10 */
+
+static_assert(sizeof(struct iwx_scan_general_params_v10) == 36,
+    "scan general params v11 wire size");
+static_assert(offsetof(struct iwx_scan_general_params_v10, flags2) == 9,
+    "scan general params v11 flags2 offset");
 
 /**
  * struct iwx_scan_periodic_parms_v1

@@ -956,6 +956,7 @@ struct iwx_softc {
 	/* P2P Device listen (-itlawdlp2p): objects that exist in the firmware. */
 	int sc_p2p_mac;
 	int sc_p2p_promisc;	/* IN_PROMISC currently set on the P2P MAC */
+	int sc_p2p_ext_disc;	/* is_disc_extended currently set on the P2P MAC */
 	int sc_p2p_bound;
 	int sc_p2p_sta;
 	int sc_p2p_queue;
