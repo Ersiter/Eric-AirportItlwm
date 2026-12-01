@@ -7,6 +7,7 @@
 //
 
 #include "AirportItlwm.hpp"
+#include "WCL/WCL.hpp"
 #include <sys/_netstat.h>
 
 extern IOCommandGate *_fCommandGate;
@@ -311,10 +312,18 @@ setCIPHER_KEY(OSObject *object, struct apple80211_key *key)
             auto ic = fHalService->get80211Controller();
             auto ni = ic->ic_bss;
             if (ni == nullptr || !ieee80211_is_8021x_akm(
-                    (enum ieee80211_akm)ni->ni_rsnakms) ||
-                key->key_len != ieee80211_akm_pmk_len(
                     (enum ieee80211_akm)ni->ni_rsnakms)) {
                 XYLogE("Enterprise PMK does not match the negotiated AKM\n");
+                return kIOReturnBadArgument;
+            }
+            enum ieee80211_akm akm = (enum ieee80211_akm)ni->ni_rsnakms;
+            size_t pmkLength;
+            const uint8_t *pmkKey = AirportWCL::enterprisePmk(
+                key->key_cipher_type, key->key, key->key_len,
+                ieee80211_akm_pmk_len(akm), pmkLength);
+            if (!pmkKey) {
+                XYLogE("Enterprise key does not match AKM %u: cipher=%u length=%u\n",
+                    (unsigned)akm, key->key_cipher_type, key->key_len);
                 return kIOReturnBadArgument;
             }
             uint8_t any = 0;
@@ -326,7 +335,7 @@ setCIPHER_KEY(OSObject *object, struct apple80211_key *key)
             }
             if (ieee80211_pmksa_add(ic,
                     (enum ieee80211_akm)ni->ni_rsnakms, ni->ni_macaddr,
-                    key->key, key->key_len, 0) == nullptr)
+                    pmkKey, pmkLength, 0) == nullptr)
                 return kIOReturnNoMemory;
             break;
         }

@@ -582,11 +582,28 @@ struct JoinRequest {
 inline bool validCipherKey(uint32_t cipher, uint32_t length, uint16_t flags,
                            uint16_t index, uint32_t rscLength) {
     // Native WCL accepts PMK/MSK for enterprise, not legacy PTK/GTK.
-    // Suite-B PMKs use the 30-byte reserved area after key[32].
+    // Apple delivers the EAP MSK, while Linux nl80211 takes its PMK prefix.
     (void)flags; // PTK/GTK selectors do not apply to PMK material.
     (void)index;
-    return (cipher == 6 || cipher == 7 || cipher == 9) &&
-        (length == 32 || length == 48) && rscLength <= 8;
+    const bool pmk = cipher == 6 || cipher == 7;
+    return ((pmk && (length == 32 || length == 48)) ||
+        (cipher == 9 && length == 64)) && rscLength <= 8;
+}
+
+inline const uint8_t *enterprisePmk(uint32_t cipher, const uint8_t *key,
+                                    uint32_t length, size_t expected,
+                                    size_t &pmkLength) {
+    pmkLength = 0;
+    if (!key || (expected != 32 && expected != 48))
+        return nullptr;
+    if (cipher == 9) {
+        if (length != 64)
+            return nullptr;
+    } else if ((cipher != 6 && cipher != 7) || length != expected) {
+        return nullptr;
+    }
+    pmkLength = expected;
+    return key;
 }
 
 inline bool validRSNOverride(const uint8_t *ie, size_t length) {

@@ -14,7 +14,7 @@ Hardware validation of the new Enterprise modes is pending.
 | WPA3-Enterprise Only/AKM 5 | `IMPLEMENTED_STATIC_VERIFIED` for the WCL path | AKM 5 and CCMP are forced; MFPC/MFPR are required; AKM 1, TKIP, and WEP downgrade paths fail closed |
 | Suite-B-192/AKM 12 protocol chain | `IMPLEMENTED_STATIC_VERIFIED` | 48-byte PMK, SHA-384 PRF, 24/32/32-byte KCK/KEK/TK, 24-byte EAPOL MIC, GCMP-256, BIP-GMAC-256, and Suite-B PMKID |
 | Intel GCMP-256/BIP-GMAC drivers | `IMPLEMENTED_UNVERIFIED` | Source interfaces and Linux upstream behavior agree; no affected Intel hardware was exercised |
-| 48-byte PMK delivery through closed Apple WCL | `BLOCKED_BY_APPLE_ABI` | Open Apple code supplies a 64-byte MSK to IO80211; the private WCL conversion to a 48-byte PMK is not visible |
+| Apple MSK/PMK delivery through WCL | `IMPLEMENTED_UNVERIFIED` | Open Apple code supplies a 64-byte MSK; the driver now extracts the 32/48-byte AKM PMK prefix at the WCL boundary, matching `wpa_supplicant` before Linux `nl80211_set_pmk()` |
 | Apple EAP-TLS/802.1X Suite-B certificate policy | `BLOCKED_BY_EAP_SECURITY_POLICY` | TLS versions, groups, signatures, and certificate constraints are implemented inside Apple's closed supplicant and cannot be proven from this driver |
 | Non-WCL WPA3-Enterprise mode selection | `PARTIAL` | PMK/MSK insertion works, but WPA3-only classification is not proven across the older Apple80211 association ABI |
 | iwn Suite-B-192 | `UNSUPPORTED_BY_HARDWARE` | Firmware can advertise PMF, but the iwn hardware key interface has no GCMP-256 install path |
@@ -35,7 +35,7 @@ sequenceDiagram
     RSN-->>AP: (Re)Association with RSNE/PMKID
     RSN->>EAP: Controlled-port EAPOL begins
     EAP->>WCL: EAP success and 64-byte MSK
-    WCL->>RSN: PMK/MSK key object (32 or 48 bytes after Apple conversion)
+    WCL->>RSN: 32/48-byte PMK prefix selected by the negotiated AKM
     RSN->>RSN: Add PMKSA; Suite-B PMKID waits for KCK
     AP->>RSN: 4-way M1/ANonce
     RSN->>RSN: PTK KDF and M2 MIC
@@ -92,8 +92,9 @@ the PMKID from the current authenticator/supplicant addresses.
 - WPA3-Enterprise Only is restricted to AKM 5, CCMP, and MFPC/MFPR.
 - Suite-B-192 is restricted to AKM 12, GCMP-256, BIP-GMAC-256, MFPC/MFPR, and
   hardware/firmware GCMP-256 capability.
-- WCL PMK/MSK/PMKSA objects accept 32- or 48-byte PMKs, while PTK/GTK lengths
-  remain unchanged.
+- WCL PMK/PMKSA objects accept 32- or 48-byte PMKs. MSK objects accept the
+  64-byte EAP key and pass the 32/48-byte AKM prefix that Linux
+  `nl80211_set_pmk()` expects; PTK/GTK lengths remain unchanged.
 - The 48-byte value fits the existing `apple80211_key` `key[32]` plus `pad[30]`
   storage. No private Apple structure length was changed.
 

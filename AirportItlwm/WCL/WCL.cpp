@@ -1018,18 +1018,33 @@ IOReturn AirportItlwmSkywalkInterface::setCLEAR_PMKSA_CACHE(void *)
 IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
 {
     static_assert(sizeof(apple80211_key) == 0x94, "WCL cipher key layout");
+    static_assert(__offsetof(apple80211_key, key_rsc_len) -
+        __offsetof(apple80211_key, key) >= 64, "WCL EAP MSK layout");
     static_assert(APPLE80211_KEY_BUFF_LEN + sizeof(key->pad) >=
         IEEE80211_PMK_MAX_LEN, "Suite-B PMK exceeds apple80211_key storage");
-    if (!key || !AirportWCL::validCipherKey(key->key_cipher_type, key->key_len,
+    if (!key)
+        return kIOReturnBadArgument;
+    const bool enterpriseKey =
+        key->key_cipher_type == APPLE80211_CIPHER_PMK ||
+        key->key_cipher_type == APPLE80211_CIPHER_PMKSA ||
+        key->key_cipher_type == APPLE80211_CIPHER_MSK;
+    if (enterpriseKey) {
+        setProperty("AirportItlwm-EnterpriseKeyAccepted", false);
+        setProperty("AirportItlwm-EnterpriseKeyCipher",
+            key->key_cipher_type, 32);
+        setProperty("AirportItlwm-EnterpriseKeyLength",
+            key->key_len, 32);
+        setProperty("AirportItlwm-EnterprisePmkLength",
+            (uint32_t)0, 32);
+    }
+    if (!AirportWCL::validCipherKey(key->key_cipher_type, key->key_len,
             key->key_flags, key->key_index, key->key_rsc_len))
         return kIOReturnBadArgument;
     auto ic = fHalService->get80211Controller();
     auto ni = ic->ic_bss;
     if (!ic->ic_wcl_enterprise || !ni || ic->ic_state != IEEE80211_S_RUN)
         return kIOReturnNotReady;
-    if (key->key_cipher_type == APPLE80211_CIPHER_PMK ||
-        key->key_cipher_type == APPLE80211_CIPHER_PMKSA ||
-        key->key_cipher_type == APPLE80211_CIPHER_MSK) {
+    if (enterpriseKey) {
         // WCL's native user-client rejects PTK/GTK, and delivers a PMK/MSK
         // instead. Use the existing net80211 four-way/group-key handshake.
         if (!ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms))
@@ -1038,8 +1053,21 @@ IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
         for (auto byte : key->key_ea.octet) any |= byte;
         if (any && !IEEE80211_ADDR_EQ(key->key_ea.octet, ni->ni_bssid))
             return kIOReturnBadArgument;
+        enum ieee80211_akm akm = (enum ieee80211_akm)ni->ni_rsnakms;
+        size_t pmkLength;
+        const uint8_t *pmkKey = AirportWCL::enterprisePmk(
+            key->key_cipher_type, key->key, key->key_len,
+            ieee80211_akm_pmk_len(akm), pmkLength);
+        if (!pmkKey) {
+            XYLogE("Enterprise key does not match AKM %u: cipher=%u length=%u\n",
+                (unsigned)akm, key->key_cipher_type, key->key_len);
+            return kIOReturnBadArgument;
+        }
         auto pmk = ieee80211_pmksa_add(ic, (enum ieee80211_akm)ni->ni_rsnakms,
-                                     ni->ni_macaddr, key->key, key->key_len, 0);
+                                     ni->ni_macaddr, pmkKey, pmkLength, 0);
+        setProperty("AirportItlwm-EnterprisePmkLength",
+            (uint32_t)pmkLength, 32);
+        setProperty("AirportItlwm-EnterpriseKeyAccepted", pmk != nullptr);
         IOReturn result = pmk ? kIOReturnSuccess : kIOReturnNoMemory;
         return result;
     }
