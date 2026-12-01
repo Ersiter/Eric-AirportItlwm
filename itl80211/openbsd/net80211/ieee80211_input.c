@@ -595,6 +595,24 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
    return m;
 }
 
+#ifdef AIRPORT_WCL
+static int
+ieee80211_awdl_scan_result(const struct ieee80211com *ic,
+    const struct ieee80211_frame *wh, size_t length, const uint8_t *awdl_bssid)
+{
+    if (length < sizeof(*wh) + 12 ||
+        (wh->i_fc[0] != (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_BEACON) &&
+         wh->i_fc[0] != (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_PROBE_RESP)) ||
+        (wh->i_fc[1] & (IEEE80211_FC1_DIR_MASK | IEEE80211_FC1_PROTECTED)) ||
+        IEEE80211_ADDR_EQ(wh->i_addr3, awdl_bssid))
+        return 0;
+    /* active is the scan type, not its lifetime. Restart drains the old request. */
+    return !ic->ic_wcl_scan_restart &&
+        (ic->ic_state == IEEE80211_S_SCAN ||
+         (ic->ic_flags & IEEE80211_F_BGSCAN) || ic->ic_wcl_scan_requested);
+}
+#endif
+
 /*
  * Process a received frame.  The node associated with the sender
  * should be supplied.  If nothing was found in the node table then
@@ -611,6 +629,7 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
  * per Rx interrupt to avoid triggering the input ifq pressure drop mechanism
  * unnecessarily.
  */
+
 void
 ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                  struct ieee80211_rxinfo *rxi, struct mbuf_list *ml)
@@ -621,6 +640,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
     u_int16_t *orxseq, nrxseq, qos;
     u_int8_t dir, type, subtype, tid;
     int hdrlen, hasqos;
+    int scanOnly = 0;
 #ifdef AIRPORT_WCL
     static const uint8_t awdl_bssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
     const uint8_t *bssid = ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : awdl_bssid;
@@ -786,8 +806,11 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
          * not reach net80211: a foreign deauth would drop our association and
          * ic_bss would pick up their RSSI and sequence numbers.
          */
-        if (ic->ic_state > IEEE80211_S_SCAN &&
-            !(ic->ic_flags & IEEE80211_F_BGSCAN) && !ic->ic_wcl_scan_active) {
+        const int scanResult = ieee80211_awdl_scan_result(ic, wh, mbuf_len(m), bssid);
+        scanOnly = scanResult &&
+            (!IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid) ||
+             !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid));
+        if (ic->ic_state > IEEE80211_S_SCAN && !scanResult) {
             if (type == IEEE80211_FC0_TYPE_MGT &&
                 mbuf_len(m) >= sizeof(struct ieee80211_frame) &&
                 !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid))
@@ -896,7 +919,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
     }
     
     /* duplicate detection (see 9.2.9) */
-    if (ieee80211_has_seq(wh) &&
+    if (ieee80211_has_seq(wh) && !scanOnly &&
         ic->ic_state != IEEE80211_S_SCAN) {
         nrxseq = letoh16(*(u_int16_t *)wh->i_seq) >>
         IEEE80211_SEQ_SEQ_SHIFT;
@@ -918,7 +941,8 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         }
         *orxseq = nrxseq;
     }
-    if (ic->ic_state > IEEE80211_S_SCAN) {
+    /* A scan result may arrive with ic_bss as its temporary RX node. */
+    if (ic->ic_state > IEEE80211_S_SCAN && !scanOnly) {
         ni->ni_rssi = rxi->rxi_rssi;
         ni->ni_rstamp = rxi->rxi_tstamp;
         ni->ni_inact = 0;
