@@ -17,7 +17,7 @@ Hardware validation of the new Enterprise modes is pending.
 | Apple MSK/PMK delivery through WCL | `IMPLEMENTED_UNVERIFIED` | The FIX33 diagnostic showed WCL delivering cipher 9 with a 32-byte value. The driver accepts the observed 32/48-byte PMK form and retains prefix extraction for the older 64-byte Apple EAP MSK form |
 | Apple EAP-TLS/802.1X Suite-B certificate policy | `BLOCKED_BY_EAP_SECURITY_POLICY` | TLS versions, groups, signatures, and certificate constraints are implemented inside Apple's closed supplicant and cannot be proven from this driver |
 | Non-WCL WPA3-Enterprise mode selection | `PARTIAL` | PMK/MSK insertion works, but WPA3-only classification is not proven across the older Apple80211 association ABI |
-| iwn Suite-B-192 | `UNSUPPORTED_BY_HARDWARE` | Firmware can advertise PMF, but the iwn hardware key interface has no GCMP-256 install path |
+| iwn Suite-B-192 | `UNSUPPORTED_BY_HARDWARE` | The Enterprise change's global MFP advertisement was reverted, and the iwn hardware key interface has no GCMP-256 install path |
 | FT-EAP, FT-EAP-SHA384, FILS | Not claimed | Deliberately rejected or left outside this implementation |
 
 ## Authentication and key flow
