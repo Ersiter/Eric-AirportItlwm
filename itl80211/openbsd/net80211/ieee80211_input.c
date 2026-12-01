@@ -597,6 +597,22 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
 
 #ifdef AIRPORT_WCL
 static int
+ieee80211_awdl_sta_rx_address(const struct ieee80211com *ic,
+    const struct ieee80211_frame *wh)
+{
+    if (IEEE80211_IS_MULTICAST(wh->i_addr1) ||
+        IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr))
+        return 1;
+    for (int i = 0; i < ic->ic_mld_link_count; i++) {
+        const struct ieee80211_mld_link_info *link = &ic->ic_mld_links[i];
+        if (link->assoc_accepted &&
+            IEEE80211_ADDR_EQ(wh->i_addr1, link->local_addr))
+            return 1;
+    }
+    return 0;
+}
+
+static int
 ieee80211_awdl_scan_result(const struct ieee80211com *ic,
     const struct ieee80211_frame *wh, size_t length, const uint8_t *awdl_bssid)
 {
@@ -811,6 +827,9 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             (!IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid) ||
              !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid));
         if (ic->ic_state > IEEE80211_S_SCAN && !scanResult) {
+            if ((type == IEEE80211_FC0_TYPE_MGT || type == IEEE80211_FC0_TYPE_DATA) &&
+                !ieee80211_awdl_sta_rx_address(ic, wh))
+                goto out;
             if (type == IEEE80211_FC0_TYPE_MGT &&
                 mbuf_len(m) >= sizeof(struct ieee80211_frame) &&
                 !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid))
@@ -830,6 +849,18 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         }
     } else
         hdrlen = 0;
+    /* Reject promiscuous STA data before BA, duplicate and signal accounting. */
+    if (type == IEEE80211_FC0_TYPE_DATA && ic->ic_opmode == IEEE80211_M_STA) {
+        if (dir != IEEE80211_FC1_DIR_FROMDS) {
+            ic->ic_stats.is_rx_wrongdir++;
+            goto out;
+        }
+        if (ic->ic_state != IEEE80211_S_SCAN &&
+            !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid)) {
+            ic->ic_stats.is_rx_wrongbss++;
+            goto out;
+        }
+    }
     if ((hasqos = ieee80211_has_qos(wh))) {
         qos = ieee80211_get_qos(wh);
         tid = qos & IEEE80211_QOS_TID;
@@ -992,18 +1023,6 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         case IEEE80211_FC0_TYPE_DATA:
             switch (ic->ic_opmode) {
                 case IEEE80211_M_STA:
-                    if (dir != IEEE80211_FC1_DIR_FROMDS) {
-                        ic->ic_stats.is_rx_wrongdir++;
-                        goto out;
-                    }
-                    if (ic->ic_state != IEEE80211_S_SCAN &&
-                        !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_bssid)) {
-                        /* Source address is not our BSS. */
-                        DPRINTF(("discard frame from SA %s\n",
-                                 ether_sprintf(wh->i_addr2)));
-                        ic->ic_stats.is_rx_wrongbss++;
-                        goto out;
-                    }
                     if ((ifp->if_flags & IFF_SIMPLEX) &&
                         IEEE80211_IS_MULTICAST(wh->i_addr1) &&
                         IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_myaddr)) {
