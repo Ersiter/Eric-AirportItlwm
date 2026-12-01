@@ -1157,6 +1157,7 @@ startAWTimeline()
     fLastValid = false;
     fInAW = false;
     fAWRunning = true;
+    fMasterResyncPending = false;
     fHuntStartUs = fHuntNextUs = fListenNextTxStartUs = fListenNextEndUs = fListenNextHuntGapUs = 0;
     fListenNextResumeUs = 0;
     fInfraNextRocUs = 0;
@@ -1182,6 +1183,7 @@ stopAWTimeline(bool stopRadio)
     if (!fAWRunning)
         return;
     fAWRunning = false;
+    fMasterResyncPending = false;
     if (fAWTimer)
         fAWTimer->cancelTimeout();
     fListenAlignedActive = false;
@@ -1231,6 +1233,7 @@ teardownAW()
 {
     const bool wasRunning = fAWRunning;
     fAWRunning = false;
+    fMasterResyncPending = false;
     fListenAlignedActive = false;
     fListenAlignedAtUs = 0;
     if (wasRunning && fController) {
@@ -1297,9 +1300,17 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
     AirportItlwmAWDLInterface *that = OSDynamicCast(AirportItlwmAWDLInterface, owner);
     if (!that || !that->fAWRunning)
         return;
-    that->postAWEvents();
+    if (that->fMasterResyncPending) {
+        that->fMasterResyncPending = false;
+        that->resyncMasterClock(hostUs());
+    } else {
+        that->postAWEvents();
+    }
     const uint64_t now = hostUs();
-    that->scheduleNextAW(now);
+    if (that->fAWRunning && that->fMasterResyncPending)
+        that->fAWTimer->setTimeoutUS(1);
+    else
+        that->scheduleNextAW(now);
     if (that->fNativePeerCache)
         that->requestNativePeerCache(now);
 }
@@ -4207,6 +4218,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fPeerCacheDoneCount = fPeerCacheCompleted = fPeerCacheDropped = 0;
     fAWRunning = false;
     fRefUs = 0;
+    fMasterResyncPending = false;
     fRefSeq = 0;
     fLastValid = false;
     fLastStartUs = 0;
@@ -4497,8 +4509,11 @@ setAWDL_SYNC_STATE(apple80211_awdl_sync_state *d)
         (!IEEE80211_ADDR_EQ(&previousMaster, &fSyncMaster) || fAwaitingMasterSync)) {
         const auto action = [](OSObject *, void *owner, void *, void *, void *) -> IOReturn {
             auto that = static_cast<AirportItlwmAWDLInterface *>(owner);
-            if (that->fAWRunning)
-                that->resyncMasterClock(hostUs());
+            if (that->fAWRunning) {
+                /* AW events synchronously run elections, which call this ioctl. */
+                that->fMasterResyncPending = true;
+                that->fAWTimer->setTimeoutUS(1);
+            }
             return kIOReturnSuccess;
         };
         IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;

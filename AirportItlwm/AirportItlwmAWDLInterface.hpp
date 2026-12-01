@@ -184,6 +184,7 @@ private:
 
     IOTimerEventSource *fAWTimer;
     bool fAWRunning;
+    bool fMasterResyncPending;
     int64_t fRefUs;            // a slot boundary on the current timeline
     uint16_t fRefSeq;          // AW sequence number at fRefUs
     bool fLastValid;
