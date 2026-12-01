@@ -15258,29 +15258,24 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         setupStage(4);
     }
-    if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, go ?
-        (offHome ? IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO : 0) :
-        IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO | IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS, 0)) != 0)
-        goto fail;
+    /*
+     * Keep the MLD link lifecycle in Linux's order. iwl_mld_assign_vif_chanctx()
+     * first sends RATES_INFO while the link is inactive, then activates it with
+     * ACTIVE only. iwl_mld_start_ap_ibss() sends the remaining context fields
+     * after that activation. Sending a full GO MODIFY while the link is still
+     * inactive and then activating it made BZ firmware 92 assert on the rebuild
+     * that follows an off-channel scan.
+     */
+    {
+        const uint32_t setup = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
+            (go ? 0 : IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS);
+        if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, setup, 0)) != 0)
+            goto fail;
+    }
     setupStage(5);
     if (generation != sc->sc_generation) {
         err = ENXIO;
         goto fail;
-    }
-    if (go) {
-        /*
-         * Define the whole GO link before it goes active. The MODIFY above
-         * carried only the rate table, so BI, DTIM and EDCA were still zero in
-         * firmware for a link that is about to beacon. kgp R49 sends the full
-         * payload for every modify for the same reason.
-         */
-        const uint32_t full = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
-            IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
-            IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
-            IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING;
-        if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, full, 0)) != 0)
-            goto fail;
-        setupStage(5);
     }
     if (go && (!iwx_awdl_mld_standing_ready(sc) || sc->sc_mld_link_updates ||
         (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))) {
@@ -15297,7 +15292,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     {
         const uint64_t started = iwx_uptime_us();
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
-            IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE | (go && !offHome ? IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO : 0), 1);
+            IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 1);
         char result[128];
         snprintf(result, sizeof(result), "gen=%d start_us=%llu elapsed_us=%llu err=%d",
             generation, started, iwx_uptime_us() - started, err);
@@ -15307,16 +15302,16 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     link_active = true;
     if (go) {
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        err = iwx_awdl_go_beacon(sc);
+        const uint32_t full = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
+            IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
+            IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
+            IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING;
+        err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, full, 1);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
             goto fail;
-        err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
-            IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING | IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
-            IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS, 1);
+        err = iwx_awdl_go_beacon(sc);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
