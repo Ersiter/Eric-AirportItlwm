@@ -1883,7 +1883,7 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
         hcmd.resp_pkt_len = 0;
     }
     const bool awdl_queue = sta_mask == (1U << IWX_AUX_STA_ID) ||
-        (sta_mask & ~((1U << IWX_AWDL_DISCOVERY_STA_ID) - 1U));
+        (sta_mask & ~((1U << IWX_LISTENER_STA_ID) - 1U));
     char queue_context[128];
     snprintf(queue_context, sizeof(queue_context),
         "gen=%d op=%u sta=0x%x tid=%d slots=%u",

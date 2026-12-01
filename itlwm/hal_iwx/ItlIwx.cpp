@@ -7472,17 +7472,15 @@ iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8
     *sta = 0xff;
     *tid = 0xff;
     if (qid == sc->sc_aux_roc_qid) {
-        if (sc->sc_use_mld_api && sc->sc_listener_up) {
-            /* The standing GO owns this management queue after setup. */
-            *sta = IWX_AWDL_BCAST_STA_ID;
-            *tid = IWX_MGMT_TID;
+        if (sc->sc_listener_up) {
+            *sta = sc->sc_use_mld_api && sc->sc_listener_go ?
+                IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
+            *tid = sc->sc_use_mld_api && !sc->sc_listener_go ?
+                IWX_MAX_TID_COUNT : IWX_MGMT_TID;
         } else {
-            *sta = IWX_AUX_STA_ID;
-            *tid = IWX_MAX_TID_COUNT;
+            *sta = sc->sc_use_mld_api ? IWX_AUX_STA_ID : IWX_P2P_STA_ID;
+            *tid = sc->sc_use_mld_api ? IWX_MAX_TID_COUNT : IWX_MGMT_TID;
         }
-    } else if (qid == sc->sc_awdl_discovery_qid) {
-        *sta = IWX_AWDL_DISCOVERY_STA_ID;
-        *tid = IWX_MGMT_TID;
     } else if (qid == sc->sc_awdl_listener_data_qid) {
         *sta = IWX_LISTENER_STA_ID;
         *tid = 0;
@@ -7517,7 +7515,6 @@ iwx_awdl_tx_queue(const struct iwx_softc *sc, int qid)
             if (peer.added && (qid == peer.data_qid || qid == peer.mgmt_qid))
                 return true;
     return sc->sc_p2p_queue && (qid == sc->sc_aux_roc_qid ||
-        (sc->sc_awdl_discovery_stage == 4 && qid == sc->sc_awdl_discovery_qid) ||
         qid == sc->sc_awdl_listener_data_qid || qid == sc->sc_awdl_mcast_qid ||
         iwx_awdl_peer_tx_queue(sc, qid));
 }
@@ -9502,9 +9499,6 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
             sta_id < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
             const auto &peer = sc->sc_awdl_secondary[sta_id - IWX_AWDL_SECONDARY_STA_ID];
             if (!peer.added || (qid != peer.data_qid && qid != peer.mgmt_qid))
-                continue;
-        } else if (sc->sc_use_mld_api && sta_id == IWX_AWDL_DISCOVERY_STA_ID) {
-            if (qid != sc->sc_awdl_discovery_qid)
                 continue;
         } else if (sc->sc_use_mld_api && (sta_id == IWX_AWDL_BCAST_STA_ID ||
             sta_id == IWX_AUX_STA_ID)) {
@@ -11926,7 +11920,6 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     const struct { const char *name; int qid; } queues[] = {
         { "mgmt", sc->sc_aux_roc_qid }, { "data", sc->sc_awdl_listener_data_qid },
-        { "discovery", sc->sc_awdl_discovery_qid },
         { "mcast", sc->sc_awdl_mcast_qid },
         { "peer", sc->sc_awdl_peer_qid }, { "peerllw", sc->sc_awdl_peer_llw_qid },
         { "peermgmt", sc->sc_awdl_peer_mgmt_qid },
@@ -12131,7 +12124,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 iwx_awdl_record_listen(ic, chan, 4, EBUSY, sc->sc_listener_chan);
                 return EBUSY;
             }
-            if (sc->sc_awdl_discovery_stage == 4 || sc->sc_awdl_legacy_protection) {
+            if (sc->sc_awdl_discovery_stage == 2 || sc->sc_awdl_legacy_protection) {
                 const uint8_t context = sc->sc_use_mld_api ? IWX_AWDL_DISCOVERY_LINK_ID :
                     (receiveOnly ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID);
                 err = that->iwx_awdl_discovery_window(sc, deadline, context);
@@ -12341,7 +12334,7 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
 {
     const auto *sc = (const struct iwx_softc *)IC2IFP(ic)->if_softc;
     const bool protectedWindow = sc->sc_awdl_legacy_protection ||
-        (sc->sc_awdl_discovery_stage == 4 &&
+        (sc->sc_awdl_discovery_stage == 2 &&
          sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id);
     return chan && chan != ic->ic_awdl_listener_rx_chan && sc->sc_p2p_queue && sc->sc_aux_roc_running &&
         (!protectedWindow || (sc->sc_awdl_discovery_ready &&
@@ -13803,11 +13796,11 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         }
     }
     if (standing) {
-        if (sc->sc_awdl_discovery_stage == 4 && !isData && !unicast) {
+        if (sc->sc_awdl_discovery_stage == 2 && !isData && !unicast) {
             if (!sc->sc_awdl_discovery_ready ||
                 iwx_uptime_us() >= sc->sc_awdl_discovery_deadline_us)
                 return EAGAIN;
-            qid = sc->sc_awdl_discovery_qid;
+            qid = sc->sc_aux_roc_qid;
         } else if (isData && !unicast) {
             qid = sc->sc_awdl_mcast_qid >= 0 ? sc->sc_awdl_mcast_qid : sc->sc_awdl_listener_data_qid;
             if (qid < 0) {
@@ -13971,7 +13964,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         return ENXIO;
     // A discovery MPDU carries this window's sync timestamp. Let the scheduler
     // build a fresh frame once firmware has consumed the previous descriptor.
-    if (qid == sc->sc_awdl_discovery_qid && ring->queued)
+    if (sc->sc_use_mld_api && sc->sc_listener_go &&
+        qid == sc->sc_aux_roc_qid && ring->queued)
         return EAGAIN;
     if (ring->queued >= ring->hi_mark)
         return ENOBUFS;
@@ -14138,8 +14132,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     data->type = tx_frame[0] & IEEE80211_FC0_TYPE_MASK;
     uint8_t queueSta, queueTid;
     iwx_awdl_queue_identity(sc, qid, &queueSta, &queueTid);
-    const uint8_t queuePhy = qid == sc->sc_awdl_discovery_qid ||
-        (qid == sc->sc_aux_roc_qid && !sc->sc_listener_up) ?
+    const uint8_t queuePhy = qid == sc->sc_aux_roc_qid && !sc->sc_listener_up ?
         sc->sc_awdl_discovery_phy : sc->sc_listener_phy.id;
     data->awdl_token = __sync_add_and_fetch(&ic->ic_awdl_tx_submit_count, 1);
     data->awdl_cmd_rate = sentRate;
@@ -14490,6 +14483,21 @@ iwx_awdl_mcast_variant(struct iwx_softc *sc, uint8_t variant)
     ic->ic_awdl_mc_variant_roc[variant & 3]++;
 }
 
+/* The scheduling handle must not compete with the GO for awdl0's address. */
+static void
+iwx_awdl_p2p_address(const struct ieee80211com *ic, bool handle, uint8_t *address)
+{
+    IEEE80211_ADDR_COPY(address, ic->ic_awdl_addr_gen ? ic->ic_awdl_addr : ic->ic_myaddr);
+    if (handle) {
+        address[0] |= 0x02;
+        address[5] ^= 0xa5;
+        if (IEEE80211_ADDR_EQ(address, ic->ic_myaddr))
+            address[5] ^= 0x3c;
+    } else if (!ic->ic_awdl_addr_gen) {
+        address[0] ^= 0x02;
+    }
+}
+
 /* iwl_mld_fill_mac_cmd_p2p_dev(), with the filters AWDL needs on top of the management frames. */
 int ItlIwx::
 iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
@@ -14514,13 +14522,7 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
     cmd.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_DEVICE);
     if (extendedDiscoverability)
         cmd.p2p_dev.is_disc_extended = htole32(1);
-    /* Peers send unicast AWDL frames to awdl0's address. */
-    if (ic->ic_awdl_addr_gen) {
-        IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_awdl_addr);
-    } else {
-        IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_myaddr);
-        cmd.local_mld_addr[0] ^= 0x02;
-    }
+    iwx_awdl_p2p_address(ic, extendedDiscoverability, cmd.local_mld_addr);
     if (ic->ic_flags & IEEE80211_F_HEON)
         cmd.nic_not_ack_enabled = htole32(
             (ic->ic_he_cap_elem.mac_cap_info[2] & IEEE80211_HE_MAC_CAP2_ACK_EN) ? 0 : 1);
@@ -14752,7 +14754,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     link.link_id = htole32(IWX_AWDL_DISCOVERY_LINK_ID);
     link.mac_id = htole32(IWX_P2P_MAC_ID);
     link.phy_id = htole32(IWX_FW_CTXT_INVALID);
-    IEEE80211_ADDR_COPY(link.local_link_addr, sc->sc_ic.ic_awdl_addr);
+    iwx_awdl_p2p_address(&sc->sc_ic, wantExtDisc, link.local_link_addr);
     const auto sendLink = [&]() -> int {
         const int result = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
             IWX_MLD_LINK_CONFIG_CMD), 0, sizeof(link), &link);
@@ -14772,39 +14774,13 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         return err;
     sc->sc_awdl_discovery_stage = 2;
 
-    struct iwx_mld_sta_cfg_cmd_v2 sta = {};
-    sta.sta_id = htole32(IWX_AWDL_DISCOVERY_STA_ID);
-    sta.link_id = link.link_id;
-    sta.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
-    memset(sta.peer_mld_address, 0xff, sizeof(sta.peer_mld_address));
-    memset(sta.peer_link_address, 0xff, sizeof(sta.peer_link_address));
-    const size_t staSize = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD) == 2 ?
-        sizeof(sta) : sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
-    err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-        0, staSize, &sta);
-    if (generation != sc->sc_generation)
-        return ENXIO;
-    if (err)
-        return err;
-    sc->sc_awdl_discovery_stage = 3;
-    if (!iwx_nic_lock(sc))
-        return EBUSY;
-    const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, IWX_DEFAULT_QUEUE_SIZE,
-        IWX_AWDL_DISCOVERY_STA_ID);
-    iwx_nic_unlock(sc);
-    if (generation != sc->sc_generation)
-        return ENXIO;
-    if (qid < 0)
-        return -qid;
-    sc->sc_awdl_discovery_qid = qid;
-    sc->sc_awdl_discovery_stage = 4;
     return 0;
 }
 
 int ItlIwx::
 iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t context)
 {
-    if (sc->sc_use_mld_api ? sc->sc_awdl_discovery_stage != 4 : !sc->sc_awdl_legacy_protection)
+    if (sc->sc_use_mld_api ? sc->sc_awdl_discovery_stage != 2 : !sc->sc_awdl_legacy_protection)
         return ENXIO;
     const uint64_t now = iwx_uptime_us();
     if (sc->sc_awdl_discovery_requested) {
@@ -14882,36 +14858,6 @@ iwx_awdl_discovery_stop(struct iwx_softc *sc)
     int err = iwx_awdl_discovery_cancel(sc);
     if (err)
         return err;
-    if (sc->sc_awdl_discovery_stage == 4) {
-        int qid = sc->sc_awdl_discovery_qid;
-        if (sc->txq[qid].queued) {
-            err = iwx_flush_sta_tids(sc, IWX_AWDL_DISCOVERY_STA_ID, 0xffff);
-            if (generation != sc->sc_generation)
-                return ENXIO;
-            if (err || sc->txq[qid].queued)
-                return err ? err : EBUSY;
-        }
-        err = iwx_mld_queue_cmd(sc, 1U << IWX_AWDL_DISCOVERY_STA_ID,
-            IWX_MGMT_TID, 1, 0, 0, 0, nullptr, nullptr);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            return err;
-        iwx_free_tx_ring(sc, &sc->txq[qid]);
-        sc->sc_awdl_discovery_qid = -1;
-        sc->sc_awdl_discovery_stage = 3;
-    }
-    if (sc->sc_awdl_discovery_stage == 3) {
-        struct iwx_mld_mvm_remove_sta_cmd sta = {};
-        sta.sta_id = htole32(IWX_AWDL_DISCOVERY_STA_ID);
-        err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
-            0, sizeof(sta), &sta);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            return err;
-        sc->sc_awdl_discovery_stage = 2;
-    }
     if (sc->sc_awdl_discovery_stage) {
         struct iwx_mld_link_config_cmd link = {};
         link.link_id = htole32(IWX_AWDL_DISCOVERY_LINK_ID);
@@ -14922,7 +14868,7 @@ iwx_awdl_discovery_stop(struct iwx_softc *sc)
             link.phy_id = htole32(sc->sc_awdl_discovery_phy);
             link.modify_mask = htole32(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE);
             link.ofdm_rates = htole32(0x15);
-            IEEE80211_ADDR_COPY(link.local_link_addr, sc->sc_ic.ic_awdl_addr);
+            iwx_awdl_p2p_address(&sc->sc_ic, sc->sc_p2p_ext_disc, link.local_link_addr);
             err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
                 0, sizeof(link), &link);
             if (generation != sc->sc_generation)
@@ -15496,7 +15442,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
     // A private discovery PHY needs bounded windows beside the GO.
-    ic->ic_awdl_listener_dwell_limit_tu = sc->sc_awdl_discovery_stage == 4 &&
+    ic->ic_awdl_listener_dwell_limit_tu = sc->sc_awdl_discovery_stage == 2 &&
         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id ? kIWXAWDLDiscoveryMaxTU : 0;
     sc->sc_listener_up = 1;
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
@@ -15653,15 +15599,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
             return ENXIO;
         if (err)
             return err;
-        if (sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
-            err = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
-                sc->sc_p2p_promisc, false);
-            if (generation != sc->sc_generation)
-                return ENXIO;
-            if (err)
-                return err;
-            sc->sc_p2p_ext_disc = 0;
-        }
         for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
             if (!sc->sc_awdl_secondary[i].used)
                 continue;
@@ -15734,6 +15671,15 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
             return ENXIO;
         if (err)
             return err;
+        if (sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
+            err = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
+                sc->sc_p2p_promisc, false);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err)
+                return err;
+            sc->sc_p2p_ext_disc = 0;
+        }
         return iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
     };
     int err = stop();
@@ -20279,7 +20225,6 @@ iwx_stop(struct _ifnet *ifp)
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;
     sc->sc_awdl_discovery_duration_tu = sc->sc_awdl_discovery_start_delay_tu = 0;
-    sc->sc_awdl_discovery_qid = -1;
     sc->sc_listener_setting_up = 0;
     sc->sc_listener_stop_pending = false;
     sc->sc_mld_link_updates = 0;

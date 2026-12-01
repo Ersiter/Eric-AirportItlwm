@@ -993,7 +993,6 @@ struct iwx_softc {
 	uint64_t sc_awdl_discovery_deadline_us;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
-	int sc_awdl_discovery_qid;
 	uint8_t sc_listener_candidate;
 	uint64_t sc_listener_candidate_us;
 	uint64_t sc_listener_retry_us;
@@ -1132,7 +1131,6 @@ struct iwx_node {
 #define IWX_LISTENER_LINK_ID  3
 /* Standing AWDL reserves link slots 2 and 3. Infrastructure uses 0 and 1. */
 #define IWX_AWDL_DISCOVERY_LINK_ID 2
-#define IWX_AWDL_DISCOVERY_STA_ID 8
 #define IWX_LISTENER_STA_ID   9
 #define IWX_AWDL_PEER_STA_ID 10
 #define IWX_AWDL_BCAST_STA_ID 11
