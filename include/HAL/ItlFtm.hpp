@@ -34,7 +34,9 @@ struct Measurement {
     int8_t rssi;
     int64_t rttPs, distanceMm;
     uint32_t variance, spreadPs, deviceTimeUs;
-    bool final, rttValid, confidenceValid;
+    // Counts distinct successful firmware observations, not the FTM frames averaged by firmware.
+    uint32_t observationCount;
+    bool final, rttValid, confidenceValid, newObservation;
 };
 struct Event {
     uint64_t cookie;
@@ -153,6 +155,8 @@ struct Session {
     uint8_t token;
     int generation;
     uint64_t deadlineUs;
+    uint32_t observations[MaxPeers], lastObservationUs[MaxPeers];
+    uint8_t observedPeers;
     Request request;
     Capabilities caps;
     Completion completion;
@@ -166,6 +170,9 @@ struct Session {
         // last_report or the synchronous abort fence closes the previous use of the 8-bit token.
         token = uint8_t(nextToken++); request = r; caps = c; generation = gen;
         completion = cb; context = ctx; deadlineUs = nowUs + uint64_t(r.timeoutMs) * 1000;
+        memset(observations, 0, sizeof(observations));
+        memset(lastObservationUs, 0, sizeof(lastObservationUs));
+        observedPeers = 0;
         validResults = false; ending = End::None; active = true; return 0;
     }
     void finish(End end) {
@@ -184,6 +191,10 @@ struct Session {
         if (!stride || count > request.count || count > MaxPeers || size < 4 + count * stride) return EINVAL;
         Event parsed = {}; parsed.cookie = request.cookie; parsed.count = count;
         bool seen[MaxPeers] = {};
+        uint32_t nextObservations[MaxPeers], nextTimes[MaxPeers];
+        memcpy(nextObservations, observations, sizeof(observations));
+        memcpy(nextTimes, lastObservationUs, sizeof(lastObservationUs));
+        uint8_t nextObservedPeers = observedPeers;
         bool anyValid = false;
         for (unsigned i = 0; i < count; ++i) {
             const auto *p = b + 4 + i * stride;
@@ -197,6 +208,15 @@ struct Session {
             m.distanceMm = m.rttPs * 299792458LL / 2000000000LL;
             m.variance = read32(p + 12); m.spreadPs = read32(p + 16);
             m.deviceTimeUs = read32(p + (caps.responseVersion == 5 ? 32 : 24));
+            const uint32_t elapsed = m.deviceTimeUs - lastObservationUs[peer];
+            // Each request is shorter than half a GP2 wrap, so modular ordering rejects repeats and late reports.
+            m.newObservation = m.rttValid && (!(observedPeers & (1U << peer)) ||
+                (elapsed && elapsed < 0x80000000U));
+            if (m.newObservation) {
+                ++nextObservations[peer]; nextTimes[peer] = m.deviceTimeUs;
+                nextObservedPeers |= 1U << peer;
+            }
+            m.observationCount = nextObservations[peer];
             // API 54 makes the accuracy byte meaningful; it is not a sample count or a PHY error.
             m.confidenceValid = m.rttValid && caps.rttAccuracy && caps.responseVersion >= 7 && p[56] <= 31;
             if (m.confidenceValid) m.confidence = p[56];
@@ -208,6 +228,9 @@ struct Session {
                 parsed.end = b[1] == 1 ? End::Timeout : b[1] == 4 ? End::Cancelled : End::Failed;
         }
         validResults |= anyValid;
+        memcpy(observations, nextObservations, sizeof(observations));
+        memcpy(lastObservationUs, nextTimes, sizeof(lastObservationUs));
+        observedPeers = nextObservedPeers;
         event = parsed;
         return 0;
     }
