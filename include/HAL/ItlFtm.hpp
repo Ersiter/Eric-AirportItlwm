@@ -111,6 +111,7 @@ inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out,
         if (p.protection != Protection::None) {
             if (p.protection != Protection::Pmf && p.protection != Protection::SecureLtf) return EINVAL;
             if (!protectedSupported(c) || (p.protection == Protection::SecureLtf && !c.secureLtf)) return ENOTSUP;
+            if (p.period100ms > UINT16_MAX / 100) return EINVAL;
             if (!keys || !keys[i]) return ENOENT;
             if (memcmp(keys[i]->source, r.source, 6) || memcmp(keys[i]->peer, p.address, 6)) return EINVAL;
             if (p.protection == Protection::SecureLtf && keys[i]->hltkLength != 32) return EINVAL;
@@ -169,7 +170,8 @@ inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out,
                     memcpy(v.tk, key.tk, key.tkLength);
                     if (p.protection == Protection::SecureLtf) memcpy(v.hltk, key.hltk, 32);
                     memcpy(v.rx_pn, key.rxPn, 6); memcpy(v.tx_pn, key.txPn, 6);
-                    write16(&v.min_time_between_msr, 7); write16(&v.burst_period, 1000);
+                    write16(&v.min_time_between_msr, 7);
+                    write16(&v.burst_period, p.period100ms ? p.period100ms * 100 : 1000);
                 };
                 if (c.requestVersion == 13) {
                     auto &v = out.v13.ap[i]; fill(v);
