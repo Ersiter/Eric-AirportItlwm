@@ -645,6 +645,7 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
     ic->ic_newassoc = iwn_newassoc;
     ic->ic_updateedca = iwn_updateedca;
     ic->ic_set_key = iwn_set_key;
+    enableEapolWorker(systq);
     ic->ic_delete_key = iwn_delete_key;
     ic->ic_updateprot = iwn_updateprot;
     ic->ic_updateslot = iwn_updateslot;
@@ -1502,6 +1503,8 @@ iwn_reset_tx_ring(struct iwn_softc *sc, struct iwn_tx_ring *ring)
 
     for (i = 0; i < IWN_TX_RING_COUNT; i++) {
         struct iwn_tx_data *data = &ring->data[i];
+        if (data->ni)
+            ieee80211_m4_tx_drop(&sc->sc_ic, data->ni, ieee80211_m4_tx_cookie(data->m));
 
 #ifdef AIRPORT_WCL
         if (sc->cmdqid == IWN_PAN_CMD_QUEUE && ring->qid == IWN_PAN_DATA_QUEUE && data->ni) {
@@ -2949,6 +2952,9 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         int txfail = (status != IWN_TX_STATUS_SUCCESS &&
                       status != IWN_TX_STATUS_DIRECT_DONE);
 
+        if (auto &slot = ring->data[desc->idx]; slot.ni && slot.m)
+            ieee80211_m4_tx_done(&sc->sc_ic, slot.ni,
+                ieee80211_m4_tx_cookie(slot.m), status == IWN_TX_STATUS_SUCCESS);
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,
                           stat->rflags, txfail, desc->qid, framelen);
     } else {
@@ -3009,6 +3015,9 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         /* Reset TX scheduler slot. */
         iwn5000_reset_sched(sc, desc->qid, desc->idx);
 
+        if (auto &slot = ring->data[desc->idx]; slot.ni && slot.m)
+            ieee80211_m4_tx_done(&sc->sc_ic, slot.ni,
+                ieee80211_m4_tx_cookie(slot.m), status == IWN_TX_STATUS_SUCCESS);
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,
                           stat->rflags, txfail, desc->qid, letoh16(stat->len));
     } else {
@@ -3028,6 +3037,7 @@ iwn_tx_done_free_txdata(struct iwn_softc *sc, struct iwn_tx_data *data)
 //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, data->map->dm_mapsize,
 //        BUS_DMASYNC_POSTWRITE);
 //    bus_dmamap_unload(sc->sc_dmat, data->map);
+    ieee80211_m4_tx_drop(ic, data->ni, ieee80211_m4_tx_cookie(data->m));
     mbuf_freem(data->m);
     data->m = NULL;
     ieee80211_release_node(ic, data->ni);
@@ -4102,7 +4112,9 @@ sendit:
         if (ic->ic_rawbpf != NULL)
             bpf_mtap(ic->ic_rawbpf, m, BPF_DIRECTION_OUT);
 #endif
+        const uint64_t m4 = ieee80211_m4_tx_cookie(m);
         if (that->iwn_tx(sc, m, ni) != 0) {
+            ieee80211_m4_tx_drop(ic, ni, m4);
             ieee80211_release_node(ic, ni);
             ifp->netStat->outputErrors++;
             continue;
@@ -4366,7 +4378,7 @@ iwn4965_add_node(struct iwn_softc *sc, struct iwn_node_info *node, int async)
     memcpy(dst, src, 48);
     /* Skip TSC, RX MIC and TX MIC fields from ``src''. */
     memcpy(dst + 48, src + 72, 20);
-    return that->iwn_cmd(sc, IWN_CMD_ADD_NODE, &hnode, sizeof hnode, async);
+    return that->iwn_cmd(sc, IWN_CMD_ADD_NODE, &hnode, sizeof hnode, async, !async);
 }
 
 int ItlIwn::
@@ -4375,7 +4387,7 @@ iwn5000_add_node(struct iwn_softc *sc, struct iwn_node_info *node, int async)
     ItlIwn *that = container_of(sc, ItlIwn, com);
     
     /* Direct mapping. */
-    return that->iwn_cmd(sc, IWN_CMD_ADD_NODE, node, sizeof (*node), async);
+    return that->iwn_cmd(sc, IWN_CMD_ADD_NODE, node, sizeof (*node), async, !async);
 }
 
 int ItlIwn::
@@ -6561,7 +6573,8 @@ iwn_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     node.kid = k->k_id;
     memcpy(node.key, k->k_key, k->k_len);
     DPRINTF(("set key id=%d for node %d\n", k->k_id, node.id));
-    return ops->add_node(sc, &node, 1);
+    int err = ops->add_node(sc, &node, 0);
+    return err == EBUSY ? EAGAIN : err;
 }
 
 void ItlIwn::

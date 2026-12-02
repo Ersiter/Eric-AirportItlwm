@@ -1653,10 +1653,23 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
 int ItlIwx::
 iwx_mld_authorize_sta(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    if (ni->ni_flags & IEEE80211_NODE_MFP)
-        return 0;
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
     ItlIwx *that = container_of(sc, ItlIwx, com);
+    const bool mfp = (ni->ni_flags & IEEE80211_NODE_MFP) != 0;
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
+    const int generation = sc->sc_generation;
+    const auto current = [&]() {
+        return sc->sc_generation == generation && ic->ic_state == IEEE80211_S_RUN &&
+            ic->ic_bss == ni && ni->ni_assoc_gen == assoc_gen;
+    };
+
+    int err = that->iwx_mld_mac_ctxt_cmd(sc, (struct iwx_node *)ni,
+        IWX_FW_CTXT_ACTION_MODIFY, 1, true);
+    if (err)
+        return err;
+    if (!current())
+        return ECANCELED;
+
     for (int slot = 0; slot < MAX(1, ic->ic_mld_link_count); slot++) {
         const int id = sc->sc_mld_sta_ids[slot];
         if (slot && !ic->ic_mld_links[slot].assoc_accepted)
@@ -1664,8 +1677,16 @@ iwx_mld_authorize_sta(struct ieee80211com *ic, struct ieee80211_node *ni)
         auto *link = slot ? ic->ic_mld_links[slot].ni : ni;
         if (!link || id >= 32 || !(sc->sc_mld_sta_mask & (1U << id)))
             return ENXIO;
-        int err = that->iwx_mld_program_link_sta(sc, (struct iwx_node *)link, slot, id, false);
-        XYLog("MLD port authorization sta=%d link=%d mfp=0 err=%d\n", id, slot, err);
+        if (!mfp) {
+            err = that->iwx_mld_program_link_sta(sc, (struct iwx_node *)link, slot, id, false);
+            if (err)
+                return err;
+            if (!current())
+                return ECANCELED;
+        }
+        err = that->iwx_rs_init(sc, (struct iwx_node *)link, true);
+        XYLog("MLD port authorization sta=%d link=%d mfp=%d TLC err=%d\n",
+            id, slot, mfp, err);
         if (err)
             return err;
     }
@@ -1724,7 +1745,8 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
         return err;
 
     err = iwx_mld_program_link_sta(sc, in, link_slot, sta_id,
-        (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) || !ic->ic_bss->ni_port_valid);
+        (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) ||
+        ((ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid));
     if (!err) {
         old_sta_mask = sc->sc_mld_sta_mask;
         new_sta_mask = old_sta_mask | (1U << sta_id);
@@ -1748,7 +1770,7 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
 
 int ItlIwx::
 iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
-    uint32_t action, int assoc)
+    uint32_t action, int assoc, bool authorized)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = &in->in_ni;
@@ -1793,7 +1815,7 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
         }
     }
     cmd.client.assoc_id = htole16(IEEE80211_AID(ni->ni_associd));
-    if (assoc && ni->ni_mld_valid) {
+    if (assoc && ic->ic_wcl_peer_is_mlo && ni->ni_mld_valid) {
         uint16_t timeout = (ni->ni_mld_eml_capa &
             IEEE80211_EML_CAP_TRANSITION_TIMEOUT) >>
             IEEE80211_EML_CAP_TRANSITION_TIMEOUT_SHIFT;
@@ -1802,7 +1824,10 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
         cmd.client.esr_transition_timeout = timeout;
         cmd.client.medium_sync_delay = htole16(ni->ni_mld_med_sync_delay);
     }
-    cmd.client.is_assoc = assoc ? 1 : 0;
+    cmd.client.is_assoc = assoc && action != IWX_FW_CTXT_ACTION_ADD;
+    if (cmd.client.is_assoc && (ic->ic_flags & IEEE80211_F_RSNON) &&
+        !authorized && !ni->ni_port_valid)
+        cmd.client.data_policy = htole16(IWX_MLD_COEX_HIGH_PRIORITY_ENABLE);
 
     cmd.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP);
 #ifdef AIRPORT_WCL
@@ -2569,17 +2594,19 @@ iwx_mld_run(struct iwx_softc *sc)
     err = iwx_power_mac_update_mode(sc, in);
     if (err)
         return err;
+    const bool authorized = !(ic->ic_flags & IEEE80211_F_RSNON) ||
+        in->in_ni.ni_port_valid;
     for (int i = 1; i < ic->ic_mld_link_count; i++) {
         struct ieee80211_mld_link_info *link = &ic->ic_mld_links[i];
         if (!link->assoc_accepted)
             continue;
-        err = iwx_rs_init(sc, (struct iwx_node *)link->ni, true);
+        err = iwx_rs_init(sc, (struct iwx_node *)link->ni, authorized);
         if (err)
             return err;
     }
     in->in_ni.ni_txrate = 0;
     in->in_ni.ni_txmcs = 0;
-    err = iwx_rs_init(sc, in, true);
+    err = iwx_rs_init(sc, in, authorized);
     if (err)
         return err;
     /* Prepare data TIDs before RUN; TX must not wait for BA to get a queue. */

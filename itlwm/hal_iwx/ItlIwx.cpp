@@ -171,74 +171,6 @@ iwx_scan_state_reset(struct iwx_softc *sc)
     sc->sc_scan_wcl_join = 0;
 }
 
-struct iwx_deferred_eapol {
-    struct task task;
-    struct iwx_softc *sc;
-    struct ieee80211_node *ni;
-    mbuf_t m;
-    int generation;
-};
-
-static void
-iwx_process_deferred_eapol(struct iwx_deferred_eapol *deferred)
-{
-    struct iwx_softc *sc = deferred->sc;
-    struct ieee80211com *ic = &sc->sc_ic;
-
-    if (deferred->generation == sc->sc_generation &&
-        !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
-        ieee80211_eapol_key_input(ic, deferred->m, deferred->ni);
-    } else
-        mbuf_freem(deferred->m);
-    deferred->m = NULL;
-    ieee80211_release_node(ic, deferred->ni);
-    deferred->ni = NULL;
-}
-
-void ItlIwx::
-iwx_deferred_eapol_task(void *arg)
-{
-    struct iwx_deferred_eapol *deferred = (struct iwx_deferred_eapol *)arg;
-    ItlIwx *that = container_of(deferred->sc, ItlIwx, com);
-    IOReturn result = that->getMainCommandGate()->runAction(
-        [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
-            iwx_process_deferred_eapol((struct iwx_deferred_eapol *)arg0);
-            return kIOReturnSuccess;
-        }, deferred);
-
-    if (result != kIOReturnSuccess) {
-        if (deferred->m)
-            mbuf_freem(deferred->m);
-        if (deferred->ni)
-            ieee80211_release_node(&deferred->sc->sc_ic, deferred->ni);
-    }
-    IOFree(deferred, sizeof(*deferred));
-}
-
-static void
-iwx_defer_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
-    struct ieee80211_node *ni)
-{
-    struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    struct iwx_deferred_eapol *deferred =
-        (struct iwx_deferred_eapol *)IOMalloc(sizeof(*deferred));
-
-    if (!deferred) {
-        mbuf_freem(m);
-        return;
-    }
-    deferred->sc = sc;
-    deferred->ni = ieee80211_ref_node(ni);
-    deferred->m = m;
-    deferred->generation = sc->sc_generation;
-    task_set(&deferred->task, ItlIwx::iwx_deferred_eapol_task, deferred,
-        "iwx_deferred_eapol");
-    if (!task_add(sc->sc_nswq, &deferred->task)) {
-        ieee80211_release_node(ic, deferred->ni);
-        mbuf_freem(m);
-        IOFree(deferred, sizeof(*deferred));
-    }
-}
 
 #ifdef AIRPORT_WCL
 static void
@@ -6025,8 +5957,6 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_ic.ic_awdl_peer_cache = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_peer_cache : NULL;
 #ifdef AIRPORT_VTD
     sc->sc_ic.ic_authorize_sta = sc->sc_use_mld_api ? iwx_mld_authorize_sta : NULL;
-    sc->sc_ic.ic_defer_eapol_key_input = sc->sc_use_mld_api ?
-        iwx_defer_eapol_key_input : NULL;
 #endif
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ && !sc->sc_use_mld_api) {
         XYLog("BE200 firmware does not advertise the required MLD API\n");
@@ -7468,6 +7398,7 @@ iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
     //    bus_dmamap_sync(sc->sc_dmat, txd->map, 0, txd->map->dm_mapsize,
     //        BUS_DMASYNC_POSTWRITE);
     //    bus_dmamap_unload(sc->sc_dmat, txd->map);
+    ieee80211_m4_tx_drop(ic, &txd->in->in_ni, ieee80211_m4_tx_cookie(txd->m));
     mbuf_freem(txd->m);
     txd->m = NULL;
     
@@ -7677,6 +7608,20 @@ iwx_txq_held(struct iwx_softc *sc, int qid)
     return paused;
 }
 
+static void
+iwx_mld_m4_complete_reclaimed(struct ieee80211com *ic, struct iwx_tx_ring *ring,
+    int next, bool first_acked)
+{
+    if (!itlTxCompletionValid(ring->tail, ring->queued, next, ring->ring_count))
+        return;
+    for (int idx = ring->tail; idx != next; idx = (idx + 1) % ring->ring_count) {
+        const auto &slot = ring->data[idx];
+        if (slot.in && slot.m)
+            ieee80211_m4_tx_done(ic, &slot.in->in_ni, ieee80211_m4_tx_cookie(slot.m),
+                idx != ring->tail || first_acked);
+    }
+}
+
 void ItlIwx::
 iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_rx_data *data)
 {
@@ -7729,7 +7674,12 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
             continue;
 
         const int queued = ring->queued;
-        iwx_ampdu_txq_advance(sc, ring, IWX_AGG_SSN_TO_TXQ_IDX(le16toh(ba_tfd->tfd_index), ring->ring_count));
+        const int next = IWX_AGG_SSN_TO_TXQ_IDX(le16toh(ba_tfd->tfd_index),
+            ring->ring_count);
+        // MLD reports failed aggregate frames separately as single TX responses.
+        if (mld && infrastructure && !awdl)
+            iwx_mld_m4_complete_reclaimed(&sc->sc_ic, ring, next, true);
+        iwx_ampdu_txq_advance(sc, ring, next);
         if (awdl && ring->queued < queued) {
             reclaimedAwdl = true;
             if (mld) {
@@ -7927,6 +7877,15 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         const int status_slot = sc->sc_use_mld_api ? ring->tail :
             (idx + ring->ring_count - 1) % ring->ring_count;
         const auto &status_frame = ring->data[status_slot];
+        const bool m4_acked = (le16toh(tx_resp->status.status) & IWX_TX_STATUS_MSK) ==
+            IWX_TX_STATUS_SUCCESS;
+        if (sc->sc_use_mld_api) {
+            // Only the first reclaimed frame takes the explicit status.
+            iwx_mld_m4_complete_reclaimed(&sc->sc_ic, ring, idx, m4_acked);
+        } else if (status_frame.in && status_frame.m) {
+            ieee80211_m4_tx_done(&sc->sc_ic, &status_frame.in->in_ni,
+                ieee80211_m4_tx_cookie(status_frame.m), m4_acked);
+        }
 #if defined(AIRPORT_WCL) && defined(DEBUG)
         if (sc->sc_use_mld_api)
             iwx_record_assoc_tx(sc, ring, status_slot, le16toh(tx_resp->status.status));
@@ -9394,7 +9353,8 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     cmd->hdr.qid = ring->qid;
     cmd->hdr.idx = idx;
     
-    if (type == IEEE80211_FC0_TYPE_DATA && !(subtype & IEEE80211_FC0_SUBTYPE_NODATA)) {
+    if (type == IEEE80211_FC0_TYPE_DATA && !(subtype & IEEE80211_FC0_SUBTYPE_NODATA) &&
+        !ieee80211_m4_tx_cookie(m)) {
         m = iwx_tx_amsdu(sc, m, ni, tx_in, &amsdu_addresses, tid, &amsdu_subframes);
         wh = mtod(m, struct ieee80211_frame *);
     }
@@ -18807,7 +18767,10 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     // Read before the call: a failed BIP install clears the key on its way out.
     bool mgmt_key = ieee80211_is_bip_cipher(k->k_cipher);
 
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
     int err = iwx_set_key_hw(ic, ni, k);
+    if (ni->ni_assoc_gen != assoc_gen)
+        return ECANCELED;
     if (err == 0)
         return 0;
 
@@ -18823,7 +18786,7 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
         return err == EBUSY ? EAGAIN : err;
     for (unsigned i = 0; i < sc->sc_setkey_nkeys; ++i) {
         auto &queued = sc->sc_setkey_arg[(sc->sc_setkey_tail + i) % IWX_SETKEY_NKEYS];
-        if (queued.ni == ni && queued.k == k) {
+        if (queued.ni == ni && queued.k == k && queued.assoc_gen == assoc_gen) {
             queued.expected = *k;
             return EBUSY;
         }
@@ -18836,7 +18799,9 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     struct iwx_setkey_arg *a = &sc->sc_setkey_arg[sc->sc_setkey_cur];
     a->ni = ieee80211_ref_node(ni);
     a->k = k;
+    a->assoc_gen = ni->ni_assoc_gen;
     a->expected = *k;
+    ++ni->ni_m4.deferred_keys;
     sc->sc_setkey_cur = (sc->sc_setkey_cur + 1) % nitems(sc->sc_setkey_arg);
     sc->sc_setkey_nkeys++;
     container_of(sc, ItlIwx, com)->iwx_add_task(sc, systq, &sc->sc_setkey_task);
@@ -18910,8 +18875,10 @@ iwx_set_key_hw(struct ieee80211com *ic, struct ieee80211_node *ni,
     
     cmd.transmit_seq_cnt = htole64(k->k_tsc);
     
-    return that->iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, IWX_CMD_ASYNC,
-                            sizeof(cmd), &cmd);
+    uint32_t status = IWX_ADD_STA_SUCCESS;
+    int err = that->iwx_send_cmd_pdu_status(sc, IWX_ADD_STA_KEY,
+        sizeof(cmd), &cmd, &status);
+    return err ? err : (status == IWX_ADD_STA_SUCCESS ? 0 : EIO);
 }
 
 static void
@@ -18953,7 +18920,8 @@ iwx_setkey_task(void *arg)
         const auto current = [&]() {
             return epoch == sc->sc_setkey_epoch && generation == sc->sc_generation &&
                 ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
-                entry.ni == ic->ic_bss && entry.k->k_cipher == entry.expected.k_cipher &&
+                entry.ni == ic->ic_bss && entry.assoc_gen == entry.ni->ni_assoc_gen &&
+                entry.k->k_cipher == entry.expected.k_cipher &&
                 entry.k->k_id == entry.expected.k_id && entry.k->k_len == entry.expected.k_len &&
                 entry.k->k_flags == entry.expected.k_flags &&
                 !memcmp(entry.k->k_key, entry.expected.k_key, entry.expected.k_len);
@@ -18965,9 +18933,13 @@ iwx_setkey_task(void *arg)
                 IEEE80211_SEND_MGMT(ic, entry.ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
                     IEEE80211_REASON_AUTH_LEAVE);
                 ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
-            } else if (!sc->sc_setkey_nkeys) {
+            } else {
                 ieee80211_deferred_key_done(ic, entry.ni);
             }
+        } else if (entry.ni == ic->ic_bss &&
+            entry.assoc_gen == entry.ni->ni_assoc_gen && epoch == sc->sc_setkey_epoch) {
+            // A newer install owns the same slot and has its own pending count.
+            ieee80211_deferred_key_done(ic, entry.ni);
         }
         ieee80211_release_node(ic, entry.ni);
         memset(&entry, 0, sizeof(entry));
@@ -20642,8 +20614,10 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
         if (ic->ic_rawbpf != NULL)
             bpf_mtap(ic->ic_rawbpf, m, BPF_DIRECTION_OUT);
 #endif
+        const uint64_t m4 = ieee80211_m4_tx_cookie(m);
         int txError = that->iwx_tx(sc, m, ni, ac);
         if (txError != 0) {
+            ieee80211_m4_tx_drop(ic, ni, m4);
             ieee80211_release_node(ic, ni);
             ifp->netStat->outputErrors++;
             continue;
@@ -24378,6 +24352,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_awdl_set_encryption = iwx_awdl_set_encryption;
     ic->ic_awdl_set_low_latency = iwx_awdl_set_low_latency;
     ic->ic_set_key = iwx_set_key;
+    enableEapolWorker(sc->sc_nswq);
     ic->ic_delete_key = iwx_delete_key;
     
     /* Override 802.11 state transition machine. */

@@ -334,6 +334,7 @@ static int
 ieee80211_install_mlo_keys(struct ieee80211com *ic, struct ieee80211_node *ni,
     const struct ieee80211_mlo_kdes *kdes)
 {
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
     for (int i = 0; i < ic->ic_mld_link_count; i++) {
         struct ieee80211_mld_link_info *link = &ic->ic_mld_links[i];
         if (!link->assoc_accepted)
@@ -363,7 +364,11 @@ ieee80211_install_mlo_keys(struct ieee80211com *ic, struct ieee80211_node *ni,
                         k->k_rsc[tid] = pn;
                 } else
                     k->k_mgmt_rsc = pn;
-                int err = (*ic->ic_set_key)(ic, link->ni, k);
+                struct ieee80211_node *link_ni = ieee80211_ref_node(link->ni);
+                int err = (*ic->ic_set_key)(ic, link_ni, k);
+                ieee80211_release_node(ic, link_ni);
+                if (ni->ni_assoc_gen != assoc_gen || link->ni != link_ni)
+                    return ECANCELED;
                 if (err != 0) {
                     ieee80211_reset_key_slot(ic, link->ni, k);
                     return err;
@@ -404,6 +409,8 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
      * Message 1 is always expected while RSN is active since some
      * APs will rekey the PTK by sending Msg1/4 after some time.
      */
+    if (ni->ni_m4.installing || ni->ni_m4.authorizing)
+        return;
     if (ni->ni_rsn_supp_state == RSNA_SUPP_INITIALIZE) {
         DPRINTF(("unexpected in state: %d\n", ni->ni_rsn_supp_state));
         return;
@@ -600,28 +607,150 @@ ieee80211_reset_key_slot(struct ieee80211com *ic,
 }
 
 static int
-ieee80211_authorize_port(struct ieee80211com *ic, struct ieee80211_node *ni)
+ieee80211_m4_current(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    if (!ni->ni_port_valid && ic->ic_opmode == IEEE80211_M_STA &&
-        ic->ic_authorize_sta && ic->ic_authorize_sta(ic, ni)) {
-        IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
-            IEEE80211_REASON_AUTH_LEAVE);
-        ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
-        return 0;
+    return ni && ni == ic->ic_bss && ic->ic_state == IEEE80211_S_RUN &&
+        ni->ni_m4.assoc_gen == ni->ni_assoc_gen &&
+        IEEE80211_ADDR_EQ(ni->ni_m4.bssid, ni->ni_bssid);
+}
+
+static int
+ieee80211_m4_ready(const struct ieee80211_node *ni)
+{
+    return ni->ni_m4.cookie && ni->ni_m4.m4_tx_acked &&
+        ni->ni_m4.keys_installed && !ni->ni_m4.deferred_keys &&
+        !ni->ni_m4.installing && !ni->ni_m4.authorizing && !ni->ni_port_valid;
+}
+
+static void
+ieee80211_m4_schedule(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    if (ic->ic_schedule_m4_authorize && ieee80211_m4_current(ic, ni) &&
+        ieee80211_m4_ready(ni))
+        ic->ic_schedule_m4_authorize(ic);
+}
+
+void
+ieee80211_m4_reset(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    memset(&ni->ni_m4, 0, sizeof(ni->ni_m4));
+    ni->ni_port_valid = 0;
+    if (ic->ic_wake_rekey_m4)
+        ic->ic_wake_rekey_m4(ic, ni);
+    memset(ni->ni_assoc_rsne, 0, sizeof(ni->ni_assoc_rsne));
+    memset(ni->ni_assoc_rsnxe, 0, sizeof(ni->ni_assoc_rsnxe));
+    ni->ni_assoc_gen = ++ic->ic_assoc_gen;
+    ni->ni_assoc_ie_gen = 0;
+    ni->ni_assoc_rsne_len = ni->ni_assoc_rsnxe_len = 0;
+}
+
+static void
+ieee80211_m4_submit(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    ni->ni_m4.cookie = ++ic->ic_m4_cookie;
+    ni->ni_m4.replay = ni->ni_replaycnt;
+    ni->ni_m4.assoc_gen = ni->ni_assoc_gen;
+    IEEE80211_ADDR_COPY(ni->ni_m4.bssid, ni->ni_bssid);
+    ni->ni_m4.m4_tx_acked = false;
+    XYLog("[M4Gate] submit gen=%u replay=%llu cookie=%llu BSSID=%s\n",
+        ni->ni_assoc_gen, (unsigned long long)ni->ni_m4.replay,
+        (unsigned long long)ni->ni_m4.cookie, ether_sprintf(ni->ni_bssid));
+}
+
+void
+ieee80211_m4_tx_drop(struct ieee80211com *ic, struct ieee80211_node *ni,
+    uint64_t cookie)
+{
+    if (!cookie || cookie != ni->ni_m4.cookie || ni->ni_m4.m4_tx_acked ||
+        !ieee80211_m4_current(ic, ni))
+        return;
+
+    ni->ni_m4.cookie = 0;
+    ni->ni_m4.m4_tx_acked = false;
+    XYLog("[M4Gate] submit dropped cookie=%llu\n", (unsigned long long)cookie);
+    if (ni->ni_port_valid && ic->ic_wake_rekey_m4)
+        ic->ic_wake_rekey_m4(ic, ni);
+}
+
+void
+ieee80211_m4_tx_done(struct ieee80211com *ic, struct ieee80211_node *ni,
+    uint64_t cookie, int acked)
+{
+    if (!cookie || cookie != ni->ni_m4.cookie || !ieee80211_m4_current(ic, ni))
+        return;
+
+    XYLog("[M4Gate] TX %s gen=%u cookie=%llu\n",
+        acked ? "ACK" : "no-ACK", ni->ni_assoc_gen, (unsigned long long)cookie);
+    ni->ni_m4.m4_tx_acked = acked != 0;
+    if (!acked)
+        ni->ni_m4.cookie = 0;
+    if (ni->ni_port_valid && ic->ic_wake_rekey_m4)
+        ic->ic_wake_rekey_m4(ic, ni);
+    ieee80211_m4_schedule(ic, ni);
+}
+
+/* Firmware commands may sleep. Run authorization after RX/TX reclaim. */
+void
+ieee80211_m4_authorize(void *arg)
+{
+    struct ieee80211com *ic = (struct ieee80211com *)arg;
+    struct ieee80211_node *ni = ic->ic_bss;
+
+    if (!ieee80211_m4_current(ic, ni) || !ieee80211_m4_ready(ni))
+        return;
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
+    const uint64_t cookie = ni->ni_m4.cookie;
+    ni->ni_m4.authorizing = true;
+    ieee80211_ref_node(ni);
+    int error = ic->ic_authorize_sta ? ic->ic_authorize_sta(ic, ni) : 0;
+    if (ieee80211_m4_current(ic, ni) && ni->ni_assoc_gen == assoc_gen &&
+        ni->ni_m4.cookie == cookie) {
+        ni->ni_m4.authorizing = false;
+        if (error) {
+            IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
+                IEEE80211_REASON_AUTH_LEAVE);
+            ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+        } else {
+            XYLog("[M4Gate] port open gen=%u cookie=%llu\n",
+                assoc_gen, (unsigned long long)cookie);
+            ni->ni_port_valid = 1;
+            ni->ni_assoc_fail = 0;
+            ni->ni_m4.cookie = 0;
+            ieee80211_set_link_state(ic, LINK_STATE_UP);
+        }
     }
-    ni->ni_port_valid = 1;
-    ieee80211_set_link_state(ic, LINK_STATE_UP);
-    return 1;
+    ieee80211_release_node(ic, ni);
+}
+
+static void
+ieee80211_m4_keys_installed(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    ni->ni_m4.keys_installed = true;
+    XYLog("[M4Gate] key install gen=%u deferred=%u\n",
+        ni->ni_assoc_gen, ni->ni_m4.deferred_keys);
+    ieee80211_m4_schedule(ic, ni);
 }
 
 void
 ieee80211_deferred_key_done(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    if (ic->ic_state != IEEE80211_S_RUN || ni != ic->ic_bss ||
-        !ni->ni_deferred_authorization)
-        return;
-    ni->ni_deferred_authorization = 0;
-    ieee80211_authorize_port(ic, ni);
+    if (ni->ni_m4.deferred_keys)
+        --ni->ni_m4.deferred_keys;
+    ieee80211_m4_schedule(ic, ni);
+}
+
+static int
+ieee80211_authorize_port(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    if (ic->ic_opmode == IEEE80211_M_STA && !ni->ni_port_valid) {
+        ieee80211_m4_keys_installed(ic, ni);
+        return 1;
+    }
+    if (!ni->ni_port_valid) {
+        ni->ni_port_valid = 1;
+        ieee80211_set_link_state(ic, LINK_STATE_UP);
+    }
+    return 1;
 }
 
 /*
@@ -637,7 +766,12 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
     const u_int8_t *frm, *efrm;
     const u_int8_t *rsnie1, *rsnie2, *rsnxe, *gtk, *igtk, *bigtk;
     u_int16_t info, reason = 0;
-    int keylen, deferlink = 0;
+    int keylen;
+    const int sta = ic->ic_opmode == IEEE80211_M_STA;
+    const int first = sta && !ni->ni_port_valid;
+    const int rekey = sta && ni->ni_port_valid && ic->ic_wait_rekey_m4;
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
+    const uint64_t replay = BE_READ_8(key->replaycnt);
     int mlo = 0;
 #ifdef AIRPORT_WCL
     struct ieee80211_mlo_kdes kdes;
@@ -649,6 +783,11 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
         ic->ic_opmode != IEEE80211_M_IBSS)
         return;
 #endif
+    if (ic->ic_opmode == IEEE80211_M_STA &&
+        (ic->ic_bss != ni || ic->ic_state != IEEE80211_S_RUN ||
+         ni->ni_m4.installing || ni->ni_m4.authorizing))
+        return;
+
     /* discard if we're not expecting this message */
     if (ni->ni_rsn_supp_state != RSNA_SUPP_PTKNEGOTIATING &&
         ni->ni_rsn_supp_state != RNSA_SUPP_PTKDONE) {
@@ -657,7 +796,9 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
     }
     /* enforce monotonicity of key request replay counter */
     if (ni->ni_replaycnt_ok &&
-        BE_READ_8(key->replaycnt) <= ni->ni_replaycnt) {
+        (replay < ni->ni_replaycnt ||
+        (replay == ni->ni_replaycnt && !((first || rekey) && !ni->ni_m4.cookie &&
+            ieee80211_m4_current(ic, ni) && replay == ni->ni_m4.replay)))) {
         ic->ic_stats.is_rx_eapol_replay++;
         return;
     }
@@ -685,13 +826,10 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
         ic->ic_stats.is_rx_eapol_badmic++;
         return;
     }
-    /* install TPTK as PTK now that MIC is verified */
-    memcpy(&ni->ni_ptk, &tptk, sizeof(tptk));
-    
-    /* if encrypted, decrypt Key Data field using KEK */
+    /* if encrypted, decrypt Key Data field using the temporary KEK */
     if ((info & EAPOL_KEY_ENCRYPTED) &&
-        ieee80211_eapol_key_decrypt(key, ni->ni_ptk.kek,
-            ni->ni_ptk.kek_len, ieee80211_eapol_key_mic_len(
+        ieee80211_eapol_key_decrypt(key, tptk.kek,
+            tptk.kek_len, ieee80211_eapol_key_mic_len(
             (enum ieee80211_akm)ni->ni_rsnakms)) != 0) {
         DPRINTF(("decryption failed\n"));
         return;
@@ -779,12 +917,18 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
         DPRINTF(("GTK not encrypted\n"));
         return;
     }
+    if (!mlo && first && ni->ni_rsnprotos == IEEE80211_PROTO_RSN &&
+        ni->ni_rsngroupcipher != IEEE80211_CIPHER_NONE && gtk == NULL) {
+        reason = IEEE80211_REASON_AUTH_LEAVE;
+        goto deauth;
+    }
     /* GTK KDE must be included if IGTK KDE is present */
     if (igtk != NULL && gtk == NULL) {
         DPRINTF(("IGTK KDE found but GTK KDE missing\n"));
         return;
     }
-    if (!mlo && ieee80211_node_allow_wpa3(ic, ni) && igtk == NULL) {
+    if (!mlo && igtk == NULL && (ieee80211_node_allow_wpa3(ic, ni) ||
+        (first && (ni->ni_flags & IEEE80211_NODE_MFP)))) {
         reason = IEEE80211_REASON_AUTH_LEAVE;
         goto deauth;
     }
@@ -835,7 +979,7 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
     }
     
     /* update the last seen value of the key replay counter field */
-    ni->ni_replaycnt = BE_READ_8(key->replaycnt);
+    ni->ni_replaycnt = replay;
     ni->ni_replaycnt_ok = 1;
     
     if (ic->ic_if.if_flags & IFF_DEBUG)
@@ -844,8 +988,29 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
               ether_sprintf(ni->ni_macaddr));
     
     /* send message 4 to authenticator */
-    if (ieee80211_send_4way_msg4(ic, ni) != 0)
-        return;    /* ..authenticator will retry */
+    {
+        if (first || rekey)
+            ieee80211_m4_submit(ic, ni);
+        const uint64_t cookie = ni->ni_m4.cookie;
+        ni->ni_m4.installing = true;
+        int tx_error = ieee80211_send_4way_msg4(ic, ni, &tptk);
+        /*
+         * The firmware may fetch the queued protected M4 after a key command
+         * sent on a different queue. Hold the old PTK until that M4 is ACKed.
+         */
+        if (!tx_error && rekey)
+            tx_error = ic->ic_wait_rekey_m4(ic, ni, cookie);
+        if (ni->ni_assoc_gen != assoc_gen)
+            return;
+        if (tx_error) {
+            ieee80211_m4_tx_drop(ic, ni, cookie);
+            ni->ni_m4.installing = false;
+            return;    /* ..authenticator will retry */
+        }
+        if (rekey)
+            ni->ni_m4.cookie = 0;
+    }
+    memcpy(&ni->ni_ptk, &tptk, sizeof(tptk));
     
     /*
      * Only install a new pairwise key if we are still expecting a new key,
@@ -872,32 +1037,41 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
         
         /* map PTK to 802.11 key */
         k = &ni->ni_pairwise_key;
-        ieee80211_reset_key_slot(ic, ni, k);
-        k->k_cipher = ni->ni_rsncipher;
-        k->k_rsc[0] = prsc;
-        k->k_len = keylen;
-        memcpy(k->k_key, ni->ni_ptk.tk, k->k_len);
-        /* install the PTK */
-        switch ((*ic->ic_set_key)(ic, ni, k)) {
-            case 0:
-                break;
-            case EBUSY:
-                deferlink = 1;
-                break;
-            default:
-                reason = IEEE80211_REASON_AUTH_LEAVE;
-                goto deauth;
+        if (k->k_cipher != ni->ni_rsncipher ||
+            ieee80211_must_update_group_key(k, ni->ni_ptk.tk, keylen)) {
+            ieee80211_reset_key_slot(ic, ni, k);
+            k->k_cipher = ni->ni_rsncipher;
+            k->k_rsc[0] = prsc;
+            k->k_len = keylen;
+            memcpy(k->k_key, ni->ni_ptk.tk, k->k_len);
+            /* install the PTK */
+            int error = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (error) {
+                case 0:
+                case EBUSY:
+                    break;
+                default:
+                    reason = IEEE80211_REASON_AUTH_LEAVE;
+                    goto deauth;
+            }
         }
         ni->ni_flags &= ~IEEE80211_NODE_RSN_NEW_PTK;
-        ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
-        ni->ni_flags |= IEEE80211_NODE_RXPROT;
+        if (!rekey) {
+            ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
+            ni->ni_flags |= IEEE80211_NODE_RXPROT;
+        }
     } else if (ni->ni_rsncipher != IEEE80211_CIPHER_USEGROUP)
         XYLog("%s: unexpected pairwise key update received from %s\n",
               ic->ic_if.if_xname, ether_sprintf(ni->ni_macaddr));
     
 #ifdef AIRPORT_WCL
     if (mlo) {
-        if (ieee80211_install_mlo_keys(ic, ni, &kdes) != 0) {
+        int error = ieee80211_install_mlo_keys(ic, ni, &kdes);
+        if (ni->ni_assoc_gen != assoc_gen)
+            return;
+        if (error) {
             reason = IEEE80211_REASON_AUTH_LEAVE;
             goto deauth;
         }
@@ -929,15 +1103,16 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
             k->k_len = keylen;
             memcpy(k->k_key, &gtk[8], k->k_len);
             /* install the GTK */
-            switch ((*ic->ic_set_key)(ic, ni, k)) {
+            int error = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (error) {
                 case 0:
-                    break;
                 case EBUSY:
-                    deferlink = 1;
                     break;
                 default:
-                reason = IEEE80211_REASON_AUTH_LEAVE;
-                goto deauth;
+                    reason = IEEE80211_REASON_AUTH_LEAVE;
+                    goto deauth;
             }
         }
     }
@@ -968,14 +1143,14 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
             k->k_len = keylen;
             memcpy(k->k_key, &igtk[14], k->k_len);
             /* install the IGTK */
-            switch ((*ic->ic_set_key)(ic, ni, k)) {
+            int error = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (error) {
                 case 0:
                     ni->ni_flags |= IEEE80211_NODE_TXMGMTPROT;
                     ni->ni_flags |= IEEE80211_NODE_RXMGMTPROT;
                     ic->ic_igtk_kid = kid;
-                    break;
-                case EBUSY:
-                    deferlink = 1;
                     break;
                 default:
                     reason = IEEE80211_REASON_AUTH_LEAVE;
@@ -1009,11 +1184,12 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
             k->k_mgmt_rsc = LE_READ_6(&bigtk[8]);
             k->k_len = keylen;
             memcpy(k->k_key, &bigtk[14], k->k_len);
-            switch ((*ic->ic_set_key)(ic, ni, k)) {
+            int error = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (error) {
                 case 0:
-                    break;
                 case EBUSY:
-                    deferlink = 1;
                     break;
                 default:
                     reason = IEEE80211_REASON_AUTH_LEAVE;
@@ -1032,22 +1208,20 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
             ++ni->ni_key_count == 2)
 #endif
         {
-            ni->ni_deferred_authorization = deferlink != 0;
-            if (deferlink == 0) {
-                DPRINTF(("marking port %s valid\n",
-                         ether_sprintf(ni->ni_macaddr)));
-                if (!ieee80211_authorize_port(ic, ni))
-                    return;
-            }
-            ni->ni_assoc_fail = 0;
+            if ((!first || ni->ni_rsnprotos == IEEE80211_PROTO_RSN) &&
+                !ieee80211_authorize_port(ic, ni))
+                return;
             if (ic->ic_opmode == IEEE80211_M_STA)
                 ic->ic_rsngroupcipher = ni->ni_rsngroupcipher;
         }
     }
-    if (reason == 0)
-        ieee80211_pmksa_update_suite_b(ic, ni);
+    ni->ni_m4.installing = false;
+    if (first)
+        ieee80211_m4_schedule(ic, ni);
+    ieee80211_pmksa_update_suite_b(ic, ni);
 deauth:
     if (reason != 0) {
+        ni->ni_m4.installing = false;
         IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
                             reason);
         ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
@@ -1205,6 +1379,7 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
     const u_int8_t *gtk, *igtk, *bigtk;
     u_int16_t info, kid, reason = 0;
     int keylen;
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
     
 #ifndef IEEE80211_STA_ONLY
     if (ic->ic_opmode != IEEE80211_M_STA &&
@@ -1275,12 +1450,17 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
 #ifdef AIRPORT_WCL
     if (ieee80211_rsn_uses_mld(ic, ni)) {
         struct ieee80211_mlo_kdes kdes;
-        if (ieee80211_parse_mlo_kdes(ic, ieee80211_eapol_key_data_const(key,
-                (enum ieee80211_akm)ni->ni_rsnakms),
-                ieee80211_eapol_key_data_len(key,
-                (enum ieee80211_akm)ni->ni_rsnakms), &kdes) != 0 ||
-            ieee80211_validate_mlo_keys(ic, ni, &kdes, 0) != 0 ||
-            ieee80211_install_mlo_keys(ic, ni, &kdes) != 0) {
+        int err = ieee80211_parse_mlo_kdes(ic, ieee80211_eapol_key_data_const(key,
+            (enum ieee80211_akm)ni->ni_rsnakms),
+            ieee80211_eapol_key_data_len(key,
+            (enum ieee80211_akm)ni->ni_rsnakms), &kdes);
+        if (!err)
+            err = ieee80211_validate_mlo_keys(ic, ni, &kdes, 0);
+        if (!err)
+            err = ieee80211_install_mlo_keys(ic, ni, &kdes);
+        if (ni->ni_assoc_gen != assoc_gen)
+            return;
+        if (err) {
             reason = IEEE80211_REASON_AUTH_LEAVE;
             goto deauth;
         }
@@ -1313,7 +1493,10 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
         k->k_len = keylen;
         memcpy(k->k_key, &gtk[8], k->k_len);
         /* install the GTK */
-        switch ((*ic->ic_set_key)(ic, ni, k)) {
+        int err = (*ic->ic_set_key)(ic, ni, k);
+        if (ni->ni_assoc_gen != assoc_gen)
+            return;
+        switch (err) {
             case 0:
             case EBUSY:
                 break;
@@ -1347,7 +1530,10 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
             k->k_len = keylen;
             memcpy(k->k_key, &igtk[14], k->k_len);
             /* install the IGTK */
-            switch ((*ic->ic_set_key)(ic, ni, k)) {
+            int err = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (err) {
                 case 0:
                     ni->ni_flags |= IEEE80211_NODE_TXMGMTPROT;
                     ni->ni_flags |= IEEE80211_NODE_RXMGMTPROT;
@@ -1381,7 +1567,10 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
             k->k_mgmt_rsc = LE_READ_6(&bigtk[8]);
             k->k_len = keylen;
             memcpy(k->k_key, &bigtk[14], k->k_len);
-            switch ((*ic->ic_set_key)(ic, ni, k)) {
+            int err = (*ic->ic_set_key)(ic, ni, k);
+            if (ni->ni_assoc_gen != assoc_gen)
+                return;
+            switch (err) {
                 case 0:
                 case EBUSY:
                     break;
@@ -1401,6 +1590,8 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
         {
             DPRINTF(("marking port %s valid\n",
                      ether_sprintf(ni->ni_macaddr)));
+            if (ic->ic_opmode == IEEE80211_M_STA && !ni->ni_port_valid)
+                return;
             if (!ieee80211_authorize_port(ic, ni))
                 return;
             ni->ni_assoc_fail = 0;
@@ -1429,6 +1620,7 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
     u_int16_t info;
     u_int8_t kid;
     int keylen;
+    const uint32_t assoc_gen = ni->ni_assoc_gen;
     const uint8_t *gtk;
     
 #ifndef IEEE80211_STA_ONLY
@@ -1491,7 +1683,10 @@ ieee80211_recv_wpa_group_msg1(struct ieee80211com *ic,
         k->k_len = keylen;
         memcpy(k->k_key, gtk, k->k_len);
         /* install the GTK */
-        switch ((*ic->ic_set_key)(ic, ni, k)) {
+        int err = (*ic->ic_set_key)(ic, ni, k);
+        if (ni->ni_assoc_gen != assoc_gen)
+            return;
+        switch (err) {
             case 0:
             case EBUSY:
                 break;

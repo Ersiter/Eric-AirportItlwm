@@ -80,11 +80,42 @@
 
 #define IEEE80211_TX_POLICY_TAG_TYPE 1
 #define IEEE80211_TX_POLICY_NOENCRYPT 1
+#define IEEE80211_TX_M4_TAG_TYPE 2
 
 static int
 ieee80211_tx_policy_tag_id(mbuf_tag_id_t *tag_id)
 {
 	return mbuf_tag_id_find("com.zxystd.itlwm.net80211", tag_id);
+}
+
+int
+ieee80211_mark_m4(mbuf_t m, uint64_t cookie)
+{
+	mbuf_tag_id_t tag_id;
+	void *data;
+	int error = ieee80211_tx_policy_tag_id(&tag_id);
+
+	if (error == 0)
+		error = mbuf_tag_allocate(m, tag_id, IEEE80211_TX_M4_TAG_TYPE,
+		    sizeof(cookie), MBUF_DONTWAIT, &data);
+	if (error == 0)
+		memcpy(data, &cookie, sizeof(cookie));
+	return error;
+}
+
+uint64_t
+ieee80211_m4_tx_cookie(mbuf_t m)
+{
+	mbuf_tag_id_t tag_id;
+	void *data;
+	size_t len;
+	uint64_t cookie = 0;
+
+	if (m && ieee80211_tx_policy_tag_id(&tag_id) == 0 &&
+	    mbuf_tag_find(m, tag_id, IEEE80211_TX_M4_TAG_TYPE, &len, &data) == 0 &&
+	    len == sizeof(cookie))
+		memcpy(&cookie, data, sizeof(cookie));
+	return cookie;
 }
 
 int
@@ -552,6 +583,7 @@ ieee80211_encap(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node **pni)
 	u_int8_t *addr;
 	u_int dlt, hdrlen;
 	int addqos, tid = 0, no_encrypt = 0;
+    uint64_t m4_cookie = 0;
 
 	/* Handle raw frames if mbuf is tagged as 802.11 */
     if (0) {
@@ -620,6 +652,11 @@ fallback:
     }
 #endif
     
+    m4_cookie = ieee80211_m4_tx_cookie(m);
+    if (m4_cookie && (ni != ic->ic_bss || m4_cookie != ni->ni_m4.cookie ||
+        ic->ic_state != IEEE80211_S_RUN))
+        goto bad;
+
     if ((ic->ic_flags & IEEE80211_F_RSNON) &&
         !ni->ni_port_valid &&
         eh.ether_type != htons(ETHERTYPE_PAE)) {
@@ -679,7 +716,7 @@ fallback:
         (struct ieee80211_qosframe *)wh;
         u_int16_t qos = tid;
         
-        if (ic->ic_tid_noack & (1 << tid))
+        if (!m4_cookie && (ic->ic_tid_noack & (1 << tid)))
             qos |= IEEE80211_QOS_ACK_POLICY_NOACK;
         else {
             /* Use HT immediate block-ack. */
@@ -737,6 +774,8 @@ fallback:
     *pni = ni;
     return m;
 bad:
+    if (ni != NULL)
+        ieee80211_m4_tx_drop(ic, ni, m4_cookie);
     mbuf_freem(m);
     if (ni != NULL)
         ieee80211_release_node(ic, ni);
@@ -2118,6 +2157,12 @@ ieee80211_get_deauth(struct ieee80211com *ic, struct ieee80211_node *ni,
  * [tlv] QoS Capability (802.11e)
  * [tlv] HT Capabilities (802.11n)
  */
+int
+ieee80211_akm_allows_eht(uint32_t akm)
+{
+    return akm != IEEE80211_AKM_SAE;
+}
+
 mbuf_t
 ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
     int type)
@@ -2134,7 +2179,13 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 	int addwme = (ni->ni_flags & IEEE80211_NODE_QOS) &&
 	    (ic->ic_flags & IEEE80211_F_HTON);
 	int addhe = ieee80211_he_supported(ic, ni);
-	int addeht = ic->ic_eht_cap_valid && addhe &&
+	size_t rsne_space = 2 + IEEE80211_RSNIE_MAXLEN;
+#ifdef USE_APPLE_SUPPLICANT
+	if (ic->ic_rsn_ie_override[1] > 0)
+		rsne_space = 2 + ic->ic_rsn_ie_override[1];
+#endif
+	int addeht = ieee80211_akm_allows_eht(ni->ni_rsnakms) &&
+	    ic->ic_eht_cap_valid && addhe &&
 	    (ni->ni_flags & IEEE80211_NODE_EHTCAP);
 
 	if (ieee80211_node_allow_wpa3(ic, ni) &&
@@ -2152,7 +2203,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 		2 + rs->rs_nrates - IEEE80211_RATE_SIZE : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ni->ni_rsnprotos & IEEE80211_PROTO_RSN)) ?
-		2 + IEEE80211_RSNIE_MAXLEN : 0) +
+		rsne_space : 0) +
 	    (addwme ? 2 + 1 : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ni->ni_rsnprotos & IEEE80211_PROTO_WPA)) ?
@@ -2175,6 +2226,9 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 	if (m == NULL)
 		return NULL;
 
+	ni->ni_assoc_ie_gen = ni->ni_assoc_gen;
+	ni->ni_assoc_rsne_len = 0;
+	ni->ni_assoc_rsnxe_len = 0;
 	frm = mtod(m, u_int8_t *);
 	capinfo = IEEE80211_CAPINFO_ESS;
 	if ((ic->ic_flags & IEEE80211_F_WEPON) ||
@@ -2197,6 +2251,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 		frm = ieee80211_add_xrates(frm, rs);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
 		(ni->ni_rsnprotos & IEEE80211_PROTO_RSN)) {
+		u_int8_t *rsne = frm;
 #ifdef USE_APPLE_SUPPLICANT
 		if (ic->ic_rsn_ie_override[1] > 0) {
 			memcpy(frm, ic->ic_rsn_ie_override, 2 + ic->ic_rsn_ie_override[1]);
@@ -2205,6 +2260,8 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 		else
 #endif
 		frm = ieee80211_add_rsn(frm, ic, ni);
+		ni->ni_assoc_rsne_len = frm - rsne;
+		memcpy(ni->ni_assoc_rsne, rsne, ni->ni_assoc_rsne_len);
 	}
 	if (addwme)
 		frm = ieee80211_add_qos_capability(frm, ic);
@@ -2250,8 +2307,12 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
     ni->ni_eht_requested = addeht;
     if (ni->ni_eht_requested)
         frm = ieee80211_add_ehtcaps(frm, ic, ni);
-    if (ieee80211_node_allow_wpa3(ic, ni))
-		frm = ieee80211_add_rsnxe(frm, ic, ni);
+    if (ieee80211_node_allow_wpa3(ic, ni)) {
+        u_int8_t *rsnxe = frm;
+        frm = ieee80211_add_rsnxe(frm, ic, ni);
+        ni->ni_assoc_rsnxe_len = frm - rsnxe;
+        memcpy(ni->ni_assoc_rsnxe, rsnxe, ni->ni_assoc_rsnxe_len);
+    }
 #ifdef AIRPORT_WCL
     if (ni->ni_eht_requested && ic->ic_wcl_peer_is_mlo &&
         ic->ic_mld_link_count != 0) {
@@ -2697,6 +2758,10 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		break;
 
 	case IEEE80211_FC0_SUBTYPE_ACTION:
+		if (ic->ic_opmode == IEEE80211_M_STA && ni == ic->ic_bss &&
+		    ic->ic_state == IEEE80211_S_RUN &&
+		    (ic->ic_flags & IEEE80211_F_RSNON) && !ni->ni_port_valid)
+			senderr(EACCES, is_tx_noauth);
 		m = ieee80211_get_action(ic, ni, arg1 >> 16, arg1 & 0xffff,
 		    arg2);
 		if (m == NULL)

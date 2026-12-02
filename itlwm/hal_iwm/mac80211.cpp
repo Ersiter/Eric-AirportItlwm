@@ -1485,26 +1485,6 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
 }
 
 void ItlIwm::
-iwm_txd_done(struct iwm_softc *sc, struct iwm_tx_data *txd)
-{
-    /* Callers serialize ring ownership with the workloop gate. Detach all
-     * ownership before freeing: mbuf release may invoke an external callback. */
-    mbuf_t m = txd->m;
-    struct iwm_node *in = txd->in;
-    txd->m = NULL;
-    txd->in = NULL;
-    txd->totlen = 0;
-    txd->txmcs = 0;
-    txd->txrate = 0;
-    txd->fc = 0;
-    memset(&txd->info, 0, sizeof(struct ieee80211_tx_info));
-    if (m)
-        mbuf_freem(m);
-    if (in)
-        ieee80211_release_node(&sc->sc_ic, &in->in_ni);
-}
-
-void ItlIwm::
 iwm_clear_oactive(struct iwm_softc *sc, struct iwm_tx_ring *ring)
 {
     if (!getMainWorkLoop()->inGate()) {
@@ -1603,7 +1583,15 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     DPRINTFN(2, ("%s idx=%d qid=%d txd->txmcs=%d txd->txrate=%d, frame_count=%d len=%d\n", __FUNCTION__, idx, qid, txd->txmcs, txd->txrate, ((struct           iwm_tx_resp *)pkt->data)->frame_count, ((struct iwm_tx_resp *)pkt->data)->byte_cnt));
 
     ssn = iwm_get_scd_ssn(tx_resp);
-    iwm_rx_tx_cmd_single(sc, tx_resp, qid, IWM_AGG_SSN_TO_TXQ_IDX(ssn));
+    const int next = IWM_AGG_SSN_TO_TXQ_IDX(ssn);
+    if (tx_resp->frame_count == 1 && txd->m && txd->in &&
+        next == (idx + 1) % IWM_TX_RING_COUNT &&
+        iwm_txq_advance_valid(ring, next) && next != ring->tail)
+        ieee80211_m4_tx_done(&sc->sc_ic, &txd->in->in_ni,
+            ieee80211_m4_tx_cookie(txd->m),
+            (le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) &
+                IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS);
+    iwm_rx_tx_cmd_single(sc, tx_resp, qid, next);
     if (qid >= IWM_FIRST_AGG_TX_QUEUE) {
         int status;
         
@@ -3983,8 +3971,11 @@ iwm_set_key_v1(struct ieee80211com *ic, struct ieee80211_node *ni,
    cmd.common.key_offset = 0;
    cmd.common.sta_id = IWM_STATION_ID;
 
-   return iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC,
-       sizeof(cmd), &cmd);
+   uint32_t status = IWM_ADD_STA_SUCCESS;
+   int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA_KEY,
+       sizeof(cmd), &cmd, &status);
+   return err == EBUSY ? EAGAIN : (err ? err :
+       (status == IWM_ADD_STA_SUCCESS ? 0 : EIO));
 }
 
 int ItlIwm::
@@ -4031,8 +4022,11 @@ iwm_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     
     cmd.transmit_seq_cnt = htole64(k->k_tsc);
     
-    return that->iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC,
-                                  sizeof(cmd), &cmd);
+    uint32_t status = IWM_ADD_STA_SUCCESS;
+    int err = that->iwm_send_cmd_pdu_status(sc, IWM_ADD_STA_KEY,
+        sizeof(cmd), &cmd, &status);
+    return err == EBUSY ? EAGAIN : (err ? err :
+        (status == IWM_ADD_STA_SUCCESS ? 0 : EIO));
 }
 
 void ItlIwm::
@@ -5029,7 +5023,9 @@ _iwm_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
         if (ic->ic_rawbpf != NULL)
             bpf_mtap(ic->ic_rawbpf, m, BPF_DIRECTION_OUT);
 #endif
+        const uint64_t m4 = ieee80211_m4_tx_cookie(m);
         if (that->iwm_tx(sc, m, ni, ac) != 0) {
+            ieee80211_m4_tx_drop(ic, ni, m4);
             XYLogE("%s %d iwm_tx OUTPUT_ERROR\n", __FUNCTION__, __LINE__);
             ieee80211_release_node(ic, ni);
             ifp->netStat->outputErrors++;
@@ -6365,6 +6361,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
                 sc->sc_awdl_listener_chan != ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
     };
     ic->ic_set_key = iwm_set_key;
+    enableEapolWorker(sc->sc_nswq);
     ic->ic_delete_key = iwm_delete_key;
     
     /* Override 802.11 state transition machine. */

@@ -448,7 +448,23 @@ struct ieee80211_node {
     struct ieee80211_owe ni_owe;
 	u_int8_t		ni_key_count;
 	int			ni_port_valid;
-	int ni_deferred_authorization;
+	struct {
+		uint64_t cookie;
+		uint64_t replay;
+		uint32_t assoc_gen;
+		uint8_t bssid[IEEE80211_ADDR_LEN];
+		bool keys_installed;
+		bool m4_tx_acked;
+		bool installing;
+		bool authorizing;
+		unsigned deferred_keys;
+	} ni_m4;
+	uint32_t ni_assoc_gen;
+	uint32_t ni_assoc_ie_gen;
+	uint16_t ni_assoc_rsne_len;
+	uint8_t ni_assoc_rsnxe_len;
+	uint8_t ni_assoc_rsne[257];
+	uint8_t ni_assoc_rsnxe[18];
 
 	/* SA Query */
 	u_int16_t		ni_sa_query_trid;

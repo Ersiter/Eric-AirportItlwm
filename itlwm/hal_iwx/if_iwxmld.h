@@ -259,6 +259,8 @@ enum iwx_mld_sec_key_flags {
 	IWX_MLD_SEC_KEY_FLAG_SPP_AMSDU	= 0x80,
 };
 
+#define IWX_MLD_COEX_HIGH_PRIORITY_ENABLE (1U << 5)
+
 struct iwx_mld_mac_client_data {
 	uint8_t is_assoc;
 	uint8_t esr_transition_timeout;
@@ -457,6 +459,8 @@ struct iwx_mld_sec_key_cmd {
 } __packed; /* SEC_KEY_CMD_API_S_VER_1 */
 
 static_assert(sizeof(iwx_mld_mac_config_cmd) == 52, "MLD MAC command ABI");
+static_assert(offsetof(iwx_mld_mac_config_cmd, client.data_policy) == 44,
+    "MLD MAC client data_policy ABI");
 static_assert(sizeof(iwx_mld_link_config_cmd) == 208, "MLD LINK command ABI");
 static_assert(sizeof(iwx_mld_mvm_sta_cfg_cmd) == 96, "MLD STA v1 command ABI");
 static_assert(sizeof(iwx_mld_sta_cfg_cmd_v2) == 104, "MLD STA v2 command ABI");

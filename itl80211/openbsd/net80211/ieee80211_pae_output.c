@@ -384,10 +384,9 @@ ieee80211_send_4way_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
     if (ni->ni_rsnprotos == IEEE80211_PROTO_WPA)
         pktlen += 2 + IEEE80211_WPAIE_MAXLEN;
     else if (ni->ni_rsnprotos == IEEE80211_PROTO_RSN) {
-        pktlen += 2 + IEEE80211_RSNIE_MAXLEN;
-        if (ieee80211_node_allow_wpa3(ic, ni) &&
-            ni->ni_sae.sae_state == SAE_STATE_ACCEPTED)
-            pktlen += 2 + IEEE80211_RSNXEIE_MAXLEN;
+        if (ni->ni_assoc_ie_gen != ni->ni_assoc_gen || !ni->ni_assoc_rsne_len)
+            return EINVAL;
+        pktlen += ni->ni_assoc_rsne_len + ni->ni_assoc_rsnxe_len;
     }
     m = ieee80211_get_eapol_key(MBUF_DONTWAIT, MT_DATA, pktlen);
     if (m == NULL)
@@ -414,10 +413,10 @@ ieee80211_send_4way_msg2(struct ieee80211com *ic, struct ieee80211_node *ni,
         keylen = ieee80211_cipher_keylen(ni->ni_rsncipher);
         BE_WRITE_2(key->keylen, keylen);
     } else { /* RSN */
-        frm = ieee80211_add_rsn(frm, ic, ni);
-        if (ieee80211_node_allow_wpa3(ic, ni) &&
-            ni->ni_sae.sae_state == SAE_STATE_ACCEPTED)
-            frm = ieee80211_add_rsnxe(frm, ic, ni);
+        memcpy(frm, ni->ni_assoc_rsne, ni->ni_assoc_rsne_len);
+        frm += ni->ni_assoc_rsne_len;
+        memcpy(frm, ni->ni_assoc_rsnxe, ni->ni_assoc_rsnxe_len);
+        frm += ni->ni_assoc_rsnxe_len;
     }
 #ifdef AIRPORT_WCL
     if (ieee80211_rsn_uses_mld(ic, ni)) {
@@ -540,7 +539,8 @@ ieee80211_send_4way_msg3(struct ieee80211com *ic, struct ieee80211_node *ni)
  * Send 4-Way Handshake Message 4 to the authenticator.
  */
 int
-ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni)
+ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni,
+    const struct ieee80211_ptk *tptk)
 {
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211_eapol_key *key;
@@ -588,8 +588,15 @@ ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni)
 
     /* Preserve the pre-key TX policy if this M4 waits in the output queue. */
     if ((ic->ic_flags & IEEE80211_F_RSNON) &&
-        !(ni->ni_flags & IEEE80211_NODE_TXPROT)) {
+        (!ni->ni_port_valid || !(ni->ni_flags & IEEE80211_NODE_TXPROT))) {
         int error = ieee80211_mark_eapol_noencrypt(m);
+        if (error) {
+            mbuf_freem(m);
+            return error;
+        }
+    }
+    if (ni->ni_m4.cookie) {
+        int error = ieee80211_mark_m4(m, ni->ni_m4.cookie);
         if (error) {
             mbuf_freem(m);
             return error;
@@ -601,7 +608,7 @@ ieee80211_send_4way_msg4(struct ieee80211com *ic, struct ieee80211_node *ni)
                ic->ic_if.if_xname, 4, 4, "4-way",
                ether_sprintf(ni->ni_macaddr));
     
-    return ieee80211_send_eapol_key(ic, m, ni, &ni->ni_ptk);
+    return ieee80211_send_eapol_key(ic, m, ni, tptk);
 }
 
 #ifndef IEEE80211_STA_ONLY

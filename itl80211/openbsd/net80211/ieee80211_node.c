@@ -1329,6 +1329,7 @@ ieee80211_node_join_bss(struct ieee80211com *ic, struct ieee80211_node *selbs, i
     (*ic->ic_node_copy)(ic, ic->ic_bss, selbs);
     ni = ic->ic_bss;
     ni->ni_assoc_fail |= assoc_fail;
+    ieee80211_m4_reset(ic, ni);
     ni->ni_flags &= ~(IEEE80211_NODE_MFP | IEEE80211_NODE_RXMGMTPROT |
         IEEE80211_NODE_TXMGMTPROT);
     ni->ni_flags &= ~IEEE80211_NODE_PMKID;
@@ -2732,29 +2733,21 @@ ieee80211_mld_active_node(struct ieee80211com *ic)
 }
 
 #ifdef AIRPORT_WCL
-/*
- * Why this association cannot be an MLO one, or NULL when it can. Multi-link
- * association needs an AKM whose keys are derived from the MLD addresses; the
- * ones implemented here are SAE and OWE. wpa_supplicant likewise drops the
- * PSK family from the AKMs it will use on a multi-link AP
- * (wpa_bss_validate_rsne_ml()).
- */
+/* Multi-link association needs an eligible AKM and verified MLD addresses. */
 const char *
 ieee80211_mlo_unusable_reason(struct ieee80211com *ic,
 	struct ieee80211_node *ni)
 {
-	if (ni->ni_rsnakms != IEEE80211_AKM_SAE &&
-	    ni->ni_rsnakms != IEEE80211_AKM_OWE)
-		return "the AKM is not SAE or OWE";
+	if (!ieee80211_akm_allows_eht(ni->ni_rsnakms))
+		return "SAE AKM 8 limits the association to HE";
+	if (ni->ni_rsnakms != IEEE80211_AKM_OWE)
+		return "the AKM is not supported for MLO";
 	if (!ic->ic_wcl_local_mlo_addrs_valid || !ic->ic_eht_cap_valid)
 		return "no local MLD addresses or EHT capabilities";
 	if (!ni->ni_mld_valid)
 		return "the BSS advertises no Basic Multi-Link element";
 	if (!IEEE80211_ADDR_EQ(ni->ni_mld_addr, ic->ic_wcl_peer_mld_addr))
 		return "the MLD address differs from the one WCL reported";
-	if (ni->ni_rsnakms == IEEE80211_AKM_SAE &&
-	    !(ni->ni_rsnxecaps & IEEE80211_RSNXECAP_H2E))
-		return "SAE without hash-to-element";
 	return NULL;
 }
 
@@ -3458,7 +3451,6 @@ ieee80211_node_join_rsn(struct ieee80211com *ic, struct ieee80211_node *ni)
     
     ni->ni_key_count = 0;
     ni->ni_port_valid = 0;
-    ni->ni_deferred_authorization = 0;
     ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
     ni->ni_flags &= ~IEEE80211_NODE_RSN_NEW_PTK;
     ni->ni_replaycnt = -1;	/* XXX */
@@ -3717,7 +3709,6 @@ ieee80211_node_leave_rsn(struct ieee80211com *ic, struct ieee80211_node *ni)
     ni->ni_rsn_retries = 0;
     ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
     ni->ni_port_valid = 0;
-    ni->ni_deferred_authorization = 0;
     (*ic->ic_delete_key)(ic, ni, &ni->ni_pairwise_key);
 }
 

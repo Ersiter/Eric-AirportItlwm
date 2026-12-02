@@ -32,6 +32,7 @@
 #include "ItlDriverController.hpp"
 
 #include <net80211/ieee80211_var.h>
+#include <sys/_task.h>
 
 class ItlHalService : public OSObject {
     OSDeclareAbstractStructors(ItlHalService)
@@ -68,6 +69,7 @@ public:
     
 protected:
     
+    void enableEapolWorker(struct taskq *queue);
     int tsleep_nsec(void *ident, int priority, const char *wmesg, int timo);
     
     void wakeupOn(void* ident);
@@ -86,6 +88,13 @@ protected:
 #endif
     
 private:
+    struct EapolWork;
+    static void runEapolWork(void *);
+    static void deferEapol(struct ieee80211com *, mbuf_t, struct ieee80211_node *);
+    static void scheduleAuthorization(struct ieee80211com *);
+    void queueEapolWork(struct ieee80211com *, mbuf_t, struct ieee80211_node *);
+    struct taskq *eapolQueue;
+    struct task authorizationTask;
     IOEthernetController *controller;
     IOCommandGate *mainCommandGate;
     IOWorkLoop *mainWorkLoop;

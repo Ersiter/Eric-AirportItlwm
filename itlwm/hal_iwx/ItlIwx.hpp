@@ -528,7 +528,6 @@ public:
     static int    iwx_set_key_hw(struct ieee80211com *, struct ieee80211_node *,
            struct ieee80211_key *);
     static void    iwx_setkey_task(void *);
-    static void    iwx_deferred_eapol_task(void *);
     static void    iwx_delete_key(struct ieee80211com *,
            struct ieee80211_node *, struct ieee80211_key *);
     int    iwx_media_change(struct _ifnet *);
@@ -537,7 +536,7 @@ public:
     static int     iwx_defer_sae_join(struct ieee80211com *, const uint8_t *, int);
     static void    iwx_sae_join_task(void *);
     void iwx_mld_modify_link_fill(iwx_softc *, iwx_node *, iwx_mld_link_config_cmd *, int, int);
-    int iwx_mld_mac_ctxt_cmd(iwx_softc *, iwx_node *, uint32_t, int);
+    int iwx_mld_mac_ctxt_cmd(iwx_softc *, iwx_node *, uint32_t, int, bool authorized = false);
     int iwx_mld_add_link(iwx_softc *, iwx_node *, int);
     static int iwx_mld_authorize_sta(ieee80211com *, ieee80211_node *);
     int iwx_mld_program_link_sta(iwx_softc *, iwx_node *, int, int, bool);

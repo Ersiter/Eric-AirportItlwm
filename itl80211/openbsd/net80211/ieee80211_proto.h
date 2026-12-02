@@ -116,7 +116,7 @@ extern	int ieee80211_send_4way_msg2(struct ieee80211com *,
 extern	int ieee80211_send_4way_msg3(struct ieee80211com *,
 		struct ieee80211_node *);
 extern	int ieee80211_send_4way_msg4(struct ieee80211com *,
-		struct ieee80211_node *);
+		struct ieee80211_node *, const struct ieee80211_ptk *);
 extern	int ieee80211_send_group_msg1(struct ieee80211com *,
 		struct ieee80211_node *);
 extern	int ieee80211_send_group_msg2(struct ieee80211com *,
@@ -194,6 +194,13 @@ extern	int ieee80211_keyrun(struct ieee80211com *, u_int8_t *);
 extern	void ieee80211_setkeys(struct ieee80211com *);
 extern	void ieee80211_setkeysdone(struct ieee80211com *);
 extern void ieee80211_deferred_key_done(struct ieee80211com *, struct ieee80211_node *);
+extern void ieee80211_m4_reset(struct ieee80211com *, struct ieee80211_node *);
+extern void ieee80211_m4_authorize(void *);
+extern void ieee80211_m4_tx_done(struct ieee80211com *, struct ieee80211_node *, uint64_t, int);
+extern void ieee80211_m4_tx_drop(struct ieee80211com *, struct ieee80211_node *, uint64_t);
+extern uint64_t ieee80211_m4_tx_cookie(mbuf_t);
+extern int ieee80211_mark_m4(mbuf_t, uint64_t);
+extern int ieee80211_akm_allows_eht(uint32_t);
 extern	void ieee80211_sa_query_timeout(void *);
 extern	void ieee80211_sa_query_request(struct ieee80211com *,
 	    struct ieee80211_node *);

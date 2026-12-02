@@ -648,6 +648,7 @@ struct iwx_diagnostic {
 #endif
 
 struct iwx_setkey_arg {
+    uint32_t assoc_gen;
 	struct ieee80211_node *ni;
 	struct ieee80211_key *k;
     struct ieee80211_key expected;

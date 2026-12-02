@@ -570,6 +570,12 @@ struct ieee80211com {
 	int			(*ic_set_key)(struct ieee80211com *,
 				    struct ieee80211_node *,
 				    struct ieee80211_key *);
+    uint64_t ic_m4_cookie;
+    uint32_t ic_assoc_gen;
+    void (*ic_schedule_m4_authorize)(struct ieee80211com *);
+    int (*ic_wait_rekey_m4)(struct ieee80211com *, struct ieee80211_node *, uint64_t);
+    void (*ic_wake_rekey_m4)(struct ieee80211com *, struct ieee80211_node *);
+    void *ic_eapol_worker;
     int (*ic_authorize_sta)(struct ieee80211com *, struct ieee80211_node *);
     bool ic_tx_qos_without_ba;
 	void			(*ic_defer_eapol_key_input)(struct ieee80211com *,

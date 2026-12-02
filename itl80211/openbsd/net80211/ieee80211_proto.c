@@ -1951,6 +1951,9 @@ ieee80211_newstate(struct ieee80211com *ic, enum ieee80211_state nstate,
 		    ieee80211_state_name[ostate], ieee80211_state_name[nstate]);
 	ic->ic_state = nstate;			/* state transition */
 	ni = ic->ic_bss;			/* NB: no reference held */
+	if (ic->ic_opmode == IEEE80211_M_STA && nstate != IEEE80211_S_RUN &&
+	    (nstate != ostate || nstate == IEEE80211_S_INIT))
+		ieee80211_m4_reset(ic, ni);
 	if (!(ic->ic_opmode == IEEE80211_M_STA &&
 	    ostate == IEEE80211_S_ASSOC && nstate == IEEE80211_S_RUN &&
 	    ni->ni_port_valid))
@@ -2257,7 +2260,8 @@ ieee80211_set_link_state(struct ieee80211com *ic, int nstate)
 #ifdef AIRPORT_WCL
     if (ic->ic_opmode == IEEE80211_M_STA &&
         (ic->ic_flags & IEEE80211_F_RSNON) &&
-        nstate == LINK_STATE_UP && ic->ic_state != IEEE80211_S_RUN)
+        nstate == LINK_STATE_UP &&
+        (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss->ni_port_valid))
         return;
 #endif
     

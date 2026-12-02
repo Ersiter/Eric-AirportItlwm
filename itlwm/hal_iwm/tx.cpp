@@ -123,6 +123,28 @@
 #include <HAL/ItlCountryBootArg.hpp>
 
 void ItlIwm::
+iwm_txd_done(struct iwm_softc *sc, struct iwm_tx_data *txd)
+{
+    /* Callers serialize ring ownership with the workloop gate. Detach all
+     * ownership before freeing: mbuf release may invoke an external callback. */
+    mbuf_t m = txd->m;
+    struct iwm_node *in = txd->in;
+    if (in)
+        ieee80211_m4_tx_drop(&sc->sc_ic, &in->in_ni, ieee80211_m4_tx_cookie(m));
+    txd->m = NULL;
+    txd->in = NULL;
+    txd->totlen = 0;
+    txd->txmcs = 0;
+    txd->txrate = 0;
+    txd->fc = 0;
+    memset(&txd->info, 0, sizeof(struct ieee80211_tx_info));
+    if (m)
+        mbuf_freem(m);
+    if (in)
+        ieee80211_release_node(&sc->sc_ic, &in->in_ni);
+}
+
+void ItlIwm::
 iwm_free_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring)
 {
     if (!getMainWorkLoop()->inGate()) {

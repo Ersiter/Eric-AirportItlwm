@@ -39,6 +39,117 @@ initWithController(IOEthernetController *controller, IOWorkLoop *workloop, IOCom
     return true;
 }
 
+struct ItlHalService::EapolWork {
+    struct task task;
+    ItlHalService *owner;
+    struct ieee80211com *ic;
+    struct ieee80211_node *ni;
+    mbuf_t m;
+    uint32_t assoc_gen;
+};
+
+void ItlHalService::
+enableEapolWorker(struct taskq *queue)
+{
+    auto *ic = get80211Controller();
+    eapolQueue = queue;
+    static const char taskName[sizeof(authorizationTask.name)] = "itl_m4_authorize";
+    task_set(&authorizationTask, [](void *arg) {
+        auto *owner = static_cast<ItlHalService *>(arg);
+        owner->getMainCommandGate()->runAction(
+            [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
+                ieee80211_m4_authorize(ic);
+                return kIOReturnSuccess;
+            }, owner->get80211Controller());
+        owner->release();
+    }, this, taskName);
+    ic->ic_eapol_worker = this;
+    ic->ic_defer_eapol_key_input = deferEapol;
+    ic->ic_schedule_m4_authorize = scheduleAuthorization;
+    ic->ic_wait_rekey_m4 = [](struct ieee80211com *ic, struct ieee80211_node *ni,
+        uint64_t cookie) -> int {
+        auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
+        uint64_t deadline;
+        clock_interval_to_deadline(1, kSecondScale, &deadline);
+        while (cookie == ni->ni_m4.cookie && !ni->ni_m4.m4_tx_acked) {
+            int result = owner->getMainCommandGate()->commandSleep(&ni->ni_m4,
+                deadline, THREAD_UNINT);
+            if (result != THREAD_AWAKENED)
+                break;
+        }
+        return cookie == ni->ni_m4.cookie && ni->ni_m4.m4_tx_acked ? 0 : EAGAIN;
+    };
+    ic->ic_wake_rekey_m4 = [](struct ieee80211com *ic, struct ieee80211_node *ni) {
+        auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
+        owner->getMainCommandGate()->commandWakeup(&ni->ni_m4);
+    };
+}
+
+void ItlHalService::
+scheduleAuthorization(struct ieee80211com *ic)
+{
+    auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
+    owner->retain();
+    if (!task_add(owner->eapolQueue, &owner->authorizationTask))
+        owner->release();
+}
+
+void ItlHalService::
+deferEapol(struct ieee80211com *ic, mbuf_t m, struct ieee80211_node *ni)
+{
+    static_cast<ItlHalService *>(ic->ic_eapol_worker)->queueEapolWork(ic, m, ni);
+}
+
+void ItlHalService::
+queueEapolWork(struct ieee80211com *ic, mbuf_t m, struct ieee80211_node *ni)
+{
+    auto *work = static_cast<EapolWork *>(IOMalloc(sizeof(EapolWork)));
+    if (!work) {
+        mbuf_freem(m);
+        return;
+    }
+    work->owner = this;
+    work->ic = ic;
+    work->ni = ieee80211_ref_node(ni);
+    work->m = m;
+    work->assoc_gen = ni->ni_assoc_gen;
+    static const char taskName[sizeof(work->task.name)] = "itl_eapol";
+    task_set(&work->task, runEapolWork, work, taskName);
+    retain();
+    if (!task_add(eapolQueue, &work->task)) {
+        ieee80211_release_node(ic, work->ni);
+        mbuf_freem(m);
+        IOFree(work, sizeof(*work));
+        release();
+    }
+}
+
+void ItlHalService::
+runEapolWork(void *arg)
+{
+    auto *work = static_cast<EapolWork *>(arg);
+    auto *owner = work->owner;
+    const auto result = owner->getMainCommandGate()->runAction(
+        [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+            auto *work = static_cast<EapolWork *>(arg);
+            auto *ic = work->ic;
+            if (work->ni->ni_assoc_gen == work->assoc_gen &&
+                (ic->ic_opmode != IEEE80211_M_STA ||
+                 (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss == work->ni)))
+                ieee80211_eapol_key_input(ic, work->m, work->ni);
+            else
+                mbuf_freem(work->m);
+            ieee80211_release_node(ic, work->ni);
+            return kIOReturnSuccess;
+        }, work);
+    if (result != kIOReturnSuccess) {
+        mbuf_freem(work->m);
+        ieee80211_release_node(work->ic, work->ni);
+    }
+    IOFree(work, sizeof(*work));
+    owner->release();
+}
+
 IOEthernetController *ItlHalService::
 getController()
 {
