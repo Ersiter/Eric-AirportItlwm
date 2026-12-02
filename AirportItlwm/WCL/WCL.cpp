@@ -306,6 +306,7 @@ void AirportItlwmSkywalkInterface::wclUserEapolAction(OSObject *owner, IOTimerEv
 
 void AirportItlwmSkywalkInterface::stopWCL()
 {
+    rangingCommand(RangingOperation::Stop, nullptr);
     // Pending country tasks must observe shutdown under the same gate.
     if (_fCommandGate)
         _fCommandGate->runAction(stopWCLGated, this);
@@ -401,13 +402,6 @@ IOReturn AirportItlwmSkywalkInterface::updateWCLLinkQualityGated(
         self->wclLinkQualityInterface = interface;
     }
     return kIOReturnSuccess;
-}
-
-void AirportItlwmSkywalkInterface::free()
-{
-    if (joinTimer || wclEapolSource)
-        stopWCL();
-    IO80211InfraProtocol::free();
 }
 
 IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *, void *a0, void *a1, void *a2, void *)
@@ -1699,23 +1693,17 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                         instance->postMessage(this, AirportWCL::LqmUpdate,
                             &update, sizeof(update), true);
                     }
-#elif __IO80211_TARGET == __MAC_26_0
+#else
                     apple80211_rssi_data rssi = {};
                     apple80211_noise_data noise = {};
+#if __IO80211_TARGET == __MAC_26_0
                     getRSSI(&rssi);
                     getNOISE(&noise);
+#endif
                     AirportWCL::LqmBeaconUpdate update;
                     if (AirportWCL::makeBeaconUpdate(
                             wclLqmBeacons - wclLqmReportedBeacons, update,
                             rssi.aggregate_rssi, noise.aggregate_noise)) {
-                        instance->postMessage(this, AirportWCL::LqmUpdate,
-                            &update, sizeof(update), true);
-                        wclLqmReportedBeacons = wclLqmBeacons;
-                    }
-#else
-                    AirportWCL::LqmBeaconUpdate update;
-                    if (AirportWCL::makeBeaconUpdate(
-                            wclLqmBeacons - wclLqmReportedBeacons, update)) {
                         instance->postMessage(this, AirportWCL::LqmUpdate,
                             &update, sizeof(update), true);
                         wclLqmReportedBeacons = wclLqmBeacons;

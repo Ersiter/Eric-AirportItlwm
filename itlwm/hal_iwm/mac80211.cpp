@@ -6882,7 +6882,9 @@ int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         return EBUSY;
     const uint8_t channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
     if ((sc->sc_awdl_listener_active && sc->sc_awdl_listener_chan != channel) ||
-        request.count > ItlFtm::MaxPeers || memcmp(ic->ic_myaddr, request.source, 6)) return EBUSY;
+        request.count > ItlFtm::MaxPeers ||
+        (!request.useRadioSource && memcmp(ic->ic_myaddr, request.source, 6))) return EBUSY;
+    const auto *source = ic->ic_myaddr;
     for (unsigned i = 0; i < request.count; ++i) {
         const auto &peer = request.peers[i];
         if (peer.protection != ItlFtm::Protection::None &&
@@ -6893,10 +6895,13 @@ int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     struct timeval tv;
     getmicrouptime(&tv);
     const uint64_t now = uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
+    auto radioRequest = request;
+    if (request.useRadioSource)
+        memcpy(radioRequest.source, source, 6);
     ItlFtm::Command command;
     size_t length;
     auto &session = sc->sc_ftm;
-    int error = session.begin(request, ftmCapabilities(), sc->sc_generation, now,
+    int error = session.begin(radioRequest, ftmCapabilities(), sc->sc_generation, now,
         completion, context, command, length);
     if (error) return error;
     const int generation = sc->sc_generation;
@@ -6906,19 +6911,13 @@ int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         length, &command, &status);
     ItlFtm::erase(&command, sizeof(command));
     if (generation != sc->sc_generation) return ENXIO;
-    if (error || status) {
-        if (session.active && session.token == token) {
-            session.close(ItlFtm::End::Failed, error != 0);
-            if (error) session.poisoned = true;
-        }
-        return error ? error : status == 1 ? EBUSY : EIO;
-    }
+    if (const int result = session.submitted(generation, token, error, status))
+        return result;
     struct timeval elapsed;
     getmicrouptime(&elapsed);
     const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
-    if (session.active && session.token == token) {
-        const uint64_t remaining = session.deadlineUs > afterCommand ? session.deadlineUs - afterCommand : 1;
-        if (!timeout_add_msec(&sc->sc_ftm_timer, (remaining + 999) / 1000)) {
+    if (session.matches(generation, token) && session.ending == ItlFtm::End::None) {
+        if (!timeout_add_msec(&sc->sc_ftm_timer, session.remainingMs(afterCommand))) {
             abortFtm(request.cookie, ItlFtm::End::Failed);
             return ENOMEM;
         }
@@ -6939,19 +6938,15 @@ int ItlIwm::abortFtm(uint64_t cookie, ItlFtm::End end)
         }, &cookie, &end);
     auto *sc = &com;
     auto &session = sc->sc_ftm;
-    if (!session.active || session.request.cookie != cookie) return ENOENT;
+    if (!session.startAbort(cookie, end)) return ENOENT;
     const int generation = sc->sc_generation;
     const uint8_t token = session.token;
     const uint8_t command[4] = {token, 0, 0, 0};
-    session.ending = end;
     timeout_del(&sc->sc_ftm_timer);
     const int error = iwm_send_cmd_pdu(sc, IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort),
         0, sizeof(command), command);
     if (generation != sc->sc_generation) return ENXIO;
-    if (session.active && session.token == token) {
-        if (error) session.poisoned = true;
-        session.finish(error ? ItlFtm::End::Failed : end);
-    }
+    session.aborted(generation, token, error);
     return error;
 }
 
@@ -6965,7 +6960,7 @@ void ItlIwm::iwm_ftm_timeout(void *arg)
         struct timeval tv;
         getmicrouptime(&tv);
         const uint64_t now = uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
-        if (!session.active || session.generation != sc->sc_generation || now < session.deadlineUs)
+        if (!session.expired(sc->sc_generation, now))
             return kIOReturnSuccess;
         static_cast<ItlIwm *>(owner)->abortFtm(session.request.cookie, ItlFtm::End::Timeout);
         return kIOReturnSuccess;
@@ -6977,10 +6972,7 @@ void ItlIwm::iwm_ftm_response(struct iwm_softc *sc, struct iwm_rx_packet *packet
     auto &session = sc->sc_ftm;
     ItlFtm::Event event;
     if (session.receive(packet->data, iwm_rx_packet_payload_len(packet), sc->sc_generation, event)) return;
-    const auto callback = session.completion; auto *context = session.context;
-    if (event.end != ItlFtm::End::None) {
+    if (event.end != ItlFtm::End::None)
         timeout_del(&sc->sc_ftm_timer);
-        session.close(event.end);
-    }
-    callback(context, event);
+    session.deliver(event);
 }

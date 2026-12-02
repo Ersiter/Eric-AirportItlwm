@@ -999,10 +999,34 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
         publishRx();
         return 1;
     }
-    // Copied verbatim: bytes 8..15 are phy_tx_time / target_tx_time, which the
-    // peer manager uses for time sync.
-    memcpy(awdlBufBytes(buf), af, payload);
-    awdlBufSetLength(buf, payload);
+    auto *bytes = awdlBufBytes(buf);
+    if (!bytes) {
+        awdlBufReturn(buf);
+        ++fRxAFDropped;
+        publishRx();
+        return 1;
+    }
+    size_t nativeLength = 0;
+    if (af[6] == 3) {
+        const uint64_t prevFrames = fServiceMerge.frames;
+        const uint64_t prevResets = fServiceMerge.resets;
+        const uint64_t prevOverflow = fServiceMerge.overflow;
+        nativeLength = fServiceMerge.merge(wh->i_addr2, af, payload,
+            hdr, bytes, awdlBufCapacity(buf));
+        if (fServiceMerge.frames != prevFrames ||
+            fServiceMerge.resets != prevResets ||
+            fServiceMerge.overflow != prevOverflow) {
+            setProperty("AWDLServiceMergeFrames", fServiceMerge.frames, 64);
+            setProperty("AWDLServiceMergeAdded", fServiceMerge.added, 64);
+            setProperty("AWDLServiceMergeResets", fServiceMerge.resets, 64);
+            setProperty("AWDLServiceMergeOverflow", fServiceMerge.overflow, 64);
+        }
+    }
+    if (!nativeLength) {
+        memcpy(bytes, af, payload);
+        nativeLength = payload;
+    }
+    awdlBufSetLength(buf, nativeLength);
 
     AWDLRxMeta meta = {};
     memcpy(meta.addr, wh->i_addr2, sizeof(meta.addr));
@@ -3163,6 +3187,11 @@ kickDataTx(uint64_t now, const uint8_t *destination)
 
 static const uint64_t kDataMaxAgeUs = 10000000;
 
+static bool awdlDataTransient(int error)
+{
+    return error == EAGAIN || error == EBUSY || error == ENOBUFS || error == EINPROGRESS;
+}
+
 // Keep held frames in order per destination while other destinations can use this window.
 void AirportItlwmAWDLInterface::
 flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
@@ -3225,6 +3254,71 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
     static uint8_t frame[2048]; // work loop only
     const size_t hdr = sizeof(struct ieee80211_frame);
     const size_t header = hdr + 8 + (lowLatency ? 0 : 8);
+    const auto buildFrame = [&](unsigned i, const uint8_t (&eh)[14], size_t length,
+                                size_t overhead, bool qos) {
+        memset(frame, 0, overhead);
+        auto *wh = reinterpret_cast<struct ieee80211_frame *>(frame);
+        wh->i_fc[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_DATA |
+            (qos ? IEEE80211_FC0_SUBTYPE_QOS : IEEE80211_FC0_SUBTYPE_DATA);
+        IEEE80211_ADDR_COPY(wh->i_addr1, eh);
+        IEEE80211_ADDR_COPY(wh->i_addr2, &fMac);
+        IEEE80211_ADDR_COPY(wh->i_addr3, ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : kAWDLBssid);
+        const uint16_t sequence = (uint16_t)(((qos && lowLatency) ? fLowLatencySeq : fTxSeq) << 4);
+        wh->i_seq[0] = sequence & 0xff;
+        wh->i_seq[1] = sequence >> 8;
+        if (qos)
+            frame[hdr] = lowLatency ? 6 : 0;
+        uint8_t *snap = frame + hdr + (qos ? 2 : 0);
+        snap[0] = 0xaa; snap[1] = 0xaa; snap[2] = 0x03;
+        if (lowLatency) {
+            snap[6] = eh[12]; snap[7] = eh[13];
+        } else {
+            snap[4] = 0x17; snap[5] = 0xf2; snap[6] = 0x08;
+            uint8_t *awdl = snap + 8;
+            awdl[0] = 0x03; awdl[1] = 0x04;
+            awdl[2] = fDataSeq & 0xff; awdl[3] = fDataSeq >> 8;
+            awdl[6] = eh[12]; awdl[7] = eh[13];
+        }
+        return copyAt(i, sizeof(eh), length - sizeof(eh), frame + overhead);
+    };
+    const auto tryAggregate = [&](unsigned nextIndex, const uint8_t (&eh)[14], size_t frameLength) -> int {
+        const auto *snap = frame + hdr + 2;
+        const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
+        const size_t nextLength = lengthAt(nextIndex);
+        const size_t outer = hdr + 2;
+        const size_t firstBody = frameLength - outer;
+        const size_t firstPadded = (sizeof(eh) + firstBody + 3) & ~size_t(3);
+        const size_t secondBody = nextLength >= sizeof(eh) ? nextLength - sizeof(eh) + 16 : 0;
+        const size_t aggregateLength = outer + firstPadded + sizeof(eh) + secondBody;
+        static uint8_t aggregate[3839]; // work loop only
+        uint8_t nextEh[sizeof(eh)];
+        if (!secondBody || aggregateLength > MIN(limit, sizeof(aggregate)) ||
+            now - queuedAt(nextIndex) > kDataMaxAgeUs || hostUs() >= fTxEndUs ||
+            copyAt(nextIndex, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh))
+            return ENOTSUP;
+        memcpy(aggregate, frame, outer);
+        aggregate[hdr] |= IEEE80211_QOS_AMSDU;
+        uint8_t *first = aggregate + outer;
+        uint8_t *second = first + firstPadded;
+        memcpy(first, eh, sizeof(eh) - 2);
+        first[12] = firstBody >> 8;
+        first[13] = firstBody & 0xff;
+        memcpy(first + sizeof(eh), snap, firstBody);
+        memset(first + sizeof(eh) + firstBody, 0, firstPadded - sizeof(eh) - firstBody);
+        memcpy(second, nextEh, sizeof(nextEh) - 2);
+        second[12] = secondBody >> 8;
+        second[13] = secondBody & 0xff;
+        memcpy(second + sizeof(nextEh), snap, 16);
+        const uint16_t nextSeq = fDataSeq + 1;
+        second[sizeof(nextEh) + 10] = nextSeq & 0xff;
+        second[sizeof(nextEh) + 11] = nextSeq >> 8;
+        second[sizeof(nextEh) + 14] = nextEh[12];
+        second[sizeof(nextEh) + 15] = nextEh[13];
+        if (copyAt(nextIndex, sizeof(nextEh), nextLength - sizeof(nextEh),
+            second + sizeof(nextEh) + 16))
+            return ENOTSUP;
+        return transmit(ic, fTxChan, aggregate, aggregateLength);
+    };
     unsigned kept = 0;
     bool backpressure = false;
     uint8_t waiting[nitems(fPeers)][IEEE80211_ADDR_LEN];
@@ -3234,22 +3328,23 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         mbuf_t m = sky ? nullptr : queue[slot(i)];
         uint8_t eh[14];
         const size_t length = lengthAt(i);
-        int err = 0;
         uint64_t frameRetryAt = now + 1024;
         bool qos = false;
         bool group = false;
         unsigned sent = 1;
         const uint64_t queuedUs = queuedAt(i);
-        if (now < queuedUs) {
-            frameRetryAt = queuedUs;
-            err = EAGAIN;
-        } else if (now - queuedUs > kDataMaxAgeUs) {
-            err = ETIMEDOUT;
-        } else if (backpressure) {
-            err = EAGAIN;
-        } else if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh)) {
-            err = EINVAL;
-        } else {
+        const auto sendFrame = [&]() -> int {
+            if (now < queuedUs) {
+                frameRetryAt = queuedUs;
+                return EAGAIN;
+            }
+            if (now - queuedUs > kDataMaxAgeUs)
+                return ETIMEDOUT;
+            if (backpressure)
+                return EAGAIN;
+            if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh))
+                return EINVAL;
+
             group = IEEE80211_IS_MULTICAST(eh);
             // Normal AWDL unicast uses TID 0 so a peer ADDBA can select the
             // backend's existing aggregation queue; LLW keeps its TID 6.
@@ -3264,103 +3359,44 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 fTxPeerUs = now;
             }
             const auto txUs = hostUs();
-            if (overhead + length - sizeof(eh) > sizeof(frame)) {
-                err = EMSGSIZE;
-            } else if (txUs >= fTxEndUs) {
+            if (overhead + length - sizeof(eh) > sizeof(frame))
+                return EMSGSIZE;
+            if (txUs >= fTxEndUs) {
                 backpressure = true;
-                err = EAGAIN;
-            } else if (!group && peerWaiting) {
-                err = EINPROGRESS;
-            } else if ((frameRetryAt = dataTxTime(eh, fTxChan, txUs, fTxEndUs)) != txUs) {
-                fDataTxNotCommon++;
-                err = EAGAIN;
-            } else {
-                memset(frame, 0, overhead);
-                auto *wh = reinterpret_cast<struct ieee80211_frame *>(frame);
-                wh->i_fc[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_DATA |
-                    (qos ? IEEE80211_FC0_SUBTYPE_QOS : IEEE80211_FC0_SUBTYPE_DATA);
-                IEEE80211_ADDR_COPY(wh->i_addr1, eh);
-                IEEE80211_ADDR_COPY(wh->i_addr2, &fMac);
-                IEEE80211_ADDR_COPY(wh->i_addr3, ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : kAWDLBssid);
-                const uint16_t sequence = (uint16_t)(((qos && lowLatency) ? fLowLatencySeq : fTxSeq) << 4);
-                wh->i_seq[0] = sequence & 0xff;
-                wh->i_seq[1] = sequence >> 8;
-                if (qos)
-                    frame[hdr] = lowLatency ? 6 : 0;
-                uint8_t *snap = frame + hdr + (qos ? 2 : 0);
-                snap[0] = 0xaa; snap[1] = 0xaa; snap[2] = 0x03;
-                if (lowLatency) {
-                    snap[6] = eh[12]; snap[7] = eh[13];
-                } else {
-                    snap[4] = 0x17; snap[5] = 0xf2; snap[6] = 0x08;
-                    uint8_t *awdl = snap + 8;
-                    awdl[0] = 0x03; awdl[1] = 0x04;
-                    awdl[2] = fDataSeq & 0xff; awdl[3] = fDataSeq >> 8;
-                    awdl[6] = eh[12]; awdl[7] = eh[13];
-                }
-                err = copyAt(i, sizeof(eh), length - sizeof(eh), frame + overhead);
-                const size_t frameLength = overhead + length - sizeof(eh);
-                if (!err && qos && !lowLatency && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
-                    const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
-                    const unsigned nextIndex = i + 1;
-                    const size_t nextLength = lengthAt(nextIndex);
-                    const size_t outer = hdr + 2;
-                    const size_t firstBody = frameLength - outer;
-                    const size_t firstPadded = (sizeof(eh) + firstBody + 3) & ~size_t(3);
-                    const size_t secondBody = nextLength >= sizeof(eh) ? nextLength - sizeof(eh) + 16 : 0;
-                    const size_t aggregateLength = outer + firstPadded + sizeof(eh) + secondBody;
-                    static uint8_t aggregate[3839]; // work loop only
-                    uint8_t nextEh[sizeof(eh)];
-                    if (secondBody && aggregateLength <= MIN(limit, sizeof(aggregate)) &&
-                        now - queuedAt(nextIndex) <= kDataMaxAgeUs && hostUs() < fTxEndUs &&
-                        !copyAt(nextIndex, 0, sizeof(nextEh), nextEh) && IEEE80211_ADDR_EQ(eh, nextEh)) {
-                        memcpy(aggregate, frame, outer);
-                        aggregate[hdr] |= IEEE80211_QOS_AMSDU;
-                        uint8_t *first = aggregate + outer;
-                        uint8_t *second = first + firstPadded;
-                        memcpy(first, eh, sizeof(eh) - 2);
-                        first[12] = firstBody >> 8;
-                        first[13] = firstBody & 0xff;
-                        memcpy(first + sizeof(eh), snap, firstBody);
-                        memset(first + sizeof(eh) + firstBody, 0, firstPadded - sizeof(eh) - firstBody);
-                        memcpy(second, nextEh, sizeof(nextEh) - 2);
-                        second[12] = secondBody >> 8;
-                        second[13] = secondBody & 0xff;
-                        memcpy(second + sizeof(nextEh), snap, 16);
-                        const uint16_t nextSeq = fDataSeq + 1;
-                        second[sizeof(nextEh) + 10] = nextSeq & 0xff;
-                        second[sizeof(nextEh) + 11] = nextSeq >> 8;
-                        second[sizeof(nextEh) + 14] = nextEh[12];
-                        second[sizeof(nextEh) + 15] = nextEh[13];
-                        if (!copyAt(nextIndex, sizeof(nextEh), nextLength - sizeof(nextEh),
-                            second + sizeof(nextEh) + 16)) {
-                            const int aggregateError = transmit(ic, fTxChan, aggregate, aggregateLength);
-                            if (!aggregateError) {
-                                if (!sky && queue[slot(nextIndex)]) {
-                                    mbuf_freem(queue[slot(nextIndex)]);
-                                    queue[slot(nextIndex)] = nullptr;
-                                }
-                                i++;
-                                sent = 2;
-                                fDataTxAmsdu++;
-                            } else if (aggregateError == EAGAIN || aggregateError == EBUSY ||
-                                aggregateError == ENOBUFS || aggregateError == EINPROGRESS) {
-                                err = aggregateError;
-                            }
-                        }
-                    }
-                }
-                if (!err && sent == 1)
-                    err = transmit(ic, fTxChan, frame, frameLength);
-                frameRetryAt = txUs + 1024;
-                backpressure = err == EAGAIN || err == EBUSY || err == ENOBUFS;
-                if (err == EINPROGRESS && waitingCount < nitems(waiting))
-                    IEEE80211_ADDR_COPY(waiting[waitingCount++], eh);
-                if (backpressure || err == EINPROGRESS)
-                    fDataTxDeferred++;
+                return EAGAIN;
             }
-        }
-        if (err == EAGAIN || err == EBUSY || err == ENOBUFS || err == EINPROGRESS) {
+            if (peerWaiting)
+                return EINPROGRESS;
+            frameRetryAt = dataTxTime(eh, fTxChan, txUs, fTxEndUs);
+            if (frameRetryAt != txUs) {
+                ++fDataTxNotCommon;
+                return EAGAIN;
+            }
+
+            const size_t frameLength = overhead + length - sizeof(eh);
+            int result = buildFrame(i, eh, length, overhead, qos);
+            if (!result && qos && sky && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
+                const int aggregateError = tryAggregate(i + 1, eh, frameLength);
+                if (!aggregateError) {
+                    ++i;
+                    sent = 2;
+                    ++fDataTxAmsdu;
+                } else if (awdlDataTransient(aggregateError)) {
+                    result = aggregateError;
+                }
+            }
+            if (!result && sent == 1)
+                result = transmit(ic, fTxChan, frame, frameLength);
+            frameRetryAt = txUs + 1024;
+            backpressure = awdlDataTransient(result) && result != EINPROGRESS;
+            if (result == EINPROGRESS && waitingCount < nitems(waiting))
+                IEEE80211_ADDR_COPY(waiting[waitingCount++], eh);
+            if (awdlDataTransient(result))
+                ++fDataTxDeferred;
+            return result;
+        };
+        const int err = sendFrame();
+        if (awdlDataTransient(err)) {
             // Channel mismatches wait for a window boundary. Queue pressure can clear sooner.
             retryAt = MIN(retryAt, frameRetryAt);
             const unsigned target = kept++;
@@ -4278,6 +4314,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     memset(fListenOnChan, 0, sizeof(fListenOnChan));
     fSyncTmplLen = 0;
     fSyncTmplSets = 0;
+    memset(fServiceMerge.peers, 0, sizeof(fServiceMerge.peers));
+    fServiceMerge.clock = 0;
     fMITmplLen = 0;
     fOOBSets = 0;
     fOOBAutoSets = 0;

@@ -16,9 +16,7 @@
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_priv.h>
 
-#ifdef AIRPORT_WCL
 extern IOCommandGate *_fCommandGate;
-#endif
 
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(AirportItlwmSkywalkInterface, IO80211InfraProtocol);
@@ -311,6 +309,7 @@ initProvider(IOService *provider, bool setupWCL, const ether_addr *macOverride)
     instance = OSDynamicCast(AirportItlwm, provider);
     if (!instance)
         return false;
+    fRangingPrimary = !macOverride;
     this->fHalService = instance->fHalService;
     this->scanSource = instance->scanSource;
 #ifdef AIRPORT_WCL
@@ -1295,3 +1294,217 @@ IOReturn AirportItlwmSkywalkInterface::getHW_ADDR(apple80211_hw_mac_address *)
     return kIOReturnUnsupported;
 }
 #endif
+
+void AirportItlwmSkywalkInterface::free()
+{
+    if (fRangingPrimary && !fRanging.stopping)
+        rangingCommand(RangingOperation::Stop, nullptr);
+#ifdef AIRPORT_WCL
+    if (joinTimer || wclEapolSource)
+        stopWCL();
+#endif
+    IO80211InfraProtocol::free();
+}
+
+IOReturn AirportItlwmSkywalkInterface::getRANGING_CAPS(apple80211_ranging_capabilities_t *data)
+{
+    return rangingCommand(RangingOperation::Caps, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::getRANGING_ENABLE(apple80211_ranging_enable_request_t *data)
+{
+    return rangingCommand(RangingOperation::GetEnable, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::setRANGING_ENABLE(apple80211_ranging_enable_request_t *data)
+{
+    return rangingCommand(RangingOperation::SetEnable, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::getRANGING_START(apple80211_ranging_start_request_t *data)
+{
+    return rangingCommand(RangingOperation::GetStart, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::setRANGING_START(apple80211_ranging_start_request_t *data)
+{
+    return rangingCommand(RangingOperation::SetStart, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::setRANGING_AUTHENTICATE(apple80211_ranging_authenticate_request_t *data)
+{
+    return rangingCommand(RangingOperation::Authenticate, data);
+}
+
+static IOReturn rangingIOReturn(int error)
+{
+    switch (error) {
+        case 0: return kIOReturnSuccess;
+        case EINVAL: return kIOReturnBadArgument;
+        case ENOTSUP: return kIOReturnUnsupported;
+        case EBUSY: return kIOReturnBusy;
+        case ENOMEM: return kIOReturnNoMemory;
+        case ENXIO: return kIOReturnNotReady;
+        default: return kIOReturnIOError;
+    }
+}
+
+IOReturn AirportItlwmSkywalkInterface::rangingCommand(RangingOperation operation, void *data)
+{
+    if (!fRangingPrimary)
+        return kIOReturnUnsupported;
+    if (!data && operation != RangingOperation::Stop)
+        return kIOReturnBadArgument;
+    if (!_fCommandGate)
+        return kIOReturnNotReady;
+    return _fCommandGate->runAction([](OSObject *, void *self, void *op, void *arg, void *) -> IOReturn {
+        return static_cast<AirportItlwmSkywalkInterface *>(self)->rangingCommandGated(
+            *static_cast<RangingOperation *>(op), arg);
+    }, this, &operation, data);
+}
+
+IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation operation, void *data)
+{
+    using namespace ItlRangingApple;
+    auto *bytes = static_cast<uint8_t *>(data);
+    if (operation == RangingOperation::Stop) {
+        fRanging.stopping = true;
+        fRanging.enabled = false;
+        const auto cookie = fRanging.cookie;
+        ItlRangingApple::Start discarded;
+        if (fRanging.complete(cookie, discarded) && fHalService)
+            fHalService->cancelFtm(cookie);
+        return kIOReturnSuccess;
+    }
+    if (fRanging.stopping || !fHalService || !instance)
+        return kIOReturnNotReady;
+    const auto caps = fHalService->ftmCapabilities();
+    if (!ItlFtm::supported(caps))
+        return kIOReturnUnsupported;
+    auto *ic = fHalService->get80211Controller();
+    if (!ic)
+        return kIOReturnNotReady;
+    const auto *home = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ? ic->ic_bss->ni_chan : nullptr;
+    const uint8_t homeChannel = home && home != IEEE80211_CHAN_ANYC ?
+        ieee80211_chan2ieee(ic, home) : 0;
+    const auto cancelActive = [&]() -> IOReturn {
+        const auto cookie = fRanging.cookie;
+        const int error = fHalService->cancelFtm(cookie);
+        if (error == ENOENT || error == ENXIO) {
+            ItlRangingApple::Start discarded;
+            fRanging.complete(cookie, discarded);
+            return error == ENOENT ? kIOReturnSuccess : rangingIOReturn(error);
+        }
+        return rangingIOReturn(error);
+    };
+    switch (operation) {
+        case RangingOperation::Caps: {
+            const uint8_t channel = ic->ic_awdl_listen_chan ? ic->ic_awdl_listen_chan : homeChannel;
+            const bool validChannel = channel && isset(ic->ic_chan_active, channel) &&
+                !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[channel]);
+            const uint32_t flags = validChannel ?
+                ieeeChanFlag2apple(ic->ic_channels[channel].ic_flags, IEEE80211_CHAN_WIDTH_20) : 0;
+            uint8_t result[CapsSize];
+            capabilities(caps, validChannel ? channel : 0, flags, result);
+            memcpy(bytes, result, sizeof(result));
+            return kIOReturnSuccess;
+        }
+        case RangingOperation::GetEnable:
+            ItlFtm::write32(bytes, Version);
+            ItlFtm::write32(bytes + 4, fRanging.enabled);
+            return kIOReturnSuccess;
+        case RangingOperation::SetEnable: {
+            bool enabled;
+            if (const int error = decodeEnable(bytes, EnableHeaderSize, enabled))
+                return rangingIOReturn(error);
+            fRanging.enabled = enabled;
+            return (!enabled && fRanging.cookie) ? cancelActive() : kIOReturnSuccess;
+        }
+        case RangingOperation::GetStart:
+            encodeStart(fRanging.start, bytes);
+            return kIOReturnSuccess;
+        case RangingOperation::Authenticate: {
+            uint8_t mac[6];
+            if (const int error = decodeAuthenticate(bytes, AuthenticateSize, mac))
+                return rangingIOReturn(error);
+            // There is no verified Toast KDF or mapping from Apple PMK material to Intel keys.
+            uint8_t event[AuthEventSize];
+            authFailure(mac, event);
+            instance->postMessage(this, AuthEvent, event, sizeof(event), true);
+            return kIOReturnSuccess;
+        }
+        case RangingOperation::SetStart:
+            break;
+        case RangingOperation::Stop:
+            return kIOReturnSuccess;
+    }
+
+    ItlRangingApple::Start start;
+    if (const int error = decodeStart(bytes, StartSize, start))
+        return rangingIOReturn(error);
+    if (!start.enabled) {
+        if (!fRanging.matchesStop(start))
+            return kIOReturnSuccess;
+        return cancelActive();
+    }
+    if (!fRanging.enabled)
+        return kIOReturnNotReady;
+    if (fRanging.cookie)
+        return kIOReturnBusy;
+
+    ItlFtm::Request request = {};
+    request.count = start.count;
+    request.timeoutMs = start.timeoutMs ? start.timeoutMs : 500;
+    request.useRadioSource = true;
+    memset(request.bssid, 0xff, sizeof(request.bssid));
+    for (unsigned i = 0; i < start.count; ++i) {
+        const auto &native = start.peers[i];
+        if (native.keyLength)
+            return kIOReturnUnsupported;
+        auto &peer = request.peers[i];
+        const auto &channel = ic->ic_channels[native.channel];
+        if (!isset(ic->ic_chan_active, native.channel) ||
+            (!IEEE80211_IS_CHAN_2GHZ(&channel) && !IEEE80211_IS_CHAN_5GHZ(&channel)))
+            return kIOReturnUnsupported;
+        memcpy(peer.address, native.mac, sizeof(peer.address));
+        peer.channel = native.channel;
+        peer.band = IEEE80211_IS_CHAN_2GHZ(&channel) ? 1 : 0;
+        peer.widthMHz = native.width;
+        peer.samples = native.samples ? native.samples : 8;
+        if (native.width != 20) {
+            const auto width = native.width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_80;
+            if (!home || native.channel != homeChannel || ic->ic_bss->ni_chw != width)
+                return kIOReturnUnsupported;
+            const int offset = home->ic_freq - home->ic_center_freq1;
+            const int distance = abs(offset);
+            if (distance != 10 && (native.width != 80 || distance != 30))
+                return kIOReturnUnsupported;
+            peer.controlPosition = (distance - 10) / 20 + (offset > 0 ? 4 : 0);
+        }
+    }
+
+    // The interface cookie and native token/peer stay local. HAL owns the firmware token and generation fence.
+    const auto cookie = fRanging.begin(start);
+    request.cookie = cookie;
+    const int error = fHalService->startFtm(request, rangingCompletion, this);
+    if (error) {
+        ItlRangingApple::Start discarded;
+        fRanging.complete(cookie, discarded);
+    }
+    return rangingIOReturn(error);
+}
+
+void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm::Event &event)
+{
+    using namespace ItlRangingApple;
+    auto *self = static_cast<AirportItlwmSkywalkInterface *>(context);
+    ItlRangingApple::Start request;
+    if (event.end == ItlFtm::End::None || !self->fRanging.complete(event.cookie, request))
+        return;
+    for (unsigned i = 0; i < request.count; ++i) {
+        uint8_t result[PeerSize];
+        // Intel's EDCA aggregate supplies neither Toast sequence status nor a valid RTT sample count.
+        resultFailure(request.peers[i], result);
+        self->instance->postMessage(self, ResultEvent, result, sizeof(result), true);
+    }
+}

@@ -181,7 +181,7 @@ inline bool makeBeaconUpdate(uint32_t receivedDelta, LqmBeaconUpdate &out,
     if (rssi < 0) {
         out.rssiValid = 1;
         out.rssi = rssi;
-        out.core0Rssi = (int8_t)(rssi < -128 ? -128 : (rssi > 127 ? 127 : rssi));
+        out.core0Rssi = (int8_t)(rssi < -128 ? -128 : rssi);
         out.core1Rssi = out.core0Rssi;
         if (noise < 0) {
             out.noiseValid = 1;

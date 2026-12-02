@@ -42,6 +42,7 @@ struct Request {
     uint8_t source[6], bssid[6], count;
     uint32_t timeoutMs;
     Peer peers[MaxPeers];
+    bool useRadioSource;
 };
 enum class End : uint8_t { None, Complete, Cancelled, Timeout, Restart, Failed };
 struct Measurement {
@@ -146,41 +147,37 @@ inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out,
         } else {
             const uint8_t format = p.widthMHz <= 40 ? 1 : p.widthMHz == 80 ? 2 : 3;
             const uint8_t width = p.widthMHz == 20 ? 0 : p.widthMHz == 40 ? 1 : p.widthMHz == 80 ? 2 : 3;
-            if (c.requestVersion == 13) {
-                auto &v = out.v13.ap[i]; write32(&v.initiator_ap_flags, 1U << 1);
+            auto fill = [&](auto &v) {
+                write32(&v.initiator_ap_flags, 1U << 1);
                 v.channel_num = p.channel; v.band = p.band; v.format_bw = format | (width << 4);
                 v.ctrl_ch_position = p.controlPosition; memcpy(v.bssid, p.address, 6);
                 v.samples_per_burst = p.samples; v.num_of_bursts = p.burstsExponent;
                 v.sta_id = 0xff; v.cipher = 3; write16(&v.burst_period, p.period100ms);
-            } else {
-                auto &v = out.v14.ap[i]; write32(&v.initiator_ap_flags, 1U << 1);
-                v.channel_num = p.channel; v.band = p.band; v.format_bw = format | (width << 4);
-                v.ctrl_ch_position = p.controlPosition; memcpy(v.bssid, p.address, 6);
-                v.samples_per_burst = p.samples; v.num_of_bursts = p.burstsExponent;
-                v.sta_id = 0xff; v.cipher = 3; write16(&v.burst_period, p.period100ms);
-            }
-            if (p.protection != Protection::None) {
-                // Non-TB HE ranging; TK/HLTK are outputs of authentication, never an Apple PMK copy.
+                if (p.protection == Protection::None)
+                    return;
+                // TK and HLTK come from completed authentication.
                 const auto &key = *keys[i];
-                const uint32_t flags = (1U << 1) | (1U << 9) | (1U << 14) |
-                    (p.protection == Protection::SecureLtf ? (1U << 11) : 0);
-                auto fill = [&](auto &v) {
-                    write32(&v.initiator_ap_flags, flags);
-                    v.format_bw = 3 | (width << 4); v.cipher = key.cipher;
-                    memcpy(v.tk, key.tk, key.tkLength);
-                    if (p.protection == Protection::SecureLtf) memcpy(v.hltk, key.hltk, 32);
-                    memcpy(v.rx_pn, key.rxPn, 6); memcpy(v.tx_pn, key.txPn, 6);
-                    write16(&v.min_time_between_msr, 7);
-                    write16(&v.burst_period, p.period100ms ? p.period100ms * 100 : 1000);
-                };
-                if (c.requestVersion == 13) {
-                    auto &v = out.v13.ap[i]; fill(v);
+                write32(&v.initiator_ap_flags, (1U << 1) | (1U << 9) | (1U << 14) |
+                    (p.protection == Protection::SecureLtf ? (1U << 11) : 0));
+                v.format_bw = 3 | (width << 4); v.cipher = key.cipher;
+                memcpy(v.tk, key.tk, key.tkLength);
+                if (p.protection == Protection::SecureLtf) memcpy(v.hltk, key.hltk, 32);
+                memcpy(v.rx_pn, key.rxPn, 6); memcpy(v.tx_pn, key.txPn, 6);
+                write16(&v.min_time_between_msr, 7);
+                write16(&v.burst_period, p.period100ms ? p.period100ms * 100 : 1000);
+            };
+            if (c.requestVersion == 13) {
+                auto &v = out.v13.ap[i];
+                fill(v);
+                if (p.protection != Protection::None) {
                     v.r2i_ndp_params = v.i2r_ndp_params = 7 | (1 << 3);
                     v.r2i_max_total_ltf = v.i2r_max_total_ltf = 3;
-                } else {
-                    auto &v = out.v14.ap[i]; fill(v);
-                    v.r2i_ndp_params = v.i2r_ndp_params = 7 | (1 << 3) | (3 << 6);
                 }
+            } else {
+                auto &v = out.v14.ap[i];
+                fill(v);
+                if (p.protection != Protection::None)
+                    v.r2i_ndp_params = v.i2r_ndp_params = 7 | (1 << 3) | (3 << 6);
             }
         }
     }
@@ -284,12 +281,45 @@ struct Session {
         memcpy(keySlots, slots, sizeof(slots)); finalPnPeers = 0;
         validResults = false; ending = End::None; active = true; return 0;
     }
+    bool matches(int gen, uint8_t id) const {
+        return active && generation == gen && token == id;
+    }
+    int submitted(int gen, uint8_t id, int error, uint32_t status) {
+        if (error || status) {
+            if (matches(gen, id)) {
+                close(End::Failed, error != 0);
+                if (error) poisoned = true;
+            }
+            return error ? error : status == 1 ? EBUSY : EIO;
+        }
+        return 0;
+    }
+    bool startAbort(uint64_t cookie, End end) {
+        if (!active || ending != End::None || request.cookie != cookie)
+            return false;
+        ending = end;
+        return true;
+    }
+    void aborted(int gen, uint8_t id, int error) {
+        if (!matches(gen, id)) return;
+        if (error) poisoned = true;
+        finish(error ? End::Failed : ending);
+    }
+    bool expired(int gen, uint64_t nowUs) const {
+        return active && ending == End::None && generation == gen && nowUs >= deadlineUs;
+    }
+    uint64_t remainingMs(uint64_t nowUs) const {
+        return deadlineUs > nowUs ? (deadlineUs - nowUs + 999) / 1000 : 1;
+    }
+    void deliver(const Event &event) {
+        const auto cb = completion; auto *ctx = context;
+        if (event.end != End::None) close(event.end);
+        cb(ctx, event);
+    }
     void finish(End end) {
         if (!active) { if (end == End::Restart) close(end); return; }
-        const auto cb = completion; auto *ctx = context;
         Event event = {}; event.cookie = request.cookie; event.end = end;
-        close(end);
-        cb(ctx, event);
+        deliver(event);
     }
     int receive(const void *data, size_t size, int gen, Event &event) {
         if (!active || ending != End::None || generation != gen) return ENOENT;

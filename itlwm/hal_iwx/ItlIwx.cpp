@@ -24658,7 +24658,7 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         (!window && sc->sc_aux_roc_running) || request.count > ItlFtm::MaxPeers)
         return EBUSY;
     const auto *source = window ? ic->ic_awdl_addr : ic->ic_myaddr;
-    if (memcmp(source, request.source, 6)) return EINVAL;
+    if (!request.useRadioSource && memcmp(source, request.source, 6)) return EINVAL;
     for (unsigned i = 0; i < request.count; ++i) {
         const auto &peer = request.peers[i];
         // The associated AP shares PMF counters with STA traffic; it cannot use the off-STA key slot.
@@ -24669,10 +24669,13 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
         if (peer.band != band) return EINVAL;
     }
+    auto radioRequest = request;
+    if (request.useRadioSource)
+        memcpy(radioRequest.source, source, 6);
     ItlFtm::Command command;
     size_t length;
     auto &session = sc->sc_ftm;
-    int error = session.begin(request, ftmCapabilities(), sc->sc_generation, now,
+    int error = session.begin(radioRequest, ftmCapabilities(), sc->sc_generation, now,
         completion, context, command, length);
     if (error) return error;
     const int generation = sc->sc_generation;
@@ -24682,19 +24685,13 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         length, &command, &status);
     ItlFtm::erase(&command, sizeof(command));
     if (generation != sc->sc_generation) return ENXIO;
-    if (error || status) {
-        if (session.active && session.token == token) {
-            session.close(ItlFtm::End::Failed, error != 0);
-            if (error) session.poisoned = true;
-        }
-        return error ? error : status == 1 ? EBUSY : EIO;
-    }
+    if (const int result = session.submitted(generation, token, error, status))
+        return result;
     struct timeval elapsed;
     getmicrouptime(&elapsed);
     const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
-    if (session.active && session.token == token) {
-        const uint64_t remaining = session.deadlineUs > afterCommand ? session.deadlineUs - afterCommand : 1;
-        if (!timeout_add_msec(&sc->sc_ftm_timer, (remaining + 999) / 1000)) {
+    if (session.matches(generation, token) && session.ending == ItlFtm::End::None) {
+        if (!timeout_add_msec(&sc->sc_ftm_timer, session.remainingMs(afterCommand))) {
             abortFtm(request.cookie, ItlFtm::End::Failed);
             return ENOMEM;
         }
@@ -24715,19 +24712,15 @@ int ItlIwx::abortFtm(uint64_t cookie, ItlFtm::End end)
         }, &cookie, &end);
     auto *sc = &com;
     auto &session = sc->sc_ftm;
-    if (!session.active || session.request.cookie != cookie) return ENOENT;
+    if (!session.startAbort(cookie, end)) return ENOENT;
     const int generation = sc->sc_generation;
     const uint8_t token = session.token;
     const uint8_t command[4] = {token, 0, 0, 0};
-    session.ending = end;
     timeout_del(&sc->sc_ftm_timer);
     const int error = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort),
         0, sizeof(command), command);
     if (generation != sc->sc_generation) return ENXIO;
-    if (session.active && session.token == token) {
-        if (error) session.poisoned = true;
-        session.finish(error ? ItlFtm::End::Failed : end);
-    }
+    session.aborted(generation, token, error);
     return error;
 }
 
@@ -24738,7 +24731,7 @@ void ItlIwx::iwx_ftm_timeout(void *arg)
     that->getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
         auto *sc = static_cast<iwx_softc *>(arg);
         auto &session = sc->sc_ftm;
-        if (!session.active || session.generation != sc->sc_generation || iwx_uptime_us() < session.deadlineUs)
+        if (!session.expired(sc->sc_generation, iwx_uptime_us()))
             return kIOReturnSuccess;
         static_cast<ItlIwx *>(owner)->abortFtm(session.request.cookie, ItlFtm::End::Timeout);
         return kIOReturnSuccess;
@@ -24750,10 +24743,7 @@ void ItlIwx::iwx_ftm_response(struct iwx_softc *sc, struct iwx_rx_packet *packet
     auto &session = sc->sc_ftm;
     ItlFtm::Event event;
     if (session.receive(packet->data, iwx_rx_packet_payload_len(packet), sc->sc_generation, event)) return;
-    const auto callback = session.completion; auto *context = session.context;
-    if (event.end != ItlFtm::End::None) {
+    if (event.end != ItlFtm::End::None)
         timeout_del(&sc->sc_ftm_timer);
-        session.close(event.end);
-    }
-    callback(context, event);
+    session.deliver(event);
 }

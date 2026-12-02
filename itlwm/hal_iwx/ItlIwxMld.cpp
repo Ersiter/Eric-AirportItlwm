@@ -141,10 +141,8 @@ static void
 iwx_mld_limit_link_resources(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    int max_links = IWX_NUM_PHY_CTX;
+    int max_links = MIN(IWX_NUM_PHY_CTX, IWX_MLD_MAX_LINKS);
 
-    if (max_links > IWX_MLD_MAX_LINKS)
-        max_links = IWX_MLD_MAX_LINKS;
     if (sc->sc_capa_num_stations <= IWX_MONITOR_STA_ID + 1)
         max_links = 1;
     else if (max_links > sc->sc_capa_num_stations - IWX_MONITOR_STA_ID)
@@ -1998,9 +1996,7 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
     if (!sta_mask)
         return remove ? 0 : ENXIO;
     if (mgmt_key || (k->k_flags & IEEE80211_KEY_GROUP))
-        flags |= IWX_MLD_SEC_KEY_FLAG_MCAST_KEY;
-    if (mgmt_key || (k->k_flags & IEEE80211_KEY_GROUP))
-        flags |= IWX_MLD_SEC_KEY_FLAG_NO_TX;
+        flags |= IWX_MLD_SEC_KEY_FLAG_MCAST_KEY | IWX_MLD_SEC_KEY_FLAG_NO_TX;
     if (is_igtk ||
         (!mgmt_key && !(k->k_flags & IEEE80211_KEY_GROUP) && ni &&
          (ni->ni_flags & IEEE80211_NODE_MFP)))

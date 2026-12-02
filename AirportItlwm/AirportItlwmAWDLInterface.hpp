@@ -26,6 +26,7 @@
 #include <Airport/macOS26/IO80211AWDLProtocol.h>
 #endif
 #include <IOKit/IOTimerEventSource.h>
+#include <HAL/ItlAWDLServiceMerge.hpp>
 
 class AirportItlwm;
 class AirportItlwmAWDLPlane;
@@ -324,6 +325,7 @@ private:
     uint8_t fMITmpl[1200];          // MI payload TLVs (OOB_AUTO_REQUEST)
     uint16_t fMITmplLen;
     uint64_t fRxMIServiceFrames = 0;
+    ItlAWDL::ServiceMerge fServiceMerge{};
     struct PendingUnicastMI {
         uint64_t expiresUs;
         uint8_t peer[6];

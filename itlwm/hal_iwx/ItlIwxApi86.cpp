@@ -248,15 +248,13 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         bool is5GHz = IEEE80211_IS_CHAN_5GHZ(c);
         uint8_t channelNumber = ieee80211_chan2number(ic, c);
 #ifdef AIRPORT_WCL
-        uint32_t rnrBssidBitmap = 0;
-        uint32_t rnrShortSsidBitmap = 0;
+        uint32_t rnrBitmap = 0;
         for (uint8_t hint = 0; hint < rnrProbeCount; ++hint) {
             if (rnrProbeChannels[hint] != channelNumber)
                 continue;
-            rnrBssidBitmap |= 1U << hint;
-            rnrShortSsidBitmap |= 1U << hint;
+            rnrBitmap |= 1U << hint;
         }
-        const bool rnrTarget = rnrBssidBitmap != 0;
+        const bool rnrTarget = rnrBitmap != 0;
         /* Match Linux's no-SSID passive scan and cached-RNR channel policy. */
         const bool trimToPsc = scanActive && !explicitWclChannels && !sc->sc_scan_mlo;
 
@@ -301,8 +299,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
                 (activePsc || targetBssid || rnrTarget);
             if (active6GHz) {
                 if (rnrTarget)
-                    channelFlags |= rnrBssidBitmap |
-                        (rnrShortSsidBitmap << 16);
+                    channelFlags |= rnrBitmap | (rnrBitmap << 16);
                 if (activePsc && scanSSIDLength != 0) {
                     channelFlags |= 1U << 16;
                     if (!rnrProbeCount) {
