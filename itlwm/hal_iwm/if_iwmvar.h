@@ -719,6 +719,7 @@ struct iwm_softc {
     int sc_awdl_data_qid;
     int sc_awdl_listener_chan;
     int sc_awdl_listener_tries;
+    uint64_t sc_awdl_listener_retry_at;
     int sc_awdl_addr_gen;
     int sc_awdl_encryption_type;
     int sc_awdl_low_latency; /* OS request retained when the listener is rebuilt */

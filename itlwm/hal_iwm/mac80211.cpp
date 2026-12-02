@@ -2405,6 +2405,23 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
 static const uint8_t iwm_awdl_default_bssid[ETHER_ADDR_LEN] =
     { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 
+static bool
+iwm_awdl_radio_ready(const struct iwm_softc *sc)
+{
+    const auto &ic = sc->sc_ic;
+    if (!(ic.ic_if.if_flags & IFF_RUNNING) || ic.ic_state != sc->ns_nstate ||
+        (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_SHUTDOWN |
+                         IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
+        return false;
+#ifdef AIRPORT_WCL
+    if (ic.ic_wcl_scan_requested)
+        return false;
+#endif
+    if (ic.ic_state == IEEE80211_S_RUN)
+        return !(ic.ic_flags & IEEE80211_F_RSNON) || ic.ic_bss->ni_port_valid;
+    return ic.ic_state == IEEE80211_S_INIT || ic.ic_state == IEEE80211_S_SCAN;
+}
+
 bool ItlIwm::
 iwm_awdl_is_frame(struct iwm_softc *sc, mbuf_t m)
 {
@@ -2424,10 +2441,10 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
-    const struct ieee80211_channel *station =
+    const struct ieee80211_channel *station = ic->ic_state == IEEE80211_S_RUN &&
         ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : NULL;
-    if (!station || (chan != 6 && chan != 44 && chan != 149) ||
-        (IEEE80211_IS_CHAN_2GHZ(station) && chan != 6))
+    if ((chan != 6 && chan != 44 && chan != 149) ||
+        (station && IEEE80211_IS_CHAN_2GHZ(station) && chan != 6))
         return false;
     auto group160 = [](unsigned c) -> unsigned {
         return c >= 36 && c <= 64 ? 1U :
@@ -2511,10 +2528,11 @@ iwm_awdl_mac_context_cmd(struct iwm_softc *sc, uint32_t action)
     IEEE80211_ADDR_COPY(cmd.node_addr, addr);
     IEEE80211_ADDR_COPY(cmd.bssid_addr,
         ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : iwm_awdl_default_bssid);
-    cmd.filter_flags = htole32(IWM_MAC_FILTER_IN_PROMISC |
-        IWM_MAC_FILTER_IN_CONTROL_AND_MGMT | IWM_MAC_FILTER_ACCEPT_GRP |
+    cmd.filter_flags = htole32(IWM_MAC_FILTER_IN_CONTROL_AND_MGMT | IWM_MAC_FILTER_ACCEPT_GRP |
         IWM_MAC_FILTER_DIS_DECRYPT | IWM_MAC_FILTER_DIS_GRP_DECRYPT |
         IWM_MAC_FILTER_IN_BEACON | IWM_MAC_FILTER_IN_PROBE_REQUEST);
+    if (!sc->sc_awdl_peer_valid)
+        cmd.filter_flags |= htole32(IWM_MAC_FILTER_IN_PROMISC);
     return iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
 }
 
@@ -2594,6 +2612,7 @@ int ItlIwm::
 iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
 {
     struct iwm_node *in = sc->sc_awdl_node;
+    const int generation = sc->sc_generation;
     const int was_active = sc->sc_awdl_listener_active;
     const int old_valid = sc->sc_awdl_peer_valid;
     uint8_t old_peer[ETHER_ADDR_LEN];
@@ -2621,7 +2640,7 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
                        sizeof(sc->sc_awdl_node->in_ni.ni_macaddr));
         }
     };
-    auto queue_config = [this, sc](int enable) {
+    auto queue_config = [this, sc, generation](int enable) {
         const int qids[] = { IWM_AWDL_MGMT_QUEUE, IWM_AWDL_DATA_QUEUE };
         const int tids[] = { IWM_MAX_TID_COUNT, IWM_TID_NON_QOS };
         int err = 0;
@@ -2633,6 +2652,8 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
             if (enable) {
                 err = iwm_enable_txq(sc, IWM_AWDL_STA_ID, qids[i],
                     iwm_ac_to_tx_fifo[EDCA_AC_BE], 0, tids[i], 0);
+                if (generation != sc->sc_generation)
+                    return ENXIO;
                 if (err)
                     break;
                 *stored_qid = qids[i];
@@ -2644,8 +2665,11 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
                 cmd.tid = tids[i];
                 err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0,
                     sizeof(cmd), &cmd);
+                if (generation != sc->sc_generation)
+                    return ENXIO;
                 if (err)
                     break;
+                iwm_reset_tx_ring(sc, &sc->txq[*stored_qid]);
                 *stored_qid = -1;
             }
         }
@@ -2655,10 +2679,15 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
     auto restore_old = [&]() {
         set_peer(old_peer, old_valid);
         int restore_err = iwm_awdl_add_sta(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (restore_err)
             return restore_err;
         sc->sc_awdl_sta_up = 1;
-        return queue_config(1);
+        restore_err = queue_config(1);
+        if (restore_err || generation != sc->sc_generation)
+            return restore_err ? restore_err : ENXIO;
+        return iwm_awdl_mac_context_cmd(sc, IWM_FW_CTXT_ACTION_MODIFY);
     };
 
     set_peer(peer, valid);
@@ -2667,6 +2696,8 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
 
     sc->sc_awdl_listener_active = 0;
     err = iwm_flush_tx_path(sc, queue_mask);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (err)
         goto restore_active;
 
@@ -2676,18 +2707,27 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
             rxba->sta_id != IWM_AWDL_STA_ID)
             continue;
         err = iwm_sta_rx_agg(sc, &in->in_ni, rxba->tid, 0, 0, 0, 0, 0);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (err)
             goto restore_active;
     }
 
     err = queue_config(0);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (err) {
         iwm_awdl_listener_reset(sc);
         return err;
     }
     err = iwm_awdl_remove_sta(sc);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (err) {
-        if (queue_config(1)) {
+        const int restoreError = queue_config(1);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (restoreError) {
             iwm_awdl_listener_reset(sc);
             return err;
         }
@@ -2696,30 +2736,50 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
     sc->sc_awdl_sta_up = 0;
 
     err = iwm_awdl_add_sta(sc);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (!err) {
         sc->sc_awdl_sta_up = 1;
         err = queue_config(1);
     }
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (!err)
+        err = iwm_awdl_mac_context_cmd(sc, IWM_FW_CTXT_ACTION_MODIFY);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (!err) {
         sc->sc_awdl_listener_active = was_active;
         return 0;
     }
 
-    if (queue_config(0)) {
-        iwm_awdl_listener_reset(sc);
-        return err;
+    {
+        const int resetError = queue_config(0);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (resetError) {
+            iwm_awdl_listener_reset(sc);
+            return err;
+        }
     }
     if (sc->sc_awdl_sta_up) {
         int remove_err = iwm_awdl_remove_sta(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (remove_err) {
             iwm_awdl_listener_reset(sc);
             return err;
         }
         sc->sc_awdl_sta_up = 0;
     }
-    if (restore_old()) {
-        iwm_awdl_listener_reset(sc);
-        return err;
+    {
+        const int restoreError = restore_old();
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (restoreError) {
+            iwm_awdl_listener_reset(sc);
+            return err;
+        }
     }
 restore_active:
     set_peer(old_peer, old_valid);
@@ -2925,6 +2985,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
                     if (!cleanup_err)
                         cleanup_err = err;
                 } else {
+                    iwm_reset_tx_ring(sc, &sc->txq[*qid]);
                     *qid = -1;
                 }
             };
@@ -2987,6 +3048,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     ic->ic_awdl_listener_chan = 0;
     ic->ic_awdl_roc_qid = -1;
     sc->sc_awdl_listener_chan = 0;
+    sc->sc_awdl_listener_retry_at = 0;
 
     if (!can_send) {
         sc->sc_awdl_sta_up = 0;
@@ -3045,8 +3107,8 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
             return EBUSY;
         }
     }
-    if (!bss || !bss->in_phyctxt || ic->ic_state != IEEE80211_S_RUN ||
-        !chan || chan > IEEE80211_CHAN_MAX || phy == bss->in_phyctxt)
+    if (!iwm_awdl_radio_ready(sc) || !chan || chan > IEEE80211_CHAN_MAX ||
+        (ic->ic_state == IEEE80211_S_RUN && (!bss || !bss->in_phyctxt || phy == bss->in_phyctxt)))
         return ENOTSUP;
 
     if (!sc->sc_awdl_node) {
@@ -3146,7 +3208,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
         /* Legacy LISTENER needs power save disabled before assigning its quota. */
         stage = 8;
         err = iwm_power_update_device(sc);
-        if (!err && generation == sc->sc_generation)
+        if (!err && generation == sc->sc_generation && (sc->sc_flags & IWM_FLAG_MAC_ACTIVE))
             err = iwm_power_mac_update_mode(sc, bss);
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -3155,7 +3217,8 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
 
         stage = 9;
         sc->sc_awdl_listener_up = 1;
-        err = iwm_update_quotas(sc, bss, 1);
+        const bool running = ic->ic_state == IEEE80211_S_RUN;
+        err = iwm_update_quotas(sc, running ? bss : nullptr, running);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err) {
@@ -3225,7 +3288,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return EBUSY;
-    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)
+    if (!iwm_awdl_radio_ready(sc))
         return EBUSY;
 #ifdef AIRPORT_WCL
     if (ic->ic_wcl_scan_requested)
@@ -3234,8 +3297,8 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (!sc->sc_awdl_listener_up) {
         if (!that->iwm_awdl_listener_allowed(sc, chan))
             return EAGAIN;
-        if (sc->sc_awdl_listener_tries)
-            return ic->ic_awdl_listener_code ? ic->ic_awdl_listener_code : ENOTSUP;
+        if (mach_absolute_time() < sc->sc_awdl_listener_retry_at)
+            return EAGAIN;
         sc->sc_awdl_listener_tries++;
         ic->ic_awdl_listener_tries = sc->sc_awdl_listener_tries;
         const int generation = sc->sc_generation;
@@ -3244,12 +3307,19 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         if (generation != sc->sc_generation)
             return ENXIO;
         sc->sc_awdl_setting_up = false;
+        if (sc->ns_nstate != ic->ic_state)
+            that->iwm_add_task(sc, sc->sc_nswq, &sc->newstate_task);
         if (sc->sc_awdl_stopping) {
             that->iwm_add_task(sc, sc->sc_nswq, &sc->sc_awdl_stop_task);
             return err ? err : EBUSY;
         }
-        if (err)
+        if (err) {
+            uint64_t delay;
+            nanoseconds_to_absolutetime(1000000000ULL, &delay);
+            sc->sc_awdl_listener_retry_at = mach_absolute_time() + delay;
             return err;
+        }
+        sc->sc_awdl_listener_retry_at = 0;
     }
     if (chan != sc->sc_awdl_listener_chan)
         return EBUSY;
@@ -3271,7 +3341,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             return err;
         sc->sc_awdl_addr_gen = ic->ic_awdl_addr_gen;
     }
-    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)
+    if (!iwm_awdl_radio_ready(sc))
         return EBUSY;
     sc->sc_awdl_listener_active = 1;
     ic->ic_awdl_listen_chan = sc->sc_awdl_listener_chan;
@@ -3288,8 +3358,7 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     mbuf_t m = NULL;
     int err;
 
-    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
-        (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN)) ||
+    if (!iwm_awdl_radio_ready(sc) || sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         !sc->sc_awdl_listener_up || !sc->sc_awdl_listener_active || !in ||
         chan != sc->sc_awdl_listener_chan || !frame ||
         len < sizeof(struct ieee80211_frame) || len > MCLBYTES) {
@@ -3464,7 +3533,8 @@ iwm_awdl_set_low_latency(struct ieee80211com *ic, int active)
     if (!sc->sc_awdl_listener_up ||
         isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
         return 0;
-    int err = that->iwm_update_quotas(sc, (struct iwm_node *)ic->ic_bss, 1);
+    const bool running = ic->ic_state == IEEE80211_S_RUN;
+    int err = that->iwm_update_quotas(sc, running ? (struct iwm_node *)ic->ic_bss : nullptr, running);
     if (err)
         sc->sc_awdl_low_latency = previous;
     return err;
@@ -4293,6 +4363,20 @@ iwm_newstate_task(void *psc)
         //            refcnt_rele_wake(&sc->task_refs);
         splx(s);
         return;
+    }
+    // A firmware command in listener setup can sleep across a join request.
+    // Setup requeues this transition after releasing its resources.
+    if (sc->sc_awdl_setting_up) {
+        splx(s);
+        return;
+    }
+    if (ostate != IEEE80211_S_RUN && nstate != IEEE80211_S_RUN &&
+        (sc->sc_awdl_context_up || sc->sc_awdl_mac_up || sc->sc_awdl_binding_up ||
+         sc->sc_awdl_sta_up || sc->sc_awdl_mgmt_qid >= 0 || sc->sc_awdl_data_qid >= 0)) {
+        err = that->iwm_awdl_listener_reset(sc);
+        if (err)
+            goto out;
+        sc->sc_awdl_listener_tries = 0;
     }
     
     if (ostate == IEEE80211_S_SCAN) {
@@ -6284,6 +6368,8 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
 
     if (itlAWDLEnabled() && (sc->sc_capaflags & IWM_UCODE_TLV_FLAGS_P2P) &&
         isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT)) {
+        ic->ic_awdl_standalone_roc = 1;
+        ic->ic_awdl_listen_home = 1;
         ic->ic_awdl_listen = iwm_awdl_listen;
         ic->ic_awdl_stop = iwm_awdl_stop;
         ic->ic_awdl_tx = iwm_awdl_tx;
