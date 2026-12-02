@@ -24497,7 +24497,17 @@ ItlFtm::Capabilities ItlIwx::ftmCapabilities()
     caps.requestVersion = iwx_lookup_cmd_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeRequest);
     caps.responseVersion = iwx_lookup_notif_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeResponse);
     caps.rttAccuracy = isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FTM_RTT_ACCURACY);
+    caps.secureLtf = isset(sc->sc_enabled_capa, 121); // IWL_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT
     return caps;
+}
+
+int ItlIwx::setFtmKey(const ItlFtm::PeerKey &key)
+{
+    if (!getMainWorkLoop()->inGate())
+        return getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+            return static_cast<ItlIwx *>(owner)->setFtmKey(*static_cast<const ItlFtm::PeerKey *>(arg));
+        }, const_cast<ItlFtm::PeerKey *>(&key));
+    return com.sc_ftm.setKey(key, ftmCapabilities(), com.sc_generation);
 }
 
 int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completion, void *context)
@@ -24533,6 +24543,9 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     if (memcmp(source, request.source, 6)) return EINVAL;
     for (unsigned i = 0; i < request.count; ++i) {
         const auto &peer = request.peers[i];
+        // The associated AP shares PMF counters with STA traffic; it cannot use the off-STA key slot.
+        if (peer.protection != ItlFtm::Protection::None && ic->ic_state == IEEE80211_S_RUN &&
+            ic->ic_bss && !memcmp(peer.address, ic->ic_bss->ni_bssid, 6)) return ENOTSUP;
         if (peer.channel != channel || !isset(ic->ic_chan_active, channel)) return EBUSY;
         const auto &chan = ic->ic_channels[channel];
         const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
@@ -24549,10 +24562,11 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     uint32_t status = 0;
     error = iwx_send_cmd_pdu_status(sc, IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest),
         length, &command, &status);
+    ItlFtm::erase(&command, sizeof(command));
     if (generation != sc->sc_generation) return ENXIO;
     if (error || status) {
         if (session.active && session.token == token) {
-            session.active = false; session.completion = nullptr; session.context = nullptr;
+            session.close(ItlFtm::End::Failed, error != 0);
             if (error) session.poisoned = true;
         }
         return error ? error : status == 1 ? EBUSY : EIO;
@@ -24621,7 +24635,7 @@ void ItlIwx::iwx_ftm_response(struct iwx_softc *sc, struct iwx_rx_packet *packet
     const auto callback = session.completion; auto *context = session.context;
     if (event.end != ItlFtm::End::None) {
         timeout_del(&sc->sc_ftm_timer);
-        session.active = false; session.completion = nullptr; session.context = nullptr;
+        session.close(event.end);
     }
     callback(context, event);
 }

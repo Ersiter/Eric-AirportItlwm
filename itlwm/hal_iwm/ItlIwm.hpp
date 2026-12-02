@@ -124,6 +124,7 @@ public:
     static bool iwm_coex_is_shared_ant_avail(struct iwm_softc *);
     
     ItlFtm::Capabilities ftmCapabilities() override;
+    int setFtmKey(const ItlFtm::PeerKey &) override;
     int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) override;
     int cancelFtm(uint64_t) override;
     int abortFtm(uint64_t, ItlFtm::End);

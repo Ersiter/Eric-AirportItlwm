@@ -55,8 +55,9 @@ public:
     
     virtual ItlDriverController *getDriverController() = 0;
     
-    // Ordinary FTM only. The completion context stays owned by the caller until a terminal event.
+    // Keys must come from completed authentication. The callback context is owned until a terminal event.
     virtual ItlFtm::Capabilities ftmCapabilities() { return {}; }
+    virtual int setFtmKey(const ItlFtm::PeerKey &) { return ENOTSUP; }
     virtual int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) { return ENOTSUP; }
     virtual int cancelFtm(uint64_t) { return ENOTSUP; }
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Intel FTM wire semantics: Linux iwlwifi 19cc08c1, fw/api/location.h and mvm/ftm-initiator.c.
- * This is an internal ordinary FTM API, not an Apple ranging ABI or an authentication API.
+ * This is an internal FTM API, not an Apple ranging ABI or an authentication API.
  */
 #ifndef ITL_FTM_HPP
 #define ITL_FTM_HPP
@@ -16,11 +16,26 @@ struct Capabilities {
     bool initiator;
     uint8_t requestVersion, responseVersion;
     bool rttAccuracy;
+    bool secureLtf;
 };
+enum class Protection : uint8_t { None, Pmf, SecureLtf };
+struct PeerKey {
+    uint8_t source[6], peer[6], cipher, tkLength, hltkLength;
+    uint8_t tk[32], hltk[32], rxPn[6], txPn[6];
+};
+inline void erase(void *data, size_t size) {
+    auto *p = static_cast<volatile uint8_t *>(data);
+    while (size--) *p++ = 0;
+}
+inline int comparePn(const uint8_t *a, const uint8_t *b) {
+    for (int i = 5; i >= 0; --i) if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1;
+    return 0;
+}
 struct Peer {
     uint8_t address[6], channel, band, widthMHz, controlPosition;
     uint8_t samples, burstsExponent;
     uint16_t period100ms;
+    Protection protection;
 };
 struct Request {
     uint64_t cookie;
@@ -75,7 +90,11 @@ template<class C> inline void header(C &c, const Request &r, uint8_t token) {
     write32(&c.req_timeout_ms, r.timeoutMs);
     write32(&c.tsf_mac_id, 0xff);
 }
-inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out, size_t &length) {
+inline bool protectedSupported(Capabilities c) {
+    return supported(c) && c.requestVersion >= 13 && c.responseVersion >= 8;
+}
+inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out, size_t &length,
+                  const PeerKey *const *keys = nullptr) {
     if (!supported(c)) return ENOTSUP;
     if (!r.count || r.count > MaxPeers || !r.timeoutMs || r.timeoutMs > 0xfffff ||
         (r.source[0] & 1)) return EINVAL;
@@ -89,6 +108,13 @@ inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out,
             p.widthMHz != 80 && p.widthMHz != 160) || p.controlPosition > 7) return EINVAL;
         if ((p.band == 1 && (p.channel > 14 || p.widthMHz > 40)) || (p.band == 0 && p.channel <= 14)) return EINVAL;
         if (c.requestVersion < 13 && (p.band == 2 || p.widthMHz > 80)) return ENOTSUP;
+        if (p.protection != Protection::None) {
+            if (p.protection != Protection::Pmf && p.protection != Protection::SecureLtf) return EINVAL;
+            if (!protectedSupported(c) || (p.protection == Protection::SecureLtf && !c.secureLtf)) return ENOTSUP;
+            if (!keys || !keys[i]) return ENOENT;
+            if (memcmp(keys[i]->source, r.source, 6) || memcmp(keys[i]->peer, p.address, 6)) return EINVAL;
+            if (p.protection == Protection::SecureLtf && keys[i]->hltkLength != 32) return EINVAL;
+        }
         for (unsigned j = 0; j < i; ++j)
             if (!memcmp(p.address, r.peers[j].address, 6)) return EINVAL;
     }
@@ -132,6 +158,28 @@ inline int encode(Capabilities c, const Request &r, uint8_t token, Command &out,
                 v.samples_per_burst = p.samples; v.num_of_bursts = p.burstsExponent;
                 v.sta_id = 0xff; v.cipher = 3; write16(&v.burst_period, p.period100ms);
             }
+            if (p.protection != Protection::None) {
+                // Non-TB HE ranging; TK/HLTK are outputs of authentication, never an Apple PMK copy.
+                const auto &key = *keys[i];
+                const uint32_t flags = (1U << 1) | (1U << 9) | (1U << 14) |
+                    (p.protection == Protection::SecureLtf ? (1U << 11) : 0);
+                auto fill = [&](auto &v) {
+                    write32(&v.initiator_ap_flags, flags);
+                    v.format_bw = 3 | (width << 4); v.cipher = key.cipher;
+                    memcpy(v.tk, key.tk, key.tkLength);
+                    if (p.protection == Protection::SecureLtf) memcpy(v.hltk, key.hltk, 32);
+                    memcpy(v.rx_pn, key.rxPn, 6); memcpy(v.tx_pn, key.txPn, 6);
+                    write16(&v.min_time_between_msr, 7); write16(&v.burst_period, 1000);
+                };
+                if (c.requestVersion == 13) {
+                    auto &v = out.v13.ap[i]; fill(v);
+                    v.r2i_ndp_params = v.i2r_ndp_params = 7 | (1 << 3);
+                    v.r2i_max_total_ltf = v.i2r_max_total_ltf = 3;
+                } else {
+                    auto &v = out.v14.ap[i]; fill(v);
+                    v.r2i_ndp_params = v.i2r_ndp_params = 7 | (1 << 3) | (3 << 6);
+                }
+            }
         }
     }
     return 0;
@@ -157,15 +205,73 @@ struct Session {
     uint64_t deadlineUs;
     uint32_t observations[MaxPeers], lastObservationUs[MaxPeers];
     uint8_t observedPeers;
+    struct KeySlot { PeerKey key; int generation; bool valid, blocked; } keys[MaxPeers];
+    uint8_t keySlots[MaxPeers], finalPnPeers;
     Request request;
     Capabilities caps;
     Completion completion;
     void *context;
+    int setKey(const PeerKey &key, Capabilities c, int gen) {
+        if (active || radioBusy || (poisoned && key.tkLength)) return EBUSY;
+        unsigned slot = MaxPeers, empty = MaxPeers;
+        for (unsigned i = 0; i < MaxPeers; ++i) {
+            if (keys[i].valid && keys[i].generation != gen) erase(&keys[i], sizeof(keys[i]));
+            if (!keys[i].valid) { if (empty == MaxPeers) empty = i; continue; }
+            if (!memcmp(keys[i].key.source, key.source, 6) && !memcmp(keys[i].key.peer, key.peer, 6)) slot = i;
+        }
+        // A zero TK length explicitly removes this authenticated peer's material.
+        if (!key.tkLength) {
+            if (slot != MaxPeers) erase(&keys[slot], sizeof(keys[slot]));
+            return 0;
+        }
+        if (!protectedSupported(c)) return ENOTSUP;
+        static const uint8_t zero[6] = {}, exhausted[6] = {255,255,255,255,255,255};
+        if ((key.source[0] & 1) || (key.peer[0] & 1) || !memcmp(key.source, zero, 6) ||
+            !memcmp(key.peer, zero, 6) || key.cipher > 2 ||
+            key.tkLength != (key.cipher == 2 ? 32 : 16) ||
+            (key.hltkLength && key.hltkLength != 32) ||
+            !memcmp(key.rxPn, exhausted, 6) || !memcmp(key.txPn, exhausted, 6)) return EINVAL;
+        if (slot == MaxPeers) slot = empty;
+        if (slot == MaxPeers) return ENOSPC;
+        auto &entry = keys[slot];
+        PeerKey next = key;
+        // Reinstalling the same temporal key must not reset its replay counters.
+        if (entry.valid && entry.key.cipher == key.cipher && entry.key.tkLength == key.tkLength &&
+            !memcmp(entry.key.tk, key.tk, key.tkLength)) {
+            if (entry.blocked) { erase(&next, sizeof(next)); return EBUSY; }
+            if (comparePn(entry.key.rxPn, next.rxPn) > 0) memcpy(next.rxPn, entry.key.rxPn, 6);
+            if (comparePn(entry.key.txPn, next.txPn) > 0) memcpy(next.txPn, entry.key.txPn, 6);
+        }
+        memset(next.tk + key.tkLength, 0, sizeof(next.tk) - key.tkLength);
+        if (!key.hltkLength) memset(next.hltk, 0, sizeof(next.hltk));
+        erase(&entry, sizeof(entry)); entry.key = next; entry.generation = gen; entry.valid = true;
+        erase(&next, sizeof(next)); return 0;
+    }
+    void close(End end, bool submitted = true) {
+        for (unsigned i = 0; i < MaxPeers; ++i) {
+            if (end == End::Restart) erase(&keys[i], sizeof(keys[i]));
+            else if (submitted && active && i < request.count && keySlots[i] < MaxPeers &&
+                (end != End::Complete || !(finalPnPeers & (1U << i))))
+                // Without the final PN, this TK needs fresh authentication before another request.
+                keys[keySlots[i]].blocked = true;
+        }
+        active = false; completion = nullptr; context = nullptr;
+    }
     int begin(const Request &r, Capabilities c, int gen, uint64_t nowUs,
               Completion cb, void *ctx, Command &out, size_t &length) {
         if (active || poisoned || radioBusy) return EBUSY;
         if (!cb) return EINVAL;
-        const int error = encode(c, r, uint8_t(nextToken), out, length);
+        const PeerKey *material[MaxPeers] = {};
+        uint8_t slots[MaxPeers]; memset(slots, MaxPeers, sizeof(slots));
+        for (unsigned i = 0; i < r.count && i < MaxPeers; ++i) {
+            if (r.peers[i].protection == Protection::None) continue;
+            for (unsigned j = 0; j < MaxPeers; ++j)
+                if (keys[j].valid && !keys[j].blocked && keys[j].generation == gen &&
+                    !memcmp(keys[j].key.source, r.source, 6) && !memcmp(keys[j].key.peer, r.peers[i].address, 6)) {
+                    material[i] = &keys[j].key; slots[i] = j; break;
+                }
+        }
+        const int error = encode(c, r, uint8_t(nextToken), out, length, material);
         if (error) return error;
         // last_report or the synchronous abort fence closes the previous use of the 8-bit token.
         token = uint8_t(nextToken++); request = r; caps = c; generation = gen;
@@ -173,13 +279,14 @@ struct Session {
         memset(observations, 0, sizeof(observations));
         memset(lastObservationUs, 0, sizeof(lastObservationUs));
         observedPeers = 0;
+        memcpy(keySlots, slots, sizeof(slots)); finalPnPeers = 0;
         validResults = false; ending = End::None; active = true; return 0;
     }
     void finish(End end) {
-        if (!active) return;
+        if (!active) { if (end == End::Restart) close(end); return; }
         const auto cb = completion; auto *ctx = context;
         Event event = {}; event.cookie = request.cookie; event.end = end;
-        active = false; completion = nullptr; context = nullptr;
+        close(end);
         cb(ctx, event);
     }
     int receive(const void *data, size_t size, int gen, Event &event) {
@@ -226,6 +333,20 @@ struct Session {
             parsed.end = validResults || anyValid ? End::Complete : End::Failed;
             if (caps.responseVersion == 5 && b[1])
                 parsed.end = b[1] == 1 ? End::Timeout : b[1] == 4 ? End::Cancelled : End::Failed;
+        }
+        // Only a fully validated notification may advance persistent replay state.
+        for (unsigned i = 0; i < count; ++i) {
+            const auto *p = b + 4 + i * stride;
+            unsigned peer = 0;
+            while (memcmp(p, request.peers[peer].address, 6)) ++peer;
+            if (keySlots[peer] >= MaxPeers) continue;
+            auto &key = keys[keySlots[peer]].key;
+            if (comparePn(p + 60, key.rxPn) > 0) memcpy(key.rxPn, p + 60, 6);
+            if (comparePn(p + 66, key.txPn) > 0) memcpy(key.txPn, p + 66, 6);
+            if (p[22]) finalPnPeers |= 1U << peer;
+            static const uint8_t exhausted[6] = {255,255,255,255,255,255};
+            if (!memcmp(key.rxPn, exhausted, 6) || !memcmp(key.txPn, exhausted, 6))
+                keys[keySlots[peer]].blocked = true;
         }
         validResults |= anyValid;
         memcpy(observations, nextObservations, sizeof(observations));

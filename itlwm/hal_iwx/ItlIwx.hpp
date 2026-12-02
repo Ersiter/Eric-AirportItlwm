@@ -450,6 +450,7 @@ public:
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);
     ItlFtm::Capabilities ftmCapabilities() override;
+    int setFtmKey(const ItlFtm::PeerKey &) override;
     int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) override;
     int cancelFtm(uint64_t) override;
     int abortFtm(uint64_t, ItlFtm::End);
