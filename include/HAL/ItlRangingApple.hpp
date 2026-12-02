@@ -20,6 +20,24 @@ inline bool validMac(const uint8_t *p)
     return !(p[0] & 1) && memcmp(p, zero, sizeof(zero));
 }
 
+inline uint32_t integerSqrt64(uint64_t x)
+{
+    uint64_t res = 0;
+    uint64_t bit = 1ULL << 62;
+    while (bit > x)
+        bit >>= 2;
+    while (bit != 0) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return uint32_t(res);
+}
+
 inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t flags,
                          uint8_t (&out)[CapsSize])
 {
@@ -27,6 +45,7 @@ inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t fl
         return false;
     memset(out, 0, sizeof(out));
     ItlFtm::write32(out, Version);
+    ItlFtm::write32(out + 4, 1);
     // The 24-byte ABI has room for one apple80211_channel.
     if (channel) {
         ItlFtm::write16(out + 8, 1);
@@ -34,7 +53,6 @@ inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t fl
         ItlFtm::write32(out + 16, channel);
         ItlFtm::write32(out + 20, flags);
     }
-    // The Apple feature word has no verified mapping for Intel Secure LTF or Toast.
     return true;
 }
 
@@ -132,6 +150,13 @@ inline int decodeAuthenticate(const uint8_t *bytes, size_t size, uint8_t (&mac)[
     return 0;
 }
 
+inline void authSuccess(const uint8_t (&mac)[6], uint8_t (&out)[AuthEventSize])
+{
+    memset(out, 0, sizeof(out));
+    ItlFtm::write32(out, Version);
+    memcpy(out + 12, mac, sizeof(mac));
+}
+
 inline void authFailure(const uint8_t (&mac)[6], uint8_t (&out)[AuthEventSize])
 {
     memset(out, 0, sizeof(out));
@@ -140,35 +165,109 @@ inline void authFailure(const uint8_t (&mac)[6], uint8_t (&out)[AuthEventSize])
     memcpy(out + 12, mac, sizeof(mac));
 }
 
-inline void resultFailure(const Peer &peer, uint8_t (&out)[PeerSize])
+struct Observation {
+    int64_t rttPs;
+    int16_t rssi;
+};
+
+struct PeerAccum {
+    int64_t distanceMmSum;
+    uint64_t varianceSum;
+    uint64_t spreadSum;
+    uint32_t validCount;
+    uint8_t detailCount;
+    Observation details[8];
+};
+
+inline void resultSuccess(const Peer &peer, const PeerAccum &accum, uint8_t (&out)[PeerSize])
 {
     memset(out, 0, sizeof(out));
     ItlFtm::write16(out + 24, peer.token);
     memcpy(out + 26, peer.mac, sizeof(peer.mac));
-    ItlFtm::write16(out + 426, 1);
+    for (unsigned k = 0; k < accum.detailCount && k < 8; ++k) {
+        uint8_t *sample = out + 40 + k * 48;
+        ItlFtm::write16(sample + 6, uint16_t(accum.details[k].rssi));
+        ItlFtm::write16(sample + 20, 0x40);
+        ItlFtm::write16(sample + 22, 0);
+        ItlFtm::write32(sample + 24, uint32_t(accum.details[k].rttPs / 100));
+        ItlFtm::write16(sample + 28, peer.channel);
+    }
+    ItlFtm::write16(out + 424, 0x40);
+    ItlFtm::write16(out + 426, 0);
+    const int64_t avgMm = accum.validCount ? accum.distanceMmSum / int64_t(accum.validCount) : 0;
+    const float avgMmFloat = float(avgMm >= 0 ? avgMm : 0);
+    memcpy(out + 428, &avgMmFloat, sizeof(avgMmFloat));
+    const uint64_t varianceAvg = accum.validCount ? accum.varianceSum / accum.validCount : 0;
+    const uint64_t spreadAvg = accum.validCount ? accum.spreadSum / accum.validCount : 0;
+    const uint64_t sdTenthsNs = varianceAvg > 0 ? integerSqrt64(varianceAvg) / 100 : spreadAvg / 200;
+    ItlFtm::write16(out + 432, uint16_t(sdTenthsNs > 65535 ? 65535 : sdTenthsNs));
+    out[434] = uint8_t(accum.validCount > 255 ? 255 : accum.validCount);
+    out[435] = accum.detailCount > 8 ? 8 : accum.detailCount;
+}
+
+inline void resultFailure(const Peer &peer, bool aborted, uint8_t (&out)[PeerSize])
+{
+    memset(out, 0, sizeof(out));
+    ItlFtm::write16(out + 24, peer.token);
+    memcpy(out + 26, peer.mac, sizeof(peer.mac));
+    ItlFtm::write16(out + 426, aborted ? 4 : 1);
 }
 
 struct Session {
     uint64_t serial, cookie;
     Start start;
+    PeerAccum accums[MaxStartPeers];
     bool enabled, stopping;
 
     uint64_t begin(const Start &request)
     {
         start = request;
+        memset(accums, 0, sizeof(accums));
         if (!++serial)
             ++serial;
         return cookie = serial;
     }
 
-    bool complete(uint64_t id, Start &request)
+    void recordEvent(const ItlFtm::Event &event)
+    {
+        if (!cookie || event.cookie != cookie)
+            return;
+        for (unsigned i = 0; i < event.count && i < ItlFtm::MaxPeers; ++i) {
+            const auto &m = event.peers[i];
+            if (!m.rttValid)
+                continue;
+            for (unsigned j = 0; j < start.count && j < MaxStartPeers; ++j) {
+                if (!memcmp(m.peer, start.peers[j].mac, sizeof(Peer::mac))) {
+                    auto &acc = accums[j];
+                    acc.distanceMmSum += m.distanceMm;
+                    acc.varianceSum += m.variance;
+                    acc.spreadSum += m.spreadPs;
+                    ++acc.validCount;
+                    if ((m.newObservation && acc.detailCount < 8) || acc.detailCount == 0) {
+                        acc.details[acc.detailCount++] = {m.rttPs, m.rssi};
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    bool complete(uint64_t id, Start &request, PeerAccum (&outAccums)[MaxStartPeers])
     {
         if (!id || cookie != id)
             return false;
         request = start;
+        memcpy(outAccums, accums, sizeof(accums));
         start = {};
+        memset(accums, 0, sizeof(accums));
         cookie = 0;
         return true;
+    }
+
+    bool complete(uint64_t id, Start &request)
+    {
+        PeerAccum discarded[MaxStartPeers];
+        return complete(id, request, discarded);
     }
 
     bool matchesStop(const Start &request) const

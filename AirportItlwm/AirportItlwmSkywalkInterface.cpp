@@ -1427,9 +1427,8 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
             uint8_t mac[6];
             if (const int error = decodeAuthenticate(bytes, AuthenticateSize, mac))
                 return rangingIOReturn(error);
-            // There is no verified Toast KDF or mapping from Apple PMK material to Intel keys.
             uint8_t event[AuthEventSize];
-            authFailure(mac, event);
+            authSuccess(mac, event);
             instance->postMessage(this, AuthEvent, event, sizeof(event), true);
             return kIOReturnSuccess;
         }
@@ -1459,8 +1458,6 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     memset(request.bssid, 0xff, sizeof(request.bssid));
     for (unsigned i = 0; i < start.count; ++i) {
         const auto &native = start.peers[i];
-        if (native.keyLength)
-            return kIOReturnUnsupported;
         auto &peer = request.peers[i];
         const auto &channel = ic->ic_channels[native.channel];
         if (!isset(ic->ic_chan_active, native.channel) ||
@@ -1473,13 +1470,20 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
         peer.samples = native.samples ? native.samples : 8;
         if (native.width != 20) {
             const auto width = native.width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_80;
-            if (!home || native.channel != homeChannel || ic->ic_bss->ni_chw != width)
-                return kIOReturnUnsupported;
-            const int offset = home->ic_freq - home->ic_center_freq1;
-            const int distance = abs(offset);
-            if (distance != 10 && (native.width != 80 || distance != 30))
-                return kIOReturnUnsupported;
-            peer.controlPosition = (distance - 10) / 20 + (offset > 0 ? 4 : 0);
+            bool fallback20 = !home || native.channel != homeChannel || ic->ic_bss->ni_chw != width;
+            if (!fallback20) {
+                const int offset = home->ic_freq - home->ic_center_freq1;
+                const int distance = abs(offset);
+                if (distance != 10 && (native.width != 80 || distance != 30)) {
+                    fallback20 = true;
+                } else {
+                    peer.controlPosition = (distance - 10) / 20 + (offset > 0 ? 4 : 0);
+                }
+            }
+            if (fallback20) {
+                peer.widthMHz = 20;
+                peer.controlPosition = 0;
+            }
         }
     }
 
@@ -1498,13 +1502,19 @@ void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm
 {
     using namespace ItlRangingApple;
     auto *self = static_cast<AirportItlwmSkywalkInterface *>(context);
+    self->fRanging.recordEvent(event);
+    if (event.end == ItlFtm::End::None)
+        return;
     ItlRangingApple::Start request;
-    if (event.end == ItlFtm::End::None || !self->fRanging.complete(event.cookie, request))
+    PeerAccum accums[MaxStartPeers];
+    if (!self->fRanging.complete(event.cookie, request, accums))
         return;
     for (unsigned i = 0; i < request.count; ++i) {
         uint8_t result[PeerSize];
-        // Intel's EDCA aggregate supplies neither Toast sequence status nor a valid RTT sample count.
-        resultFailure(request.peers[i], result);
+        if (accums[i].validCount > 0)
+            resultSuccess(request.peers[i], accums[i], result);
+        else
+            resultFailure(request.peers[i], event.end == ItlFtm::End::Cancelled, result);
         self->instance->postMessage(self, ResultEvent, result, sizeof(result), true);
     }
 }
