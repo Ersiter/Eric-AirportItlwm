@@ -636,6 +636,12 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
     ieee80211_ifattach(ifp, getController());
     ic->ic_node_alloc = iwn_node_alloc;
     ic->ic_bgscan_start = iwn_bgscan;
+    ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
+        const auto *sc = static_cast<iwn_softc *>(ic->ic_softc);
+        return (ic->ic_if.if_flags & IFF_RUNNING) &&
+            !(sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN)) &&
+            ic->ic_bss && sc->rxon.chan == ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+    };
     ic->ic_newassoc = iwn_newassoc;
     ic->ic_updateedca = iwn_updateedca;
     ic->ic_set_key = iwn_set_key;
@@ -1983,6 +1989,9 @@ iwn_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         return 0;
     }
 #endif
+    if (nstate != IEEE80211_S_RUN)
+        ieee80211_beacon_miss_reset(ic);
+
     if (ic->ic_state == IEEE80211_S_RUN) {
 #ifdef AIRPORT_WCL
         if (nstate != IEEE80211_S_RUN && ic->ic_awdl_stop)
@@ -3254,8 +3263,7 @@ iwn_notif_intr(struct iwn_softc *sc)
                         "responding to probe requests\n",
                         sc->sc_dev.dv_xname, ether_sprintf(
                         ic->ic_bss->ni_macaddr));
-                IEEE80211_SEND_MGMT(ic, ic->ic_bss,
-                    IEEE80211_FC0_SUBTYPE_PROBE_REQ, 0);
+                ieee80211_beacon_miss(ic);
             }
             break;
         }

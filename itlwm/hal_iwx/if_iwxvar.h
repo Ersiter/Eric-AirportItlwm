@@ -650,6 +650,7 @@ struct iwx_diagnostic {
 struct iwx_setkey_arg {
 	struct ieee80211_node *ni;
 	struct ieee80211_key *k;
+    struct ieee80211_key expected;
 };
 #define IWX_SETKEY_NKEYS 4
 #define IWX_AWDL_KEY_SLOTS 32
@@ -963,7 +964,6 @@ struct iwx_softc {
 	uint32_t sc_tx_trace_next;
 	uint8_t sc_tlc_req[96];		/* the last TLC_MNG_CONFIG_CMD as sent */
 	uint8_t sc_tlc_req_len, sc_tlc_req_ver;
-	int sc_tx_progress;		/* a TX ring was reclaimed since the last watchdog tick */
 	int sc_rx_ba_sessions;
 
 	int sc_scan_last_antenna;

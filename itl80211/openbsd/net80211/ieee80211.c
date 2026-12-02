@@ -127,7 +127,7 @@ ieee80211_begin_bgscan(struct _ifnet *ifp)
     }
 }
 
-void
+int
 ieee80211_begin_cache_bgscan(struct _ifnet *ifp)
 {
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
@@ -138,10 +138,10 @@ ieee80211_begin_cache_bgscan(struct _ifnet *ifp)
          && !(ic->ic_wcl_scan_requested && ic->ic_wcl_scan_restart)
 #endif
         ) || ic->ic_state != IEEE80211_S_RUN || ic->ic_mgt_timer != 0)
-        return;
+        return EBUSY;
     
     if ((ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid)
-        return;
+        return EBUSY;
     
     ic->ic_flags |= IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
     
@@ -152,10 +152,14 @@ ieee80211_begin_cache_bgscan(struct _ifnet *ifp)
     }
     ic->ic_last_cache_scan_ts = tv.tv_sec;
     
-    if (ic->ic_bgscan_start != NULL && ic->ic_bgscan_start(ic) == 0) {
+    const int error = ic->ic_bgscan_start ? ic->ic_bgscan_start(ic) : EOPNOTSUPP;
+    if (error == 0) {
         ic->ic_flags |= IEEE80211_F_BGSCAN | IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
         DPRINTF(("%s: begin cache background scan\n", ifp->if_xname));
+    } else {
+        ic->ic_flags &= ~IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
     }
+    return error;
 }
 
 void
@@ -938,10 +942,47 @@ ieee80211_media_status(struct _ifnet *ifp, struct ifmediareq *imr)
 }
 
 void
+ieee80211_beacon_miss_reset(struct ieee80211com *ic)
+{
+    if (ic->ic_bmiss_probe)
+        ic->ic_mgt_timer = 0;
+    ic->ic_bmiss_probe = 0;
+}
+
+void
+ieee80211_beacon_miss(struct ieee80211com *ic)
+{
+    if (ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN ||
+        ic->ic_mgt_timer || ic->ic_bmiss_probe == 2)
+        return;
+    ic->ic_bmiss_probe = 1;
+    ((struct _ifnet *)ic)->if_timer = 1;
+    if ((ic->ic_flags & IEEE80211_F_BGSCAN) ||
+        (ic->ic_sta_radio_ready && !ic->ic_sta_radio_ready(ic)))
+        return;
+    if (IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_PROBE_REQ, 0) == 0)
+        ic->ic_bmiss_probe = 2;
+}
+
+void
 ieee80211_watchdog(struct _ifnet *ifp)
 {
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
     
+    if (ic->ic_bmiss_probe) {
+        if (ic->ic_state != IEEE80211_S_RUN) {
+            ieee80211_beacon_miss_reset(ic);
+        } else if ((ic->ic_flags & IEEE80211_F_BGSCAN) ||
+            (ic->ic_sta_radio_ready && !ic->ic_sta_radio_ready(ic))) {
+            // A probe queued before leaving home cannot time out while the radio is away.
+            ic->ic_mgt_timer = 0;
+            ic->ic_bmiss_probe = 1;
+            goto done;
+        } else if (ic->ic_bmiss_probe == 1) {
+            ieee80211_beacon_miss(ic);
+            goto done;
+        }
+    }
     if (ic->ic_mgt_timer && --ic->ic_mgt_timer == 0) {
         if (ic->ic_opmode == IEEE80211_M_STA &&
             (ic->ic_state == IEEE80211_S_AUTH ||
@@ -971,7 +1012,7 @@ ieee80211_watchdog(struct _ifnet *ifp)
     }
     
 done:
-    if (ic->ic_mgt_timer != 0)
+    if (ic->ic_mgt_timer != 0 || ic->ic_bmiss_probe)
         ifp->if_timer = 1;
 }
 

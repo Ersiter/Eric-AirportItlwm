@@ -2963,8 +2963,10 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
          * This probe response indicates the AP is still serving us
          * so don't allow ieee80211_watchdog() to move us into SCAN.
          */
-        if ((ic->ic_flags & IEEE80211_F_BGSCAN) == 0)
+        if ((ic->ic_flags & IEEE80211_F_BGSCAN) == 0) {
             ic->ic_mgt_timer = 0;
+            ic->ic_bmiss_probe = 0;
+        }
     }
     /*
      * We do not try to update EDCA parameters if QoS was not negotiated

@@ -874,6 +874,8 @@ struct ieee80211com {
 	u_int16_t		ic_lintval;	/* listen interval */
 	int16_t			ic_txpower;	/* tx power setting (dBm) */
 	int			ic_bmissthres;	/* beacon miss threshold */
+	int (*ic_sta_radio_ready)(struct ieee80211com *);
+	uint8_t ic_bmiss_probe; /* 0 idle, 1 waiting for home, 2 probe outstanding */
 	int			ic_mgt_timer;	/* mgmt timeout */
 #ifndef IEEE80211_STA_ONLY
 	CTimeout*		ic_inact_timeout; /* node inactivity timeout */
@@ -1206,6 +1208,8 @@ void	ieee80211_media_status(struct _ifnet *, struct ifmediareq *);
 int	ieee80211_ioctl(struct _ifnet *, u_long, caddr_t);
 int	ieee80211_get_rate(struct ieee80211com *);
 void	ieee80211_watchdog(struct _ifnet *);
+void ieee80211_beacon_miss(struct ieee80211com *);
+void ieee80211_beacon_miss_reset(struct ieee80211com *);
 int	ieee80211_fix_rate(struct ieee80211com *, struct ieee80211_node *, int);
 uint64_t	ieee80211_rate2media(struct ieee80211com *, int,
 		    enum ieee80211_phymode);
@@ -1236,7 +1240,7 @@ void	ieee80211_set_ess(struct ieee80211com *, struct ieee80211_ess *,
 	    struct ieee80211_node *);
 void    ieee80211_deselect_ess(struct ieee80211com *);
 struct ieee80211_ess *ieee80211_get_ess(struct ieee80211com *, const char *, int);
-void ieee80211_begin_cache_bgscan(struct _ifnet *);
+int ieee80211_begin_cache_bgscan(struct _ifnet *);
 
 extern	int ieee80211_cache_size;
 

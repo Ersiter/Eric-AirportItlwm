@@ -448,6 +448,7 @@ struct ieee80211_node {
     struct ieee80211_owe ni_owe;
 	u_int8_t		ni_key_count;
 	int			ni_port_valid;
+	int ni_deferred_authorization;
 
 	/* SA Query */
 	u_int16_t		ni_sa_query_trid;

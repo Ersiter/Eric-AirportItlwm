@@ -643,13 +643,13 @@ IOReturn AirportItlwmSkywalkInterface::programWCLScan()
     memcpy(ic->ic_wcl_scan_channels6GHz, mappedChannels6GHz, sizeof(mappedChannels6GHz));
     ieee80211_seed_scan_rnr(ic);
     if (ic->ic_state == IEEE80211_S_RUN) {
-        ieee80211_begin_cache_bgscan(&ic->ic_if);
-        if (ic->ic_flags & IEEE80211_F_BGSCAN)
+        const int error = ieee80211_begin_cache_bgscan(&ic->ic_if);
+        if (error == 0)
             return kIOReturnSuccess;
         XYLog("WCL scan busy bgscan-start scan=%d join=%d state=%d authorized=%d firstBeacon=%d bgscan=%d\n",
             scanPending, joinPending, ic->ic_state, portAuthorized, firstBeaconNotified,
             !!(ic->ic_flags & IEEE80211_F_BGSCAN));
-        return kIOReturnBusy;
+        return error == EBUSY ? kIOReturnBusy : kIOReturnError;
     }
     return ic->ic_newstate(ic, IEEE80211_S_SCAN, -1) ? kIOReturnError : kIOReturnSuccess;
 }
