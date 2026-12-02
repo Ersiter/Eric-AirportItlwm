@@ -352,7 +352,7 @@ public:
     void iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
                         size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml);
     void    iwx_rx_tx_cmd_single(struct iwx_softc *, struct iwx_rx_packet *,
-            struct iwx_tx_data *);
+            struct iwx_tx_data *, bool);
     void iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd);
     void iwx_clear_oactive(struct iwx_softc *sc, struct iwx_tx_ring *ring);
     void iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx);

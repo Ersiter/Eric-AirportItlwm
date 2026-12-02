@@ -193,6 +193,7 @@ extern	void ieee80211_gtk_rekey_timeout(void *);
 extern	int ieee80211_keyrun(struct ieee80211com *, u_int8_t *);
 extern	void ieee80211_setkeys(struct ieee80211com *);
 extern	void ieee80211_setkeysdone(struct ieee80211com *);
+extern void ieee80211_deferred_key_done(struct ieee80211com *, struct ieee80211_node *);
 extern	void ieee80211_sa_query_timeout(void *);
 extern	void ieee80211_sa_query_request(struct ieee80211com *,
 	    struct ieee80211_node *);

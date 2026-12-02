@@ -7412,7 +7412,7 @@ iwx_tx_status_is_acked(uint16_t status)
 
 void ItlIwx::
 iwx_rx_tx_cmd_single(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
-                     struct iwx_tx_data *txd)
+                     struct iwx_tx_data *txd, bool awdl)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
@@ -7427,7 +7427,8 @@ iwx_rx_tx_cmd_single(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     
     if (txfail) {
         DPRINTFN(3, ("%s %d OUTPUT_ERROR type=%d status=%d\n", __FUNCTION__, __LINE__, txd->type, status));
-        ifp->netStat->outputErrors++;
+        if (!awdl)
+            ifp->netStat->outputErrors++;
         if (txd->type == IEEE80211_FC0_TYPE_MGT)
             iwx_toggle_tx_ant(sc, &sc->sc_mgmt_last_antenna_idx);
     }
@@ -7640,6 +7641,35 @@ iwx_awdl_tx_queue(const struct iwx_softc *sc, int qid)
         iwx_awdl_peer_tx_queue(sc, qid));
 }
 
+/* iwl_txq_progress / iwl_pcie_freeze_txq_timer: freeze only the owned queue,
+ * retaining its remaining timeout until the radio or peer resumes. */
+static bool
+iwx_txq_held(struct iwx_softc *sc, int qid)
+{
+    if (!sc->txq[qid].queued)
+        return false;
+    const bool awdl = iwx_awdl_tx_queue(sc, qid);
+    bool peerPaused = sc->sc_awdl_peer_paused &&
+        (qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid ||
+            qid == sc->sc_awdl_peer_mgmt_qid);
+    for (const auto &peer : sc->sc_awdl_secondary)
+        peerPaused |= peer.used && peer.paused &&
+            (qid == peer.data_qid || qid == peer.llw_qid || qid == peer.mgmt_qid);
+    if (!sc->sc_use_mld_api)
+        if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, qid))
+            peerPaused |= peer->paused;
+    const bool scanAway = sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    const bool rocAway = sc->sc_aux_roc_pending ||
+        (sc->sc_aux_roc_running && (!sc->sc_listener_go || sc->sc_awdl_ch6_roc) &&
+            sc->txq[qid].data[sc->txq[qid].tail].awdl_channel != sc->sc_p2p_roc_chan);
+    // A persistent GO can transmit outside the host window. Only known radio/peer holds freeze its queue.
+    const bool paused = peerPaused || (awdl ? (scanAway || rocAway ||
+        (sc->sc_awdl_legacy_protection && !sc->sc_awdl_discovery_ready)) :
+        (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_sta_radio_ready &&
+            !sc->sc_ic.ic_sta_radio_ready(&sc->sc_ic)));
+    return paused;
+}
+
 void ItlIwx::
 iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_rx_data *data)
 {
@@ -7748,8 +7778,10 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx)
         ring->tail = (ring->tail + 1) % ring->ring_count;
     }
     if (ring->queued != queued) {
-        sc->sc_tx_timer[ring->qid] = ring->queued ? 15 : 0;
-        sc->sc_tx_progress = 1;
+        if (!ring->queued)
+            sc->sc_tx_timer[ring->qid] = 0;
+        else if (!iwx_txq_held(sc, ring->qid))
+            sc->sc_tx_timer[ring->qid] = 15;
         getMainCommandGate()->commandWakeup(&ring->queued);
         if (!ring->queued && iwx_legacy_peer_find(sc, nullptr, ring->qid))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -8060,7 +8092,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
             }
         }
         if (awdlStatusKnown)
-            iwx_rx_tx_cmd_single(sc, pkt, txd);
+            iwx_rx_tx_cmd_single(sc, pkt, txd, awdlQueue);
         DPRINTFN(3, ("%s tid=%d ssn=%d idx=%d\n", __FUNCTION__, tid, ssn, idx));
         iwx_ampdu_txq_advance(sc, ring, idx);
         iwx_clear_oactive(sc, ring);
@@ -8117,8 +8149,7 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
          * state machine will drop us into scanning after timing
          * out waiting for a probe response.
          */
-        IEEE80211_SEND_MGMT(ic, ic->ic_bss,
-                            IEEE80211_FC0_SUBTYPE_PROBE_REQ, 0);
+        ieee80211_beacon_miss(ic);
     }
     
 }
@@ -11665,15 +11696,7 @@ iwx_scan(struct iwx_softc *sc)
         }
     }
     
-    if (sc->sc_use_mld_api && sc->sc_listener_go) {
-        // A standalone GO has its own beacon/DTIM engine too. End it before
-        // the foreground scan changes the radio and the infrastructure node.
-        err = iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            return err;
-    }
+    // Scanning shares the GO's radio budget; AUTH owns the later resource handover.
     err = iwx_umac_scan(sc, 0);
     /*
      * A request with no channel left to scan is an empty scan, not a fault:
@@ -12155,7 +12178,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (ftmGeneration != sc->sc_generation) return ENXIO;
     int err;
     if (sc->sc_use_mld_api && sc->sc_listener_go && sc->sc_listener_up &&
-        chan == ic->ic_awdl_listener_tx_chan) {
+        chan != sc->sc_listener_chan && chan == ic->ic_awdl_listener_tx_chan) {
         if (sc->sc_listener_setting_up || sc->sc_listener_refitting || sc->sc_listener_stop_pending ||
             !iwx_awdl_mld_standing_ready(sc))
             return EBUSY;
@@ -12563,11 +12586,13 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
         (sc->sc_awdl_discovery_stage == 2 &&
          sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id));
     const bool secondaryChannel = chan && chan == ic->ic_awdl_listener_tx_chan;
+    const bool goWindow = sc->sc_use_mld_api && sc->sc_listener_up &&
+        sc->sc_listener_go && chan == sc->sc_listener_chan;
     return chan && (chan != ic->ic_awdl_listener_rx_chan || secondaryChannel) &&
-        sc->sc_p2p_queue && sc->sc_aux_roc_running &&
-        (!ch6Roc || (secondaryChannel && iwx_uptime_us() + 3 * IEEE80211_DUR_TU <
+        sc->sc_p2p_queue && (goWindow ? sc->sc_awdl_listen_active : sc->sc_aux_roc_running) &&
+        (!ch6Roc || (!goWindow && secondaryChannel && iwx_uptime_us() + 3 * IEEE80211_DUR_TU <
             sc->sc_p2p_start_us + uint64_t(sc->sc_p2p_dwell_tu) * IEEE80211_DUR_TU)) &&
-        (!protectedWindow || (sc->sc_awdl_discovery_ready &&
+        (goWindow || !protectedWindow || (sc->sc_awdl_discovery_ready &&
             iwx_uptime_us() + 3 * IEEE80211_DUR_TU < sc->sc_awdl_discovery_deadline_us)) &&
         ic->ic_awdl_listen_chan == chan &&
         ((ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN) ||
@@ -14097,7 +14122,8 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const int unicast = !IEEE80211_IS_MULTICAST(wh->i_addr1);
     const int llwData = unicast && qosData && (qos & IEEE80211_QOS_TID) == 6;
     const bool standing = sc->sc_use_mld_api && sc->sc_listener_up;
-    const bool ch6 = chan && chan == ic->ic_awdl_listener_tx_chan;
+    const bool goWindow = standing && sc->sc_listener_go && chan == sc->sc_listener_chan;
+    const bool ch6 = !goWindow && chan && chan == ic->ic_awdl_listener_tx_chan;
     if (ch6 && isData)
         return EINPROGRESS;
     if (llwData && (!standing || !sc->sc_awdl_low_latency)) {
@@ -14108,7 +14134,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         !sc->sc_p2p_queue ||
         (sc->ns_nstate != IEEE80211_S_RUN && !iwx_awdl_standalone_roc(sc)) ||
         ((sc->sc_use_mld_api || sc->sc_awdl_legacy_protection) && !iwx_awdl_tx_ready(ic, chan)) ||
-        !sc->sc_aux_roc_running || ic->ic_awdl_listen_chan != chan ||
+        (!goWindow && !sc->sc_aux_roc_running) || ic->ic_awdl_listen_chan != chan ||
         ic->ic_bss == NULL ||
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
         ic->ic_awdl_tx_busy++;
@@ -17087,6 +17113,8 @@ iwx_aux_roc_sync_counters(struct iwx_softc *sc)
     ic->ic_awdl_roc_sta_err = sc->sc_aux_roc_sta_err;
     ic->ic_awdl_roc_sta_stage = sc->sc_aux_roc_sta_stage;
     ic->ic_awdl_roc_sta_code = sc->sc_aux_roc_sta_code;
+    if (ic->ic_bmiss_probe == 1)
+        ieee80211_beacon_miss(ic);
 }
 
 void ItlIwx::
@@ -18708,17 +18736,8 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
         !ieee80211_is_bip_cipher(k->k_cipher))
         return ieee80211_set_key(ic, ni, k);
 
-    /*
-     * Program the key while net80211 is still in the handshake. Answering
-     * EBUSY for a key the device can take is not harmless: 4-way msg3 reacts
-     * to EBUSY by skipping the port authorisation for that frame and nothing
-     * re-runs this path by itself, so ni_port_valid never gets set and the
-     * link never comes up - which is every CCMP network.
-     *
-     * Only a device that cannot take the key right now is deferred, and that
-     * keeps the case this queue was added for: a key that arrives while the
-     * device is not configured must not tear the handshake down.
-     */
+    /* Upload synchronously before M3 authorizes the port. Only temporary
+     * failures enter the worker, which retains the node and exact key identity. */
     // Read before the call: a failed BIP install clears the key on its way out.
     bool mgmt_key = ieee80211_is_bip_cipher(k->k_cipher);
 
@@ -18733,15 +18752,25 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
      * unauthorised with nothing left to authorise it; let the handshake fail
      * and restart instead.
      */
-    if (mgmt_key || (k->k_flags & IEEE80211_KEY_MLO))
-        return err;
+    if (mgmt_key || (k->k_flags & IEEE80211_KEY_MLO) ||
+        (err != EBUSY && err != EAGAIN) || ni != ic->ic_bss)
+        return err == EBUSY ? EAGAIN : err;
+    for (unsigned i = 0; i < sc->sc_setkey_nkeys; ++i) {
+        auto &queued = sc->sc_setkey_arg[(sc->sc_setkey_tail + i) % IWX_SETKEY_NKEYS];
+        if (queued.ni == ni && queued.k == k) {
+            queued.expected = *k;
+            return EBUSY;
+        }
+    }
 
+    // net80211 reserves EBUSY for an accepted asynchronous install.
     if (sc->sc_setkey_nkeys >= nitems(sc->sc_setkey_arg))
-        return err;
+        return EAGAIN;
 
     struct iwx_setkey_arg *a = &sc->sc_setkey_arg[sc->sc_setkey_cur];
-    a->ni = ni;
+    a->ni = ieee80211_ref_node(ni);
     a->k = k;
+    a->expected = *k;
     sc->sc_setkey_cur = (sc->sc_setkey_cur + 1) % nitems(sc->sc_setkey_arg);
     sc->sc_setkey_nkeys++;
     container_of(sc, ItlIwx, com)->iwx_add_task(sc, systq, &sc->sc_setkey_task);
@@ -18823,6 +18852,9 @@ static void
 iwx_setkey_queue_reset(struct iwx_softc *sc)
 {
     task_del(systq, &sc->sc_setkey_task);
+    for (auto &entry : sc->sc_setkey_arg)
+        if (entry.ni)
+            ieee80211_release_node(&sc->sc_ic, entry.ni);
     memset(sc->sc_setkey_arg, 0, sizeof(sc->sc_setkey_arg));
     sc->sc_setkey_cur = sc->sc_setkey_tail = sc->sc_setkey_nkeys = 0;
     sc->sc_setkey_epoch++;
@@ -18843,26 +18875,38 @@ iwx_setkey_task(void *arg)
         return;
     }
 
-    /*
-     * The firmware call below sleeps with the gate released, so a state
-     * change can run iwx_setkey_queue_reset() underneath us and empty the
-     * queue. If the epoch moved, this entry no longer exists: touching the
-     * cursor or the counter would underflow them and hand the next iteration
-     * a zeroed slot.
-     */
-    unsigned epoch = sc->sc_setkey_epoch;
-    int err = 0, s = splnet();
-    while (sc->sc_setkey_nkeys > 0) {
-        if (err || (sc->sc_flags & IWX_FLAG_SHUTDOWN))
+    const unsigned epoch = sc->sc_setkey_epoch;
+    const int generation = sc->sc_generation;
+    auto *ic = &sc->sc_ic;
+    int s = splnet();
+    while (sc->sc_setkey_nkeys && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        auto entry = sc->sc_setkey_arg[sc->sc_setkey_tail];
+        memset(&sc->sc_setkey_arg[sc->sc_setkey_tail], 0, sizeof(entry));
+        sc->sc_setkey_tail = (sc->sc_setkey_tail + 1) % IWX_SETKEY_NKEYS;
+        --sc->sc_setkey_nkeys;
+        const auto current = [&]() {
+            return epoch == sc->sc_setkey_epoch && generation == sc->sc_generation &&
+                ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
+                entry.ni == ic->ic_bss && entry.k->k_cipher == entry.expected.k_cipher &&
+                entry.k->k_id == entry.expected.k_id && entry.k->k_len == entry.expected.k_len &&
+                entry.k->k_flags == entry.expected.k_flags &&
+                !memcmp(entry.k->k_key, entry.expected.k_key, entry.expected.k_len);
+        };
+        const int error = current() ? that->iwx_set_key_hw(ic, entry.ni, entry.k) : 0;
+        // The command sleeps: re-check the association and key before publishing authorization.
+        if (current()) {
+            if (error) {
+                IEEE80211_SEND_MGMT(ic, entry.ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
+                    IEEE80211_REASON_AUTH_LEAVE);
+                ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+            } else if (!sc->sc_setkey_nkeys) {
+                ieee80211_deferred_key_done(ic, entry.ni);
+            }
+        }
+        ieee80211_release_node(ic, entry.ni);
+        memset(&entry, 0, sizeof(entry));
+        if (error || epoch != sc->sc_setkey_epoch || generation != sc->sc_generation)
             break;
-        struct iwx_setkey_arg *a = &sc->sc_setkey_arg[sc->sc_setkey_tail];
-        err = that->iwx_set_key_hw(&sc->sc_ic, a->ni, a->k);
-        if (epoch != sc->sc_setkey_epoch)
-            break;
-        a->ni = nullptr;
-        a->k = nullptr;
-        sc->sc_setkey_tail = (sc->sc_setkey_tail + 1) % nitems(sc->sc_setkey_arg);
-        sc->sc_setkey_nkeys--;
     }
     splx(s);
 }
@@ -19130,6 +19174,9 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         nstate != IEEE80211_S_AUTH)
         return 0;
     
+    if (nstate != IEEE80211_S_RUN)
+        ieee80211_beacon_miss_reset(ic);
+
     if (ic->ic_state == IEEE80211_S_RUN) {
         if (nstate == IEEE80211_S_SCAN) {
             /*
@@ -19142,8 +19189,9 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         that->iwx_del_task(sc, iwx_ba_task_queue(sc), &sc->ba_task);
         that->iwx_del_task(sc, systq, &sc->mac_ctxt_task);
         that->iwx_del_task(sc, systq, &sc->chan_ctxt_task);
-        iwx_setkey_queue_reset(sc);
     }
+    if (nstate != IEEE80211_S_RUN)
+        iwx_setkey_queue_reset(sc);
     
 #ifdef AIRPORT_WCL
     if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested)
@@ -19473,6 +19521,8 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     }
 #endif
     ieee80211_end_scan(&ic->ic_if);
+    if (ic->ic_bmiss_probe == 1)
+        ieee80211_beacon_miss(ic);
     if (sc->sc_mcc_request_pending)
         iwx_add_task(sc, systq, &sc->mcc_task);
 #ifdef AIRPORT_WCL
@@ -20776,20 +20826,14 @@ iwx_watchdog(struct _ifnet *ifp)
                 return kIOReturnSuccess;
             }, sc);
 #endif
-    /*
-     * A queue that waits while another one is being served is not a hung device: the radio is shared between
-     * links and stations, and the firmware may serve one at a time. Only when nothing at all completed for
-     * 15 s does a queue with frames in it count as stuck, as with the single timer before.
-     */
-    if (sc->sc_tx_progress) {
-        sc->sc_tx_progress = 0;
-        for (int qid = 0; qid < nitems(sc->sc_tx_timer); qid++)
-            if (sc->sc_tx_timer[qid])
-                sc->sc_tx_timer[qid] = 15;
-    }
     for (int qid = 0; qid < nitems(sc->sc_tx_timer); qid++) {
         if (sc->sc_tx_timer[qid] == 0)
             continue;
+        const bool paused = iwx_txq_held(sc, qid);
+        if (paused) {
+            ifp->if_timer = 1;
+            continue;
+        }
         if (--sc->sc_tx_timer[qid] == 0) {
             XYLogE("%s: device timeout on queue %d\n", DEVNAME(sc), qid);
 #ifdef AIRPORT_WCL
@@ -24245,6 +24289,14 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
 #endif
     ic->ic_bgscan_start = iwx_bgscan;
+    ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
+        const auto *sc = static_cast<iwx_softc *>(ic->ic_softc);
+        return sc->ns_nstate == IEEE80211_S_RUN && !sc->sc_scan_active &&
+            !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
+                IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
+            !sc->sc_aux_roc_pending && !sc->sc_mld_roc_canceling &&
+            !(sc->sc_aux_roc_running && (!sc->sc_listener_go || sc->sc_awdl_ch6_roc));
+    };
 #ifdef AIRPORT_WCL
     ic->ic_wcl_scan_restart_supported = true;
 #endif

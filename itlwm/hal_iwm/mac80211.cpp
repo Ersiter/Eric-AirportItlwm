@@ -1643,8 +1643,7 @@ iwm_rx_bmiss(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
          * state machine will drop us into scanning after timing
          * out waiting for a probe response.
          */
-        IEEE80211_SEND_MGMT(ic, ic->ic_bss,
-                            IEEE80211_FC0_SUBTYPE_PROBE_REQ, 0);
+        ieee80211_beacon_miss(ic);
     }
     
 }
@@ -4480,6 +4479,9 @@ iwm_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         nstate != IEEE80211_S_AUTH)
         return 0;
     
+    if (nstate != IEEE80211_S_RUN)
+        ieee80211_beacon_miss_reset(ic);
+
     if (ic->ic_state == IEEE80211_S_RUN) {
         if (nstate == IEEE80211_S_SCAN) {
              /*
@@ -6354,6 +6356,14 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     
     ic->ic_node_alloc = iwm_node_alloc;
     ic->ic_bgscan_start = iwm_bgscan;
+    ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
+        const auto *sc = static_cast<iwm_softc *>(ic->ic_softc);
+        return sc->ns_nstate == IEEE80211_S_RUN &&
+            !(sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_SHUTDOWN |
+                IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)) &&
+            !(sc->sc_awdl_listener_active && ic->ic_bss &&
+                sc->sc_awdl_listener_chan != ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
+    };
     ic->ic_set_key = iwm_set_key;
     ic->ic_delete_key = iwm_delete_key;
     

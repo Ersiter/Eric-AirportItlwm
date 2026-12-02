@@ -614,6 +614,16 @@ ieee80211_authorize_port(struct ieee80211com *ic, struct ieee80211_node *ni)
     return 1;
 }
 
+void
+ieee80211_deferred_key_done(struct ieee80211com *ic, struct ieee80211_node *ni)
+{
+    if (ic->ic_state != IEEE80211_S_RUN || ni != ic->ic_bss ||
+        !ni->ni_deferred_authorization)
+        return;
+    ni->ni_deferred_authorization = 0;
+    ieee80211_authorize_port(ic, ni);
+}
+
 /*
  * Process Message 3 of the 4-Way Handshake (sent by Authenticator).
  */
@@ -1022,6 +1032,7 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
             ++ni->ni_key_count == 2)
 #endif
         {
+            ni->ni_deferred_authorization = deferlink != 0;
             if (deferlink == 0) {
                 DPRINTF(("marking port %s valid\n",
                          ether_sprintf(ni->ni_macaddr)));
