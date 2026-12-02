@@ -2383,6 +2383,11 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         }
     }
 #endif
+    if (!panFrame && ieee80211_sta_rx_is_foreign_promisc(ic, wh, len)) {
+        ieee80211_release_node(ic, ni);
+        mbuf_freem(m);
+        return;
+    }
     if (!panFrame && ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_CTL)
         && (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
         !IEEE80211_IS_MULTICAST(wh->i_addr1) &&

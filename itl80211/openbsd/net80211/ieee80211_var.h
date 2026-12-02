@@ -1132,6 +1132,37 @@ struct ieee80211_beacon_event {
 #endif
 
 static inline int
+ieee80211_sta_rx_is_foreign_promisc(const struct ieee80211com *ic,
+    const struct ieee80211_frame *wh, size_t len)
+{
+    if (ic->ic_opmode != IEEE80211_M_STA || wh == NULL || len < sizeof(*wh))
+        return 0;
+
+    const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+    const uint8_t dir = wh->i_fc[1] & IEEE80211_FC1_DIR_MASK;
+    if (type == IEEE80211_FC0_TYPE_DATA) {
+        if (ic->ic_state <= IEEE80211_S_SCAN || dir != IEEE80211_FC1_DIR_FROMDS)
+            return 1;
+    } else if (type != IEEE80211_FC0_TYPE_MGT || ic->ic_state <= IEEE80211_S_SCAN) {
+        return 0;
+    }
+
+    bool local = IEEE80211_IS_MULTICAST(wh->i_addr1) ||
+        IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr);
+    bool bss = type == IEEE80211_FC0_TYPE_MGT || ic->ic_bss == NULL ||
+        IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid);
+    for (unsigned i = 0; i < ic->ic_mld_link_count && (!local || !bss); i++) {
+        const struct ieee80211_mld_link_info *link = &ic->ic_mld_links[i];
+        if (!link->assoc_accepted)
+            continue;
+        local = local || IEEE80211_ADDR_EQ(wh->i_addr1, link->local_addr);
+        bss = bss || (link->ni != NULL &&
+            IEEE80211_ADDR_EQ(wh->i_addr2, link->ni->ni_bssid));
+    }
+    return !local || !bss;
+}
+
+static inline int
 ieee80211_sae_select_auth(const struct ieee80211com *ic,
     const struct ieee80211_node *ni, struct ieee80211_sae_auth *auth)
 {

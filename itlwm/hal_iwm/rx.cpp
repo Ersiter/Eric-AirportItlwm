@@ -408,6 +408,12 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
     
+    if (!iwm_awdl_is_frame(sc, m) &&
+        ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
+        mbuf_freem(m);
+        return;
+    }
+
     if (iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) {
         mbuf_freem(m);
         return;
@@ -950,6 +956,12 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         }
     }
     
+    if (!iwm_awdl_is_frame(sc, m) &&
+        ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
+        mbuf_freem(m);
+        return;
+    }
+
     /*
      * Verify decryption before duplicate detection. The latter uses
      * the TID supplied in QoS frame headers and this TID is implicitly
