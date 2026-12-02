@@ -283,7 +283,7 @@ public:
     int    iwx_nic_init(struct iwx_softc *);
     int    iwx_enable_txq(struct iwx_softc *, int, int, int, int);
     int     iwx_tvqm_alloc_txq(struct iwx_softc *, int, int);
-    int     iwx_tvqm_enable_txq(struct iwx_softc *, int, int, uint32_t, int sta_id = IWX_STATION_ID);
+    int     iwx_tvqm_enable_txq(struct iwx_softc *, int, int, uint32_t, int sta_id = IWX_STATION_ID, const iwx_legacy_peer *owner = nullptr, uint32_t ownerEpoch = 0);
     void    iwx_post_alive(struct iwx_softc *);
     int iwx_send_time_event_cmd(struct iwx_softc *sc,
                             const struct iwx_time_event_cmd *cmd);
@@ -444,24 +444,25 @@ public:
     int    iwx_awdl_update_low_latency(struct iwx_softc *);
     int    iwx_awdl_tx_frame(struct iwx_softc *, const uint8_t *, size_t, int, uint8_t);
     int    iwx_awdl_configure_tlc(struct iwx_softc *, uint32_t, uint8_t, uint8_t,
-               const struct ieee80211_ie_htcap *, const struct ieee80211_ie_vhtcap *);
+               const struct ieee80211_ie_htcap *, const struct ieee80211_ie_vhtcap *, uint16_t maxMpduLen = 0);
     static void iwx_awdl_peer_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);
     int iwx_awdl_ch6_tx_setup(struct iwx_softc *);
 
-    void   iwx_legacy_ba_step(struct iwx_softc *);
-    int    iwx_legacy_ba_peer_add(struct iwx_softc *, const uint8_t *);
-    int    iwx_legacy_ba_peer_remove(struct iwx_softc *);
-    void   iwx_legacy_ba_publish(struct iwx_softc *);
+    static bool iwx_legacy_ready(const struct iwx_softc *);
+    void   iwx_legacy_ba_step(struct iwx_softc *, struct iwx_legacy_peer &, struct iwx_legacy_ba_request &);
+    int    iwx_legacy_ba_peer_add(struct iwx_softc *, struct iwx_legacy_peer &, const uint8_t *);
+    int    iwx_legacy_ba_peer_remove(struct iwx_softc *, struct iwx_legacy_peer &);
+    void   iwx_legacy_ba_publish(struct iwx_softc *, struct iwx_legacy_peer &);
     static int iwx_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t, uint16_t, uint16_t, int, const uint8_t *, uint8_t);
     int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
     void iwx_awdl_ba_reply(struct iwx_softc *);
     static bool iwx_awdl_service_ba(struct ieee80211com *);
-    void iwx_legacy_tx_ba_step(struct iwx_softc *);
-    void iwx_legacy_tx_ba_rx(struct iwx_softc *, const struct ieee80211_frame *, size_t, uint8_t);
-    void iwx_legacy_tx_ba_request(struct iwx_softc *);
+    void iwx_legacy_tx_ba_step(struct iwx_softc *, struct iwx_legacy_peer &);
+    void iwx_legacy_tx_ba_rx(struct iwx_softc *, struct iwx_legacy_peer &, const struct ieee80211_frame *, size_t, uint8_t);
+    void iwx_legacy_tx_ba_request(struct iwx_softc *, struct iwx_legacy_peer &);
     int    iwx_awdl_listen_v14(struct iwx_softc *, uint8_t, uint16_t);
     static void iwx_awdl_stop(struct ieee80211com *);
     int    iwx_awdl_listen_abort(struct iwx_softc *);
@@ -504,7 +505,7 @@ public:
     int    iwx_rs_rval2idx(uint8_t);
     uint16_t iwx_rs_ht_rates(struct iwx_softc *, struct ieee80211_node *, int);
     uint16_t iwx_rs_fw_get_config_flags(struct iwx_softc *sc, struct ieee80211_node *ni);
-    int    iwx_rs_init(struct iwx_softc *, struct iwx_node *, bool update, bool awdlPeer = false);
+    int    iwx_rs_init(struct iwx_softc *, struct iwx_node *, bool update, bool awdlPeer = false, uint8_t awdlStation = IWX_AWDL_PEER_STA_ID);
     void iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif);
     static void iwx_rs_reset_amsdu(struct iwx_node *);
     int    iwx_enable_mgmt_queue(struct iwx_softc *);

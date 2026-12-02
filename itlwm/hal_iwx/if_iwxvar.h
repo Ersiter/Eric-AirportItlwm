@@ -361,6 +361,7 @@ struct iwx_tx_data {
     uint8_t tx_key_id;
     uint64_t host_tx_pn;
     uint32_t awdl_token;
+    uint32_t awdl_peer_epoch;
     uint32_t awdl_cmd_rate;
     uint64_t awdl_queued_us;
     int32_t awdl_generation;
@@ -661,6 +662,51 @@ struct iwx_awdl_key {
 };
 
 #include "iwx_be_config.h"
+
+// Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
+// Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
+enum class LegacyTxBa : uint8_t { Idle, Waiting, Enable, Active, Disable, Unavailable };
+struct iwx_legacy_ba_request {
+    uint32_t revision;
+	uint8_t awdl_ba_pending;
+	uint8_t awdl_ba_tid;
+	uint8_t awdl_ba_start;
+	uint16_t awdl_ba_ssn;
+	uint16_t awdl_ba_winsize;
+	uint8_t awdl_ba_peer[IEEE80211_ADDR_LEN];
+	uint8_t awdl_ba_reply[sizeof(struct ieee80211_frame) + 9];
+	uint8_t awdl_ba_reply_pending;
+	uint8_t awdl_ba_reply_chan;
+};
+struct iwx_legacy_peer {
+	uint8_t legacy_ba_peer[ETHER_ADDR_LEN];
+	uint8_t legacy_ba_peer_added, legacy_ba_remove;
+	uint16_t legacy_ba_tids;		/* TIDs with an open session */
+	int legacy_ba_quarantine;		/* generation in which a command failed; no more attempts in it */
+	uint8_t legacy_ba_stage;
+	uint32_t legacy_ba_addsta_status, legacy_ba_ba_status;
+	uint32_t legacy_ba_sessions, legacy_ba_refused, legacy_ba_removed;
+	LegacyTxBa legacy_tx_ba;
+	uint8_t legacy_tx_ba_target[IEEE80211_ADDR_LEN];
+	uint8_t legacy_tx_ba_token;
+	bool legacy_tx_amsdu_agreed;
+	uint16_t legacy_tx_amsdu_limit;
+	uint16_t legacy_tx_ba_window;
+	uint64_t legacy_tx_ba_retry_us;
+	uint32_t legacy_tx_ba_aggregates;
+    iwx_legacy_ba_request requests[8];
+    bool used, paused;
+    uint8_t station;
+    int generation;
+    uint32_t epoch;
+    int qid;
+    uint16_t sequence;
+    int ampdu_param;
+    ieee80211_ie_htcap ht;
+    ieee80211_ie_vhtcap vht;
+    bool tlc_dirty;
+    uint32_t caps_revision;
+};
 
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
@@ -1004,13 +1050,8 @@ struct iwx_softc {
 	uint8_t sc_listener_chan;
 	uint32_t sc_listener_bi;	/* beacon interval of the listener link, fixed while it exists */
 	/* -itlawdllegacyba: a firmware receive Block Ack session for the AWDL peer on pre-MLD firmware. */
-	uint8_t sc_legacy_ba_peer[ETHER_ADDR_LEN];
-	uint8_t sc_legacy_ba_peer_added, sc_legacy_ba_remove;
-	uint16_t sc_legacy_ba_tids;		/* TIDs with an open session */
-	int sc_legacy_ba_quarantine;		/* generation in which a command failed; no more attempts in it */
-	uint8_t sc_legacy_ba_stage;
-	uint32_t sc_legacy_ba_addsta_status, sc_legacy_ba_ba_status;
-	uint32_t sc_legacy_ba_sessions, sc_legacy_ba_refused, sc_legacy_ba_removed;
+	struct iwx_legacy_peer sc_legacy_peers[32];
+	uint32_t sc_legacy_peer_epoch;
 	uint8_t sc_listener_width;     /* MHz, 20 or 80 (legacy listener only) */
 	struct task sc_awdl_peer_task;
 	struct iwx_awdl_key sc_awdl_keys[IWX_AWDL_KEY_SLOTS];
@@ -1053,15 +1094,6 @@ struct iwx_softc {
 	uint8_t sc_awdl_ba_reply[sizeof(struct ieee80211_frame) + 9];
 	uint8_t sc_awdl_ba_reply_pending;
 	uint8_t sc_awdl_ba_reply_chan;
-	enum class LegacyTxBa : uint8_t { Idle, Waiting, Enable, Active, Disable, Unavailable };
-	LegacyTxBa sc_legacy_tx_ba;
-	uint8_t sc_legacy_tx_ba_target[IEEE80211_ADDR_LEN];
-	uint8_t sc_legacy_tx_ba_token;
-	bool sc_legacy_tx_amsdu_agreed;
-	uint16_t sc_legacy_tx_amsdu_limit;
-	uint16_t sc_legacy_tx_ba_window;
-	uint64_t sc_legacy_tx_ba_retry_us;
-	uint32_t sc_legacy_tx_ba_aggregates;
 	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 54 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;
 	uint8_t sc_listener_tries;
