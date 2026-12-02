@@ -33,12 +33,10 @@ inline bool itlAWDLBootFlag(const char *single)
     return itlAWDLEnabled() || PE_parse_boot_argn(single, &value, sizeof(value));
 }
 
-// llw0 (Sidecar, Continuity Camera) is off unless -itlawdlllw asks for it. AirDrop does not need it, and since the
-// 11-19..11-21 fixes it has been created reliably; Sidecar and Continuity Camera use it.
+// The native companion request creates llw0 for Sidecar and Continuity Camera.
 inline bool itlAWDLLlwFlag()
 {
-    int value = 0;
-    return itlAWDLEnabled() && PE_parse_boot_argn("-itlawdlllw", &value, sizeof(value));
+    return itlAWDLEnabled();
 }
 
 // On BE (MLD), the AWDL switch also enables the standing GO listener.

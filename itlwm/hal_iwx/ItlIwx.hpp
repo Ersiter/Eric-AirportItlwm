@@ -448,14 +448,15 @@ public:
     static void iwx_awdl_peer_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
-    int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool);
+    int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);
+    int iwx_awdl_ch6_tx_setup(struct iwx_softc *);
 
     void   iwx_legacy_ba_step(struct iwx_softc *);
     int    iwx_legacy_ba_peer_add(struct iwx_softc *, const uint8_t *);
     int    iwx_legacy_ba_peer_remove(struct iwx_softc *);
     void   iwx_legacy_ba_publish(struct iwx_softc *);
     static int iwx_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t, uint16_t, uint16_t, int, const uint8_t *, uint8_t);
-    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
+    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
     void iwx_awdl_ba_reply(struct iwx_softc *);
     static bool iwx_awdl_service_ba(struct ieee80211com *);
     void iwx_legacy_tx_ba_step(struct iwx_softc *);
@@ -475,7 +476,8 @@ public:
     int    iwx_mld_p2p_setup(struct iwx_softc *);
     int    iwx_mld_p2p_stop(struct iwx_softc *);
     int    iwx_mld_p2p_mac_cmd(struct iwx_softc *, uint32_t, bool, bool);
-    int    iwx_mld_aux_sta_add(struct iwx_softc *);
+    int    iwx_mld_aux_sta_add(struct iwx_softc *, bool = false);
+    int    iwx_mld_roc_cancel(struct iwx_softc *);
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);

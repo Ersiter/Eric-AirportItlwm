@@ -665,10 +665,12 @@ struct iwx_awdl_key {
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
-    int data_qid, mgmt_qid;
+    int data_qid, llw_qid, mgmt_qid;
+    bool llw_requested;
     uint8_t tlc_configured;
     uint8_t rate_ready;
-    uint16_t tx_seq;
+    uint8_t llw_rate_ready;
+    uint16_t tx_seq, llw_tx_seq;
     uint64_t retry_us;
     uint64_t last_use_us;
 };
@@ -953,6 +955,8 @@ struct iwx_softc {
 	uint32_t sc_aux_roc_sta_stage;	/* 1 ADD_STA send, 2 ADD_STA status, 3 txq */
 	uint32_t sc_aux_roc_sta_code;	/* errno or ADD_STA status of the last failure */
 	int sc_aux_roc_qid;		/* firmware-assigned aux tx queue */
+    int sc_awdl_ch6_qid;
+    bool sc_awdl_ch6_roc;
 	/* P2P Device listen (-itlawdlp2p): objects that exist in the firmware. */
 	int sc_p2p_mac;
 	int sc_p2p_promisc;	/* IN_PROMISC currently set on the P2P MAC */
@@ -1123,6 +1127,7 @@ struct iwx_node {
 #define IWX_P2P_PHY_IDX  1
 #define IWX_P2P_STA_ID   3
 #define IWX_AWDL_CH6_MAC_ID 3
+#define IWX_AWDL_CH6_STA_ID 8
 #define IWX_STATION_ID 0
 
 #define IWX_AUX_STA_ID 1

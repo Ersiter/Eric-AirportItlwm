@@ -2357,12 +2357,13 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint8_t listener = ic->ic_awdl_listener_chan;
     const bool mldRoc = ic->ic_awdl_standalone_roc && !listener;
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
+    const auto usesRoc = [&](uint8_t channel) { return !listener || channel == rxChannel; };
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
-        (!listener || standingLimit);
+        (!listener || standingLimit || rxChannel);
     const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
-    const bool resumeSlot = mldRoc || protectOwnSlots || standingLimit;
-    const bool protectedListen = standingLimit || mldRoc;
+    const bool resumeSlot = mldRoc || protectOwnSlots || standingLimit || rxChannel;
+    const bool protectedListen = standingLimit || mldRoc || rxChannel;
     const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
@@ -2374,7 +2375,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const auto armListen = [&](uint8_t chan, uint32_t dwell, uint64_t start,
                                uint64_t txStart, uint64_t huntGapUs, uint64_t resumeUs = 0) {
         if (huntGapUs) {
-            if (protectOwnSlots && chan != home)
+            if (protectOwnSlots && usesRoc(chan) && chan != home)
                 start = MAX(start, fInfraNextRocUs);
             if (standingLimit)
                 dwell = MIN(dwell, standingLimit);
@@ -2519,7 +2520,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             if (resumeSlot && (listenEnd <= (int64_t)searchFrom || listenEnd - start < kListenDwellMinTU * 1024))
                 continue;
             uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), fListenDwellTU);
-            if (protectOwnSlots && chan != home && start < (int64_t)fInfraNextRocUs) {
+            if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
                 const int64_t end = start + (int64_t)dwell * 1024;
                 start = (int64_t)fInfraNextRocUs;
                 if (end - start < kListenDwellMinTU * 1024)
@@ -2656,9 +2657,11 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             // Only a hunt still waiting on its timer may be replaced by RX.
             that->fListenNextHuntGapUs = 0;
             const bool offChannel = associated && ic->ic_awdl_listen_home &&
-                (!ic->ic_awdl_listener_chan || ic->ic_awdl_listener_dwell_limit_tu) &&
+                (!ic->ic_awdl_listener_chan || ic->ic_awdl_listener_dwell_limit_tu ||
+                 chan == ic->ic_awdl_listener_rx_chan) &&
                 !ic->ic_awdl_home_chan && chan != home;
-            if (offChannel && now < that->fInfraNextRocUs) {
+            const bool rocChannel = !ic->ic_awdl_listener_chan || chan == ic->ic_awdl_listener_rx_chan;
+            if (offChannel && rocChannel && now < that->fInfraNextRocUs) {
                 --that->fListenSlot;
                 that->scheduleAlignedListen(that->fInfraNextRocUs);
                 return;
@@ -2693,9 +2696,9 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     if (resumeUs)
                         that->fListenHandover++;
                 }
-                if (chan != ic->ic_awdl_listener_rx_chan)
+                if (chan != ic->ic_awdl_listener_rx_chan || chan == ic->ic_awdl_listener_tx_chan)
                     that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
-                if (offChannel && !ic->ic_awdl_listener_chan) {
+                if (offChannel && rocChannel) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = dwellEnd;
                 }
@@ -5393,9 +5396,9 @@ setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create *data)
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
     if (!controller)
         return kIOReturnNotReady;
-    // The companion interface (llw0, for Sidecar and Continuity Camera); only -itlawdlllw creates it.
+    // The native request owns the companion interface's lifetime.
     if (!itlAWDLLlwFlag()) {
-        controller->setProperty("AWDLLlwStatus", "off (needs -itlawdlllw)");
+        controller->setProperty("AWDLLlwStatus", "off (AWDL disabled)");
         return kIOReturnSuccess;
     }
     uint8_t *request = reinterpret_cast<uint8_t *>(data);
