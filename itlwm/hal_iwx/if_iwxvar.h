@@ -662,6 +662,7 @@ struct iwx_awdl_key {
 };
 
 #include "iwx_be_config.h"
+#include <HAL/ItlFtm.hpp>
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -1053,6 +1054,8 @@ struct iwx_softc {
 	struct iwx_legacy_peer sc_legacy_peers[32];
 	uint32_t sc_legacy_peer_epoch;
 	uint8_t sc_listener_width;     /* MHz, 20 or 80 (legacy listener only) */
+	ItlFtm::Session sc_ftm;
+	CTimeout *sc_ftm_timer;
 	struct task sc_awdl_peer_task;
 	struct iwx_awdl_key sc_awdl_keys[IWX_AWDL_KEY_SLOTS];
 	uint32_t sc_awdl_encryption_type;

@@ -123,6 +123,12 @@ public:
     static bool iwm_coex_is_tpc_allowed(struct iwm_softc *, bool);
     static bool iwm_coex_is_shared_ant_avail(struct iwm_softc *);
     
+    ItlFtm::Capabilities ftmCapabilities() override;
+    int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) override;
+    int cancelFtm(uint64_t) override;
+    int abortFtm(uint64_t, ItlFtm::End);
+    static void iwm_ftm_timeout(void *);
+    void iwm_ftm_response(struct iwm_softc *, struct iwm_rx_packet *);
     uint8_t iwm_lookup_cmd_ver(struct iwm_softc *, uint8_t, uint8_t);
     int    iwm_store_cscheme(struct iwm_softc *, uint8_t *, size_t);
     int    iwm_firmware_store_section(struct iwm_softc *, enum iwm_ucode_type,

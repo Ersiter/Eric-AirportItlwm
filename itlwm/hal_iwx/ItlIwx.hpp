@@ -449,6 +449,12 @@ public:
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);
+    ItlFtm::Capabilities ftmCapabilities() override;
+    int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) override;
+    int cancelFtm(uint64_t) override;
+    int abortFtm(uint64_t, ItlFtm::End);
+    static void iwx_ftm_timeout(void *);
+    void iwx_ftm_response(struct iwx_softc *, struct iwx_rx_packet *);
     int iwx_awdl_ch6_tx_setup(struct iwx_softc *);
 
     static bool iwx_legacy_ready(const struct iwx_softc *);

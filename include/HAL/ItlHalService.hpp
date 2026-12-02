@@ -27,6 +27,7 @@
 #include <ItlDma.hpp>
 #endif
 
+#include "ItlFtm.hpp"
 #include "ItlDriverInfo.hpp"
 #include "ItlDriverController.hpp"
 
@@ -54,6 +55,11 @@ public:
     
     virtual ItlDriverController *getDriverController() = 0;
     
+    // Ordinary FTM only. The completion context stays owned by the caller until a terminal event.
+    virtual ItlFtm::Capabilities ftmCapabilities() { return {}; }
+    virtual int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) { return ENOTSUP; }
+    virtual int cancelFtm(uint64_t) { return ENOTSUP; }
+
     virtual void free() override;
 
 public:

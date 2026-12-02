@@ -111,6 +111,12 @@ releaseAll()
 {
     XYLog("%s\n", __FUNCTION__);
     pci_intr_handle *intrHandler = com.ih;
+    if (com.sc_ftm_timer) {
+        com.sc_ftm.poisoned = true;
+        com.sc_ftm.finish(ItlFtm::End::Restart);
+        timeout_del(&com.sc_ftm_timer);
+        timeout_free(&com.sc_ftm_timer);
+    }
     if (com.sc_calib_to) {
         timeout_del(&com.sc_calib_to);
         timeout_free(&com.sc_calib_to);

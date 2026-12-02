@@ -970,6 +970,11 @@ iwm_scan(struct iwm_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active) cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
+
     
     if (sc->sc_flags & IWM_FLAG_BGSCAN) {
         err = iwm_scan_abort(sc);
@@ -1019,6 +1024,11 @@ iwm_bgscan(struct ieee80211com *ic)
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = container_of(sc, ItlIwm, com);
     int err;
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
+
     
     if (sc->sc_flags & IWM_FLAG_SCANNING)
         return 0;

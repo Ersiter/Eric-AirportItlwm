@@ -3294,6 +3294,11 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (ic->ic_wcl_scan_requested)
         return EBUSY;
 #endif
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)
+        that->cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
     if (!sc->sc_awdl_listener_up) {
         if (!that->iwm_awdl_listener_allowed(sc, chan))
             return EAGAIN;
@@ -5066,6 +5071,10 @@ iwm_stop(struct _ifnet *ifp)
     
     IWM_DIAG(sc, "device-stop", 0, (uint32_t)ifp->if_flags);
     sc->sc_flags |= IWM_FLAG_SHUTDOWN; /* Disallow new tasks. */
+    timeout_del(&sc->sc_ftm_timer);
+    sc->sc_ftm.poisoned = true;
+    sc->sc_ftm.finish(ItlFtm::End::Restart);
+    sc->sc_ftm = {};
 
     /* Cancel scheduled tasks and let any stale tasks finish up. */
     task_del(systq, &sc->init_task);
@@ -6321,6 +6330,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
 #if NBPFILTER > 0
     iwm_radiotap_attach(sc);
 #endif
+    timeout_set(&sc->sc_ftm_timer, iwm_ftm_timeout, sc);
     timeout_set(&sc->sc_calib_to, iwm_calib_timeout, sc);
     timeout_set(&sc->sc_led_blink_to, iwm_led_blink_timeout, sc);
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
@@ -6810,4 +6820,143 @@ iwm_activate(struct iwm_softc *sc, int act)
     }
     
     return 0;
+}
+
+ItlFtm::Capabilities ItlIwm::ftmCapabilities()
+{
+    auto *sc = &com;
+    ItlFtm::Capabilities caps = {};
+    caps.initiator = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_TOF_SUPPORT);
+    caps.requestVersion = 0xff; caps.responseVersion = 0xff;
+    for (int i = 0; i < sc->n_cmd_versions; ++i) {
+        const auto &entry = sc->cmd_versions[i];
+        if (entry.group != ItlFtm::LocationGroup) continue;
+        if (entry.cmd == ItlFtm::RangeRequest) caps.requestVersion = entry.cmd_ver;
+        if (entry.cmd == ItlFtm::RangeResponse) caps.responseVersion = entry.notif_ver;
+    }
+    // Older MVM firmware predates the command-version TLV. Linux uses API bits 49 and 54 for these layouts.
+    if (caps.requestVersion == 0xff) caps.requestVersion = isset(sc->sc_ucode_api, 49) ? 7 : 5;
+    if (caps.responseVersion == 0xff) caps.responseVersion = caps.requestVersion == 5 ? 5 :
+        isset(sc->sc_ucode_api, 54) ? 7 : 6;
+    return caps;
+}
+
+int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completion, void *context)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        struct Call { const ItlFtm::Request &request; ItlFtm::Completion completion; void *context; } call{request, completion, context};
+        return getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+            auto &call = *static_cast<Call *>(arg);
+            return static_cast<ItlIwm *>(owner)->startFtm(call.request, call.completion, call.context);
+        }, &call);
+    }
+    auto *sc = &com;
+    auto *ic = &sc->sc_ic;
+    if (!(ic->ic_if.if_flags & IFF_RUNNING) ||
+        (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_SHUTDOWN |
+        IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)) || sc->sc_awdl_setting_up || sc->sc_awdl_stopping)
+        return EBUSY;
+    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
+        !ic->ic_bss || !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC)
+        return EBUSY;
+    const uint8_t channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+    if ((sc->sc_awdl_listener_active && sc->sc_awdl_listener_chan != channel) ||
+        request.count > ItlFtm::MaxPeers || memcmp(ic->ic_myaddr, request.source, 6)) return EBUSY;
+    for (unsigned i = 0; i < request.count; ++i) {
+        const auto &peer = request.peers[i];
+        if (peer.channel != channel || !isset(ic->ic_chan_active, channel)) return EBUSY;
+        if (peer.band != (IEEE80211_IS_CHAN_2GHZ(ic->ic_bss->ni_chan) ? 1 : 0)) return EINVAL;
+    }
+    struct timeval tv;
+    getmicrouptime(&tv);
+    const uint64_t now = uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
+    ItlFtm::Command command;
+    size_t length;
+    auto &session = sc->sc_ftm;
+    int error = session.begin(request, ftmCapabilities(), sc->sc_generation, now,
+        completion, context, command, length);
+    if (error) return error;
+    const int generation = sc->sc_generation;
+    const uint8_t token = session.token;
+    uint32_t status = 0;
+    error = iwm_send_cmd_pdu_status(sc, IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest),
+        length, &command, &status);
+    if (generation != sc->sc_generation) return ENXIO;
+    if (error || status) {
+        if (session.active && session.token == token) {
+            session.active = false; session.completion = nullptr; session.context = nullptr;
+            if (error) session.poisoned = true;
+        }
+        return error ? error : status == 1 ? EBUSY : EIO;
+    }
+    struct timeval elapsed;
+    getmicrouptime(&elapsed);
+    const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
+    if (session.active && session.token == token) {
+        const uint64_t remaining = session.deadlineUs > afterCommand ? session.deadlineUs - afterCommand : 1;
+        if (!timeout_add_msec(&sc->sc_ftm_timer, (remaining + 999) / 1000)) {
+            abortFtm(request.cookie, ItlFtm::End::Failed);
+            return ENOMEM;
+        }
+    }
+    return 0;
+}
+
+int ItlIwm::cancelFtm(uint64_t cookie)
+{
+    return abortFtm(cookie, ItlFtm::End::Cancelled);
+}
+
+int ItlIwm::abortFtm(uint64_t cookie, ItlFtm::End end)
+{
+    if (!getMainWorkLoop()->inGate())
+        return getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *reason, void *, void *) -> IOReturn {
+            return static_cast<ItlIwm *>(owner)->abortFtm(*static_cast<uint64_t *>(arg), *static_cast<ItlFtm::End *>(reason));
+        }, &cookie, &end);
+    auto *sc = &com;
+    auto &session = sc->sc_ftm;
+    if (!session.active || session.request.cookie != cookie) return ENOENT;
+    const int generation = sc->sc_generation;
+    const uint8_t token = session.token;
+    const uint8_t command[4] = {token, 0, 0, 0};
+    session.ending = end;
+    timeout_del(&sc->sc_ftm_timer);
+    const int error = iwm_send_cmd_pdu(sc, IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort),
+        0, sizeof(command), command);
+    if (generation != sc->sc_generation) return ENXIO;
+    if (session.active && session.token == token) {
+        if (error) session.poisoned = true;
+        session.finish(error ? ItlFtm::End::Failed : end);
+    }
+    return error;
+}
+
+void ItlIwm::iwm_ftm_timeout(void *arg)
+{
+    auto *sc = static_cast<iwm_softc *>(arg);
+    auto *that = container_of(sc, ItlIwm, com);
+    that->getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+        auto *sc = static_cast<iwm_softc *>(arg);
+        auto &session = sc->sc_ftm;
+        struct timeval tv;
+        getmicrouptime(&tv);
+        const uint64_t now = uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
+        if (!session.active || session.generation != sc->sc_generation || now < session.deadlineUs)
+            return kIOReturnSuccess;
+        static_cast<ItlIwm *>(owner)->abortFtm(session.request.cookie, ItlFtm::End::Timeout);
+        return kIOReturnSuccess;
+    }, sc);
+}
+
+void ItlIwm::iwm_ftm_response(struct iwm_softc *sc, struct iwm_rx_packet *packet)
+{
+    auto &session = sc->sc_ftm;
+    ItlFtm::Event event;
+    if (session.receive(packet->data, iwm_rx_packet_payload_len(packet), sc->sc_generation, event)) return;
+    const auto callback = session.completion; auto *context = session.context;
+    if (event.end != ItlFtm::End::None) {
+        timeout_del(&sc->sc_ftm_timer);
+        session.active = false; session.completion = nullptr; session.context = nullptr;
+    }
+    callback(context, event);
 }

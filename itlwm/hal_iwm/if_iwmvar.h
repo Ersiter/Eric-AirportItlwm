@@ -545,6 +545,7 @@ void iwm_publish_diagnostics(struct iwm_softc *);
 #define IWM_RESTART(sc, event, error, detail) \
 	iwm_schedule_restart((sc), (event), __FUNCTION__, __LINE__, (error), (detail))
 
+#include <HAL/ItlFtm.hpp>
 struct iwm_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -704,6 +705,8 @@ struct iwm_softc {
 
 	/* phy contexts.  we only use the first one */
 	struct iwm_phy_ctxt sc_phyctxt[IWM_NUM_PHY_CTX];
+    ItlFtm::Session sc_ftm;
+    CTimeout *sc_ftm_timer;
     struct iwm_node *sc_awdl_node;
     uint8_t sc_awdl_peer_addr[ETHER_ADDR_LEN];
     int sc_awdl_peer_valid;

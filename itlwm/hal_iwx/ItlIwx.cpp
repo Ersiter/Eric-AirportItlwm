@@ -417,6 +417,10 @@ detach(IOPCIDevice *device)
     sc->sc_mld_mac_associated = 0;
     task_del(systq, &sc->mcc_task);
     iwx_setkey_queue_reset(sc);
+    sc->sc_ftm.poisoned = true;
+    sc->sc_ftm.finish(ItlFtm::End::Restart);
+    timeout_del(&sc->sc_ftm_timer);
+    timeout_free(&sc->sc_ftm_timer);
     timeout_del(&sc->sc_mld_tpt_timer);
     timeout_free(&sc->sc_mld_tpt_timer);
 #ifdef AIRPORT_VTD
@@ -11624,6 +11628,11 @@ iwx_scan(struct iwx_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active) cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
+
 
     sc->sc_scan_lar_deferred = 0;
     if (sc->sc_flags & IWX_FLAG_SCAN_ABORTING)
@@ -11710,6 +11719,11 @@ iwx_bgscan(struct ieee80211com *ic)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = container_of(sc, ItlIwx, com);
     int err;
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
+
 
     if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || sc->sc_listener_setting_up) {
         ic->ic_flags &= ~IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
@@ -12134,6 +12148,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             (ic->ic_channels[chan].ic_reg_flags & IEEE80211_CHAN_NO_HE))
             return EACCES;
     }
+    ItlFtm::RadioScope radio(sc->sc_ftm);
+    const int ftmGeneration = sc->sc_generation;
+    if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)
+        that->cancelFtm(sc->sc_ftm.request.cookie);
+    if (ftmGeneration != sc->sc_generation) return ENXIO;
     int err;
     if (sc->sc_use_mld_api && sc->sc_listener_go && sc->sc_listener_up &&
         chan == ic->ic_awdl_listener_tx_chan) {
@@ -20572,6 +20591,10 @@ iwx_stop(struct _ifnet *ifp)
     iwx_publish_diagnostics(sc);
 #endif
     sc->sc_flags |= IWX_FLAG_SHUTDOWN; /* Disallow new tasks. */
+    timeout_del(&sc->sc_ftm_timer);
+    sc->sc_ftm.poisoned = true;
+    sc->sc_ftm.finish(ItlFtm::End::Restart);
+    sc->sc_ftm = {};
     sc->sc_generation++;
     sc->sc_mld_mac_associated = 0;
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
@@ -21822,6 +21845,12 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             case IWX_WIDE_ID(IWX_SYSTEM_GROUP, IWX_INIT_EXTENDED_CFG_CMD):
                 break;
                 
+            case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeResponse):
+                iwx_ftm_response(sc, pkt);
+                break;
+            case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest):
+            case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort):
+                break;
             case IWX_WIDE_ID(IWX_SYSTEM_GROUP, IWX_SHARED_MEM_CFG_CMD):
                 break;
                 
@@ -24199,6 +24228,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     task_set(&sc->mld_link_task, iwx_mld_active_link_task, sc,
         "iwx_mld_active_link_task");
     task_set(&sc->mld_tpt_task, iwx_mld_tpt_task, sc, "iwx_mld_tpt_task");
+    timeout_set(&sc->sc_ftm_timer, iwx_ftm_timeout, sc);
     timeout_set(&sc->sc_mld_tpt_timer, iwx_mld_tpt_timer, sc);
     task_set(&sc->sc_scan_task, iwx_scan_task, sc, "iwx_scan_task");
     task_set(&sc->sc_sae_join_task, iwx_sae_join_task, sc, "iwx_sae_join");
@@ -24457,4 +24487,140 @@ iwx_activate(struct iwx_softc *sc, int act)
     }
     
     return 0;
+}
+
+ItlFtm::Capabilities ItlIwx::ftmCapabilities()
+{
+    auto *sc = &com;
+    ItlFtm::Capabilities caps = {};
+    caps.initiator = isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_TOF_SUPPORT);
+    caps.requestVersion = iwx_lookup_cmd_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeRequest);
+    caps.responseVersion = iwx_lookup_notif_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeResponse);
+    return caps;
+}
+
+int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completion, void *context)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        struct Call { const ItlFtm::Request &request; ItlFtm::Completion completion; void *context; } call{request, completion, context};
+        return getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+            auto &call = *static_cast<Call *>(arg);
+            return static_cast<ItlIwx *>(owner)->startFtm(call.request, call.completion, call.context);
+        }, &call);
+    }
+    auto *sc = &com;
+    auto *ic = &sc->sc_ic;
+    if (!(ic->ic_if.if_flags & IFF_RUNNING) || sc->sc_scan_active ||
+        sc->sc_aux_roc_pending || sc->sc_listener_refitting || sc->sc_listener_setting_up ||
+        sc->sc_listener_stop_pending || (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN |
+        IWX_FLAG_SCAN_ABORTING | IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        return EBUSY;
+    const uint64_t now = iwx_uptime_us();
+    const bool window = sc->sc_listener_up && sc->sc_awdl_discovery_ready &&
+        sc->sc_aux_roc_running && ic->ic_awdl_listen_chan == sc->sc_listener_chan &&
+        sc->sc_awdl_discovery_deadline_us > now + uint64_t(request.timeoutMs) * 1000;
+    uint8_t channel = 0;
+    if (ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN && ic->ic_bss &&
+        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC)
+        channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+    if (window) channel = sc->sc_listener_chan;
+    // FTM does not take over the radio: it must fit a native protected window, or stay at home.
+    if (!channel || (sc->sc_listener_up && !window) ||
+        (!window && sc->sc_aux_roc_running) || request.count > ItlFtm::MaxPeers)
+        return EBUSY;
+    const auto *source = window ? ic->ic_awdl_addr : ic->ic_myaddr;
+    if (memcmp(source, request.source, 6)) return EINVAL;
+    for (unsigned i = 0; i < request.count; ++i) {
+        const auto &peer = request.peers[i];
+        if (peer.channel != channel || !isset(ic->ic_chan_active, channel)) return EBUSY;
+        const auto &chan = ic->ic_channels[channel];
+        const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
+        if (peer.band != band) return EINVAL;
+    }
+    ItlFtm::Command command;
+    size_t length;
+    auto &session = sc->sc_ftm;
+    int error = session.begin(request, ftmCapabilities(), sc->sc_generation, now,
+        completion, context, command, length);
+    if (error) return error;
+    const int generation = sc->sc_generation;
+    const uint8_t token = session.token;
+    uint32_t status = 0;
+    error = iwx_send_cmd_pdu_status(sc, IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest),
+        length, &command, &status);
+    if (generation != sc->sc_generation) return ENXIO;
+    if (error || status) {
+        if (session.active && session.token == token) {
+            session.active = false; session.completion = nullptr; session.context = nullptr;
+            if (error) session.poisoned = true;
+        }
+        return error ? error : status == 1 ? EBUSY : EIO;
+    }
+    struct timeval elapsed;
+    getmicrouptime(&elapsed);
+    const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
+    if (session.active && session.token == token) {
+        const uint64_t remaining = session.deadlineUs > afterCommand ? session.deadlineUs - afterCommand : 1;
+        if (!timeout_add_msec(&sc->sc_ftm_timer, (remaining + 999) / 1000)) {
+            abortFtm(request.cookie, ItlFtm::End::Failed);
+            return ENOMEM;
+        }
+    }
+    return 0;
+}
+
+int ItlIwx::cancelFtm(uint64_t cookie)
+{
+    return abortFtm(cookie, ItlFtm::End::Cancelled);
+}
+
+int ItlIwx::abortFtm(uint64_t cookie, ItlFtm::End end)
+{
+    if (!getMainWorkLoop()->inGate())
+        return getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *reason, void *, void *) -> IOReturn {
+            return static_cast<ItlIwx *>(owner)->abortFtm(*static_cast<uint64_t *>(arg), *static_cast<ItlFtm::End *>(reason));
+        }, &cookie, &end);
+    auto *sc = &com;
+    auto &session = sc->sc_ftm;
+    if (!session.active || session.request.cookie != cookie) return ENOENT;
+    const int generation = sc->sc_generation;
+    const uint8_t token = session.token;
+    const uint8_t command[4] = {token, 0, 0, 0};
+    session.ending = end;
+    timeout_del(&sc->sc_ftm_timer);
+    const int error = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort),
+        0, sizeof(command), command);
+    if (generation != sc->sc_generation) return ENXIO;
+    if (session.active && session.token == token) {
+        if (error) session.poisoned = true;
+        session.finish(error ? ItlFtm::End::Failed : end);
+    }
+    return error;
+}
+
+void ItlIwx::iwx_ftm_timeout(void *arg)
+{
+    auto *sc = static_cast<iwx_softc *>(arg);
+    auto *that = container_of(sc, ItlIwx, com);
+    that->getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+        auto *sc = static_cast<iwx_softc *>(arg);
+        auto &session = sc->sc_ftm;
+        if (!session.active || session.generation != sc->sc_generation || iwx_uptime_us() < session.deadlineUs)
+            return kIOReturnSuccess;
+        static_cast<ItlIwx *>(owner)->abortFtm(session.request.cookie, ItlFtm::End::Timeout);
+        return kIOReturnSuccess;
+    }, sc);
+}
+
+void ItlIwx::iwx_ftm_response(struct iwx_softc *sc, struct iwx_rx_packet *packet)
+{
+    auto &session = sc->sc_ftm;
+    ItlFtm::Event event;
+    if (session.receive(packet->data, iwx_rx_packet_payload_len(packet), sc->sc_generation, event)) return;
+    const auto callback = session.completion; auto *context = session.context;
+    if (event.end != ItlFtm::End::None) {
+        timeout_del(&sc->sc_ftm_timer);
+        session.active = false; session.completion = nullptr; session.context = nullptr;
+    }
+    callback(context, event);
 }

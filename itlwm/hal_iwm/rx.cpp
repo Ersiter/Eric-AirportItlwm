@@ -1076,6 +1076,12 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
         }
         
         switch (code) {
+            case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeResponse):
+                iwm_ftm_response(sc, pkt);
+                break;
+            case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest):
+            case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort):
+                break;
             case IWM_REPLY_RX_PHY_CMD:
                 if (IWM_NOTIF_FITS(pkt, struct iwm_rx_phy_info))
                     iwm_rx_rx_phy_cmd(sc, pkt, data);
