@@ -6836,8 +6836,9 @@ ItlFtm::Capabilities ItlIwm::ftmCapabilities()
     }
     // Older MVM firmware predates the command-version TLV. Linux uses API bits 49 and 54 for these layouts.
     if (caps.requestVersion == 0xff) caps.requestVersion = isset(sc->sc_ucode_api, 49) ? 7 : 5;
+    caps.rttAccuracy = isset(sc->sc_ucode_api, 54);
     if (caps.responseVersion == 0xff) caps.responseVersion = caps.requestVersion == 5 ? 5 :
-        isset(sc->sc_ucode_api, 54) ? 7 : 6;
+        caps.rttAccuracy ? 7 : 6;
     return caps;
 }
 

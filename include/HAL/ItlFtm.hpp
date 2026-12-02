@@ -15,6 +15,7 @@ constexpr uint8_t LocationGroup = 8, RangeRequest = 0, RangeAbort = 2, RangeResp
 struct Capabilities {
     bool initiator;
     uint8_t requestVersion, responseVersion;
+    bool rttAccuracy;
 };
 struct Peer {
     uint8_t address[6], channel, band, widthMHz, controlPosition;
@@ -32,8 +33,8 @@ struct Measurement {
     uint8_t peer[6], firmwareStatus, width, confidence, refusalSeconds;
     int8_t rssi;
     int64_t rttPs, distanceMm;
-    uint32_t variance, spreadPs, deviceTimeUs, startTsf;
-    bool final, rttValid;
+    uint32_t variance, spreadPs, deviceTimeUs;
+    bool final, rttValid, confidenceValid;
 };
 struct Event {
     uint64_t cookie;
@@ -196,8 +197,9 @@ struct Session {
             m.distanceMm = m.rttPs * 299792458LL / 2000000000LL;
             m.variance = read32(p + 12); m.spreadPs = read32(p + 16);
             m.deviceTimeUs = read32(p + (caps.responseVersion == 5 ? 32 : 24));
-            if (caps.responseVersion >= 6) m.startTsf = read32(p + 28);
-            if (caps.responseVersion >= 7) m.confidence = p[56];
+            // API 54 makes the accuracy byte meaningful; it is not a sample count or a PHY error.
+            m.confidenceValid = m.rttValid && caps.rttAccuracy && caps.responseVersion >= 7 && p[56] <= 31;
+            if (m.confidenceValid) m.confidence = p[56];
             m.final = caps.responseVersion == 5 ? b[2] != 0 : p[22] != 0;
         }
         if (b[2]) {
