@@ -173,6 +173,7 @@ iwx_scan_state_reset(struct iwx_softc *sc)
     sc->sc_scan_batch = 0;
     sc->sc_scan_active = 0;
     sc->sc_scan_batch_pending = 0;
+    sc->sc_scan_batch_channels = 0;
     sc->sc_scan_bgscan = 0;
     sc->sc_scan_wcl_owned = 0;
     sc->sc_scan_wcl_join = 0;
@@ -3562,6 +3563,65 @@ iwx_sw_reset(struct iwx_softc *sc)
     }
 }
 
+bool ItlIwx::
+iwx_pcie_flr(struct iwx_softc *sc)
+{
+    if (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ || !sc->sc_pcitag || sc->sc_cap_off <= 0)
+        return false;
+
+    uint32_t dcap = pci_conf_read(sc->sc_pct, sc->sc_pcitag, sc->sc_cap_off + PCI_PCIE_DCAP);
+    if (!(dcap & PCI_PCIE_DCAP_FLR)) {
+        XYLogE("%s: PCIe FLR not supported (dcap=0x%08x)\n", DEVNAME(sc), dcap);
+        return false;
+    }
+
+    IOReturn saveRet = sc->sc_pcitag->saveDeviceState();
+    if (saveRet != kIOReturnSuccess) {
+        XYLogE("%s: PCIe FLR saveDeviceState failed (0x%x)\n", DEVNAME(sc), saveRet);
+        return false;
+    }
+
+    sc->sc_pcitag->setBusMasterEnable(false);
+    for (int i = 0; i < 100; ++i) {
+        uint32_t dcsr = pci_conf_read(sc->sc_pct, sc->sc_pcitag, sc->sc_cap_off + PCI_PCIE_DCSR);
+        if ((dcsr & PCI_PCIE_DCSR_TRANS_PEND) == 0)
+            break;
+        IOSleep(1);
+    }
+
+    uint16_t devctl = sc->sc_pcitag->configRead16(sc->sc_cap_off + PCI_PCIE_DCSR);
+    sc->sc_pcitag->configWrite16(sc->sc_cap_off + PCI_PCIE_DCSR,
+                                 static_cast<uint16_t>(devctl | PCI_PCIE_DCSR_INITIATE_FLR));
+    IOSleep(110);
+
+    uint16_t vid = 0xFFFF;
+    for (int i = 0; i < 50; ++i) {
+        vid = sc->sc_pcitag->configRead16(kIOPCIConfigVendorID);
+        if (vid != 0xFFFF)
+            break;
+        IOSleep(10);
+    }
+
+    IOReturn restoreRet = sc->sc_pcitag->restoreDeviceState();
+    uint32_t reg = pci_conf_read(sc->sc_pct, sc->sc_pcitag, 0x40);
+    pci_conf_write(sc->sc_pct, sc->sc_pcitag, 0x40, reg & ~0xff00);
+    sc->sc_pcitag->setMemoryEnable(true);
+    sc->sc_pcitag->setBusMasterEnable(true);
+
+    sc->sc_pcie_flr_count++;
+    sc->sc_scan_zero_mgmt_streak = 0;
+    sc->sc_flr_last_us = iwx_uptime_us();
+    sc->sc_pcitag->setProperty("AirportItlwm-PcieFlrCount", sc->sc_pcie_flr_count, 32);
+#ifdef AIRPORT_WCL
+    iwx_record_diagnostic(sc, "pcie-flr", __FUNCTION__, __LINE__,
+                          static_cast<int>(restoreRet), static_cast<int>(sc->sc_pcie_flr_count));
+    iwx_publish_diagnostics(sc);
+#endif
+    XYLog("%s: BE200 PCIe FLR completed (count=%u vid=0x%04x restore=0x%x)\n",
+          DEVNAME(sc), sc->sc_pcie_flr_count, vid, restoreRet);
+    return vid != 0xFFFF && restoreRet == kIOReturnSuccess;
+}
+
 void ItlIwx::
 iwx_init_msix_hw(struct iwx_softc *sc)
 {
@@ -3772,8 +3832,14 @@ iwx_stop_device(struct iwx_softc *sc)
     /* Stop the device, and put it in low power state */
     iwx_apm_stop(sc);
 
-    /* Reset the on-board processor. */
-    iwx_sw_reset(sc);
+    /* Reset the on-board processor (escalate to PCIe FLR if BE200 radio wedged). */
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ && sc->sc_flr_pending) {
+        sc->sc_flr_pending = 0;
+        if (!iwx_pcie_flr(sc))
+            iwx_sw_reset(sc);
+    } else {
+        iwx_sw_reset(sc);
+    }
 #ifdef AIRPORT_VTD
     sc->sc_pcitag->setBusMasterEnable(false);
     iwx_reset_rx_ring(sc, &sc->rxq);
@@ -7089,8 +7155,10 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         const uint8_t type = fc & (IEEE80211_FC0_TYPE_MASK | IEEE80211_FC0_SUBTYPE_MASK);
         scanManagement = type == (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_BEACON) ||
             type == (IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_PROBE_RESP);
-        if (scanManagement)
+        if (scanManagement) {
             sc->sc_scan_rx_mgmt++;
+            sc->sc_scan_zero_mgmt_streak = 0;
+        }
     }
     
     const bool awdlUc = awdl_flags & IWX_AWDL_RX_UNICAST;
@@ -19707,6 +19775,31 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
             iwx_publish_diagnostics(sc);
         }
 #endif
+        bool scheduleFlrRecovery = false;
+        if (sc->sc_scan_rx_mgmt > 0) {
+            sc->sc_scan_zero_mgmt_streak = 0;
+        } else if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+                   status == IWX_SCAN_OFFLOAD_COMPLETED &&
+                   !(sc->sc_flags & IWX_FLAG_SCAN_ABORTING) &&
+                   sc->sc_scan_batch_channels >= 10 &&
+                   sc->sc_scan_rx_bad_channel == 0 &&
+                   ic->ic_state < IEEE80211_S_RUN) {
+            if (sc->sc_scan_zero_mgmt_streak < 255)
+                sc->sc_scan_zero_mgmt_streak++;
+            if (sc->sc_scan_zero_mgmt_streak >= 2)
+                sc->sc_flr_pending = 1;
+            if (sc->sc_scan_zero_mgmt_streak >= 3) {
+                uint64_t now_us = iwx_uptime_us();
+                if (sc->sc_flr_last_us == 0 ||
+                    now_us - sc->sc_flr_last_us >= 120ULL * 1000000ULL) {
+                    sc->sc_flr_last_us = now_us;
+                    scheduleFlrRecovery = true;
+                    XYLog("%s: BE200 zero-rx scan streak=%u (ch=%u), scheduling PCIe FLR recovery\n",
+                          DEVNAME(sc), sc->sc_scan_zero_mgmt_streak, sc->sc_scan_batch_channels);
+                    task_add(systq, &sc->init_task);
+                }
+            }
+        }
         sc->sc_scan_batch_pending = 0;
         bool wclRequestActive = true;
 #ifdef AIRPORT_WCL
@@ -19714,7 +19807,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
             (sc->sc_scan_wcl_join ? ic->ic_wcl_join_requested :
                                     ic->ic_wcl_scan_requested);
 #endif
-        if (allowContinuation && status == IWX_SCAN_OFFLOAD_COMPLETED &&
+        if (!scheduleFlrRecovery && allowContinuation && status == IWX_SCAN_OFFLOAD_COMPLETED &&
             sc->sc_scan_next_channel <= IEEE80211_CHAN_MAX &&
             !(sc->sc_flags & IWX_FLAG_SCAN_ABORTING) && wclRequestActive) {
             sc->sc_scan_task_generation = sc->sc_scan_generation;

@@ -899,6 +899,11 @@ struct iwx_softc {
 	uint64_t sc_awdl_scan_resume_us;
 	uint8_t sc_scan_active;
 	uint8_t sc_scan_batch_pending;
+	uint16_t sc_scan_batch_channels;
+	uint8_t sc_scan_zero_mgmt_streak;
+	uint8_t sc_flr_pending;
+	uint32_t sc_pcie_flr_count;
+	uint64_t sc_flr_last_us;
 	uint8_t sc_scan_uid;
 	uint32_t sc_scan_rx_mgmt;
 	uint32_t sc_scan_rx_bad_channel;
