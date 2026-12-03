@@ -1050,6 +1050,8 @@ struct iwx_softc {
 	bool sc_awdl_cdb_separate_lmac;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
 	uint64_t sc_awdl_discovery_deadline_us;
+	uint64_t sc_awdl_discovery_go_until_us;
+	uint32_t sc_awdl_last_uc_rx;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
 	uint8_t sc_listener_candidate;

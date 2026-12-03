@@ -12342,6 +12342,15 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
          * every later AW window with up=0 after one station transition.
          */
         const uint64_t listenNow = iwx_uptime_us();
+        if (sc->sc_use_mld_api) {
+            const uint32_t ucRx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
+            if (ucRx != sc->sc_awdl_last_uc_rx) {
+                sc->sc_awdl_last_uc_rx = ucRx;
+                const uint64_t until = listenNow + 20000000ULL;
+                if (until > sc->sc_awdl_discovery_go_until_us)
+                    sc->sc_awdl_discovery_go_until_us = until;
+            }
+        }
         if (!sc->sc_listener_up &&
             (!sc->sc_listener_retry_us || listenNow >= sc->sc_listener_retry_us) &&
             (sc->sc_use_mld_api ? iwx_awdl_mld_standing_ready(sc) :
@@ -14255,6 +14264,11 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
     const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     const int isData = type == IEEE80211_FC0_TYPE_DATA;
+    if (sc->sc_use_mld_api && isData) {
+        const uint64_t until = iwx_uptime_us() + 15000000ULL;
+        if (until > sc->sc_awdl_discovery_go_until_us)
+            sc->sc_awdl_discovery_go_until_us = until;
+    }
     const int qosData = isData && subtype == IEEE80211_FC0_SUBTYPE_QOS &&
         len >= sizeof(*wh) + 2;
     const uint16_t qos = qosData ? frame[sizeof(*wh)] |
@@ -15136,10 +15150,13 @@ static bool
 iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
 {
     static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
-    return sc->sc_ic.ic_state != IEEE80211_S_RUN ||
+    if (sc->sc_ic.ic_state != IEEE80211_S_RUN ||
         iwx_awdl_mld_has_peer(sc) ||
         !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, zero) ||
-        sc->sc_awdl_low_latency != 0;
+        sc->sc_awdl_low_latency != 0)
+        return true;
+    return sc->sc_awdl_discovery_go_until_us != 0 &&
+        iwx_uptime_us() < sc->sc_awdl_discovery_go_until_us;
 }
 
 static bool
@@ -17418,6 +17435,8 @@ iwx_awdl_stop(struct ieee80211com *ic)
         return;
     }
     sc->sc_listener_stop_pending = false;
+    sc->sc_awdl_discovery_go_until_us = 0;
+    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
     const int generation = sc->sc_generation;
     if (ic->ic_awdl_peer_pause)
         ic->ic_awdl_peer_pause(ic, nullptr, 0);
@@ -21060,6 +21079,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_legacy_protection = false;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
+    sc->sc_awdl_discovery_go_until_us = 0;
+    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;
     sc->sc_awdl_discovery_duration_tu = sc->sc_awdl_discovery_start_delay_tu = 0;
