@@ -14992,10 +14992,21 @@ iwx_awdl_mld_has_peer(const struct iwx_softc *sc)
 }
 
 static bool
+iwx_awdl_has_discovered_peer(const struct ieee80211com *ic)
+{
+    return ic->ic_awdl_want_data != 0 ||
+        ic->ic_awdl_peer_channel_slots[0] != 0 ||
+        ic->ic_awdl_peer_channel_slots[1] != 0 ||
+        ic->ic_awdl_peer_channel_slots[2] != 0;
+}
+
+static bool
 iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
 {
     return sc->sc_ic.ic_state != IEEE80211_S_RUN ||
-        iwx_awdl_mld_has_peer(sc) || sc->sc_awdl_low_latency != 0;
+        iwx_awdl_mld_has_peer(sc) ||
+        iwx_awdl_has_discovered_peer(&sc->sc_ic) ||
+        sc->sc_awdl_low_latency != 0;
 }
 
 static int
@@ -16735,7 +16746,9 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
     uint32_t stage = 0;
     int err = 0;
 
-    const bool wantPromisc = ic->ic_awdl_addr_gen && ic->ic_awdl_want_data;
+    // Bounded P2P_DEVICE ROC has no BSSID match for AWDL (00:25:00:ff:94:73),
+    // so PROMISC is needed during discovery ROC (with is_disc_extended=0) to receive PSF/MI.
+    const bool wantPromisc = ic->ic_awdl_addr_gen != 0;
     if (!sc->sc_p2p_mac ||
         (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen) ||
         sc->sc_p2p_promisc != wantPromisc || sc->sc_p2p_ext_disc) {

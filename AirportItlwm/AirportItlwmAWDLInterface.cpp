@@ -2319,6 +2319,10 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     fPeers[index] = peer;
     if (!hadReference && peerScheduleFresh(peer, now))
         fListenPeer = index;
+    if (ic && peerScheduleFresh(peer, now)) {
+        ic->ic_awdl_want_data = 1;
+        updatePeerChannels(ic, now);
+    }
     fPeerUpdates++;
     if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount)
         kickDataTx(now, src);
