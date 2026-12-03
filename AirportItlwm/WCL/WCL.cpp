@@ -942,12 +942,19 @@ void AirportItlwmSkywalkInterface::postWCLScanResult(const ieee80211_node *node,
         (ssidBytes ? AirportWCL::SSIDPresent : 0U);
     memcpy(metadata + 1, ies, length);
     static int preferTransitionPsk = -1;
+    static int disableHotspotTransition = -1;
     if (preferTransitionPsk < 0) {
         int value = 0;
         preferTransitionPsk = PE_parse_boot_argn("-itlwpa2transition", &value, sizeof(value));
     }
-    // Keep the AP's original IE and limit explicit PSK selection to legacy bands and non-MLD peers.
-    if (!sixGHz && !node->ni_mld_valid && preferTransitionPsk)
+    if (disableHotspotTransition < 0) {
+        int value = 0;
+        disableHotspotTransition = PE_parse_boot_argn("-noitlwpa2transition", &value, sizeof(value));
+    }
+    // Keep the AP's original IE for the supplicant and limit PSK to legacy bands and non-MLD peers.
+    if (!sixGHz && !node->ni_mld_valid &&
+        (preferTransitionPsk || (!disableHotspotTransition &&
+         AirportWPA2Transition::isAppleHotspotIE(ies, length))))
         metadata->ieLength = uint32_t(AirportWPA2Transition::selectWPA2TransitionMode(
             reinterpret_cast<uint8_t *>(metadata + 1), length));
     size_t messageSize = sizeof(*metadata) + metadata->ieLength;

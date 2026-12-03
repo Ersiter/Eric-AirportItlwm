@@ -275,7 +275,6 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     };
 
     const bool dozing = !shortFrame && isPeerDozing(peer, chan, nowUs);
-    const uint64_t awUs = peer.slotUs / peer.pm;
     const uint64_t minLeadUs = kGateLeadUs > kPeerResumeLateUs ? kGateLeadUs : kPeerResumeLateUs;
     SendGateReason reasonAtNow = SendGateReason::Away;
     bool reasonSet = false;
@@ -292,7 +291,7 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
             uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
 
             if (at + tailMargin <= re) {
-                if (!dozing || awUs == 0) {
+                if (!dozing || peer.slotUs <= kAwActiveWindowUs) {
                     if (at == nowUs)
                         return { SendGateReason::Open, nowUs };
                     if (!reasonSet)
@@ -304,8 +303,8 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
                 while (at + tailMargin <= re) {
                     const int64_t k = slotIndexAt(peer, at);
                     const uint64_t sStart = static_cast<uint64_t>(ref + k * slotUs);
-                    const uint64_t intoAw = (at - sStart) % awUs;
-                    if (intoAw < kAwActiveWindowUs) {
+                    const uint64_t intoSlot = at >= sStart ? at - sStart : 0;
+                    if (intoSlot < kAwActiveWindowUs) {
                         if (at == nowUs)
                             return { SendGateReason::Open, nowUs };
                         if (!reasonSet)
@@ -318,7 +317,10 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
                             : SendGateReason::Away;
                         reasonSet = true;
                     }
-                    at += awUs - intoAw;
+                    const uint64_t nextSlot = sStart + static_cast<uint64_t>(slotUs);
+                    if (nextSlot <= at)
+                        break;
+                    at = nextSlot;
                 }
             }
         }

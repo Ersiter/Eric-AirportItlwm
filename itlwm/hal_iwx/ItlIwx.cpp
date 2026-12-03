@@ -15062,9 +15062,10 @@ iwx_awdl_has_discovered_peer(const struct ieee80211com *ic)
 static bool
 iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
 {
+    static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
     return sc->sc_ic.ic_state != IEEE80211_S_RUN ||
         iwx_awdl_mld_has_peer(sc) ||
-        iwx_awdl_has_discovered_peer(&sc->sc_ic) ||
+        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, zero) ||
         sc->sc_awdl_low_latency != 0;
 }
 

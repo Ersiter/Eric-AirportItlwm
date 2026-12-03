@@ -28,6 +28,20 @@ inline bool validIEs(const uint8_t *data, size_t length) {
     return true;
 }
 
+inline bool isAppleHotspotIE(const uint8_t *ies, size_t length) {
+    if (!validIEs(ies, length))
+        return false;
+    for (size_t offset = 0; offset < length; ) {
+        const uint8_t *ie = ies + offset;
+        const size_t size = size_t(ie[1]) + 2;
+        if (ie[0] == 0xdd && ie[1] >= 4 &&
+            ie[2] == 0x00 && ie[3] == 0x17 && ie[4] == 0xf2 && ie[5] == 0x06)
+            return true;
+        offset += size;
+    }
+    return false;
+}
+
 inline size_t selectWPA2TransitionMode(uint8_t *ies, size_t length) {
     if (!validIEs(ies, length))
         return length;
