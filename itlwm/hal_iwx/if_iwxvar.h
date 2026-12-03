@@ -1051,6 +1051,9 @@ struct iwx_softc {
 	uint64_t sc_listener_candidate_us;
 	uint64_t sc_listener_retry_us;
 	uint64_t sc_listener_last_data_us;
+	uint16_t sc_chan_nvm_flags[IEEE80211_CHAN_MAX + 1];
+	uint8_t sc_listener_failed_chan;
+	uint8_t sc_listener_failed_home;
 	uint8_t sc_listener_chan;
 	uint32_t sc_listener_bi;	/* beacon interval of the listener link, fixed while it exists */
 	/* -itlawdllegacyba: a firmware receive Block Ack session for the AWDL peer on pre-MLD firmware. */

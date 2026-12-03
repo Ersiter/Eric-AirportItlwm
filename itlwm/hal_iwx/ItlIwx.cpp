@@ -4523,6 +4523,9 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
     }
 
     data->vht160_supported = false;
+    memset(sc->sc_chan_nvm_flags, 0, sizeof(sc->sc_chan_nvm_flags));
+    sc->sc_listener_failed_chan = 0;
+    sc->sc_listener_failed_home = 0;
     for (ch_idx = 0; ch_idx < nchan; ch_idx++) {
         if (ch_idx >= nchan_profile) {
             ch_flags = 0;
@@ -4538,8 +4541,8 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
         
 
         hw_value = nvm_channels[ch_idx];
-        channel = &ic->ic_channels[is_6ghz ?
-            181 + (hw_value + 3) / 4 : hw_value];
+        const int channel_idx = is_6ghz ? 181 + (hw_value + 3) / 4 : hw_value;
+        channel = &ic->ic_channels[channel_idx];
 
         if (!(ch_flags & IWX_NVM_CHANNEL_VALID)) {
             channel->ic_freq = 0;
@@ -4547,6 +4550,8 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
             channel->ic_reg_flags = 0;
             continue;
         }
+        if (channel_idx > 0 && channel_idx <= IEEE80211_CHAN_MAX)
+            sc->sc_chan_nvm_flags[channel_idx] = (uint16_t)ch_flags;
 
         channel->ic_reg_flags = is_6ghz ? 0 : IEEE80211_CHAN_NO_320MHZ;
         if (!(ch_flags & IWX_NVM_CHANNEL_40MHZ))
@@ -12001,21 +12006,47 @@ static constexpr uint16_t kIWXAWDLDiscoveryLightMaxTU = 64;
 static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
 #endif
 
-static bool iwx_awdl_go_channel_usable(const ieee80211com &ic, uint8_t chan)
+static uint8_t iwx_5g_unii_band(uint8_t chan)
 {
+    if (chan >= 36 && chan <= 48)
+        return 1;
+    if (chan >= 52 && chan <= 64)
+        return 2;
+    if (chan >= 100 && chan <= 144)
+        return 3;
+    if (chan >= 149 && chan <= 177)
+        return 4;
+    return 0;
+}
+
+static bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
+{
+    const ieee80211com &ic = sc->sc_ic;
+    if (!chan || chan > IEEE80211_CHAN_MAX)
+        return false;
+    if (sc->sc_use_mld_api && sc->sc_listener_failed_chan == chan)
+        return false;
     const auto &c = ic.ic_channels[chan];
-    const bool assocChan = ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
-        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
-        ieee80211_chan2ieee(const_cast<struct ieee80211com *>(&ic), ic.ic_bss->ni_chan) == chan;
+    const uint8_t home = (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC) ?
+        ieee80211_chan2ieee(const_cast<struct ieee80211com *>(&ic), ic.ic_bss->ni_chan) : 0;
+    const bool assocChan = (home != 0 && home == chan);
+    const uint16_t nvmFlags = sc->sc_chan_nvm_flags[chan];
+    const bool goConcurrentOk = home != 0 && (nvmFlags & IWX_NVM_CHANNEL_GO_CONCURRENT) != 0 &&
+        (IEEE80211_IS_CHAN_2GHZ(&c) ? (chan == home) :
+         (iwx_5g_unii_band(chan) != 0 && iwx_5g_unii_band(chan) == iwx_5g_unii_band(home)));
+    const bool passiveAllowed = sc->sc_use_mld_api ?
+        (assocChan || goConcurrentOk) :
+        (isset(ic.ic_beacon_hint, chan) || assocChan);
     return c.ic_flags && isset(ic.ic_chan_active, chan) &&
         !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan) || assocChan) &&
+        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || passiveAllowed) &&
         !(c.ic_reg_flags & IEEE80211_CHAN_NO_HE);
 }
 
 static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
-    if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc->sc_ic, chan))
+    if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan))
         return false;
     const bool privateDiscovery = sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
     if (chan != iwx_awdl_go_home_channel(sc))
@@ -12041,7 +12072,7 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     bool currentUsable = false;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
-        if (!iwx_awdl_go_channel_usable(ic, chan))
+        if (!iwx_awdl_go_channel_usable(sc, chan))
             continue;
         /*
          * macOS can ask for the first AWDL window before it has published a
@@ -12082,10 +12113,10 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
      * normally listen.
      */
     if ((preferred == 149 || preferred == 44) &&
-        iwx_awdl_go_channel_usable(ic, preferred))
+        iwx_awdl_go_channel_usable(sc, preferred))
         discovery = preferred;
     if (sc->sc_use_mld_api && !best && home &&
-        iwx_awdl_go_channel_usable(ic, home) && !iwx_awdl_mld_allow_offhome_go(sc))
+        iwx_awdl_go_channel_usable(sc, home) && !iwx_awdl_mld_allow_offhome_go(sc))
         return home;
     return best ? best : local ? local : discovery;
 }
@@ -16010,6 +16041,10 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
 fail:
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
+    if (go && stage == 5 && err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        sc->sc_listener_failed_chan = chan;
+        sc->sc_listener_failed_home = iwx_awdl_go_home_channel(sc);
+    }
     if (generation == sc->sc_generation &&
         !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
         if (phy_incomplete) {
@@ -19331,6 +19366,11 @@ out:
         }
         else if (nstate == sc->ns_nstate && arg == sc->ns_arg) {
             sc->sc_newstate(ic, nstate, arg);
+            if (nstate == IEEE80211_S_RUN && sc->sc_listener_failed_chan &&
+                iwx_awdl_go_home_channel(sc) != sc->sc_listener_failed_home) {
+                sc->sc_listener_failed_chan = 0;
+                sc->sc_listener_failed_home = 0;
+            }
             if (nstate == IEEE80211_S_RUN && sc->sc_mcc_request_pending)
                 that->iwx_add_task(sc, systq, &sc->mcc_task);
         }
