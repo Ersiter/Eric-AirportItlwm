@@ -129,6 +129,10 @@ static int iwx_awdl_mld_go_filter(struct iwx_softc *, uint32_t, bool);
 static uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);
 static bool iwx_awdl_mld_has_peer(const struct iwx_softc *);
 static bool iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *);
+static bool iwx_awdl_transfer_active(const struct iwx_softc *, uint64_t);
+static void iwx_awdl_sync_sta_data_pause(struct iwx_softc *, uint64_t);
+static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
+    struct ieee80211_channel *);
 static int iwx_awdl_mld_sync_promisc(struct iwx_softc *);
 static void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
     const struct iwx_tx_resp *, uint16_t);
@@ -8101,8 +8105,11 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     }
 
     missed = le32toh(mbn->consec_missed_beacons_since_last_rx);
+    // Tiered coexistence: during idle/discovery tear down off-home GO on >=3 missed beacons
+    // to protect STA Wi-Fi; during active AWDL data/LLW transfer keep GO alive so transfers finish.
     if (sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go &&
-        sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) && missed >= 3) {
+        sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) && missed >= 3 &&
+        !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
         sc->sc_listener_retry_us = iwx_uptime_us() + 10000000ULL;
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }
@@ -11988,6 +11995,7 @@ static void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &ce
 }
 
 static constexpr uint16_t kIWXAWDLDiscoveryMaxTU = 128;
+static constexpr uint16_t kIWXAWDLDiscoveryLightMaxTU = 64;
 #ifdef AIRPORT_WCL
 // Leave enough airtime for a full 16-slot discovery sequence between automatic scans.
 static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
@@ -12338,7 +12346,12 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 iwx_awdl_record_listen(ic, chan, 4, EBUSY, sc->sc_listener_chan);
                 return EBUSY;
             }
-            if (sc->sc_awdl_discovery_stage == 2 || sc->sc_awdl_legacy_protection) {
+            const bool separateCdbLmac = !sc->sc_use_mld_api && ic->ic_bss &&
+                reinterpret_cast<struct iwx_node *>(ic->ic_bss)->in_phyctxt &&
+                iwx_cdb_separate_lmac(sc,
+                    reinterpret_cast<struct iwx_node *>(ic->ic_bss)->in_phyctxt->channel,
+                    &ic->ic_channels[chan]);
+            if ((sc->sc_awdl_discovery_stage == 2 || sc->sc_awdl_legacy_protection) && !separateCdbLmac) {
                 const uint8_t context = sc->sc_use_mld_api ? IWX_AWDL_DISCOVERY_LINK_ID :
                     (receiveOnly ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID);
                 err = that->iwx_awdl_discovery_window(sc, deadline, context);
@@ -12347,6 +12360,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     return err;
                 }
             }
+            iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
             ic->ic_awdl_listen_chan = chan;
             sc->sc_awdl_listen_active = 1;
             sc->sc_aux_roc_running = 1;
@@ -12933,7 +12947,7 @@ iwx_awdl_update_low_latency(struct iwx_softc *sc)
     if (!sc->sc_use_mld_api || (!sc->sc_listener_up && !sc->sc_listener_setting_up))
         return 0;
     const int generation = sc->sc_generation;
-    const bool lowLatency = sc->sc_awdl_low_latency != 0;
+    const bool lowLatency = sc->sc_awdl_low_latency != 0 || sc->sc_awdl_sta_data_paused;
     struct iwx_mac_low_latency_cmd lowLatencyCmd = {};
     lowLatencyCmd.mac_id = htole32(IWX_LISTENER_MAC_ID);
     lowLatencyCmd.low_latency_rx = lowLatency;
@@ -15009,6 +15023,49 @@ iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
         sc->sc_awdl_low_latency != 0;
 }
 
+static bool
+iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
+{
+    if (!sc->sc_listener_up)
+        return false;
+    if (sc->sc_awdl_low_latency != 0)
+        return true;
+    return iwx_awdl_mld_has_peer(sc) && sc->sc_listener_last_data_us &&
+        nowUs >= sc->sc_listener_last_data_us &&
+        (nowUs - sc->sc_listener_last_data_us) < 2000000ULL;
+}
+
+static void
+iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
+{
+    const uint32_t mode = itlAWDLCoexMode();
+    const bool wantPause = sc->sc_use_mld_api && mode == kItlAWDLCoexDedicated &&
+        sc->sc_listener_go && iwx_awdl_transfer_active(sc, nowUs);
+    if (sc->sc_awdl_sta_data_paused == wantPause)
+        return;
+    sc->sc_awdl_sta_data_paused = wantPause;
+    if (sc->sc_pcitag) {
+        sc->sc_pcitag->setProperty("AWDLCoexMode", mode, 32);
+        sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", wantPause);
+    }
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    if (sc->sc_use_mld_api && sc->sc_listener_up)
+        that->iwx_awdl_update_low_latency(sc);
+    if (!wantPause)
+        that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
+}
+
+static bool
+iwx_cdb_separate_lmac(struct iwx_softc *sc, struct ieee80211_channel *a,
+    struct ieee80211_channel *b)
+{
+    if (!isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT) ||
+        !a || !b || a == IEEE80211_CHAN_ANYC || b == IEEE80211_CHAN_ANYC)
+        return false;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    return that->iwx_lmac_id(sc, a) != that->iwx_lmac_id(sc, b);
+}
+
 static int
 iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
 {
@@ -15277,7 +15334,9 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
     const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
     if (remainingTU < minTU)
         return EAGAIN;
-    const uint16_t budgetTU = MIN(remainingTU, kIWXAWDLDiscoveryMaxTU);
+    const uint16_t maxTU = (offHome && itlAWDLCoexMode() == kItlAWDLCoexHybrid &&
+        !iwx_awdl_transfer_active(sc, now)) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
+    const uint16_t budgetTU = MIN(remainingTU, maxTU);
     // Firmware counts duration from START. Reserve the measured command-to-START delay.
     const uint16_t reserveTU = offHome ?
         MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU) : 0;
@@ -16217,6 +16276,9 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_candidate = 0;
     sc->sc_listener_retry_us = sc->sc_listener_last_data_us = 0;
     sc->sc_listener_go = false;
+    iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
+    if (restoreStation)
+        iwx_mld_roc_unblock_emlsr(sc);
     sc->sc_listener_tries = 0;
 
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_tlc_configured = 0;
@@ -16704,8 +16766,13 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
         if (generation != sc->sc_generation)
             return ENXIO;
         if (!err) {
+            const bool listenerSeparateLmac = iwx_cdb_separate_lmac(sc,
+                in->in_phyctxt->channel, phy->channel);
+            sc->sc_awdl_cdb_separate_lmac = listenerSeparateLmac;
+            if (sc->sc_pcitag)
+                sc->sc_pcitag->setProperty("AWDLCdbSeparateLmac", listenerSeparateLmac);
             sc->sc_awdl_legacy_protection = true;
-            ic->ic_awdl_listener_dwell_limit_tu = kIWXAWDLDiscoveryMaxTU;
+            ic->ic_awdl_listener_dwell_limit_tu = listenerSeparateLmac ? 0 : kIWXAWDLDiscoveryMaxTU;
             struct iwx_phy_ctxt *six = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
             if (chan != 6 && in->in_phyctxt != six && isset(ic->ic_chan_active, 6)) {
                 err = iwx_p2p_set_channel(sc, 6);
@@ -16928,6 +16995,10 @@ iwx_mld_roc_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
     if (start && (!sc->sc_aux_roc_pending || sc->sc_mld_roc_start_rejected))
         return;
     iwx_p2p_roc_event(sc, status, start);
+    // Lift EMLSR ROC block immediately after an idle discovery ROC so MLO recovers cleanly.
+    if (!start && !sc->sc_listener_up && !iwx_awdl_has_discovered_peer(&sc->sc_ic) &&
+        !sc->sc_awdl_low_latency)
+        iwx_mld_roc_unblock_emlsr(sc);
     // Retire a rejected START at END or by removing the firmware activity.
     if (start && !status) {
         sc->sc_mld_roc_start_rejected = 1;
@@ -20648,6 +20719,11 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
 #endif
             (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY))
             break;
+
+        // -itlawdlcoex=2: pause STA data TX during active AWDL transfer; management frames still flow.
+        iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
+        if (sc->sc_awdl_sta_data_paused)
+            break;
         
         m = ifq_dequeue(&ifp->if_snd);
         if (!m)
@@ -20839,6 +20915,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_refitting = sc->sc_listener_candidate = 0;
     sc->sc_listener_retry_us = sc->sc_listener_last_data_us = 0;
+    sc->sc_awdl_sta_data_paused = false;
+    sc->sc_awdl_cdb_separate_lmac = false;
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_busy = 0;
     sc->sc_awdl_peer_paused = false;
     memset(sc->sc_awdl_secondary, 0, sizeof(sc->sc_awdl_secondary));

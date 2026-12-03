@@ -503,6 +503,7 @@ public:
     int    iwx_mld_roc_cmd(struct iwx_softc *, uint32_t, uint32_t, uint32_t);
     void   iwx_mld_roc_notif(struct iwx_softc *, struct iwx_rx_packet *);
     void   iwx_mld_roc_block_emlsr(struct iwx_softc *);
+    void   iwx_mld_roc_unblock_emlsr(struct iwx_softc *);
 
     int    iwx_aux_roc_add_sta(struct iwx_softc *, uint8_t);
     void   iwx_aux_roc_rm_sta(struct iwx_softc *);

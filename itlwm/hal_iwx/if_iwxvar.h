@@ -1041,6 +1041,8 @@ struct iwx_softc {
 	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
 	uint8_t sc_awdl_discovery_context;
 	bool sc_awdl_legacy_protection;
+	bool sc_awdl_sta_data_paused;
+	bool sc_awdl_cdb_separate_lmac;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
 	uint64_t sc_awdl_discovery_deadline_us;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;

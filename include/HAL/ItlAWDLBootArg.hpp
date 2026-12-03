@@ -52,4 +52,22 @@ inline bool itlAWDLLegacyBaFlag()
         PE_parse_boot_argn("-itlawdlcoexbatx", &value, sizeof(value));
 }
 
+// -itlawdlcoex=0|1|2:
+//   0 (default): tiered GO time-sharing (protect STA while idle; do not tear down GO mid-transfer)
+//   1 (hybrid):  tighter 64 TU off-home GO dwell for light traffic, full 128 TU for bulk/Sidecar
+//   2 (focused): pause STA infrastructure data TX during active AWDL transfer, restore STA+MLO after
+enum : uint32_t {
+    kItlAWDLCoexTimeShare = 0,
+    kItlAWDLCoexHybrid = 1,
+    kItlAWDLCoexDedicated = 2,
+};
+
+inline uint32_t itlAWDLCoexMode()
+{
+    uint32_t mode = kItlAWDLCoexTimeShare;
+    if (PE_parse_boot_argn("-itlawdlcoex", &mode, sizeof(mode)))
+        return mode <= kItlAWDLCoexDedicated ? mode : kItlAWDLCoexDedicated;
+    return kItlAWDLCoexTimeShare;
+}
+
 #endif

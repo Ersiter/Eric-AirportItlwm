@@ -1065,6 +1065,7 @@ iwx_mld_tpt_task(void *arg)
         return;
 
     if ((sc->sc_mld_emlsr_blocked & IWX_MLD_EMLSR_BLOCKED_ROC) &&
+        !sc->sc_listener_up && !sc->sc_aux_roc_pending && !sc->sc_aux_roc_running &&
         (!sc->sc_mld_roc_last || now >= sc->sc_mld_roc_last + IWX_MLD_ROC_IDLE_SEC)) {
         sc->sc_mld_emlsr_blocked &= ~IWX_MLD_EMLSR_BLOCKED_ROC;
         unblocked = true;
@@ -2738,5 +2739,25 @@ iwx_mld_roc_block_emlsr(struct iwx_softc *sc)
     iwx_mld_exit_emlsr(sc, IWX_MLD_EMLSR_EXIT_BLOCK);
 #else
     (void)sc;      /* no EMLSR without WCL */
+#endif
+}
+
+void ItlIwx::
+iwx_mld_roc_unblock_emlsr(struct iwx_softc *sc)
+{
+#ifdef AIRPORT_WCL
+    if (sc->sc_listener_up || sc->sc_aux_roc_pending || sc->sc_aux_roc_running)
+        return;
+    sc->sc_mld_roc_last = 0;
+    if (!(sc->sc_mld_emlsr_blocked & IWX_MLD_EMLSR_BLOCKED_ROC))
+        return;
+    sc->sc_mld_emlsr_blocked &= ~IWX_MLD_EMLSR_BLOCKED_ROC;
+    if (sc->sc_mld_emlsr_enabled && sc->sc_ic.ic_state == IEEE80211_S_RUN &&
+        sc->sc_ic.ic_wcl_peer_is_mlo && sc->sc_ic.ic_bss && sc->sc_ic.ic_bss->ni_port_valid) {
+        __atomic_fetch_or(&sc->sc_mld_task_flags, IWX_MLD_TASK_SELECT, __ATOMIC_RELAXED);
+        iwx_add_task(sc, sc->sc_nswq, &sc->mld_tpt_task);
+    }
+#else
+    (void)sc;
 #endif
 }
