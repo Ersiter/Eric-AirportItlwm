@@ -6896,6 +6896,8 @@ iwx_trace_hotspot_rx(struct iwx_softc *sc, struct iwx_rx_mpdu_desc *desc,
 #if defined(AIRPORT_WCL) && defined(DEBUG)
          subtype != IEEE80211_FC0_SUBTYPE_ASSOC_RESP &&
          subtype != IEEE80211_FC0_SUBTYPE_REASSOC_RESP &&
+         (subtype != IEEE80211_FC0_SUBTYPE_ACTION ||
+          !sc->sc_ic.ic_bss || !IEEE80211_ADDR_EQ(wh->i_addr3, sc->sc_ic.ic_bss->ni_bssid)) &&
 #endif
          subtype != IEEE80211_FC0_SUBTYPE_DISASSOC &&
          subtype != IEEE80211_FC0_SUBTYPE_DEAUTH))
@@ -6950,7 +6952,8 @@ iwx_trace_hotspot_rx(struct iwx_softc *sc, struct iwx_rx_mpdu_desc *desc,
     const unsigned trailer = (desc->mac_flags1 & IWX_RX_MPDU_MFLG1_MIC_CRC_LEN_MASK) >>
         IWX_RX_MPDU_MFLG1_MIC_CRC_LEN_SHIFT;
     const size_t end = length >= trailer ? length - trailer : 0;
-    if (subtype == IEEE80211_FC0_SUBTYPE_DISASSOC || subtype == IEEE80211_FC0_SUBTYPE_DEAUTH)
+    if (subtype == IEEE80211_FC0_SUBTYPE_DISASSOC || subtype == IEEE80211_FC0_SUBTYPE_DEAUTH ||
+        subtype == IEEE80211_FC0_SUBTYPE_ACTION)
         offset = end;
     auto apple = OSDictionary::withCapacity(4);
     while (offset + 2 <= end) {
@@ -7933,8 +7936,9 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 payload[0] == 0xaa && payload[1] == 0xaa && payload[6] == 8 && payload[7] == 0 &&
                 payload[17] == 17 && payload[8 + ipHeader] == 0 && payload[9 + ipHeader] == 68 &&
                 payload[10 + ipHeader] == 0 && payload[11 + ipHeader] == 67;
+            const bool earlyProtected = status_frame.host_tx_pn >= 1 && status_frame.host_tx_pn <= 4;
             auto records = OSDynamicCast(OSArray, sc->sc_pcitag->getProperty("AirportItlwm-HotspotTx"));
-            if ((eapol || dhcp) && (!records || records->getCount() < 64)) {
+            if ((eapol || dhcp || earlyProtected) && (!records || records->getCount() < 64)) {
                 auto updated = records ? OSArray::withArray(records) : OSArray::withCapacity(64);
                 auto record = OSDictionary::withCapacity(4);
                 if (updated && record) {
@@ -7946,7 +7950,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                     getmicrouptime(&now);
                     snprintf(state, sizeof(state),
                         "uptime=%ld.%06d gen=%d kind=%s qid=%d idx=%d status=0x%x acked=%u flags=0x%x offload=0x%x fc=%02x/%02x raTid=0x%x keyId=%u hostTxPN=%llu",
-                        (long)now.tv_sec, (int)now.tv_usec, sc->sc_generation, eapol ? "eapol" : "dhcp",
+                        (long)now.tv_sec, (int)now.tv_usec, sc->sc_generation,
+                        eapol ? "eapol" : (dhcp ? "dhcp" : "prot"),
                         qid, status_slot,
                         le16toh(tx_resp->status.status), iwx_tx_status_is_acked(le16toh(tx_resp->status.status)),
                         le16toh(tx->flags), le32toh(tx->offload_assist), wh->i_fc[0], wh->i_fc[1],
