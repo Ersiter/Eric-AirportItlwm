@@ -126,6 +126,9 @@ static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static uint64_t iwx_uptime_us();
 static int iwx_awdl_mld_go_filter(struct iwx_softc *, uint32_t, bool);
+static uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);
+static bool iwx_awdl_mld_has_peer(const struct iwx_softc *);
+static bool iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *);
 static int iwx_awdl_mld_sync_promisc(struct iwx_softc *);
 static void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
     const struct iwx_tx_resp *, uint16_t);
@@ -7085,8 +7088,14 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         !(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
         if (scanManagement)
             sc->sc_scan_rx_drop[0]++;
+        const bool offHomeCrcNoise = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
+            (sc->sc_scan_active || sc->sc_aux_roc_running || sc->sc_listener_up) &&
+            (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss || !ic->ic_bss->ni_chan ||
+             ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC ||
+             desc->v3.channel != ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan));
         mbuf_freem(m);
-        IC2IFP(ic)->netStat->inputErrors++;
+        if (!offHomeCrcNoise)
+            IC2IFP(ic)->netStat->inputErrors++;
         return; /* drop */
     }
     
@@ -8092,6 +8101,11 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     }
 
     missed = le32toh(mbn->consec_missed_beacons_since_last_rx);
+    if (sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go &&
+        sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) && missed >= 3) {
+        sc->sc_listener_retry_us = iwx_uptime_us() + 10000000ULL;
+        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    }
     if (missed > ic->ic_bmissthres && ic->ic_mgt_timer == 0) {
         if (ic->ic_if.if_flags & IFF_DEBUG) {
             XYLog("%s: receiving no beacons from %s; checking if "
@@ -11982,9 +11996,12 @@ static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
 static bool iwx_awdl_go_channel_usable(const ieee80211com &ic, uint8_t chan)
 {
     const auto &c = ic.ic_channels[chan];
+    const bool assocChan = ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
+        ieee80211_chan2ieee(const_cast<struct ieee80211com *>(&ic), ic.ic_bss->ni_chan) == chan;
     return c.ic_flags && isset(ic.ic_chan_active, chan) &&
         !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan)) &&
+        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan) || assocChan) &&
         !(c.ic_reg_flags & IEEE80211_CHAN_NO_HE);
 }
 
@@ -12049,6 +12066,9 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if ((preferred == 149 || preferred == 44) &&
         iwx_awdl_go_channel_usable(ic, preferred))
         discovery = preferred;
+    if (sc->sc_use_mld_api && !best && home &&
+        iwx_awdl_go_channel_usable(ic, home) && !iwx_awdl_mld_allow_offhome_go(sc))
+        return home;
     return best ? best : local ? local : discovery;
 }
 
@@ -12190,6 +12210,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
     }
+    bool allowBoundedRoc = false;
     if (standing) {
         if (sc->sc_listener_setting_up || sc->sc_listener_stop_pending)
             return EBUSY;
@@ -12210,6 +12231,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target || iwx_uptime_us() < sc->sc_listener_retry_us)
                     goto roc;
+                if (offHome && !iwx_awdl_mld_allow_offhome_go(sc)) {
+                    allowBoundedRoc = true;
+                    goto roc;
+                }
                 sc->sc_listener_retry_us = 0;
                 if (!ic->ic_awdl_addr_gen || sc->sc_mld_link_updates)
                     return EAGAIN;
@@ -12297,7 +12322,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             if (sc->sc_use_mld_api && !sc->sc_listener_refitting) {
                 if (sc->sc_listener_candidate != target)
                     sc->sc_listener_candidate = 0;
-                const bool retarget = sc->sc_listener_go && !iwx_awdl_go_matches_channel(sc, target);
+                const bool retarget = sc->sc_listener_go &&
+                    (!iwx_awdl_go_matches_channel(sc, target) ||
+                     (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
+                      !iwx_awdl_mld_allow_offhome_go(sc)));
                 if ((sc->sc_listener_retry_us || retarget) &&
                     iwx_uptime_us() >= sc->sc_listener_retry_us)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -12328,8 +12356,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         }
     }
 roc:
-    // MLD ROC cannot receive the group data needed for discovery. Retry GO next window.
-    if (standing && sc->sc_use_mld_api)
+    // MLD ROC cannot receive the group data needed for discovery; allow it only when off-home GO is suppressed.
+    if (standing && sc->sc_use_mld_api && !allowBoundedRoc)
         return EAGAIN;
     if (iwx_p2p_listen_enabled()) {
         err = that->iwx_p2p_roc(sc, chan, dwell_tu);
@@ -14963,6 +14991,13 @@ iwx_awdl_mld_has_peer(const struct iwx_softc *sc)
     return false;
 }
 
+static bool
+iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
+{
+    return sc->sc_ic.ic_state != IEEE80211_S_RUN ||
+        iwx_awdl_mld_has_peer(sc) || sc->sc_awdl_low_latency != 0;
+}
+
 static int
 iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
 {
@@ -14976,18 +15011,24 @@ iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
     if (err)
         return err;
 
-    if (sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
-        const bool wantP2pPromisc = wantGoPromisc && sc->sc_awdl_discovery_stage == 2 &&
+    if (sc->sc_p2p_mac) {
+        const bool staAssociated = sc->sc_ic.ic_state == IEEE80211_S_RUN;
+        const bool wantExtDisc = sc->sc_listener_go && !staAssociated;
+        const bool wantP2pPromisc = wantGoPromisc && !staAssociated &&
+            sc->sc_awdl_discovery_stage == 2 &&
             sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
-        if (sc->sc_p2p_promisc != wantP2pPromisc) {
+        if (sc->sc_p2p_promisc != wantP2pPromisc || sc->sc_p2p_ext_disc != wantExtDisc) {
             ItlIwx *that = container_of(sc, ItlIwx, com);
-            err = that->iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY, wantP2pPromisc, true);
+            err = that->iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
+                wantP2pPromisc, wantExtDisc);
             if (generation != sc->sc_generation)
                 return ENXIO;
             if (err)
                 return err;
+            if (sc->sc_p2p_promisc != wantP2pPromisc)
+                sc->sc_ic.ic_awdl_promisc_changes++;
             sc->sc_p2p_promisc = wantP2pPromisc;
-            sc->sc_ic.ic_awdl_promisc_changes++;
+            sc->sc_p2p_ext_disc = wantExtDisc;
         }
     }
     return 0;
@@ -15153,9 +15194,11 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     sc->sc_awdl_discovery_phy = phy;
     const int generation = sc->sc_generation;
     int err;
-    // On the GO PHY, allow shared-BSSID discovery until a peer needs hardware ACKs.
-    const bool wantPromisc = phy == sc->sc_listener_phy.id && !iwx_awdl_mld_has_peer(sc);
-    const bool wantExtDisc = sc->sc_listener_go;
+    // Never open global Rx filters or P2P promisc while infrastructure STA is associated.
+    const bool staAssociated = sc->sc_ic.ic_state == IEEE80211_S_RUN;
+    const bool wantPromisc = !staAssociated && phy == sc->sc_listener_phy.id &&
+        !iwx_awdl_mld_has_peer(sc);
+    const bool wantExtDisc = sc->sc_listener_go && !staAssociated;
     if (!sc->sc_p2p_mac || sc->sc_p2p_addr_gen != sc->sc_ic.ic_awdl_addr_gen ||
         sc->sc_p2p_promisc != wantPromisc ||
         sc->sc_p2p_ext_disc != wantExtDisc) {
@@ -16303,7 +16346,10 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         return;
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
-    if (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan)) {
+    const uint64_t now = iwx_uptime_us();
+    if (go && (!iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan) ||
+        (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
+         (!iwx_awdl_mld_allow_offhome_go(sc) || now < sc->sc_listener_retry_us)))) {
         iwx_awdl_mld_standing_stop(sc, true);
         return;
     }
@@ -16312,7 +16358,6 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         sc->sc_listener_candidate = 0;
         return;
     }
-    const uint64_t now = iwx_uptime_us();
     if (now < sc->sc_listener_retry_us)
         return;
     // Wait for a peer's preference to settle. A channel that became unusable must move immediately.
