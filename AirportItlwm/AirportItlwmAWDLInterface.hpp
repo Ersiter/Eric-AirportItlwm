@@ -27,6 +27,7 @@
 #endif
 #include <IOKit/IOTimerEventSource.h>
 #include <HAL/ItlAWDLServiceMerge.hpp>
+#include <HAL/ItlAWDLCoexGate.hpp>
 
 class AirportItlwm;
 class AirportItlwmAWDLPlane;
@@ -222,12 +223,13 @@ private:
     static bool parsePeerChanSeq(PeerSchedule &peer, const uint8_t *v, size_t len, ieee80211com *ic,
         uint8_t observedPrimary);
     static unsigned peerChannelAt(const PeerSchedule &peer, uint64_t us);
+    static ItlAWDL::PeerScheduleView toScheduleView(const PeerSchedule &peer);
     static bool peerScheduleFresh(const PeerSchedule &peer, uint64_t us);
     PeerSchedule &peerRecord(const uint8_t *address);
     const PeerSchedule *findPeerSchedule(const uint8_t *address, uint64_t us) const;
     uint8_t observedPeerChannel(uint64_t now, const uint8_t *address = nullptr) const;
     uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
-        bool shortFrame = false) const;
+        bool shortFrame = false, ItlAWDL::SendGateReason *reasonOut = nullptr) const;
     void kickDataTx(uint64_t now, const uint8_t *destination);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
@@ -262,11 +264,23 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
+    void notePeerDataRx(const uint8_t *address, uint64_t now);
     void requestNativePeerCache(uint64_t now);
+    void publishCoexGateState();
     uint32_t fEncryptionType;
     uint64_t fDataTxAmsdu;
     uint64_t fDataTxNotCommon;      // data held: peer not on our channel now
     uint64_t fDataTxHeard;          // queued data tried at once because the peer had just been heard
+    uint64_t fCoexGateHolds;
+    uint64_t fCoexGateAway;
+    uint64_t fCoexGateDoze;
+    uint64_t fCoexGateForcedResumes;
+    uint64_t fPeerPauseForcedResumes;
+    uint64_t fLastPubCoexGateHolds;
+    uint64_t fLastPubCoexGateAway;
+    uint64_t fLastPubCoexGateDoze;
+    uint64_t fLastPubCoexGateForcedResumes;
+    uint64_t fLastPubPeerPauseForcedResumes;
     int startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned);
     IOTimerEventSource *fListenTimer;
     uint32_t fListenAlign;          // AWDLListenAlign
@@ -285,6 +299,9 @@ private:
         uint64_t seenUs;
         uint64_t observedUs;
         uint64_t cacheDataUs, cacheAskedUs;
+        uint64_t lastDataRxUs;
+        ItlAWDL::PeerPauseState pauseState;
+        ItlAWDL::PeerPauseState gateHoldState;
         uint8_t observedChannel;
         int64_t refUs;
         uint16_t refSeq, pm;

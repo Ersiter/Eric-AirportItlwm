@@ -520,8 +520,13 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     ifnet_t awdlIf = getBSDInterface();
     const auto deliver = [&](mbuf_t frame, const uint8_t *ethernetHeader) {
         const bool submitted = fDataPlane->deliverRx(frame);
-        if (submitted && fNativePeerCache && IEEE80211_ADDR_EQ(ethernetHeader, &fMac))
-            notePeerCacheData(ethernetHeader + IEEE80211_ADDR_LEN, hostUs());
+        if (submitted && IEEE80211_ADDR_EQ(ethernetHeader, &fMac)) {
+            const uint64_t rxNowUs = hostUs();
+            const uint8_t *peerAddr = ethernetHeader + IEEE80211_ADDR_LEN;
+            notePeerDataRx(peerAddr, rxNowUs);
+            if (fNativePeerCache)
+                notePeerCacheData(peerAddr, rxNowUs);
+        }
         mbuf_freem(frame);
         if (!submitted)
             publishDataState();
@@ -2079,14 +2084,34 @@ findPeerSchedule(const uint8_t *address, uint64_t us) const
     return nullptr;
 }
 
-uint64_t AirportItlwmAWDLInterface::
-dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, bool shortFrame) const
+ItlAWDL::PeerScheduleView AirportItlwmAWDLInterface::
+toScheduleView(const PeerSchedule &peer)
 {
+    ItlAWDL::PeerScheduleView view{};
+    view.refUs = peer.refUs;
+    view.refSeq = peer.refSeq;
+    view.pm = peer.pm;
+    view.slotUs = peer.slotUs;
+    memcpy(view.channels, peer.channels, sizeof(view.channels));
+    view.hasChannels = peer.hasChannels;
+    view.lastDataRxUs = peer.lastDataRxUs;
+    return view;
+}
+
+uint64_t AirportItlwmAWDLInterface::
+dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, bool shortFrame,
+    ItlAWDL::SendGateReason *reasonOut) const
+{
+    if (reasonOut)
+        *reasonOut = ItlAWDL::SendGateReason::Open;
     const uint64_t guardUs = 2 * 1024;
     const bool group = IEEE80211_IS_MULTICAST(address);
     const uint64_t marginUs = group || shortFrame ? guardUs : kDataMarginUs;
-    if (now >= end || end - now < marginUs)
+    if (now >= end || end - now < marginUs) {
+        if (reasonOut)
+            *reasonOut = ItlAWDL::SendGateReason::Away;
         return end;
+    }
     if (!group) {
         // A frame we just received on this channel is newer than the predicted peer boundary.
         for (const auto &peer : fPeers) {
@@ -2142,50 +2167,25 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
 
     const auto *peer = findPeerSchedule(address, now);
     if (!peer) {
-        if (shortFrame)
+        if (shortFrame) {
+            if (reasonOut)
+                *reasonOut = ItlAWDL::SendGateReason::Away;
             return end;
+        }
         // A Bonjour response can precede the first usable synchronization frame.
         const uint8_t observed = observedPeerChannel(now, address);
-        return !observed || observed == chan ? now : end;
+        if (!observed || observed == chan)
+            return now;
+        if (reasonOut)
+            *reasonOut = ItlAWDL::SendGateReason::Away;
+        return end;
     }
 
-    const int64_t slot = peer->slotUs;
-    const int64_t reference = peer->refUs;
-    const auto channelAt = [&](uint64_t us) { return peerChannelAt(*peer, us); };
-    const auto boundaryAfter = [&](uint64_t us) -> uint64_t {
-        const int64_t k = floorDiv(static_cast<int64_t>(us) - reference, slot);
-        return static_cast<uint64_t>(reference + (k + 1) * slot);
-    };
-    uint64_t candidate = now;
-    // Unicast to a peer whose schedule we follow: where the stretch on this channel ends and began.
-    const auto runEnd = [&](uint64_t from) -> uint64_t {
-        for (unsigned i = 0; i < 16 && from < end; i++) {
-            const uint64_t boundary = boundaryAfter(from);
-            if (channelAt(boundary) != chan)
-                return MIN(boundary, end);
-            from = boundary;
-        }
-        return end;
-    };
-    const auto runStart = [&](uint64_t from) -> uint64_t {
-        for (unsigned i = 0; i < 16; i++) {
-            const int64_t k = floorDiv(static_cast<int64_t>(from) - reference, slot);
-            const uint64_t start = static_cast<uint64_t>(reference + k * slot);
-            if (channelAt(start - 1) != chan)
-                return start;
-            from = start - 1;
-        }
-        return from;
-    };
-    for (unsigned i = 0; i <= 16 && candidate + marginUs <= end; i++) {
-        if (channelAt(candidate) == chan) {
-            const uint64_t at = MAX(candidate, runStart(candidate) + kPeerLeadUs);
-            if (at + marginUs <= runEnd(candidate))
-                return at;
-        }
-        candidate = boundaryAfter(candidate);
-    }
-    return end;
+    const ItlAWDL::SendGateResult gate = ItlAWDL::evaluateSendGate(
+        toScheduleView(*peer), chan, now, end, marginUs, shortFrame);
+    if (reasonOut)
+        *reasonOut = gate.reason;
+    return gate.nextOpenUs;
 }
 
 bool AirportItlwmAWDLInterface::
@@ -2806,21 +2806,37 @@ updatePeerPauses(ieee80211com *ic, uint64_t now)
     unsigned count = 0;
     uint64_t next = UINT64_MAX;
     constexpr uint64_t observedUs = 4 * 1024;
-    for (const auto &peer : fPeers) {
-        if (!peerScheduleFresh(peer, now) || !peer.slotUs || !peer.pm)
+    for (auto &peer : fPeers) {
+        if (!peerScheduleFresh(peer, now) || !peer.slotUs || !peer.pm) {
+            if (peer.pauseState.paused)
+                peer.pauseState.step(false, now);
             continue;
-        const int64_t slot = floorDiv((int64_t)now - peer.refUs, peer.slotUs);
-        next = MIN(next, (uint64_t)(peer.refUs + (slot + 1) * peer.slotUs));
+        }
         next = MIN(next, peer.seenUs + kPeerStaleUs + 1);
         const bool heardHere = peer.observedChannel == channel && peer.observedUs &&
             now >= peer.observedUs && now - peer.observedUs < observedUs;
         if (heardHere)
             next = MIN(next, peer.observedUs + observedUs);
-        else if (peerChannelAt(peer, now) != channel) {
+
+        const ItlAWDL::PeerScheduleView view = toScheduleView(peer);
+        uint64_t transitionUs = UINT64_MAX;
+        const bool wantPause = ItlAWDL::evaluatePeerPause(view, channel, now, heardHere, &transitionUs);
+        const uint64_t limitUs = ItlAWDL::peerPauseLimitUs(view, channel, now);
+        const uint32_t prevForced = peer.pauseState.forcedResumes;
+        peer.pauseState.step(wantPause, now, limitUs);
+        if (peer.pauseState.forcedResumes > prevForced)
+            fPeerPauseForcedResumes += peer.pauseState.forcedResumes - prevForced;
+        if (peer.pauseState.paused) {
             IEEE80211_ADDR_COPY(away[count], &peer.mac);
             count++;
         }
+        if (transitionUs != UINT64_MAX && transitionUs > now)
+            next = MIN(next, transitionUs);
+        const uint64_t stateEventUs = peer.pauseState.nextEventUs(now);
+        if (stateEventUs != UINT64_MAX)
+            next = MIN(next, stateEventUs > now ? stateEventUs : now + 1024);
     }
+    publishCoexGateState();
     const int error = ic->ic_awdl_peer_pause(ic, away, count);
     if (error == ENOTSUP)
         return 0;
@@ -2938,6 +2954,12 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         if (awDataAllowed()) {
             that->flushData(ic, true, now, retryAt);
             that->flushData(ic, false, now, retryAt);
+            if ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount) {
+                for (auto &peer : that->fPeers) {
+                    if (peer.gateHoldState.paused)
+                        peer.gateHoldState.step(false, now);
+                }
+            }
             that->updatePeerChannels(ic, now);
         }
         if (retryAt < that->fTxEndUs)
@@ -3367,11 +3389,44 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (peerWaiting)
                 return EINPROGRESS;
-            frameRetryAt = dataTxTime(eh, fTxChan, txUs, fTxEndUs);
+            ItlAWDL::SendGateReason gateReason = ItlAWDL::SendGateReason::Open;
+            frameRetryAt = dataTxTime(eh, fTxChan, txUs, fTxEndUs, false, &gateReason);
+            if (!group) {
+                for (auto &peer : fPeers) {
+                    if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
+                        continue;
+                    if (frameRetryAt == txUs) {
+                        peer.gateHoldState.step(false, txUs, ItlAWDL::kPeerPauseCeilingUs);
+                    } else {
+                        const int stepResult = peer.gateHoldState.step(
+                            true, txUs, ItlAWDL::kPeerPauseCeilingUs);
+                        if (!peer.gateHoldState.paused) {
+                            if (stepResult < 0)
+                                ++fCoexGateForcedResumes;
+                            frameRetryAt = txUs;
+                            gateReason = ItlAWDL::SendGateReason::Open;
+                        } else {
+                            const uint64_t ceilingAt = peer.gateHoldState.nextEventUs(txUs);
+                            if (ceilingAt < frameRetryAt)
+                                frameRetryAt = ceilingAt;
+                        }
+                    }
+                    break;
+                }
+            }
             if (frameRetryAt != txUs) {
                 ++fDataTxNotCommon;
+                if (!group) {
+                    ++fCoexGateHolds;
+                    if (gateReason == ItlAWDL::SendGateReason::Doze)
+                        ++fCoexGateDoze;
+                    else
+                        ++fCoexGateAway;
+                    publishCoexGateState();
+                }
                 return EAGAIN;
             }
+            publishCoexGateState();
 
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
@@ -4375,6 +4430,16 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fPeerCacheOps = 0;
     fDataTxNotCommon = 0;
     fDataTxHeard = 0;
+    fCoexGateHolds = 0;
+    fCoexGateAway = 0;
+    fCoexGateDoze = 0;
+    fCoexGateForcedResumes = 0;
+    fPeerPauseForcedResumes = 0;
+    fLastPubCoexGateHolds = 0;
+    fLastPubCoexGateAway = 0;
+    fLastPubCoexGateDoze = 0;
+    fLastPubCoexGateForcedResumes = 0;
+    fLastPubPeerPauseForcedResumes = 0;
     AWDL_LOG("role %u prefix %s mac %s", role, prefix, ether_sprintf(mac->octet));
     return true;
 }
@@ -4706,6 +4771,44 @@ peerCacheTimerFired(OSObject *owner, IOTimerEventSource *)
 {
     if (auto *self = OSDynamicCast(AirportItlwmAWDLInterface, owner))
         self->postPeerCacheCompletions();
+}
+
+void AirportItlwmAWDLInterface::
+publishCoexGateState()
+{
+    if (fCoexGateHolds != fLastPubCoexGateHolds) {
+        fLastPubCoexGateHolds = fCoexGateHolds;
+        setProperty("AWDLCoexGateHolds", fCoexGateHolds, 64);
+    }
+    if (fCoexGateAway != fLastPubCoexGateAway) {
+        fLastPubCoexGateAway = fCoexGateAway;
+        setProperty("AWDLCoexGateAway", fCoexGateAway, 64);
+    }
+    if (fCoexGateDoze != fLastPubCoexGateDoze) {
+        fLastPubCoexGateDoze = fCoexGateDoze;
+        setProperty("AWDLCoexGateDoze", fCoexGateDoze, 64);
+    }
+    if (fCoexGateForcedResumes != fLastPubCoexGateForcedResumes) {
+        fLastPubCoexGateForcedResumes = fCoexGateForcedResumes;
+        setProperty("AWDLCoexGateForcedResumes", fCoexGateForcedResumes, 64);
+    }
+    if (fPeerPauseForcedResumes != fLastPubPeerPauseForcedResumes) {
+        fLastPubPeerPauseForcedResumes = fPeerPauseForcedResumes;
+        setProperty("AWDLPeerPauseForcedResumes", fPeerPauseForcedResumes, 64);
+    }
+}
+
+void AirportItlwmAWDLInterface::
+notePeerDataRx(const uint8_t *address, uint64_t now)
+{
+    if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
+        return;
+    for (auto &peer : fPeers) {
+        if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, address)) {
+            peer.lastDataRxUs = now;
+            break;
+        }
+    }
 }
 
 void AirportItlwmAWDLInterface::

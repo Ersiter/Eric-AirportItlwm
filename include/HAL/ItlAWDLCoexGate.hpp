@@ -1,0 +1,325 @@
+//
+//  ItlAWDLCoexGate.hpp
+//  AirportItlwm / Shared AWDL Coexistence Scheduler
+//
+//  Fine-grained per-peer pause margins, pause-duration ceilings, and
+//  idle/dozing peer send-gate scheduling (adapted from ForbiddenItlwm).
+//
+
+#ifndef ItlAWDLCoexGate_hpp
+#define ItlAWDLCoexGate_hpp
+
+#include <HAL/ItlAWDLWindow.hpp>
+#include <stdint.h>
+
+namespace ItlAWDL {
+
+constexpr unsigned kPeerSeqEntries = 16;
+constexpr uint64_t kPeerPauseEarlyUs = 3000;      // Pause 3 ms before peer leaves our channel.
+constexpr uint64_t kPeerResumeLateUs = 1000;      // Resume 1 ms after peer returns.
+constexpr uint64_t kPeerPauseMaxUs = 150000;      // Fallback pause ceiling when run length is unknown.
+constexpr uint64_t kPeerPauseCeilingUs = 450000;  // Hard upper bound for any continuous pause/hold.
+constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
+constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
+constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
+constexpr uint64_t kAwActiveWindowUs = 16 * 1024; // Idle peers listen reliably in first 16 TU of each AW.
+constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
+
+enum class SendGateReason : uint8_t {
+    Open = 0,
+    Away = 1,
+    Doze = 2,
+};
+
+struct SendGateResult {
+    SendGateReason reason;
+    uint64_t nextOpenUs;
+};
+
+struct PeerScheduleView {
+    int64_t refUs;
+    uint16_t refSeq;
+    uint16_t pm;
+    uint32_t slotUs;
+    uint8_t channels[kPeerSeqEntries];
+    bool hasChannels;
+    uint64_t lastDataRxUs;
+};
+
+struct PeerPauseState {
+    bool paused;
+    uint64_t pausedSinceUs;
+    uint64_t pausedTotalUs;
+    uint64_t holdOffUntilUs;
+    uint64_t limitUs;
+    uint32_t pauses;
+    uint32_t resumes;
+    uint32_t forcedResumes;
+
+    // Transitions pause state on changes only, enforcing limitUs and post-force holdoff.
+    // Returns +1 on pause, -1 on resume, 0 when state is unchanged.
+    int step(bool wantPause, uint64_t nowUs, uint64_t newLimitUs = kPeerPauseMaxUs) {
+        const uint64_t effectiveLimit = limitUs ? limitUs : kPeerPauseMaxUs;
+        if (paused && nowUs >= pausedSinceUs && nowUs - pausedSinceUs >= effectiveLimit) {
+            ++forcedResumes;
+            holdOffUntilUs = nowUs + kPeerPauseHoldOffUs;
+            wantPause = false;
+        }
+        if (wantPause && nowUs < holdOffUntilUs)
+            wantPause = false;
+        if (wantPause == paused)
+            return 0;
+        if (wantPause) {
+            paused = true;
+            pausedSinceUs = nowUs;
+            limitUs = newLimitUs ? newLimitUs : kPeerPauseMaxUs;
+            ++pauses;
+            return 1;
+        }
+        paused = false;
+        if (nowUs >= pausedSinceUs)
+            pausedTotalUs += nowUs - pausedSinceUs;
+        limitUs = 0;
+        ++resumes;
+        return -1;
+    }
+
+    // Next timestamp when this state's ceiling or holdoff expires, or UINT64_MAX if none pending.
+    uint64_t nextEventUs(uint64_t nowUs) const {
+        if (paused) {
+            const uint64_t effectiveLimit = limitUs ? limitUs : kPeerPauseMaxUs;
+            const uint64_t deadline = pausedSinceUs + effectiveLimit;
+            return deadline > nowUs ? deadline : nowUs;
+        }
+        if (holdOffUntilUs > nowUs)
+            return holdOffUntilUs;
+        return UINT64_MAX;
+    }
+};
+
+inline bool validSchedule(const PeerScheduleView &peer) {
+    return peer.hasChannels && peer.slotUs > 0 && peer.pm > 0;
+}
+
+inline int64_t slotIndexAt(const PeerScheduleView &peer, uint64_t us) {
+    return slotFloor(static_cast<int64_t>(us) - peer.refUs, static_cast<int64_t>(peer.slotUs));
+}
+
+inline uint8_t peerChannelForSlot(const PeerScheduleView &peer, int64_t slotIdx) {
+    if (!validSchedule(peer))
+        return 0;
+    const uint16_t seq = static_cast<uint16_t>(peer.refSeq + slotIdx * peer.pm);
+    return peer.channels[(seq / peer.pm) % kPeerSeqEntries];
+}
+
+inline uint8_t peerChannelAt(const PeerScheduleView &peer, uint64_t us) {
+    if (!validSchedule(peer))
+        return 0;
+    return peerChannelForSlot(peer, slotIndexAt(peer, us));
+}
+
+inline unsigned countChannelEntries(const PeerScheduleView &peer, uint8_t chan) {
+    if (!peer.hasChannels || !chan)
+        return 0;
+    unsigned n = 0;
+    for (unsigned i = 0; i < kPeerSeqEntries; ++i)
+        n += (peer.channels[i] == chan);
+    return n;
+}
+
+inline bool isPeerDozing(const PeerScheduleView &peer, uint8_t chan, uint64_t nowUs) {
+    if (!validSchedule(peer) || !chan)
+        return false;
+    if (countChannelEntries(peer, chan) > kPeerDozeMaxEntries)
+        return false;
+    return !peer.lastDataRxUs || nowUs < peer.lastDataRxUs ||
+           (nowUs - peer.lastDataRxUs) >= kPeerDataActiveUs;
+}
+
+// Compute allowed pause duration starting at nowUs across contiguous away slots,
+// bounded to [kPeerPauseMaxUs or run, kPeerPauseCeilingUs].
+inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uint64_t nowUs) {
+    if (!validSchedule(peer) || !chan)
+        return kPeerPauseMaxUs;
+    int64_t slot = slotIndexAt(peer, nowUs);
+    const uint64_t slotStart = static_cast<uint64_t>(peer.refUs + slot * static_cast<int64_t>(peer.slotUs));
+    const uint64_t into = nowUs >= slotStart ? nowUs - slotStart : 0;
+    uint64_t limit = kPeerPauseEarlyUs + kPeerResumeLateUs + 2000;
+    const uint64_t remain = peer.slotUs > into ? peer.slotUs - into : 0;
+    if (peerChannelForSlot(peer, slot) == chan) {
+        limit += remain;
+        ++slot;
+    } else {
+        limit -= kPeerPauseEarlyUs;
+        limit += remain;
+        ++slot;
+    }
+    for (unsigned k = 0; k < kPeerSeqEntries && peerChannelForSlot(peer, slot) != chan; ++k, ++slot)
+        limit += peer.slotUs;
+    return limit > kPeerPauseCeilingUs ? kPeerPauseCeilingUs : limit;
+}
+
+// Evaluate whether sending to peer should pause at nowUs (including 3ms early / 1ms late margins),
+// and return the next transition timestamp in *nextTransitionUs if non-null.
+inline bool evaluatePeerPause(const PeerScheduleView &peer, uint8_t chan, uint64_t nowUs,
+    bool heardHere, uint64_t *nextTransitionUs) {
+    if (nextTransitionUs)
+        *nextTransitionUs = UINT64_MAX;
+    if (!validSchedule(peer) || !chan)
+        return false;
+
+    const uint64_t slotUs = peer.slotUs;
+    const int64_t slot = slotIndexAt(peer, nowUs);
+    const uint64_t slotStart = static_cast<uint64_t>(peer.refUs + slot * static_cast<int64_t>(slotUs));
+    const uint64_t slotEnd = slotStart + slotUs;
+    const uint64_t into = nowUs >= slotStart ? nowUs - slotStart : 0;
+    const uint64_t remain = slotEnd > nowUs ? slotEnd - nowUs : 0;
+
+    const bool curPresent = peerChannelForSlot(peer, slot) == chan;
+    const bool nextPresent = peerChannelForSlot(peer, slot + 1) == chan;
+    const bool prevPresent = peerChannelForSlot(peer, slot - 1) == chan;
+
+    // Guard very short slots so margins never overlap and invert ordering.
+    const uint64_t earlyMargin = slotUs > kPeerPauseEarlyUs + kPeerResumeLateUs ? kPeerPauseEarlyUs : 0;
+    const uint64_t lateMargin = slotUs > kPeerPauseEarlyUs + kPeerResumeLateUs ? kPeerResumeLateUs : 0;
+
+    const bool scheduledPause = !curPresent ||
+        (remain <= earlyMargin && !nextPresent) ||
+        (into < lateMargin && !prevPresent);
+
+    if (nextTransitionUs) {
+        if (!curPresent || (remain <= earlyMargin && !nextPresent)) {
+            // Currently away or in pre-departure pause: find end of away run + lateMargin.
+            int64_t s = curPresent ? (slot + 2) : (slot + 1);
+            uint64_t transition = slotEnd;
+            for (unsigned step = 0; step < kPeerSeqEntries; ++step, ++s) {
+                if (peerChannelForSlot(peer, s) == chan) {
+                    const uint64_t ret = static_cast<uint64_t>(peer.refUs + s * static_cast<int64_t>(slotUs));
+                    transition = ret + lateMargin;
+                    break;
+                }
+            }
+            if (transition > nowUs)
+                *nextTransitionUs = transition;
+        } else if (into < lateMargin && !prevPresent) {
+            const uint64_t resumeAt = slotStart + lateMargin;
+            if (resumeAt > nowUs)
+                *nextTransitionUs = resumeAt;
+        } else {
+            // Currently active on chan: find next transition from present to away minus earlyMargin.
+            for (unsigned step = 0; step < kPeerSeqEntries; ++step) {
+                if (peerChannelForSlot(peer, slot + step + 1) != chan) {
+                    const uint64_t leave = static_cast<uint64_t>(
+                        peer.refUs + (slot + step + 1) * static_cast<int64_t>(slotUs));
+                    const uint64_t earlyAt = leave > earlyMargin ? leave - earlyMargin : leave;
+                    *nextTransitionUs = earlyAt > nowUs ? earlyAt : leave;
+                    break;
+                }
+            }
+        }
+    }
+
+    return scheduledPause && !heardHere;
+}
+
+// Unicast send gate combining channel availability (Away + early/late margins)
+// and idle-schedule active AW gating (Doze).
+inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t chan,
+    uint64_t nowUs, uint64_t endUs, uint64_t guardUs, bool shortFrame) {
+    if (nowUs >= endUs || endUs - nowUs < guardUs)
+        return { SendGateReason::Away, endUs };
+    if (!validSchedule(peer) || !chan)
+        return { SendGateReason::Open, nowUs };
+
+    const int64_t slotUs = static_cast<int64_t>(peer.slotUs);
+    const int64_t ref = peer.refUs;
+    const auto boundaryAfter = [&](uint64_t us) -> uint64_t {
+        const int64_t k = slotIndexAt(peer, us);
+        return static_cast<uint64_t>(ref + (k + 1) * slotUs);
+    };
+    const auto runEnd = [&](uint64_t from, uint64_t *rawEndOut) -> uint64_t {
+        for (unsigned i = 0; i < kPeerSeqEntries && from < endUs; ++i) {
+            const uint64_t boundary = boundaryAfter(from);
+            if (peerChannelAt(peer, boundary) != chan) {
+                if (rawEndOut)
+                    *rawEndOut = boundary;
+                return boundary < endUs ? boundary : endUs;
+            }
+            from = boundary;
+        }
+        if (rawEndOut)
+            *rawEndOut = endUs;
+        return endUs;
+    };
+    const auto runStart = [&](uint64_t from) -> uint64_t {
+        for (unsigned i = 0; i < kPeerSeqEntries; ++i) {
+            const int64_t k = slotIndexAt(peer, from);
+            const uint64_t start = static_cast<uint64_t>(ref + k * slotUs);
+            if (start == 0 || peerChannelAt(peer, start - 1) != chan)
+                return start;
+            from = start - 1;
+        }
+        return from;
+    };
+
+    const bool dozing = !shortFrame && isPeerDozing(peer, chan, nowUs);
+    const uint64_t awUs = peer.slotUs / peer.pm;
+    const uint64_t minLeadUs = kGateLeadUs > kPeerResumeLateUs ? kGateLeadUs : kPeerResumeLateUs;
+    SendGateReason reasonAtNow = SendGateReason::Away;
+    bool reasonSet = false;
+
+    uint64_t candidate = nowUs;
+    for (unsigned i = 0; i <= kPeerSeqEntries && candidate + guardUs <= endUs; ++i) {
+        if (peerChannelAt(peer, candidate) == chan) {
+            const uint64_t rs = runStart(candidate);
+            uint64_t rawRe = endUs;
+            const uint64_t re = runEnd(candidate, &rawRe);
+            const bool peerLeavesBeforeEnd = rawRe < endUs;
+            const uint64_t tailMargin = (peerLeavesBeforeEnd && kPeerPauseEarlyUs > guardUs) ? kPeerPauseEarlyUs : guardUs;
+            const uint64_t earliestInRun = rs + minLeadUs;
+            uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
+
+            if (at + tailMargin <= re) {
+                if (!dozing || awUs == 0) {
+                    if (at == nowUs)
+                        return { SendGateReason::Open, nowUs };
+                    if (!reasonSet)
+                        reasonAtNow = SendGateReason::Away;
+                    return { reasonAtNow, at };
+                }
+
+                // Peer is on our channel, but idle: open only within first 16 TU of an AW.
+                while (at + tailMargin <= re) {
+                    const int64_t k = slotIndexAt(peer, at);
+                    const uint64_t sStart = static_cast<uint64_t>(ref + k * slotUs);
+                    const uint64_t intoAw = (at - sStart) % awUs;
+                    if (intoAw < kAwActiveWindowUs) {
+                        if (at == nowUs)
+                            return { SendGateReason::Open, nowUs };
+                        if (!reasonSet)
+                            reasonAtNow = SendGateReason::Away;
+                        return { reasonAtNow, at };
+                    }
+                    if (!reasonSet) {
+                        reasonAtNow = (candidate == nowUs && at == nowUs)
+                            ? SendGateReason::Doze
+                            : SendGateReason::Away;
+                        reasonSet = true;
+                    }
+                    at += awUs - intoAw;
+                }
+            }
+        }
+        if (!reasonSet) {
+            reasonAtNow = SendGateReason::Away;
+            reasonSet = true;
+        }
+        candidate = boundaryAfter(candidate);
+    }
+
+    return { reasonAtNow, endUs };
+}
+
+} // namespace ItlAWDL
+
+#endif /* ItlAWDLCoexGate_hpp */
