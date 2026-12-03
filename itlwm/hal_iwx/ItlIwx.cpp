@@ -12037,6 +12037,8 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     static constexpr uint8_t social[] = {149, 44, 6};
     uint8_t best = 0, bestSlots = 0;
     uint8_t local = 0, localSlots = 0, discovery = 0;
+    uint8_t currentSlots = 0;
+    bool currentUsable = false;
     for (unsigned i = 0; i < nitems(social); i++) {
         const uint8_t chan = social[i];
         if (!iwx_awdl_go_channel_usable(ic, chan))
@@ -12050,9 +12052,10 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
         if (!discovery || (discovery == 44 && chan == 6))
             discovery = chan;
         const uint8_t peerSlots = ic.ic_awdl_peer_channel_slots[i];
-        // Keep an established link while it still reaches the current peer.
-        if (peerSlots && chan == sc->sc_listener_chan)
-            return chan;
+        if (chan == sc->sc_listener_chan) {
+            currentUsable = true;
+            currentSlots = peerSlots;
+        }
         if (peerSlots && (peerSlots > bestSlots || (peerSlots == bestSlots && chan == home))) {
             best = chan;
             bestSlots = peerSlots;
@@ -12063,6 +12066,13 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
             local = chan;
             localSlots = slots;
         }
+    }
+    if (best && currentUsable && currentSlots) {
+        // Never trap the standing GO on 2.4 GHz ch 6 when the peer also schedules 5 GHz (149/44).
+        if (sc->sc_listener_chan == 6 && best != 6)
+            return best;
+        if (bestSlots <= currentSlots)
+            return sc->sc_listener_chan;
     }
     /*
      * Before a peer is known, honor a host request for either 5 GHz social
@@ -14320,6 +14330,10 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 sc->sc_pcitag->setProperty("AWDLGoTxState", state);
             }
         }
+        if (unicast && isData) {
+            sc->sc_listener_last_data_us = iwx_uptime_us();
+            iwx_awdl_sync_sta_data_pause(sc, sc->sc_listener_last_data_us);
+        }
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 0);
     }
@@ -16441,8 +16455,10 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             sc->sc_listener_candidate_us = now;
             return;
         }
+        // Never let unacked TCP SYN retries on ch 6 trap the GO away from a 5 GHz target.
         if (now - sc->sc_listener_candidate_us < 1000000 ||
-            (sc->sc_listener_last_data_us && now - sc->sc_listener_last_data_us < 1000000))
+            (sc->sc_listener_chan != 6 && sc->sc_listener_last_data_us &&
+             now - sc->sc_listener_last_data_us < 1000000))
             return;
     }
     if (go || sc->sc_awdl_discovery_stage) {

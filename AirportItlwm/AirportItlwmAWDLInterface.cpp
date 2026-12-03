@@ -3399,11 +3399,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 for (auto &peer : fPeers) {
                     if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
                         continue;
+                    const uint64_t gateLimitUs = ItlAWDL::sendGateHoldLimitUs(
+                        toScheduleView(peer), fTxChan);
                     if (frameRetryAt == txUs) {
-                        peer.gateHoldState.step(false, txUs, ItlAWDL::kPeerPauseCeilingUs);
+                        peer.gateHoldState.step(false, txUs, gateLimitUs);
                     } else {
-                        const int stepResult = peer.gateHoldState.step(
-                            true, txUs, ItlAWDL::kPeerPauseCeilingUs);
+                        const int stepResult = peer.gateHoldState.step(true, txUs, gateLimitUs);
                         if (!peer.gateHoldState.paused) {
                             if (stepResult < 0)
                                 ++fCoexGateForcedResumes;

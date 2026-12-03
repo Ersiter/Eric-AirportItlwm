@@ -18,7 +18,8 @@ constexpr unsigned kPeerSeqEntries = 16;
 constexpr uint64_t kPeerPauseEarlyUs = 3000;      // Pause 3 ms before peer leaves our channel.
 constexpr uint64_t kPeerResumeLateUs = 1000;      // Resume 1 ms after peer returns.
 constexpr uint64_t kPeerPauseMaxUs = 150000;      // Fallback pause ceiling when run length is unknown.
-constexpr uint64_t kPeerPauseCeilingUs = 450000;  // Hard upper bound for any continuous pause/hold.
+constexpr uint64_t kPeerPauseCeilingUs = 450000;  // Hard upper bound for firmware peer pause.
+constexpr uint64_t kGateHoldMaxUs = 1500000;      // Max send-gate hold (~1 full 16-slot peer cycle).
 constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
 constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
 constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
@@ -157,6 +158,17 @@ inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uin
     for (unsigned k = 0; k < kPeerSeqEntries && peerChannelForSlot(peer, slot) != chan; ++k, ++slot)
         limit += peer.slotUs;
     return limit > kPeerPauseCeilingUs ? kPeerPauseCeilingUs : limit;
+}
+
+// Idle/low-duty peers (1-2 slots per 16-entry ~1.05s cycle) are away > 450 ms between visits.
+// Allow send-gate holds up to one full peer cycle before forced resume (clamped at 1.5s).
+inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan) {
+    if (!validSchedule(peer) || !chan || countChannelEntries(peer, chan) == 0)
+        return kPeerPauseCeilingUs;
+    const uint64_t cycleUs = static_cast<uint64_t>(peer.slotUs) * kPeerSeqEntries + kPeerResumeLateUs + 2000;
+    if (cycleUs < kPeerPauseCeilingUs)
+        return kPeerPauseCeilingUs;
+    return cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
 }
 
 // Evaluate whether sending to peer should pause at nowUs (including 3ms early / 1ms late margins),
