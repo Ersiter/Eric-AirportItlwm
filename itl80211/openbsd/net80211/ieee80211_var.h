@@ -818,6 +818,7 @@ struct ieee80211com {
      * since Intel firmware has no AWDL interface type that filters by BSSID.
      */
     int             ic_awdl_want_data;
+    int             ic_awdl_tx_pending;
     uint32_t        ic_awdl_promisc_changes;
     /*
      * AWDL data frames addressed to ic_awdl_addr. Takes ownership of the

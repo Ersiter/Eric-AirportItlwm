@@ -11712,7 +11712,8 @@ static bool iwx_awdl_mld_standing_ready(const struct iwx_softc *sc)
         return (!sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced) &&
             !(sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE)) && !sc->sc_mld_phy_active;
     return ic.ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
-        (sc->sc_flags & IWX_FLAG_STA_ACTIVE) && ic.ic_bss && ic.ic_bss->ni_port_valid;
+        (sc->sc_flags & IWX_FLAG_STA_ACTIVE) && ic.ic_bss &&
+        (!(ic.ic_flags & IEEE80211_F_RSNON) || ic.ic_bss->ni_port_valid);
 }
 
 /* UID reserved for the AWDL listen scan; see iwx_awdl_listen. */
@@ -12343,6 +12344,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
          */
         const uint64_t listenNow = iwx_uptime_us();
         if (sc->sc_use_mld_api) {
+            if (ic->ic_awdl_tx_pending) {
+                const uint64_t until = listenNow + 15000000ULL;
+                if (until > sc->sc_awdl_discovery_go_until_us)
+                    sc->sc_awdl_discovery_go_until_us = until;
+            }
             const uint32_t ucRx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
             if (ucRx != sc->sc_awdl_last_uc_rx) {
                 sc->sc_awdl_last_uc_rx = ucRx;

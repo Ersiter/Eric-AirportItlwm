@@ -1922,6 +1922,8 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
     ieee80211com *ic = fController->fHalService->get80211Controller();
     if (!ic || !ic->ic_awdl_listen)
         return ENOTSUP;
+    ic->ic_awdl_tx_pending = ((fDataPlane && fDataPlane->txCount() > 0) ||
+                              fLowLatencyDataQCount > 0) ? 1 : 0;
     int err = ic->ic_awdl_listen(ic, (uint8_t)chan, (uint16_t)dwellTU);
     if (err) {
         fListenBusy++;
