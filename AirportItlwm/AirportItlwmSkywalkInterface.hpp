@@ -9,8 +9,8 @@
 #ifndef AirportItlwmSkywalkInterface_hpp
 #define AirportItlwmSkywalkInterface_hpp
 
-#ifdef AIRPORT_WCL
 #include <HAL/ItlRangingApple.hpp>
+#ifdef AIRPORT_WCL
 #include "WCL/WCL.hpp"
 #endif
 

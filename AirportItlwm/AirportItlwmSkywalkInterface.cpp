@@ -1429,7 +1429,11 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
                 return rangingIOReturn(error);
             uint8_t event[AuthEventSize];
             authSuccess(mac, event);
+#ifdef AIRPORT_WCL
             instance->postMessage(this, AuthEvent, event, sizeof(event), true);
+#else
+            postMessage(AuthEvent, event, sizeof(event), true);
+#endif
             return kIOReturnSuccess;
         }
         case RangingOperation::SetStart:
@@ -1515,6 +1519,10 @@ void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm
             resultSuccess(request.peers[i], accums[i], result);
         else
             resultFailure(request.peers[i], event.end == ItlFtm::End::Cancelled, result);
+#ifdef AIRPORT_WCL
         self->instance->postMessage(self, ResultEvent, result, sizeof(result), true);
+#else
+        self->postMessage(ResultEvent, result, sizeof(result), true);
+#endif
     }
 }
