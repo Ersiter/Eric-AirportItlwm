@@ -2135,11 +2135,17 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
     if (!group) {
-        // A frame we just received on this channel is newer than the predicted peer boundary.
-        for (const auto &peer : fPeers) {
-            if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
-                peer.observedUs && peer.observedUs <= now && now - peer.observedUs <= kPeerHeardUs)
-                return now;
+        // A recently received frame can bridge a missing or stale schedule, but must not
+        // launch a packet when a fresh peer schedule shows the peer leaving within marginUs.
+        const auto *sched = findPeerSchedule(address, now);
+        const bool leavingSoon = sched && sched->slotUs && sched->pm &&
+            peerChannelAt(*sched, now + marginUs) != chan;
+        if (!leavingSoon) {
+            for (const auto &peer : fPeers) {
+                if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
+                    peer.observedUs && peer.observedUs <= now && now - peer.observedUs <= kPeerHeardUs)
+                    return now;
+            }
         }
     }
 
