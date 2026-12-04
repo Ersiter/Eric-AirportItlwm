@@ -12573,10 +12573,28 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         (ic->ic_flags & IEEE80211_F_BGSCAN))
         return EBUSY;
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested &&
-        (!sc->sc_listener_up || ic->ic_wcl_join_requested ||
-         !iwx_awdl_transfer_active(sc, iwx_uptime_us())))
-        return EBUSY;
+    if (ic->ic_wcl_scan_requested) {
+        const uint64_t gateNow = iwx_uptime_us();
+        bool allowListen = sc->sc_listener_up && !ic->ic_wcl_join_requested &&
+            iwx_awdl_transfer_active(sc, gateNow);
+        if (!allowListen && sc->sc_listener_up && !ic->ic_wcl_join_requested &&
+            ic->ic_awdl_tx_pending) {
+            /*
+             * Grant a bounded 2.5s window (with 4s cooldown) so Bonjour/mDNS
+             * and AirDrop Ask handshakes are not starved by background scans,
+             * while guaranteeing Wi-Fi scans always make forward progress.
+             */
+            if (gateNow < sc->sc_awdl_ask_hold_until_us) {
+                allowListen = true;
+            } else if (gateNow >= sc->sc_awdl_ask_hold_cooldown_us) {
+                sc->sc_awdl_ask_hold_until_us = gateNow + 2500000ULL;
+                sc->sc_awdl_ask_hold_cooldown_us = gateNow + 6500000ULL;
+                allowListen = true;
+            }
+        }
+        if (!allowListen)
+            return EBUSY;
+    }
 #endif
     if (chan == 0 || chan > IEEE80211_CHAN_MAX || ic->ic_channels[chan].ic_flags == 0)
         return EINVAL;
@@ -18073,6 +18091,8 @@ iwx_awdl_stop(struct ieee80211com *ic)
     }
     sc->sc_listener_stop_pending = false;
     sc->sc_awdl_discovery_go_until_us = 0;
+    sc->sc_awdl_ask_hold_until_us = 0;
+    sc->sc_awdl_ask_hold_cooldown_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     const int generation = sc->sc_generation;
     if (ic->ic_awdl_peer_pause)
@@ -21787,6 +21807,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
     sc->sc_awdl_discovery_go_until_us = 0;
+    sc->sc_awdl_ask_hold_until_us = 0;
+    sc->sc_awdl_ask_hold_cooldown_us = 0;
     sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);

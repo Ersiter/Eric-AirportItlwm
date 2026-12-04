@@ -1096,6 +1096,8 @@ struct iwx_softc {
 	uint32_t sc_listener_addr_gen;	/* ic_awdl_addr_gen the standing listener was programmed with */
 	uint64_t sc_awdl_discovery_deadline_us;
 	uint64_t sc_awdl_discovery_go_until_us;
+	uint64_t sc_awdl_ask_hold_until_us;
+	uint64_t sc_awdl_ask_hold_cooldown_us;
 	uint64_t sc_awdl_uc_tx_attempt_us;
 	uint32_t sc_awdl_last_uc_rx;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
