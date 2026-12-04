@@ -56,7 +56,11 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     struct ieee80211com *ic = &sc->sc_ic;
     // A standing P2P link still needs home time after infrastructure disconnects.
     const bool activeLink = bgscan || (sc->sc_use_mld_api && sc->sc_listener_up);
-    const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, activeLink,
+    // Fragment associated MLD background scans (44 TU out / 95 TU home) so periodic
+    // airportd scans do not stall active STA TCP/WebSocket streams.
+    const uint32_t awayMs = (sc->sc_use_mld_api && bgscan && !ic->ic_wcl_scan_away_time_ms) ?
+        44 : ic->ic_wcl_scan_away_time_ms;
+    const auto timing = AirportWCL::scanTiming(awayMs, activeLink,
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
         iwx_awdl_scan_p2p_go_concurrent(sc));
     const uint32_t timeout = htole32(timing.suspendTU);
@@ -146,7 +150,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     hcmd.flags |= async ? IWX_CMD_ASYNC : 0;
 
     req->uid = htole32(sc->sc_scan_uid);
-    req->ooc_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
+    req->ooc_priority = htole32(bgscan ? IWX_SCAN_PRIORITY_EXT_2 : IWX_SCAN_PRIORITY_EXT_6);
     iwx_umac_scan_v17_fill_general(sc, &req->scan_params.general_params,
         bgscan, scanActive, scanActive && scanSSIDLength != 0);
 

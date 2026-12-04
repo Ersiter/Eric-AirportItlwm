@@ -20153,7 +20153,16 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
         iwx_scan_state_reset(sc);
     }
+    const bool wasBgscan = (sc->sc_flags & IWX_FLAG_BGSCAN) != 0;
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    if (wasBgscan && sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_RUN) {
+        const uint64_t now = iwx_uptime_us();
+        if (!iwx_awdl_transfer_active(sc, now)) {
+            const uint64_t deferUntil = now + 1500000ULL;
+            if (deferUntil > sc->sc_listener_retry_us)
+                sc->sc_listener_retry_us = deferUntil;
+        }
+    }
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
     const bool mlo_scan = sc->sc_scan_mlo;
     sc->sc_scan_mlo = 0;
