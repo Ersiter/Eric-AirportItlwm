@@ -3337,43 +3337,75 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         }
         return copyAt(i, sizeof(eh), length - sizeof(eh), frame + overhead);
     };
-    const auto tryAggregate = [&](unsigned nextIndex, const uint8_t (&eh)[14], size_t frameLength) -> int {
+    const auto tryAggregate = [&](unsigned startIndex, unsigned totalCount, const uint8_t (&eh)[14],
+                                  size_t frameLength, unsigned &packedOut) -> int {
+        packedOut = 1;
         const auto *snap = frame + hdr + 2;
         const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
-        const size_t nextLength = lengthAt(nextIndex);
+        static uint8_t aggregate[7935]; // work loop only
+        const size_t maxLen = MIN(limit, sizeof(aggregate));
         const size_t outer = hdr + 2;
         const size_t firstBody = frameLength - outer;
-        const size_t firstPadded = (sizeof(eh) + firstBody + 3) & ~size_t(3);
-        const size_t secondBody = nextLength >= sizeof(eh) ? nextLength - sizeof(eh) + 16 : 0;
-        const size_t aggregateLength = outer + firstPadded + sizeof(eh) + secondBody;
-        static uint8_t aggregate[3839]; // work loop only
-        uint8_t nextEh[sizeof(eh)];
-        if (!secondBody || aggregateLength > MIN(limit, sizeof(aggregate)) ||
-            now - queuedAt(nextIndex) > kDataMaxAgeUs || hostUs() >= fTxEndUs ||
-            copyAt(nextIndex, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh))
+        const size_t firstRaw = sizeof(eh) + firstBody;
+        const size_t firstPadded = (firstRaw + 3) & ~size_t(3);
+        if (maxLen <= outer + firstPadded + sizeof(eh) + 16 || hostUs() >= fTxEndUs)
             return ENOTSUP;
+
+        // Probe the second frame before touching the aggregate buffer.
+        const size_t secondLength = lengthAt(startIndex);
+        const size_t secondBody = secondLength >= sizeof(eh) ? secondLength - sizeof(eh) + 16 : 0;
+        uint8_t nextEh[sizeof(eh)];
+        if (!secondBody || outer + firstPadded + sizeof(eh) + secondBody > maxLen ||
+            now - queuedAt(startIndex) > kDataMaxAgeUs ||
+            copyAt(startIndex, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh))
+            return ENOTSUP;
+
         memcpy(aggregate, frame, outer);
         aggregate[hdr] |= IEEE80211_QOS_AMSDU;
-        uint8_t *first = aggregate + outer;
-        uint8_t *second = first + firstPadded;
-        memcpy(first, eh, sizeof(eh) - 2);
-        first[12] = firstBody >> 8;
-        first[13] = firstBody & 0xff;
-        memcpy(first + sizeof(eh), snap, firstBody);
-        memset(first + sizeof(eh) + firstBody, 0, firstPadded - sizeof(eh) - firstBody);
-        memcpy(second, nextEh, sizeof(nextEh) - 2);
-        second[12] = secondBody >> 8;
-        second[13] = secondBody & 0xff;
-        memcpy(second + sizeof(nextEh), snap, 16);
-        const uint16_t nextSeq = fDataSeq + 1;
-        second[sizeof(nextEh) + 10] = nextSeq & 0xff;
-        second[sizeof(nextEh) + 11] = nextSeq >> 8;
-        second[sizeof(nextEh) + 14] = nextEh[12];
-        second[sizeof(nextEh) + 15] = nextEh[13];
-        if (copyAt(nextIndex, sizeof(nextEh), nextLength - sizeof(nextEh),
-            second + sizeof(nextEh) + 16))
+        uint8_t *dst = aggregate + outer;
+        memcpy(dst, eh, sizeof(eh) - 2);
+        dst[12] = firstBody >> 8;
+        dst[13] = firstBody & 0xff;
+        memcpy(dst + sizeof(eh), snap, firstBody);
+        memset(dst + firstRaw, 0, firstPadded - firstRaw);
+        size_t pos = outer + firstPadded;
+        unsigned subCount = 1;
+
+        for (unsigned idx = startIndex; idx < totalCount && subCount < 5; ++idx) {
+            const size_t subLen = lengthAt(idx);
+            const size_t subBody = subLen >= sizeof(eh) ? subLen - sizeof(eh) + 16 : 0;
+            if (!subBody || now - queuedAt(idx) > kDataMaxAgeUs)
+                break;
+            const size_t subRaw = sizeof(eh) + subBody;
+            const size_t prevPad = (subCount > 1) ? ((pos + 3) & ~size_t(3)) - pos : 0;
+            if (pos + prevPad + subRaw > maxLen)
+                break;
+            if (idx != startIndex &&
+                (copyAt(idx, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh)))
+                break;
+            if (prevPad) {
+                memset(aggregate + pos, 0, prevPad);
+                pos += prevPad;
+            }
+            uint8_t *sub = aggregate + pos;
+            memcpy(sub, nextEh, sizeof(eh) - 2);
+            sub[12] = subBody >> 8;
+            sub[13] = subBody & 0xff;
+            memcpy(sub + sizeof(eh), snap, 16);
+            const uint16_t nextSeq = fDataSeq + subCount;
+            sub[sizeof(eh) + 10] = nextSeq & 0xff;
+            sub[sizeof(eh) + 11] = nextSeq >> 8;
+            sub[sizeof(eh) + 14] = nextEh[12];
+            sub[sizeof(eh) + 15] = nextEh[13];
+            if (copyAt(idx, sizeof(eh), subLen - sizeof(eh), sub + sizeof(eh) + 16))
+                break;
+            pos += subRaw;
+            ++subCount;
+        }
+        if (subCount < 2)
             return ENOTSUP;
-        return transmit(ic, fTxChan, aggregate, aggregateLength);
+        packedOut = subCount;
+        return transmit(ic, fTxChan, aggregate, pos);
     };
     unsigned kept = 0;
     bool backpressure = false;
@@ -3466,10 +3498,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
             if (!result && qos && sky && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
-                const int aggregateError = tryAggregate(i + 1, eh, frameLength);
-                if (!aggregateError) {
-                    ++i;
-                    sent = 2;
+                unsigned aggregated = 1;
+                const int aggregateError = tryAggregate(i + 1, count, eh, frameLength, aggregated);
+                if (!aggregateError && aggregated > 1) {
+                    i += aggregated - 1;
+                    sent = aggregated;
                     ++fDataTxAmsdu;
                 } else if (awdlDataTransient(aggregateError)) {
                     result = aggregateError;

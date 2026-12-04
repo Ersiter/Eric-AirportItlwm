@@ -123,6 +123,7 @@ static bool iwx_awdl_peer_addr_invalid(const struct iwx_softc *, const uint8_t *
 static bool iwx_awdl_tx_amsdu_enabled();
 static uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
+static constexpr unsigned kAwdlAmsduMaxMpdu7935 = 7935;
 static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
@@ -3209,6 +3210,8 @@ iwx_alloc_tx_pool(struct iwx_softc *sc)
     if (!sc->sc_tx_pool)
         return;
 
+    const size_t poolMapMax = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
     uint32_t readyCount = 0;
     for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
         auto &slot = sc->sc_tx_pool[s];
@@ -3222,8 +3225,8 @@ iwx_alloc_tx_pool(struct iwx_softc *sc)
                 goto slot_fail;
         }
         for (int i = 0; i < IWX_MIN_256_BA_QUEUE_SIZE_GEN3; i++) {
-            if (bus_dmamap_create(sc->sc_dmat, kAwdlAmsduMaxMpdu,
-                                  IWX_TFH_NUM_TBS - 2, kAwdlAmsduMaxMpdu, 0, BUS_DMA_NOWAIT,
+            if (bus_dmamap_create(sc->sc_dmat, poolMapMax,
+                                  IWX_TFH_NUM_TBS - 2, poolMapMax, 0, BUS_DMA_NOWAIT,
                                   &slot.maps[i]) != 0)
                 goto slot_fail;
         }
@@ -4340,8 +4343,10 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
             paddr += sizeof(struct iwx_device_cmd);
             const bool mldAwdlDataQ = sc->sc_use_mld_api &&
                 sta_id != IWX_STATION_ID && tid != IWX_MGMT_TID && tid != IWX_MAX_TID_COUNT;
-            const size_t mapSize = (mldAwdlDataQ || (!sc->sc_use_mld_api && owner &&
-                iwx_awdl_tx_amsdu_enabled())) ? kAwdlAmsduMaxMpdu : MCLBYTES;
+            const size_t mapSize = (mldAwdlDataQ && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) ?
+                kAwdlAmsduMaxMpdu7935 :
+                ((mldAwdlDataQ || (!sc->sc_use_mld_api && owner &&
+                  iwx_awdl_tx_amsdu_enabled())) ? kAwdlAmsduMaxMpdu : MCLBYTES);
             err = bus_dmamap_create(sc->sc_dmat, mapSize,
                                     IWX_TFH_NUM_TBS - 2, mapSize, 0, BUS_DMA_NOWAIT,
                                     &data->map);
@@ -14668,10 +14673,13 @@ iwx_awdl_peer_task(void *arg)
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
+        const uint16_t peerMaxMpdu = (haveCaps && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
+            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
-            kAwdlAmsduMaxMpdu, haveCaps && sc->sc_awdl_peer_he);
+            peerMaxMpdu, haveCaps && sc->sc_awdl_peer_he);
         if (generation != sc->sc_generation)
             return;
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
@@ -14793,7 +14801,11 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
             !sc->sc_awdl_peer_rate_ready || sc->sc_awdl_peer_paused || sc->sc_awdl_peer_busy ||
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
             return 0;
-        return kAwdlAmsduMaxMpdu > overhead ? kAwdlAmsduMaxMpdu - overhead : 0;
+        const size_t maxMpdu = (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+            IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer) &&
+            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
+            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+        return maxMpdu > overhead ? maxMpdu - overhead : 0;
     }
     const auto *p = iwx_legacy_peer_find(sc, peer);
     if (!p || p->legacy_tx_ba != LegacyTxBa::Active || p->legacy_ba_remove || p->paused ||
@@ -15121,13 +15133,15 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         (secondaryPeer && !usePeerRate) ||
         (sc->sc_use_mld_api && IEEE80211_IS_MULTICAST(wh->i_addr1));
     const size_t qosExtra = qosData && subtype == IEEE80211_FC0_SUBTYPE_DATA ? 2 : 0;
-    if (len + qosExtra > (amsdu ? kAwdlAmsduMaxMpdu : MCLBYTES))
+    const size_t maxAmsduLen = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+    if (len + qosExtra > (amsdu ? maxAmsduLen : MCLBYTES))
         return EINVAL;
 
     if (amsdu) {
-        unsigned chunks = 1;
-        if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &m) != 0 ||
-            !m || mbuf_next(m) || mbuf_maxlen(m) < len) {
+        unsigned chunks = 0;
+        if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &m) != 0 || !m ||
+            mbuf_len(m) < hdrlen || mbuf_copyback(m, 0, len, frame, MBUF_DONTWAIT) != 0) {
             if (m)
                 mbuf_freem(m);
             return ENOMEM;
@@ -15140,8 +15154,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
             mbuf_freem(m);
             return ENOMEM;
         }
+        memcpy(mbuf_data(m), frame, len);
     }
-    memcpy(mbuf_data(m), frame, len);
     const uint16_t qosSequence = legacy ? legacy->sequence : secondarySequence ? *secondarySequence :
         (peerTid == 6 ? sc->sc_awdl_peer_llw_tx_seq : sc->sc_awdl_peer_tx_seq);
     if (qosData) {
@@ -15160,8 +15174,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         uint16_t sequenceControl = htole16((qosSequence & 0x0fff) << 4);
         memcpy(bytes + 22, &sequenceControl, sizeof(sequenceControl));
     }
-    mbuf_setlen(m, len);
-    mbuf_pkthdr_setlen(m, len);
+    if (!amsdu) {
+        mbuf_setlen(m, len);
+        mbuf_pkthdr_setlen(m, len);
+    }
     if (dataFrame && sc->sc_ic.ic_awdl_crypto) {
         int crypto_err = sc->sc_ic.ic_awdl_crypto(&sc->sc_ic, &m, 1);
         if (crypto_err) {
