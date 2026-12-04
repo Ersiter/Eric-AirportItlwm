@@ -8,6 +8,7 @@
 
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
+#include "AirportItlwmSapInterface.hpp"
 #ifdef AIRPORT_WCL
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
@@ -152,6 +153,7 @@ bool AirportItlwm::init(OSDictionary *properties)
     fAWDLEnabled = false;
 #ifdef AIRPORT_WCL
     fAWDLIf = nullptr;
+    fSapIf = nullptr;
     fLLWIf = nullptr;
     fLLWBsdIf = nullptr;
     fCreatingLLW = false;
@@ -633,9 +635,237 @@ createVirtualInterface(ether_addr *address, UInt role)
         fAWDLIf = awdl;
         return awdl;
     }
+    if (role == APPLE80211_VIF_SOFT_AP && address) {
+        apple80211_virt_if_create_data data = {};
+        memcpy(data.mac, address->octet, sizeof(data.mac));
+        data.role = role;
+        if (createSapInterface(&data) != kIOReturnSuccess)
+            return nullptr;
+        return fSapIf;
+    }
     return IO80211Controller::createVirtualInterface(address, role);
 }
 #endif
+
+bool
+AirportItlwm::attachVirtualInterface(IO80211VirtualInterface **interface,
+                                     ether_addr *address, UInt role, bool attach)
+{
+    const bool attached = super::attachVirtualInterface(interface, address, role, attach);
+    XYLog("%s role=%u attached=%d interface=%p\n", __FUNCTION__, role, attached,
+        interface ? *interface : nullptr);
+    return attached;
+}
+
+bool
+AirportItlwm::detachVirtualInterface(IO80211VirtualInterface *interface, bool forced)
+{
+    if (interface && interface == fSapIf)
+        stopSoftAP();
+    const bool detached = super::detachVirtualInterface(interface, forced);
+    XYLog("%s forced=%d detached=%d interface=%p\n", __FUNCTION__, forced,
+        detached, interface);
+    return detached;
+}
+
+IOReturn
+AirportItlwm::createSapInterface(apple80211_virt_if_create_data *data)
+{
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    if (!data || data->role != APPLE80211_VIF_SOFT_AP)
+        return kIOReturnBadArgument;
+    if (fSapIf) {
+        strlcpy((char *)data->bsd_name, fSapIf->getBSDName() ?: "ap1",
+            sizeof(data->bsd_name));
+        return kIOReturnSuccess;
+    }
+
+    ether_addr address;
+    memcpy(address.octet, data->mac, sizeof(address.octet));
+    const auto *mainIc = fHalService ? fHalService->get80211Controller() : nullptr;
+    ether_addr awdlAddress = {};
+    if (fAWDLIf)
+        fAWDLIf->copyAddress(awdlAddress);
+    bool duplicate = mainIc && IEEE80211_ADDR_EQ(address.octet, mainIc->ic_myaddr);
+    duplicate |= fAWDLIf && IEEE80211_ADDR_EQ(address.octet, awdlAddress.octet);
+    if (!address.octet[0] || (address.octet[0] & 1) || duplicate) {
+        address = {};
+        if (mainIc)
+            memcpy(address.octet, mainIc->ic_myaddr, sizeof(address.octet));
+        address.octet[0] |= 0x02;
+        for (uint16_t attempt = 1; attempt <= 254; attempt++) {
+            address.octet[5]++;
+            duplicate = mainIc && IEEE80211_ADDR_EQ(address.octet, mainIc->ic_myaddr);
+            duplicate |= fAWDLIf && IEEE80211_ADDR_EQ(address.octet, awdlAddress.octet);
+            if (!duplicate)
+                break;
+        }
+        memcpy(data->mac, address.octet, sizeof(data->mac));
+    }
+
+    auto *sap = AirportItlwmSapInterface::withController(this, &address);
+    if (!sap)
+        return kIOReturnNoMemory;
+    if (!sap->attach(this) || !sap->start(this)) {
+        sap->detach(this);
+        sap->release();
+        return kIOReturnError;
+    }
+    fSapIf = sap;
+    strlcpy((char *)data->bsd_name, "ap1", sizeof(data->bsd_name));
+    setProperty("SoftAPAddress", data->mac, sizeof(data->mac));
+    return kIOReturnSuccess;
+#else
+    return kIOReturnNotReady;
+#endif
+}
+
+void
+AirportItlwm::destroySapInterface()
+{
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    if (!fSapIf)
+        return;
+    stopSoftAP();
+    fSapIf->stop(this);
+    fSapIf->detach(this);
+    fSapIf->release();
+    fSapIf = nullptr;
+#endif
+}
+
+IOReturn
+AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
+                          apple80211_network_data *data)
+{
+    if (!fHalService || !interface || !data)
+        return kIOReturnBadArgument;
+    ItlSapConfig config = {};
+    config.receiveTarget = interface;
+    config.receiveFrame = [](OSObject *target, mbuf_t packet) -> bool {
+        auto *sap = OSDynamicCast(AirportItlwmSapInterface, target);
+        return sap && sap->receiveEthernet(packet);
+    };
+    config.linkChanged = [](OSObject *target, bool up) {
+        auto *sap = OSDynamicCast(AirportItlwmSapInterface, target);
+        if (sap)
+            sap->notifyLink(up);
+    };
+    config.stationChanged = [](OSObject *target, const uint8_t *address, bool added) {
+        auto *sap = OSDynamicCast(AirportItlwmSapInterface, target);
+        if (sap) {
+            sap->setProperty("SoftAPStationEvent",
+                const_cast<uint8_t *>(address), 6);
+            sap->setProperty("SoftAPStationAdded", added);
+            sap->postMessage(added ? APPLE80211_M_STA_ARRIVE :
+                APPLE80211_M_STA_LEAVE, const_cast<uint8_t *>(address), 6, false);
+        }
+    };
+    ether_addr sapAddress;
+    interface->copyAddress(sapAddress);
+    memcpy(config.address, sapAddress.octet, sizeof(config.address));
+    config.channel = data->nd_channel.channel;
+    config.flags = data->nd_channel.flags;
+    config.bandwidth = config.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
+        config.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
+        config.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
+    config.ssidLength = MIN(data->nd_ssid_len, (uint32_t)sizeof(config.ssid));
+    memcpy(config.ssid, data->nd_ssid, config.ssidLength);
+    config.hidden = interface->hidden();
+    config.wpa2 = data->nd_auth_upper != 0 || data->nd_key.key_len != 0 ||
+        config.rsnIeLength != 0;
+    config.beaconInterval = (uint16_t)interface->beaconInterval();
+    config.maxStations = (uint16_t)interface->maxPeers();
+    config.key.cipher = data->nd_key.key_cipher_type;
+    config.key.flags = data->nd_key.key_flags;
+    config.key.index = data->nd_key.key_index;
+    config.credentialLength = MIN(data->nd_key.key_len,
+        (uint32_t)sizeof(config.credential));
+    memcpy(config.credential, data->nd_key.key, config.credentialLength);
+    config.key.length = MIN(data->nd_key.key_len, (uint32_t)sizeof(config.key.key));
+    memcpy(config.key.key, data->nd_key.key, config.key.length);
+    config.key.valid = config.key.length != 0;
+    config.ieLength = MIN(interface->ieLength(), (uint32_t)sizeof(config.ie));
+    if (config.ieLength)
+        memcpy(config.ie, interface->ieBytes(), config.ieLength);
+    if (data->nd_ie_data && data->nd_ie_len) {
+        const uint32_t space = sizeof(config.ie) - config.ieLength;
+        const uint32_t length = MIN(data->nd_ie_len, space);
+        memcpy(config.ie + config.ieLength, data->nd_ie_data, length);
+        config.ieLength += length;
+    }
+    config.rsnIeLength = MIN(interface->rsnIeLength(),
+        (uint32_t)sizeof(config.rsnIe));
+    if (config.rsnIeLength)
+        memcpy(config.rsnIe, interface->rsnIeBytes(), config.rsnIeLength);
+    const IOReturn result = fHalService->startSoftAP(config);
+    if (result == kIOReturnSuccess) {
+        interface->setProperty("SoftAPState", "RUN");
+        interface->setProperty("SoftAPMac", config.address, sizeof(config.address));
+        interface->setProperty("SoftAPChannel", config.channel, 32);
+    }
+    return result;
+}
+
+IOReturn
+AirportItlwm::stopSoftAP()
+{
+    if (fSapIf)
+        fSapIf->setProperty("SoftAPState", "STOPPED");
+    return fHalService ? fHalService->stopSoftAP() : kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::configureSoftAP(ItlSapAction action, const void *data)
+{
+    return fHalService ? fHalService->configureSoftAP(action, data) :
+        kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::installSoftAPKey(const ItlSapKey &key, bool remove)
+{
+    return fHalService ? fHalService->installSoftAPKey(key, remove) :
+        kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::addSoftAPStation(const uint8_t *address, uint16_t aid)
+{
+    return fHalService ? fHalService->addSoftAPStation(address, aid) :
+        kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::removeSoftAPStation(const uint8_t *address, uint16_t reason)
+{
+    return fHalService ? fHalService->removeSoftAPStation(address, reason) :
+        kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::transmitSoftAP(mbuf_t packet)
+{
+    if (!fHalService) {
+        if (packet)
+            mbuf_freem(packet);
+        return kIOReturnNotReady;
+    }
+    return fHalService->transmitSoftAP(packet);
+}
+
+IOReturn
+AirportItlwm::kickSoftAPStation(const uint8_t *address, uint16_t reason)
+{
+    return fHalService ? fHalService->kickSoftAPStation(address, reason) :
+        kIOReturnNotReady;
+}
+
+struct ieee80211com *
+AirportItlwm::getSoftAPController() const
+{
+    return fHalService ? fHalService->getSoftAPController() : nullptr;
+}
 
 // #130: tell the router we are leaving before macOS reboots or powers off.
 void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
@@ -650,6 +880,7 @@ void AirportItlwm::stop(IOService *provider)
     XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
 #ifdef AIRPORT_WCL
+    destroySapInterface();
     destroyAWDLInterface();
 #endif
 #ifdef AIRPORT_WCL

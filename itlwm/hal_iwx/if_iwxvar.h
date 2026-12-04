@@ -111,6 +111,7 @@
 #include <IOKit/network/IOMbufMemoryCursor.h>
 #include <IOKit/IODMACommand.h>
 #include <HAL/ItlTx.hpp>
+#include <HAL/ItlSap.hpp>
 
 #define IWL_CFG_ANY (~0)
 
@@ -351,6 +352,7 @@ struct iwx_tx_data {
 	bus_addr_t	cmd_paddr;
 	mbuf_t m;
 	struct iwx_node *in;
+    struct ieee80211com *ic;
     int flags;
 #define IWX_TXDATA_FLAG_CMD_IS_NARROW  0x01
 #define IWX_TXDATA_FLAG_CMD_PENDING    0x02
@@ -724,9 +726,54 @@ struct iwx_awdl_secondary_peer {
     uint64_t last_use_us;
 };
 
+#define IWX_SAP_BCAST_STA_ID 11
+#define IWX_SAP_MCAST_STA_ID 12
+#define IWX_SAP_CLIENT_STA_BASE 4
+#define IWX_SAP_CLIENT_MAX 4
+#define IWX_SAP_KEY_CACHE 8
+
+struct iwx_sap_client {
+    bool used;
+    bool authorized;
+    uint8_t address[IEEE80211_ADDR_LEN];
+    uint16_t aid;
+    uint8_t sta_id;
+    int qid;
+    struct ieee80211_node *node;
+};
+
+struct iwx_sap_state {
+    bool active;
+    bool mcast_ready;
+    bool awdl_demoted;
+    bool phy_owned;
+    bool legacy;
+    uint8_t channel;
+    uint8_t width;
+    uint8_t awdl_color;
+    uint8_t mac_color;
+    uint8_t phy_color;
+    uint8_t mac_id;
+    uint8_t link_id;
+    uint8_t phy_id;
+    uint8_t tsf_id;
+    uint32_t tsf_bitmap;
+    int mgmt_qid;
+    int mcast_qid;
+    uint16_t client_count;
+    uint32_t sequence;
+    IONetworkStats stats;
+    struct iwx_phy_ctxt phy;
+    struct ieee80211com *stack;
+    ItlSapConfig config;
+    struct iwx_sap_client clients[IWX_SAP_CLIENT_MAX];
+    ItlSapKey early_keys[IWX_SAP_KEY_CACHE];
+};
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
+	struct iwx_sap_state sc_sap;
 	int (*sc_newstate)(struct ieee80211com *, enum ieee80211_state, int);
 	int sc_newstate_pending;
     pci_intr_handle_t ih;

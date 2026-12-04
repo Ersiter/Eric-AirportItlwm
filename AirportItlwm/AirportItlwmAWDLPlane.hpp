@@ -23,9 +23,13 @@ class IOWorkLoop;
 class AirportItlwmAWDLPlane {
 public:
     enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
+    typedef bool (*TxHandler)(OSObject *, const uint8_t *, size_t);
 
     bool start(OSObject *owner, IOSkywalkEthernetInterface *interface,
                IOWorkLoop *loop, const uint8_t *mac);
+    bool startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
+                 IOWorkLoop *loop, const uint8_t *mac, const char *prefix,
+                 TxHandler txHandler = nullptr, OSObject *txContext = nullptr);
     void stop();
     bool setLink(bool up);
 
@@ -68,6 +72,8 @@ private:
     void note(const char *what, int error);
 
     OSObject *fOwner;
+    OSObject *fTxContext;
+    TxHandler fTxHandler;
     IOSkywalkEthernetInterface *fInterface;
     IOWorkLoop *fLoop;
     IOSkywalkPacketBufferPool *fTxPool;
@@ -84,6 +90,7 @@ private:
     uint64_t fRxBad;
     UInt32 fPoolType;
     uint8_t fMac[6];
+    char fPrefix[5];
     unsigned fAddedQueues;
     bool fActive;
     bool fRegistered;

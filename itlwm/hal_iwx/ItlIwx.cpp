@@ -6261,9 +6261,9 @@ iwx_get_noise(const uint8_t *beacon_silence_rssi)
 
 int ItlIwx::
 iwx_ccmp_decap(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni,
-    struct ieee80211_rxinfo *rxi)
+    struct ieee80211_rxinfo *rxi, struct ieee80211com *selectedIC)
 {
-   struct ieee80211com *ic = &sc->sc_ic;
+   struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
    struct ieee80211_key *k;
    uint64_t pn, *prsc;
 
@@ -6313,9 +6313,9 @@ iwx_check_mgmt_replay(struct iwx_softc *sc, mbuf_t m, struct ieee80211_key *key)
 
 int ItlIwx::
 iwx_rx_hwdecrypt(struct iwx_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
-                 struct ieee80211_rxinfo *rxi)
+                 struct ieee80211_rxinfo *rxi, struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     struct ieee80211_frame *wh;
     struct ieee80211_node *ni;
@@ -6443,9 +6443,9 @@ void ItlIwx::
 iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
              uint32_t rx_pkt_status, int is_shortpre, int rate_n_flags,
              uint32_t device_timestamp, struct ieee80211_rxinfo *rxi,
-             struct mbuf_list *ml)
+             struct mbuf_list *ml, struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct ieee80211_frame *wh;
     struct ieee80211_node *ni;
     struct _ifnet *ifp = IC2IFP(ic);
@@ -6460,7 +6460,8 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
      * action branch is gated by station state; discovery must survive while
      * the infrastructure station is absent or changing.
      */
-    if (ic->ic_awdl_action_handler && ic->ic_opmode == IEEE80211_M_STA &&
+    if (ic == &sc->sc_ic && ic->ic_awdl_action_handler &&
+        ic->ic_opmode == IEEE80211_M_STA &&
         !mbuf_next(m) && mbuf_len(m) >= sizeof(struct ieee80211_frame)) {
         const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
         const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
@@ -6480,7 +6481,7 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
     ni = ieee80211_find_rxnode(ic, wh);
     if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
         (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
-        iwx_ccmp_decap(sc, m, ni, rxi) != 0) {
+        iwx_ccmp_decap(sc, m, ni, rxi, ic) != 0) {
         ifp->netStat->inputErrors++;
         mbuf_freem(m);
         ieee80211_release_node(ic, ni);
@@ -6536,7 +6537,17 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
                      m, BPF_DIRECTION_IN);
     }
 #endif
-    ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
+    if (ic == sc->sc_sap.stack) {
+        struct mbuf_list sapml = MBUF_LIST_INITIALIZER();
+        ieee80211_inputm(IC2IFP(ic), m, ni, rxi, &sapml);
+        mbuf_t packet;
+        while ((packet = ml_dequeue(&sapml)) != nullptr)
+            if (!sc->sc_sap.config.receiveFrame(sc->sc_sap.config.receiveTarget,
+                    packet))
+                mbuf_freem(packet);
+    } else {
+        ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
+    }
     ieee80211_release_node(ic, ni);
 }
 
@@ -7229,6 +7240,11 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     mbuf_setdata(m, (uint8_t*)pktdata + desc_size, len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
+
+    struct ieee80211_frame *rxwh = mtod(m, struct ieee80211_frame *);
+    const bool sapFrame = iwx_rx_ic(sc, rxwh) == sc->sc_sap.stack;
+    if (sapFrame)
+        ic = sc->sc_sap.stack;
     
     /* Match iwl_mvm_create_skb: remove the trailer retained by RADA. */
     if (ic->ic_opmode != IEEE80211_M_MONITOR) {
@@ -7313,7 +7329,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         }    
     }
     
-    if (!awdlUc && !awdlGroup && !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
+    if (!sapFrame && !awdlUc && !awdlGroup &&
+        !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
         ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
         mbuf_freem(m);
         return;
@@ -7325,8 +7342,11 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
      * verified as part of the CCMP nonce.
      */
     // AWDL discovery uses unprotected vendor actions outside the AP's PMF context.
-    if (!awdlUc && !awdlGroup && !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
-        iwx_rx_hwdecrypt(sc, m, le16toh(desc->status), &rxi)) {
+    const uint32_t rxStatus = le16toh(desc->status);
+    if ((!sapFrame && !awdlUc && !awdlGroup &&
+            !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
+            iwx_rx_hwdecrypt(sc, m, rxStatus, &rxi)) ||
+        (sapFrame && iwx_rx_hwdecrypt(sc, m, rxStatus, &rxi, ic))) {
         if (scanManagement)
             sc->sc_scan_rx_drop[1]++;
         mbuf_freem(m);
@@ -7338,7 +7358,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
      * from other transmitters, so their sequence numbers must not be checked
      * against it.
      */
-    if (!awdlUc && !awdlGroup && iwx_detect_duplicate(sc, m, desc, &rxi)) {
+    if (!sapFrame && !awdlUc && !awdlGroup &&
+        iwx_detect_duplicate(sc, m, desc, &rxi)) {
         if (scanManagement)
             sc->sc_scan_rx_drop[2]++;
         mbuf_freem(m);
@@ -7410,7 +7431,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
             ic->ic_awdl_roc_rx_other++;
         ic->ic_awdl_roc_rx_last_chan = (uint8_t)chanidx;
     }
-    if (sc->sc_awdl_listen_active && chanidx == ic->ic_awdl_listen_chan &&
+    if (ic == &sc->sc_ic && sc->sc_awdl_listen_active &&
+        chanidx == ic->ic_awdl_listen_chan &&
         mbuf_len(m) >= sizeof(struct ieee80211_frame)) {
         /* Shows whether the radio moved and which frames the scan filter passes. */
         const struct ieee80211_frame *lwh = mtod(m, const struct ieee80211_frame *);
@@ -7431,17 +7453,17 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         ic->ic_awdl_rx_last_len[kind] = (uint8_t)keep;
     }
     
-    if (!sc->sc_use_mld_api && awdlUc && sc->sc_listener_up)
+    if (ic == &sc->sc_ic && !sc->sc_use_mld_api && awdlUc && sc->sc_listener_up)
         if (auto *peer = iwx_legacy_peer_find(sc, mtod(m, const struct ieee80211_frame *)->i_addr2))
             iwx_legacy_tx_ba_rx(sc, *peer, mtod(m, const struct ieee80211_frame *), mbuf_len(m), rxi.rxi_chan);
-    if (iwx_rx_reorder(sc, m, chanidx, desc,
+    if (!sapFrame && iwx_rx_reorder(sc, m, chanidx, desc,
                        (phy_info & IWX_RX_MPDU_PHY_SHORT_PREAMBLE),
                        rate_n_flags, device_timestamp, &rxi, ml))
         return;
     
     iwx_rx_frame(sc, m, chanidx, le16toh(desc->status),
                  (phy_info & IWX_RX_MPDU_PHY_SHORT_PREAMBLE),
-                 rate_n_flags, device_timestamp, &rxi, ml);
+                 rate_n_flags, device_timestamp, &rxi, ml, ic);
 }
 
 static bool
@@ -7498,7 +7520,7 @@ iwx_clear_tx_desc(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx)
 void ItlIwx::
 iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = txd->ic ?: &sc->sc_ic;
     
     //    bus_dmamap_sync(sc->sc_dmat, txd->map, 0, txd->map->dm_mapsize,
     //        BUS_DMASYNC_POSTWRITE);
@@ -7510,6 +7532,7 @@ iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
     KASSERT(txd->in, "txd->in");
     ieee80211_release_node(ic, &txd->in->in_ni);
     txd->in = NULL;
+    txd->ic = NULL;
 }
 
 void ItlIwx::
@@ -9570,6 +9593,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     }
     data->m = m;
     data->in = in;
+    data->ic = ic;
     data->type = type;
     data->tx_key_id = k ? k->k_id : 0xff;
     data->host_tx_pn = k ? k->k_tsc : 0;
@@ -14895,6 +14919,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     data->m = m;
     /* iwx_txd_done releases it. */
     data->in = (struct iwx_node *)ieee80211_ref_node(ic->ic_bss);
+    data->ic = ic;
     data->type = tx_frame[0] & IEEE80211_FC0_TYPE_MASK;
     uint8_t queueSta, queueTid;
     iwx_awdl_queue_identity(sc, qid, &queueSta, &queueTid);
@@ -15285,7 +15310,8 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
     if (promisc)
         filter |= IWX_MLD_MAC_CFG_FILTER_PROMISC;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.id_and_color = htole32(IWX_P2P_MAC_ID);
+    const uint8_t color = sc->sc_sap.awdl_demoted ? sc->sc_sap.awdl_color : 0;
+    cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(IWX_P2P_MAC_ID, color));
     cmd.action = htole32(action);
     if (action == IWX_FW_CTXT_ACTION_REMOVE)
         return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
@@ -15962,6 +15988,12 @@ int ItlIwx::
 iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
+    if (sc->sc_sap.active && itlAWDLStandingFlag()) {
+        if (!sc->sc_sap.awdl_demoted)
+            sc->sc_sap.awdl_color = (sc->sc_sap.awdl_color + 1) & 0xff;
+        sc->sc_sap.awdl_demoted = true;
+        return iwx_mld_p2p_setup(sc);
+    }
     uint32_t stage = 0;
     int err = 0, queue, dataQueue = -1, mcastQueue = -1;
     bool mac_added = false, link_added = false, phy_added = false, phy_incomplete = false;
@@ -21519,6 +21551,8 @@ iwx_watchdog(struct _ifnet *ifp)
         that->iwx_add_task(sc, systq, &sc->mcc_task);
 
     ieee80211_watchdog(ifp);
+    if (sc->sc_sap.active && sc->sc_sap.stack)
+        ieee80211_watchdog(&sc->sc_sap.stack->ic_if);
 }
 
 int ItlIwx::

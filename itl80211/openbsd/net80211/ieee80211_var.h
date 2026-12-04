@@ -567,6 +567,8 @@ struct ieee80211com {
 	void			(*ic_updateedca)(struct ieee80211com *);
     void            (*ic_updatedtim)(struct ieee80211com *);
 	void			(*ic_set_tim)(struct ieee80211com *, int, int);
+    void            (*ic_link_state_handler)(struct ieee80211com *, bool);
+    void            *ic_link_state_arg;
 	int			(*ic_set_key)(struct ieee80211com *,
 				    struct ieee80211_node *,
 				    struct ieee80211_key *);
@@ -895,6 +897,10 @@ struct ieee80211com {
 #ifdef USE_APPLE_SUPPLICANT
 	u_int8_t		ic_rsn_ie_override[257];
 #endif
+	uint32_t		ic_sap_ie_len;
+	uint32_t		ic_sap_rsn_ie_len;
+	u_int8_t		ic_sap_ie[1024];
+	u_int8_t		ic_sap_rsn_ie[257];
     u_int16_t       ic_deauth_reason;
     u_int16_t       ic_assoc_status;
 	struct ieee80211_key	ic_nw_keys[IEEE80211_GROUP_NKID];

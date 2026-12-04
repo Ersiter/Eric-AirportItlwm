@@ -835,9 +835,9 @@ iwm_get_noise(const struct iwm_statistics_rx_non_phy *stats)
 
 int ItlIwm::
 iwm_ccmp_decap(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni,
-               struct ieee80211_rxinfo *rxi)
+               struct ieee80211_rxinfo *rxi, struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct ieee80211_key *k = &ni->ni_pairwise_key;
     struct ieee80211_frame *wh;
     uint64_t pn, *prsc;
@@ -888,9 +888,10 @@ iwm_ccmp_decap(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni,
 
 int ItlIwm::
 iwm_rx_hwdecrypt(struct iwm_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
-                 struct ieee80211_rxinfo *rxi)
+                 struct ieee80211_rxinfo *rxi,
+                 struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     struct ieee80211_frame *wh;
     struct ieee80211_node *ni;
@@ -898,7 +899,7 @@ iwm_rx_hwdecrypt(struct iwm_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
     uint8_t type, subtype;
     
     wh = mtod(m, struct ieee80211_frame *);
-    if (iwm_awdl_is_frame(sc, m))
+    if (ic == &sc->sc_ic && iwm_awdl_is_frame(sc, m))
         return 0;
     
     type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
@@ -952,9 +953,9 @@ void ItlIwm::
 iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
              uint32_t rx_pkt_status, int is_shortpre, int rate_n_flags,
              uint32_t device_timestamp, struct ieee80211_rxinfo *rxi,
-             struct mbuf_list *ml)
+             struct mbuf_list *ml, struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct ieee80211_frame *wh;
     struct ieee80211_node *ni;
     struct _ifnet *ifp = IC2IFP(ic);
@@ -965,7 +966,7 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
     wh = mtod(m, struct ieee80211_frame *);
     ni = ieee80211_find_rxnode(ic, wh);
     if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
-        iwm_ccmp_decap(sc, m, ni, rxi) != 0) {
+        iwm_ccmp_decap(sc, m, ni, rxi, ic) != 0) {
         if (ifp->netStat)
             ifp->netStat->inputErrors++;
         mbuf_freem(m);
@@ -1022,7 +1023,17 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
                      m, BPF_DIRECTION_IN);
     }
 #endif
-    ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
+    if (ic == sc->sc_sap.stack) {
+        struct mbuf_list sapml = MBUF_LIST_INITIALIZER();
+        ieee80211_inputm(IC2IFP(ic), m, ni, rxi, &sapml);
+        mbuf_t packet;
+        while ((packet = ml_dequeue(&sapml)) != nullptr)
+            if (!sc->sc_sap.config.receiveFrame(
+                    sc->sc_sap.config.receiveTarget, packet))
+                mbuf_freem(packet);
+    } else {
+        ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
+    }
     ieee80211_release_node(ic, ni);
 }
 
@@ -1456,10 +1467,12 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
             info->status.status_driver_data[0] =
                 RS_DRV_DATA_PACK(lq_color, tx_resp->reduced_tpc);
 
-            if (!awdlFrame)
+            struct ieee80211com *txIC = txd->ic ?: &sc->sc_ic;
+            if (!awdlFrame && txIC == &sc->sc_ic)
                 ieee80211_tx_status(sc, info, tid, txd->fc, ssn);
 
-            const uint8_t sta_id = txd->in ? txd->in->in_sta_id : IWM_STATION_ID;
+            const uint8_t sta_id = txd->sta_id ? txd->sta_id :
+                (txd->in ? txd->in->in_sta_id : IWM_STATION_ID);
             if (sta_id == IWM_AWDL_STA_ID) {
                 if ((status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS ||
                     (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_DIRECT_DONE) {
@@ -1719,9 +1732,10 @@ iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
 
 #define TB0_SIZE 20
 int ItlIwm::
-iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
+iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
+       struct ieee80211com *selectedIC)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211com *ic = selectedIC ?: &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ni;
     struct iwm_tx_ring *ring;
     struct iwm_tx_data *data;
@@ -1741,7 +1755,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     int i, totlen, hasqos;
     int rtsthres = ic->ic_rtsthreshold;
     int qid;
-    const int awdl = in->in_sta_id == IWM_AWDL_STA_ID;
+    const int awdl = ic == &sc->sc_ic && in->in_sta_id == IWM_AWDL_STA_ID;
+    const bool sap = ic == sc->sc_sap.stack;
     uint16_t len, tb1_len;
     
     wh = mtod(m, struct ieee80211_frame *);
@@ -1771,14 +1786,21 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
      * client mode; the firmware's station table contains only one entry
      * which represents our access point.
      */
-    if (awdl)
+    if (sap)
+        qid = container_of(sc, ItlIwm, com)->iwm_sap_queue(sc, wh);
+    else if (awdl)
         qid = type == IEEE80211_FC0_TYPE_DATA ? sc->sc_awdl_data_qid : sc->sc_awdl_mgmt_qid;
     else if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))
         qid = IWM_DQA_MIN_MGMT_QUEUE + ac;
     else
         qid = ac;
+
+    if (qid < 0 || qid >= (int)nitems(sc->txq)) {
+        mbuf_freem(m);
+        return ENXIO;
+    }
     
-    if (hasqos && !awdl) {
+    if (hasqos && !awdl && !sap) {
         struct ieee80211_tx_ba *ba;
         uint16_t qos = ieee80211_get_qos(wh);
         int qostid = qos & IEEE80211_QOS_TID;
@@ -1869,7 +1891,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         totlen = mbuf_pkthdr_len(m);
     } else if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
         k = ieee80211_get_txkey(ic, wh, ni);
-        if ((k->k_flags & IEEE80211_KEY_GROUP) ||
+        if ((!sap && (k->k_flags & IEEE80211_KEY_GROUP)) ||
             (k->k_cipher != IEEE80211_CIPHER_CCMP &&
              (k->k_cipher != IEEE80211_CIPHER_GCMP_256 ||
               !(ic->ic_caps & IEEE80211_C_GCMP_256)))) {
@@ -1908,7 +1930,11 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         flags |= (IWM_TX_CMD_FLG_ACK | IWM_TX_CMD_FLG_BAR);
     }
     
-    tx->sta_id = ic->ic_opmode == IEEE80211_M_MONITOR ? IWM_MONITOR_STA_ID : in->in_sta_id;
+    tx->sta_id = sap ? (type == IEEE80211_FC0_TYPE_MGT ?
+        IWM_SAP_BCAST_STA_ID :
+        (IEEE80211_IS_MULTICAST(wh->i_addr1) ? IWM_SAP_MCAST_STA_ID :
+         in->in_sta_id)) :
+        (ic->ic_opmode == IEEE80211_M_MONITOR ? IWM_MONITOR_STA_ID : in->in_sta_id);
     
     if (type == IEEE80211_FC0_TYPE_MGT) {
         if (subtype == IEEE80211_FC0_SUBTYPE_ASSOC_REQ ||
@@ -1987,6 +2013,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     }
     data->m = m;
     data->in = in;
+    data->ic = ic;
+    data->sta_id = tx->sta_id;
     data->txmcs = ni->ni_txmcs;
     data->txrate = ni->ni_txrate;
     data->totlen = totlen;
@@ -2317,6 +2345,13 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         colors[id] = sc->sc_awdl_node->in_phyctxt->color;
         if (sc->sc_awdl_listener_up)
             n_ifs[id] = 1;
+    }
+    if (sc->sc_sap.active && sc->sc_sap.phy.channel) {
+        id = sc->sc_sap.phy.id;
+        if (id < IWM_MAX_BINDINGS) {
+            colors[id] = sc->sc_sap.phy.color;
+            n_ifs[id] = 1;
+        }
     }
 
     
@@ -5188,6 +5223,8 @@ iwm_watchdog(struct _ifnet *ifp)
     }
     
     ieee80211_watchdog(ifp);
+    if (sc->sc_sap.active && sc->sc_sap.stack)
+        ieee80211_watchdog(&sc->sc_sap.stack->ic_if);
 }
 
 int ItlIwm::

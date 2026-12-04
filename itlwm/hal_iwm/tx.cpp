@@ -129,10 +129,13 @@ iwm_txd_done(struct iwm_softc *sc, struct iwm_tx_data *txd)
      * ownership before freeing: mbuf release may invoke an external callback. */
     mbuf_t m = txd->m;
     struct iwm_node *in = txd->in;
+    struct ieee80211com *ic = txd->ic ?: &sc->sc_ic;
     if (in)
-        ieee80211_m4_tx_drop(&sc->sc_ic, &in->in_ni, ieee80211_m4_tx_cookie(m));
+        ieee80211_m4_tx_drop(ic, &in->in_ni, ieee80211_m4_tx_cookie(m));
     txd->m = NULL;
     txd->in = NULL;
+    txd->ic = NULL;
+    txd->sta_id = 0;
     txd->totlen = 0;
     txd->txmcs = 0;
     txd->txrate = 0;
@@ -141,7 +144,7 @@ iwm_txd_done(struct iwm_softc *sc, struct iwm_tx_data *txd)
     if (m)
         mbuf_freem(m);
     if (in)
-        ieee80211_release_node(&sc->sc_ic, &in->in_ni);
+        ieee80211_release_node(ic, &in->in_ni);
 }
 
 void ItlIwm::

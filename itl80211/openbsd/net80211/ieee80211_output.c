@@ -1957,7 +1957,8 @@ ieee80211_get_probe_resp(struct ieee80211com *ic, struct ieee80211_node *ni)
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ic->ic_bss->ni_rsnprotos & IEEE80211_PROTO_WPA)) ?
 		2 + IEEE80211_WPAIE_MAXLEN : 0) +
-	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0));
+	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0) +
+	    (ic->ic_opmode == IEEE80211_M_HOSTAP ? ic->ic_sap_ie_len : 0));
 	if (m == NULL)
 		return NULL;
 
@@ -1976,8 +1977,13 @@ ieee80211_get_probe_resp(struct ieee80211com *ic, struct ieee80211_node *ni)
 	if (rs->rs_nrates > IEEE80211_RATE_SIZE)
 		frm = ieee80211_add_xrates(frm, rs);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
-	    (ic->ic_bss->ni_rsnprotos & IEEE80211_PROTO_RSN))
-		frm = ieee80211_add_rsn(frm, ic, ic->ic_bss);
+	    (ic->ic_bss->ni_rsnprotos & IEEE80211_PROTO_RSN)) {
+		if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_sap_rsn_ie_len) {
+			memcpy(frm, ic->ic_sap_rsn_ie, ic->ic_sap_rsn_ie_len);
+			frm += ic->ic_sap_rsn_ie_len;
+		} else
+			frm = ieee80211_add_rsn(frm, ic, ic->ic_bss);
+	}
 	if (ic->ic_flags & IEEE80211_F_QOS)
 		frm = ieee80211_add_edca_params(frm, ic);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
@@ -1987,6 +1993,10 @@ ieee80211_get_probe_resp(struct ieee80211com *ic, struct ieee80211_node *ni)
 		frm = ieee80211_add_htcaps(frm, ic);
 		frm = ieee80211_add_htop(frm, ic);
 		frm = ieee80211_add_wme_param(frm, ic);
+	}
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_sap_ie_len) {
+		memcpy(frm, ic->ic_sap_ie, ic->ic_sap_ie_len);
+		frm += ic->ic_sap_ie_len;
 	}
 
     size_t l = frm - mtod(m, u_int8_t *);
@@ -2381,7 +2391,8 @@ ieee80211_get_assoc_resp(struct ieee80211com *ic, struct ieee80211_node *ni,
 		2 + rs->rs_nrates - IEEE80211_RATE_SIZE : 0) +
 	    ((ni->ni_flags & IEEE80211_NODE_QOS) ? 2 + 18 : 0) +
 	    ((status == IEEE80211_STATUS_TRY_AGAIN_LATER) ? 2 + 7 : 0) +
-	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0));
+	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0) +
+	    (ic->ic_opmode == IEEE80211_M_HOSTAP ? ic->ic_sap_ie_len : 0));
 	if (m == NULL)
 		return NULL;
 
@@ -2945,7 +2956,8 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ni->ni_rsnprotos & IEEE80211_PROTO_WPA)) ?
 		2 + IEEE80211_WPAIE_MAXLEN : 0) +
-	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0));
+	    ((ic->ic_flags & IEEE80211_F_HTON) ? 28 + 24 + 26 : 0) +
+	    (ic->ic_opmode == IEEE80211_M_HOSTAP ? ic->ic_sap_ie_len : 0));
 	if (m == NULL)
 		return NULL;
 
@@ -2981,8 +2993,13 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 	if (rs->rs_nrates > IEEE80211_RATE_SIZE)
 		frm = ieee80211_add_xrates(frm, rs);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
-	    (ni->ni_rsnprotos & IEEE80211_PROTO_RSN))
-		frm = ieee80211_add_rsn(frm, ic, ni);
+	    (ni->ni_rsnprotos & IEEE80211_PROTO_RSN)) {
+		if (ic->ic_sap_rsn_ie_len) {
+			memcpy(frm, ic->ic_sap_rsn_ie, ic->ic_sap_rsn_ie_len);
+			frm += ic->ic_sap_rsn_ie_len;
+		} else
+			frm = ieee80211_add_rsn(frm, ic, ni);
+	}
 	if (ic->ic_flags & IEEE80211_F_QOS)
 		frm = ieee80211_add_edca_params(frm, ic);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
@@ -2992,6 +3009,10 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 		frm = ieee80211_add_htcaps(frm, ic);
 		frm = ieee80211_add_htop(frm, ic);
 		frm = ieee80211_add_wme_param(frm, ic);
+	}
+	if (ic->ic_sap_ie_len) {
+		memcpy(frm, ic->ic_sap_ie, ic->ic_sap_ie_len);
+		frm += ic->ic_sap_ie_len;
 	}
 
     size_t l = frm - mtod(m, u_int8_t *);

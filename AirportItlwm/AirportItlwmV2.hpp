@@ -160,6 +160,22 @@ public:
     virtual SInt32 apple80211SkywalkRequest(UInt,int,IO80211SkywalkInterface *,void *) AIRPORT_LEGACY_OVERRIDE;
     virtual SInt32 apple80211SkywalkRequest(UInt,int,IO80211SkywalkInterface *,void *,void *) AIRPORT_LEGACY_OVERRIDE;
 
+    virtual bool attachVirtualInterface(IO80211VirtualInterface **, ether_addr *,
+                                        UInt, bool) override;
+    virtual bool detachVirtualInterface(IO80211VirtualInterface *, bool) override;
+
+    IOReturn startSoftAP(class AirportItlwmSapInterface *, apple80211_network_data *);
+    IOReturn stopSoftAP();
+    IOReturn configureSoftAP(ItlSapAction, const void *);
+    IOReturn installSoftAPKey(const ItlSapKey &, bool);
+    IOReturn addSoftAPStation(const uint8_t *, uint16_t);
+    IOReturn removeSoftAPStation(const uint8_t *, uint16_t);
+    IOReturn transmitSoftAP(mbuf_t);
+    IOReturn kickSoftAPStation(const uint8_t *, uint16_t);
+    struct ieee80211com *getSoftAPController() const;
+    IOReturn createSapInterface(apple80211_virt_if_create_data *);
+    void destroySapInterface();
+
     bool createMediumTables(const IONetworkMedium **primary);
     void releaseAll();
     void watchdogAction(IOTimerEventSource *timer);
@@ -283,6 +299,7 @@ public:
     bool fAWDLEnabled;
 #ifdef ITL_AWDL_TARGET
     class AirportItlwmAWDLInterface *fAWDLIf;
+    class AirportItlwmSapInterface *fSapIf;
     class AirportItlwmLowLatencyInterface *fLLWIf;
     class AirportItlwmLowLatencyEthernetInterface *fLLWBsdIf;
     bool fCreatingLLW;

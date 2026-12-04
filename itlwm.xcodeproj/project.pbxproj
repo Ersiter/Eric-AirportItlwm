@@ -164,6 +164,7 @@
 		35CBE6AE251CB89700435CBC /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		35CBE6AF251CB89700435CBC /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		35CBE6B0251CB89700435CBC /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B21 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		35CBE6B1251CB89700435CBC /* AirportSTAIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDC25022F8C000F77FF /* AirportSTAIOCTL.cpp */; };
 		35CBE6B2251CB89700435CBC /* AirportItlwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BBD25021C9C000F77FF /* AirportItlwm.cpp */; };
 		35CBE6B3251CB89700435CBC /* AirportVirtualIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDE25022FB5000F77FF /* AirportVirtualIOCTL.cpp */; };
@@ -240,6 +241,7 @@
 		35CBE718251CB8BF00435CBC /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		35CBE719251CB8BF00435CBC /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		35CBE71A251CB8BF00435CBC /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B22 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		35CBE71B251CB8BF00435CBC /* AirportSTAIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDC25022F8C000F77FF /* AirportSTAIOCTL.cpp */; };
 		35CBE71C251CB8BF00435CBC /* AirportItlwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BBD25021C9C000F77FF /* AirportItlwm.cpp */; };
 		35CBE71D251CB8BF00435CBC /* AirportVirtualIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDE25022FB5000F77FF /* AirportVirtualIOCTL.cpp */; };
@@ -316,6 +318,7 @@
 		35CBE783251CB8CA00435CBC /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		35CBE784251CB8CA00435CBC /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		35CBE785251CB8CA00435CBC /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B23 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		35CBE786251CB8CA00435CBC /* AirportSTAIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDC25022F8C000F77FF /* AirportSTAIOCTL.cpp */; };
 		35CBE787251CB8CA00435CBC /* AirportItlwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BBD25021C9C000F77FF /* AirportItlwm.cpp */; };
 		35CBE788251CB8CA00435CBC /* AirportVirtualIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDE25022FB5000F77FF /* AirportVirtualIOCTL.cpp */; };
@@ -531,6 +534,7 @@
 		F897ED0B266EFF93005EE8F7 /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		F897ED0C266EFF93005EE8F7 /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		F897ED0D266EFF93005EE8F7 /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B24 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F897ED0E266EFF93005EE8F7 /* AirportSTAIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDC25022F8C000F77FF /* AirportSTAIOCTL.cpp */; };
 		F897ED0F266EFF93005EE8F7 /* AirportItlwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BBD25021C9C000F77FF /* AirportItlwm.cpp */; };
 		F897ED10266EFF93005EE8F7 /* AirportVirtualIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDE25022FB5000F77FF /* AirportVirtualIOCTL.cpp */; };
@@ -559,6 +563,7 @@
 		F89B6BED2502315B000F77FF /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		F89B6BEE2502315B000F77FF /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		F89B6BEF2502315B000F77FF /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B25 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F89B6BF025023162000F77FF /* ItlIwx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8D6CD642442E8F200D2A454 /* ItlIwx.cpp */; };
 		4C2A8256483DFF4572B0B6C8 /* ItlIwxApi86.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2FCFFCACFACE2B6B898E0941 /* ItlIwxApi86.cpp */; };
 		B9345A3CE8712AA37ABE46C9 /* ItlIwxMld.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6805B64BC9316BE1F210EADC /* ItlIwxMld.cpp */; };
@@ -628,6 +633,12 @@
 		A1B2C3D4E5F60718293A4B12 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
 		A1B2C3D4E5F60718293A4B13 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */; };
 		A1B2C3D4E5F60718293A4B14 /* AirportItlwmAWDLPlane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */; };
+		B1C2D3E4F5061728394A5B11 /* AirportItlwmSapInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B01 /* AirportItlwmSapInterface.cpp */; };
+		B1C2D3E4F5061728394A5B12 /* AirportItlwmSapInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B01 /* AirportItlwmSapInterface.cpp */; };
+		B1C2D3E4F5061728394A5B13 /* AirportItlwmSapInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B01 /* AirportItlwmSapInterface.cpp */; };
+		B1C2D3E4F5061728394A5B21 /* ItlIwxSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */; };
+		B1C2D3E4F5061728394A5B22 /* ItlIwxSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */; };
+		B1C2D3E4F5061728394A5B23 /* ItlIwxSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */; };
 		F8A028732A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */; };
 		F8A0287F2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */; };
 		F8A028802A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8A0287E2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp */; };
@@ -717,12 +728,14 @@
 		F8AE654B285471560085B4CF /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		F8AE654C285471560085B4CF /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		F8AE654D285471560085B4CF /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B26 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F8AE654E285471560085B4CF /* AirportSTAIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDC25022F8C000F77FF /* AirportSTAIOCTL.cpp */; };
 		F8AE654F285471560085B4CF /* AirportItlwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BBD25021C9C000F77FF /* AirportItlwm.cpp */; };
 		F8AE6550285471560085B4CF /* AirportVirtualIOCTL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BDE25022FB5000F77FF /* AirportVirtualIOCTL.cpp */; };
 		F8AE6551285471560085B4CF /* AirportAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F89B6BE025022FC7000F77FF /* AirportAWDL.cpp */; };
 		F8AE6553285471560085B4CF /* libkmod.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5088ECBC252884870068A63D /* libkmod.a */; };
 		F8AF3A3124F9F35B008911C1 /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B27 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F8AF3A3224F9F35B008911C1 /* ItlIwm.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8AF3A3024F9F35B008911C1 /* ItlIwm.hpp */; };
 		F8B210AB2A2EC2680043ECBD /* debug.h in Headers */ = {isa = PBXBuildFile; fileRef = F89B6C2225027609000F77FF /* debug.h */; };
 		F8B210AC2A2EC2680043ECBD /* IOSkywalkEthernetInterface.h in Headers */ = {isa = PBXBuildFile; fileRef = F89B6BD025021E66000F77FF /* IOSkywalkEthernetInterface.h */; };
@@ -809,6 +822,7 @@
 		F8B210FD2A2EC2680043ECBD /* power.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D323FCF3E6009FBA6C /* power.cpp */; };
 		F8B210FE2A2EC2680043ECBD /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		F8B210FF2A2EC2680043ECBD /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B28 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F8B211052A2EC2680043ECBD /* libkmod.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5088ECBC252884870068A63D /* libkmod.a */; };
 		F8C2EC4F2408031A007A9422 /* ieee80211_proto.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC2F24080319007A9422 /* ieee80211_proto.c */; };
 		F8C2EC502408031A007A9422 /* _string.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3024080319007A9422 /* _string.c */; };
@@ -980,6 +994,8 @@
 		F8D94CEC2B9ABFE20081A3C4 /* scan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 024A08D523FCF4D7009FBA6C /* scan.cpp */; };
 		F8D94CED2B9ABFE20081A3C4 /* IOPCIEDeviceWrapper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */; };
 		F8D94CEE2B9ABFE20081A3C4 /* ItlIwm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */; };
+		B1C2D3E4F5061728394A5B29 /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
+		B1C2D3E4F5061728394A5B2A /* ItlIwmSap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */; };
 		F8D94CF02B9ABFE20081A3C4 /* libkmod.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5088ECBC252884870068A63D /* libkmod.a */; };
 		F8E49A14249B923500BE6868 /* ItlNetworkUserClient.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8E49A12249B923500BE6868 /* ItlNetworkUserClient.cpp */; };
 		F8E49A15249B923500BE6868 /* ItlNetworkUserClient.hpp in Headers */ = {isa = PBXBuildFile; fileRef = F8E49A13249B923500BE6868 /* ItlNetworkUserClient.hpp */; };
@@ -1261,6 +1277,9 @@
 		3C6104E34D78EB99C79D1C20 /* AirportItlwmAWDLInterface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmAWDLInterface.cpp; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmAWDLPlane.cpp; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B02 /* AirportItlwmAWDLPlane.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmAWDLPlane.hpp; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A5B01 /* AirportItlwmSapInterface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmSapInterface.cpp; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A5B02 /* AirportItlwmSapInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmSapInterface.hpp; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxSap.cpp; sourceTree = "<group>"; };
 		2E6D566CA46BA72CA517E7E5 /* AirportItlwmAWDLInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmAWDLInterface.hpp; sourceTree = "<group>"; };
 		F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AirportItlwmSkywalkInterface.hpp; sourceTree = "<group>"; };
 		F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = IOPCIEDeviceWrapper.cpp; sourceTree = "<group>"; };
@@ -1270,6 +1289,7 @@
 		F8A763892766B95F004606BE /* iwlwifi-so-a0-gf4-a0.pnvm */ = {isa = PBXFileReference; lastKnownFileType = file; path = "iwlwifi-so-a0-gf4-a0.pnvm"; sourceTree = "<group>"; };
 		F8AE6558285471560085B4CF /* AirportItlwm.kext */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirportItlwm.kext; sourceTree = BUILT_PRODUCTS_DIR; };
 		F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwm.cpp; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwmSap.cpp; sourceTree = "<group>"; };
 		F8AF3A3024F9F35B008911C1 /* ItlIwm.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = ItlIwm.hpp; sourceTree = "<group>"; };
 		F8B2110A2A2EC2680043ECBD /* AirportItlwm.kext */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirportItlwm.kext; sourceTree = BUILT_PRODUCTS_DIR; };
 		F8B783AF240B9F87004C9777 /* _ifq.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = _ifq.h; sourceTree = "<group>"; };
@@ -1756,6 +1776,8 @@
 				2E6D566CA46BA72CA517E7E5 /* AirportItlwmAWDLInterface.hpp */,
 				A1B2C3D4E5F60718293A4B01 /* AirportItlwmAWDLPlane.cpp */,
 				A1B2C3D4E5F60718293A4B02 /* AirportItlwmAWDLPlane.hpp */,
+				B1C2D3E4F5061728394A5B01 /* AirportItlwmSapInterface.cpp */,
+				B1C2D3E4F5061728394A5B02 /* AirportItlwmSapInterface.hpp */,
 				F8A028712A4A7FE100C6DE90 /* AirportItlwmSkywalkInterface.hpp */,
 				F8A0287D2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp */,
 				F8A0287E2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.hpp */,
@@ -1770,6 +1792,7 @@
 				F8D6CD6D2442F20C00D2A454 /* if_iwxvar.h */,
 				F8D6CD622442E8F200D2A454 /* ItlIwx.hpp */,
 				F8D6CD642442E8F200D2A454 /* ItlIwx.cpp */,
+				B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */,
 				2FCFFCACFACE2B6B898E0941 /* ItlIwxApi86.cpp */,
 				6805B64BC9316BE1F210EADC /* ItlIwxMld.cpp */,
 				B128BCB3B843CA6787661F3E /* if_iwxapi86.h */,
@@ -1799,6 +1822,7 @@
 				024A08D523FCF4D7009FBA6C /* scan.cpp */,
 				F837C91C2724577F00B2C499 /* coex.cpp */,
 				F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */,
+				B1C2D3E4F5061728394A5B20 /* ItlIwmSap.cpp */,
 				F8AF3A3024F9F35B008911C1 /* ItlIwm.hpp */,
 				A5DD111326D93B5F00BA01EF /* rs.cpp */,
 				A5DD111426D93B5F00BA01EF /* rs.h */,
@@ -2765,6 +2789,7 @@
 				F8C2EC572408031A007A9422 /* timeout.c in Sources */,
 				F837C91D2724577F00B2C499 /* coex.cpp in Sources */,
 				F8AF3A3124F9F35B008911C1 /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B27 /* ItlIwmSap.cpp in Sources */,
 				F88D2B3D2414E64000BBE700 /* sha1-pbkdf2.c in Sources */,
 				024A08D623FCF4D7009FBA6C /* scan.cpp in Sources */,
 				A5FA2AE428A797B200847103 /* _ifq.cpp in Sources */,
@@ -2898,6 +2923,7 @@
 				35CBE6AE251CB89700435CBC /* power.cpp in Sources */,
 				35CBE6AF251CB89700435CBC /* scan.cpp in Sources */,
 				35CBE6B0251CB89700435CBC /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B21 /* ItlIwmSap.cpp in Sources */,
 				35CBE6B1251CB89700435CBC /* AirportSTAIOCTL.cpp in Sources */,
 				35CBE6B2251CB89700435CBC /* AirportItlwm.cpp in Sources */,
 				35CBE6B3251CB89700435CBC /* AirportVirtualIOCTL.cpp in Sources */,
@@ -2983,6 +3009,7 @@
 				35CBE718251CB8BF00435CBC /* power.cpp in Sources */,
 				35CBE719251CB8BF00435CBC /* scan.cpp in Sources */,
 				35CBE71A251CB8BF00435CBC /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B22 /* ItlIwmSap.cpp in Sources */,
 				35CBE71B251CB8BF00435CBC /* AirportSTAIOCTL.cpp in Sources */,
 				35CBE71C251CB8BF00435CBC /* AirportItlwm.cpp in Sources */,
 				35CBE71D251CB8BF00435CBC /* AirportVirtualIOCTL.cpp in Sources */,
@@ -3068,6 +3095,7 @@
 				35CBE783251CB8CA00435CBC /* power.cpp in Sources */,
 				35CBE784251CB8CA00435CBC /* scan.cpp in Sources */,
 				35CBE785251CB8CA00435CBC /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B23 /* ItlIwmSap.cpp in Sources */,
 				35CBE786251CB8CA00435CBC /* AirportSTAIOCTL.cpp in Sources */,
 				35CBE787251CB8CA00435CBC /* AirportItlwm.cpp in Sources */,
 				35CBE788251CB8CA00435CBC /* AirportVirtualIOCTL.cpp in Sources */,
@@ -3154,6 +3182,7 @@
 				F897ED0C266EFF93005EE8F7 /* scan.cpp in Sources */,
 				A5A0C5292A501E6800EF9328 /* arp.c in Sources */,
 				F897ED0D266EFF93005EE8F7 /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B24 /* ItlIwmSap.cpp in Sources */,
 				F897ED0E266EFF93005EE8F7 /* AirportSTAIOCTL.cpp in Sources */,
 				F897ED0F266EFF93005EE8F7 /* AirportItlwm.cpp in Sources */,
 				F897ED10266EFF93005EE8F7 /* AirportVirtualIOCTL.cpp in Sources */,
@@ -3239,6 +3268,7 @@
 				F89B6BED2502315B000F77FF /* power.cpp in Sources */,
 				F89B6BEE2502315B000F77FF /* scan.cpp in Sources */,
 				F89B6BEF2502315B000F77FF /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B25 /* ItlIwmSap.cpp in Sources */,
 				F89B6BDD25022F8C000F77FF /* AirportSTAIOCTL.cpp in Sources */,
 				F89B6BBE25021C9C000F77FF /* AirportItlwm.cpp in Sources */,
 				F89B6BDF25022FB5000F77FF /* AirportVirtualIOCTL.cpp in Sources */,
@@ -3325,6 +3355,7 @@
 				F8AE654C285471560085B4CF /* scan.cpp in Sources */,
 				A5A0C52A2A501E6800EF9328 /* arp.c in Sources */,
 				F8AE654D285471560085B4CF /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B26 /* ItlIwmSap.cpp in Sources */,
 				F8AE654E285471560085B4CF /* AirportSTAIOCTL.cpp in Sources */,
 				F8AE654F285471560085B4CF /* AirportItlwm.cpp in Sources */,
 				F8AE6550285471560085B4CF /* AirportVirtualIOCTL.cpp in Sources */,
@@ -3338,6 +3369,8 @@
 			files = (
 				A1B2C3D4E5F60718293A4B13 /* AirportItlwmAWDLInterface.cpp in Sources */,
 				A1B2C3D4E5F60718293A4B14 /* AirportItlwmAWDLPlane.cpp in Sources */,
+				B1C2D3E4F5061728394A5B13 /* AirportItlwmSapInterface.cpp in Sources */,
+				B1C2D3E4F5061728394A5B23 /* ItlIwxSap.cpp in Sources */,
 				92E8B6A4EA4843A8938C77E0 /* ec_p256_m31.c in Sources */,
 				EC3B7A0BEA164FE585AB0443 /* i31.c in Sources */,
 				C289FEC63AA74E2F98F2F2AC /* ieee80211_sae.c in Sources */,
@@ -3416,6 +3449,7 @@
 				F8B210FE2A2EC2680043ECBD /* scan.cpp in Sources */,
 				F8A0287F2A4A80EA00C6DE90 /* IOPCIEDeviceWrapper.cpp in Sources */,
 				F8B210FF2A2EC2680043ECBD /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B28 /* ItlIwmSap.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3428,6 +3462,8 @@
 				D46644B68CFC4A469AF7F14D /* ieee80211_sae.c in Sources */,
 				1EE81010096D5892BA04A0E1 /* AirportItlwmAWDLInterface.cpp in Sources */,
 				A1B2C3D4E5F60718293A4B11 /* AirportItlwmAWDLPlane.cpp in Sources */,
+				B1C2D3E4F5061728394A5B11 /* AirportItlwmSapInterface.cpp in Sources */,
+				B1C2D3E4F5061728394A5B21 /* ItlIwxSap.cpp in Sources */,
 				A7D000012026100700000001 /* ItlDma.cpp in Sources */,
 				F8D94CA62B9ABFE20081A3C4 /* rs.cpp in Sources */,
 				F8D94CA72B9ABFE20081A3C4 /* _mbuf.cpp in Sources */,
@@ -3506,6 +3542,7 @@
 				F8D94CEC2B9ABFE20081A3C4 /* scan.cpp in Sources */,
 				F8D94CED2B9ABFE20081A3C4 /* IOPCIEDeviceWrapper.cpp in Sources */,
 				F8D94CEE2B9ABFE20081A3C4 /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B29 /* ItlIwmSap.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3515,6 +3552,8 @@
 			files = (
 				7C41E0B35A2D4F8E9B6A1D03 /* AirportItlwmAWDLInterface.cpp in Sources */,
 				A1B2C3D4E5F60718293A4B12 /* AirportItlwmAWDLPlane.cpp in Sources */,
+				B1C2D3E4F5061728394A5B12 /* AirportItlwmSapInterface.cpp in Sources */,
+				B1C2D3E4F5061728394A5B22 /* ItlIwxSap.cpp in Sources */,
 				E6B00D0FB5D540779710EAF1 /* ec_p256_m31.c in Sources */,
 				B31CA34654BF4976A305CCE7 /* i31.c in Sources */,
 				1113DC0822F6441DB271CD90 /* ieee80211_sae.c in Sources */,
@@ -3595,6 +3634,7 @@
 				F8D94CEC2B9ABFE20081A3C4 /* scan.cpp in Sources */,
 				F8D94CED2B9ABFE20081A3C4 /* IOPCIEDeviceWrapper.cpp in Sources */,
 				F8D94CEE2B9ABFE20081A3C4 /* ItlIwm.cpp in Sources */,
+				B1C2D3E4F5061728394A5B2A /* ItlIwmSap.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

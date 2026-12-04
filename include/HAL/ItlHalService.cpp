@@ -51,18 +51,36 @@ struct ItlHalService::EapolWork {
 void ItlHalService::
 enableEapolWorker(struct taskq *queue)
 {
-    auto *ic = get80211Controller();
+    enableEapolWorker(get80211Controller(), queue);
+}
+
+void ItlHalService::
+enableEapolWorker(struct ieee80211com *ic, struct taskq *queue)
+{
+    if (!ic || !queue)
+        return;
     eapolQueue = queue;
     static const char taskName[sizeof(authorizationTask.name)] = "itl_m4_authorize";
     task_set(&authorizationTask, [](void *arg) {
         auto *owner = static_cast<ItlHalService *>(arg);
+        auto *ic = owner->get80211Controller();
         owner->getMainCommandGate()->runAction(
             [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
                 ieee80211_m4_authorize(ic);
                 return kIOReturnSuccess;
-            }, owner->get80211Controller());
+            }, ic);
         owner->release();
     }, this, taskName);
+    task_set(&sapAuthorizationTask, [](void *arg) {
+        auto *ic = static_cast<struct ieee80211com *>(arg);
+        auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
+        owner->getMainCommandGate()->runAction(
+            [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
+                ieee80211_m4_authorize(ic);
+                return kIOReturnSuccess;
+            }, ic);
+        owner->release();
+    }, ic, taskName);
     ic->ic_eapol_worker = this;
     ic->ic_defer_eapol_key_input = deferEapol;
     ic->ic_schedule_m4_authorize = scheduleAuthorization;
@@ -90,7 +108,9 @@ scheduleAuthorization(struct ieee80211com *ic)
 {
     auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
     owner->retain();
-    if (!task_add(owner->eapolQueue, &owner->authorizationTask))
+    struct task *task = ic == owner->get80211Controller() ?
+        &owner->authorizationTask : &owner->sapAuthorizationTask;
+    if (!task_add(owner->eapolQueue, task))
         owner->release();
 }
 
@@ -134,7 +154,9 @@ runEapolWork(void *arg)
             auto *work = static_cast<EapolWork *>(arg);
             auto *ic = work->ic;
             if (work->ni->ni_assoc_gen == work->assoc_gen &&
-                (ic->ic_opmode != IEEE80211_M_STA ||
+                ((ic->ic_opmode == IEEE80211_M_HOSTAP &&
+                    ic->ic_state == IEEE80211_S_RUN) ||
+                 ic->ic_opmode != IEEE80211_M_STA ||
                  (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss == work->ni)))
                 ieee80211_eapol_key_input(ic, work->m, work->ni);
             else

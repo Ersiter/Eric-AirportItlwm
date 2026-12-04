@@ -987,7 +987,8 @@ ieee80211_create_ibss(struct ieee80211com* ic, struct ieee80211_channel *chan)
     ni->ni_rstamp = 0;
     memset(ni->ni_tstamp, 0, sizeof(ni->ni_tstamp));
     ni->ni_intval = ic->ic_lintval;
-    ni->ni_capinfo = IEEE80211_CAPINFO_IBSS;
+    ni->ni_capinfo = ic->ic_opmode == IEEE80211_M_HOSTAP ?
+        IEEE80211_CAPINFO_ESS : IEEE80211_CAPINFO_IBSS;
     if (ic->ic_flags & IEEE80211_F_WEPON)
         ni->ni_capinfo |= IEEE80211_CAPINFO_PRIVACY;
     if (ic->ic_flags & IEEE80211_F_HTON) {

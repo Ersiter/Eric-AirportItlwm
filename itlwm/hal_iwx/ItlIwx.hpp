@@ -155,6 +155,15 @@ public:
     IOReturn applyMacAddress() override;
     void leaveNetwork() override;
     virtual struct ieee80211com *get80211Controller() override;
+    IOReturn startSoftAP(const ItlSapConfig &) override;
+    IOReturn stopSoftAP() override;
+    IOReturn configureSoftAP(ItlSapAction, const void *) override;
+    IOReturn installSoftAPKey(const ItlSapKey &, bool) override;
+    IOReturn addSoftAPStation(const uint8_t *, uint16_t) override;
+    IOReturn removeSoftAPStation(const uint8_t *, uint16_t) override;
+    IOReturn transmitSoftAP(mbuf_t) override;
+    IOReturn kickSoftAPStation(const uint8_t *, uint16_t) override;
+    struct ieee80211com *getSoftAPController() override;
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
@@ -347,11 +356,13 @@ public:
             struct iwx_rx_data *);
     int    iwx_get_noise(const uint8_t *);
     int    iwx_rx_hwdecrypt(struct iwx_softc *, mbuf_t, uint32_t,
-            struct ieee80211_rxinfo *);
+            struct ieee80211_rxinfo *, struct ieee80211com * = nullptr);
     int    iwx_ccmp_decap(struct iwx_softc *, mbuf_t,
-                          struct ieee80211_node *, struct ieee80211_rxinfo *);
+                          struct ieee80211_node *, struct ieee80211_rxinfo *,
+                          struct ieee80211com * = nullptr);
     void    iwx_rx_frame(struct iwx_softc *, mbuf_t, int, uint32_t, int, int,
-           uint32_t, struct ieee80211_rxinfo *, struct mbuf_list *);
+           uint32_t, struct ieee80211_rxinfo *, struct mbuf_list *,
+           struct ieee80211com * = nullptr);
     void iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
                         size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml);
     void    iwx_rx_tx_cmd_single(struct iwx_softc *, struct iwx_rx_packet *,
@@ -462,6 +473,35 @@ public:
     static void iwx_ftm_timeout(void *);
     void iwx_ftm_response(struct iwx_softc *, struct iwx_rx_packet *);
     int iwx_awdl_ch6_tx_setup(struct iwx_softc *);
+    int iwx_sap_setup(struct iwx_softc *);
+    int iwx_sap_setup_legacy(struct iwx_softc *);
+    int iwx_sap_teardown(struct iwx_softc *);
+    int iwx_sap_teardown_legacy(struct iwx_softc *);
+    int iwx_sap_demote_awdl(struct iwx_softc *);
+    int iwx_sap_restore_awdl(struct iwx_softc *);
+    int iwx_sap_beacon(struct iwx_softc *);
+    int iwx_sap_update_ies(struct iwx_softc *);
+    int iwx_sap_change_channel(struct iwx_softc *, uint8_t);
+    int iwx_sap_update_quota(struct iwx_softc *);
+    int iwx_sap_add_client(struct iwx_softc *, const uint8_t *, uint16_t);
+    int iwx_sap_add_client_legacy(struct iwx_softc *, const uint8_t *, uint16_t);
+    int iwx_sap_remove_client(struct iwx_softc *, const uint8_t *, uint16_t);
+    int iwx_sap_install_key(struct iwx_softc *, const ItlSapKey &, bool);
+    int iwx_sap_install_key_legacy(struct iwx_softc *, const ItlSapKey &, bool);
+    int iwx_sap_tx_mpdu(struct iwx_softc *, struct ieee80211com *, mbuf_t,
+                        struct ieee80211_node *, int);
+    uint8_t iwx_sap_channel(struct iwx_softc *, uint8_t);
+    uint8_t iwx_sap_alloc_tsf(struct iwx_softc *);
+    void iwx_sap_free_tsf(struct iwx_softc *, uint8_t);
+    struct ieee80211com *iwx_rx_ic(struct iwx_softc *,
+                                   const struct ieee80211_frame *);
+    static void iwx_sap_start(struct _ifnet *);
+    static void iwx_sap_newassoc(struct ieee80211com *, struct ieee80211_node *, int);
+    static void iwx_sap_node_leave(struct ieee80211com *, struct ieee80211_node *);
+    static int iwx_sap_set_key(struct ieee80211com *, struct ieee80211_node *,
+                               struct ieee80211_key *);
+    static void iwx_sap_delete_key(struct ieee80211com *, struct ieee80211_node *,
+                                   struct ieee80211_key *);
 
     static bool iwx_legacy_ready(const struct iwx_softc *);
     void   iwx_legacy_ba_step(struct iwx_softc *, struct iwx_legacy_peer &, struct iwx_legacy_ba_request &);

@@ -2262,6 +2262,11 @@ ieee80211_set_link_state(struct ieee80211com *ic, int nstate)
 	struct _ifnet *ifp = &ic->ic_if;
     int link_state;
 
+    if (ic->ic_link_state_handler) {
+        ic->ic_link_state_handler(ic, nstate == LINK_STATE_UP);
+        return;
+    }
+
 #ifdef AIRPORT_WCL
     if (ic->ic_opmode == IEEE80211_M_STA &&
         (ic->ic_flags & IEEE80211_F_RSNON) &&
