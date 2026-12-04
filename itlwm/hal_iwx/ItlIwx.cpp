@@ -11946,7 +11946,8 @@ iwx_bgscan(struct ieee80211com *ic)
     if (ftmGeneration != sc->sc_generation) return ENXIO;
 
 
-    if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || sc->sc_listener_setting_up) {
+    if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || sc->sc_listener_setting_up ||
+        (!ic->ic_wcl_join_requested && iwx_awdl_transfer_active(sc, iwx_uptime_us()))) {
         ic->ic_flags &= ~IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
         return EBUSY;
     }
@@ -12282,8 +12283,9 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
 
 static bool iwx_awdl_want_ibss(const struct iwx_softc *sc)
 {
-    return sc->sc_use_mld_api && sc->sc_ic.ic_state != IEEE80211_S_RUN &&
-        !sc->sc_mld_active_links;
+    return sc->sc_use_mld_api &&
+        !((sc->sc_ic.ic_state == IEEE80211_S_RUN || sc->sc_mld_active_links) &&
+          sc->sc_listener_ibss_linked_failed);
 }
 
 static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
@@ -15482,7 +15484,7 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
 {
     if (!sc->sc_listener_up)
         return false;
-    if (sc->sc_awdl_low_latency != 0)
+    if (sc->sc_awdl_low_latency != 0 || sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending)
         return true;
     if (!iwx_awdl_mld_has_peer(sc))
         return false;
@@ -16492,7 +16494,13 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
 fail:
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
-    if (go && stage == 5 && err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+    if (ibss && (ic->ic_state == IEEE80211_S_RUN || sc->sc_mld_active_links) &&
+        err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        sc->sc_listener_ibss_linked_failed = true;
+        XYLog("AWDL IBSS linked setup failed stage=%u err=%d, falling back to GO\n",
+            stage, err);
+        sc->sc_listener_retry_us = iwx_uptime_us() + 200000ULL;
+    } else if (go && stage == 5 && err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
         sc->sc_listener_failed_chan = chan;
         sc->sc_listener_failed_home = iwx_awdl_go_home_channel(sc);
     }
@@ -19803,15 +19811,23 @@ iwx_newstate_task(void *psc)
             
         case IEEE80211_S_SCAN:
 #ifdef AIRPORT_WCL
-            if (ostate == IEEE80211_S_SCAN &&
-                !ic->ic_wcl_scan_requested && !ic->ic_wcl_join_requested &&
-                ic->ic_awdl_want_data &&
-                iwx_uptime_us() < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)) {
-                IC2IFP(ic)->if_timer = 1;
-                splx(s);
-                return;
+            {
+                const uint64_t scanNow = iwx_uptime_us();
+                const bool transferHold = !ic->ic_wcl_join_requested &&
+                    iwx_awdl_transfer_active(sc, scanNow);
+                if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
+                    (transferHold ||
+                     (!ic->ic_wcl_scan_requested && ic->ic_awdl_want_data &&
+                      scanNow < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)))) {
+                    if (transferHold)
+                        __atomic_store_n(&sc->sc_awdl_scan_resume_us,
+                            scanNow + 1000000ULL, __ATOMIC_RELAXED);
+                    IC2IFP(ic)->if_timer = 1;
+                    splx(s);
+                    return;
+                }
+                __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
             }
-            __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
 #endif
             err = that->iwx_scan(sc);
             if (err)
@@ -21503,6 +21519,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_up = 0;
     sc->sc_listener_go = 0;
     sc->sc_listener_ibss = false;
+    sc->sc_listener_ibss_linked_failed = false;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;
