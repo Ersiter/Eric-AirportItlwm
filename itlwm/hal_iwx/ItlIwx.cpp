@@ -18426,12 +18426,36 @@ static uint32_t iwx_new_rate_from_v1(uint32_t rate_v1)
     return rate_v2;
 }
 
-/* HE SU bitrate from firmware-selected MCS/NSS/BW/GI, in kbit/s.
- * MU/TB needs an RU allocation absent from TLC notifications: report unknown. */
+/* Bitrate follows the firmware's current modulation, independently of peer capabilities. */
 static uint32_t
-iwx_he_rate_kbps(uint32_t rate)
+iwx_rate_kbps(uint32_t rate)
 {
-    if ((rate & IWX_RATE_MCS_MOD_TYPE_MSK) != IWX_RATE_MCS_HE_MSK)
+    const uint32_t format = rate & IWX_RATE_MCS_MOD_TYPE_MSK;
+    const unsigned code = rate & IWX_RATE_MCS_CODE_MSK;
+    const unsigned width = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK) >> IWX_RATE_MCS_CHAN_WIDTH_POS;
+    const unsigned streams = ((rate & IWX_RATE_MCS_NSS_MSK) >> IWX_RATE_MCS_NSS_POS) + 1;
+    const unsigned shortGi = (rate & IWX_RATE_MCS_SGI_MSK) != 0;
+    if (format == IWX_RATE_MCS_CCK_MSK) {
+        static const uint32_t rates[] = {1000, 2000, 5500, 11000};
+        return code < nitems(rates) ? rates[code] : 0;
+    }
+    if (format == IWX_RATE_MCS_LEGACY_OFDM_MSK) {
+        static const uint32_t rates[] = {6000, 9000, 12000, 18000, 24000, 36000, 48000, 54000};
+        return code < nitems(rates) ? rates[code] : 0;
+    }
+    if (format == IWX_RATE_MCS_HT_MSK) {
+        if (width > 1 || code > 7)
+            return 0;
+        const auto &rates = ieee80211_std_ratesets_11n[width * 8 + (streams - 1) * 2 + shortGi];
+        return rates.rates[code] * 500;
+    }
+    if (format == IWX_RATE_MCS_VHT_MSK) {
+        if (width > 3)
+            return 0;
+        const auto &rates = ieee80211_std_ratesets_11ac[width * 4 + (streams - 1) * 2 + shortGi];
+        return code < rates.nrates ? rates.rates[code] * 500 : 0;
+    }
+    if (format != IWX_RATE_MCS_HE_MSK)
         return 0;
     unsigned type = (rate & IWX_RATE_MCS_HE_TYPE_MSK) >> IWX_RATE_MCS_HE_TYPE_POS;
     unsigned bw = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK) >> IWX_RATE_MCS_CHAN_WIDTH_POS;
@@ -18543,8 +18567,9 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
     format = rate_n_flags & IWX_RATE_MCS_MOD_TYPE_MSK;
     ni->ni_he_txrate_kbps = format == IWX_RATE_MCS_EHT_MSK ?
         iwx_eht_rate_kbps(rate_n_flags, ni->ni_eht_puncture) :
-        iwx_he_rate_kbps(rate_n_flags);
-    ni->ni_he_tx_nss = (format == IWX_RATE_MCS_HE_MSK ||
+        iwx_rate_kbps(rate_n_flags);
+    ni->ni_he_tx_nss = (format == IWX_RATE_MCS_HT_MSK ||
+        format == IWX_RATE_MCS_VHT_MSK || format == IWX_RATE_MCS_HE_MSK ||
         format == IWX_RATE_MCS_EHT_MSK) ?
         ((rate_n_flags & IWX_RATE_MCS_NSS_MSK) >> IWX_RATE_MCS_NSS_POS) + 1 : 0;
     if (format == IWX_RATE_MCS_VHT_MSK ||
