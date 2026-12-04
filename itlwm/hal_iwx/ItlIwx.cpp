@@ -13281,14 +13281,17 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
             struct ieee80211_ie_vhtcap vhtCaps = {};
             if (peer[37] && vht->ie == IEEE80211_ELEMID_VHT_CAP && vht->len == sizeof(*vht) - 2)
                 vhtCaps = *vht;
+            const bool hePresent = peer[52] != 0;
             if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer) ||
                 memcmp(&sc->sc_awdl_peer_ht, &ht, sizeof(ht)) ||
-                memcmp(&sc->sc_awdl_peer_vht, &vhtCaps, sizeof(vhtCaps))) {
+                memcmp(&sc->sc_awdl_peer_vht, &vhtCaps, sizeof(vhtCaps)) ||
+                sc->sc_awdl_peer_he != hePresent) {
                 sc->sc_awdl_peer_sta_config_dirty = true;
                 sc->sc_awdl_peer_tlc_configured = 0;
                 IEEE80211_ADDR_COPY(sc->sc_awdl_peer_ampdu_addr, peer);
                 sc->sc_awdl_peer_ht = ht;
                 sc->sc_awdl_peer_vht = vhtCaps;
+                sc->sc_awdl_peer_he = hePresent;
             }
         }
         if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, peer))
@@ -14022,7 +14025,8 @@ iwx_awdl_secondary_remove(struct iwx_softc *sc, unsigned slot)
 
 int ItlIwx::
 iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, uint8_t phyId,
-    const struct ieee80211_ie_htcap *ht, const struct ieee80211_ie_vhtcap *vht, uint16_t maxMpduLen)
+    const struct ieee80211_ie_htcap *ht, const struct ieee80211_ie_vhtcap *vht, uint16_t maxMpduLen,
+    bool peerHe)
 {
     const int version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
     if (version != 4 && version != 6)
@@ -14112,8 +14116,34 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     for (unsigned nss = 0; nss < IWX_TLC_NSS_MAX; nss++)
         for (unsigned bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
             mldTlc.ht_rates[nss][bw] = htole32(le16toh(tlc.ht_rates[nss][bw]));
-    return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+
+    if (sc->sc_use_mld_api && peerHe && peerVht &&
+        (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
+        width >= IWX_TLC_MNG_CH_WIDTH_40MHZ) {
+        struct iwx_tlc_config_cmd_v6 heTlc = mldTlc;
+        heTlc.mode = IWX_TLC_MNG_MODE_HE;
+        for (unsigned nss = 0; nss < streams; nss++) {
+            if (mldTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80])
+                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole32(0x0fff);
+            if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ &&
+                mldTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160])
+                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole32(0x0fff);
+        }
+        const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+            IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
+        if (heErr == 0) {
+            XYLog("AWDL TLC sta=%u mode=HE width=%u flags=0x%x max_mpdu=%u\n",
+                  staId, width, le16toh(heTlc.flags), maxMpduLen);
+            return 0;
+        }
+        XYLog("AWDL TLC HE fallback to VHT sta=%u err=%d\n", staId, heErr);
+    }
+    const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
         IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(mldTlc), &mldTlc);
+    if (err == 0)
+        XYLog("AWDL TLC sta=%u mode=%u width=%u flags=0x%x max_mpdu=%u\n",
+              staId, mldTlc.mode, width, le16toh(mldTlc.flags), maxMpduLen);
+    return err;
 }
 
 static void
@@ -14584,7 +14614,7 @@ iwx_awdl_peer_task(void *arg)
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
-            kAwdlAmsduMaxMpdu);
+            kAwdlAmsduMaxMpdu, haveCaps && sc->sc_awdl_peer_he);
         if (generation != sc->sc_generation)
             return;
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
@@ -19970,8 +20000,7 @@ iwx_newstate_task(void *psc)
             {
                 const uint64_t scanNow = iwx_uptime_us();
                 const bool transferHold = !ic->ic_wcl_join_requested &&
-                    (iwx_awdl_transfer_active(sc, scanNow) || ic->ic_awdl_tx_pending ||
-                     (sc->sc_awdl_discovery_go_until_us && scanNow < sc->sc_awdl_discovery_go_until_us));
+                    iwx_awdl_transfer_active(sc, scanNow);
                 if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
                     (transferHold ||
                      (!ic->ic_wcl_scan_requested && ic->ic_awdl_want_data &&
