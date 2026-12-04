@@ -3211,11 +3211,13 @@ iwx_alloc_tx_pool(struct iwx_softc *sc)
     if (!sc->sc_tx_pool)
         return;
 
-    const size_t poolMapMax = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-        kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
     uint32_t readyCount = 0;
     for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
         auto &slot = sc->sc_tx_pool[s];
+        /* Keep total pool DMA footprint <= 18.25 MB inside the 64 MB ItlwmDMAPool:
+         * slot 0 reserves 7935B maps for BE200 AWDL data; slots 1..2 use 3839B maps. */
+        const size_t slotMapMax = (s == 0 && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) ?
+            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
         const size_t descSize = IWX_MIN_256_BA_QUEUE_SIZE_GEN3 * sizeof(struct iwx_tfh_tfd);
         if (iwx_dma_contig_alloc(sc->sc_dmat, &slot.desc_dma, descSize, 256) != 0)
             goto slot_fail;
@@ -3226,11 +3228,12 @@ iwx_alloc_tx_pool(struct iwx_softc *sc)
                 goto slot_fail;
         }
         for (int i = 0; i < IWX_MIN_256_BA_QUEUE_SIZE_GEN3; i++) {
-            if (bus_dmamap_create(sc->sc_dmat, poolMapMax,
-                                  IWX_TFH_NUM_TBS - 2, poolMapMax, 0, BUS_DMA_NOWAIT,
+            if (bus_dmamap_create(sc->sc_dmat, slotMapMax,
+                                  IWX_TFH_NUM_TBS - 2, slotMapMax, 0, BUS_DMA_NOWAIT,
                                   &slot.maps[i]) != 0)
                 goto slot_fail;
         }
+        slot.map_max = slotMapMax;
         slot.ready = true;
         readyCount++;
         continue;
@@ -4273,11 +4276,26 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
 
     int borrowedSlot = -1;
     if (size == IWX_MIN_256_BA_QUEUE_SIZE_GEN3 && sc->sc_tx_pool != NULL) {
+        const bool want7935 = sc->sc_use_mld_api && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+            sta_id == IWX_AWDL_PEER_STA_ID && tid == 0;
         for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
-            if (sc->sc_tx_pool[s].ready && !sc->sc_tx_pool[s].in_use) {
-                sc->sc_tx_pool[s].in_use = true;
+            auto &cand = sc->sc_tx_pool[s];
+            if (!cand.ready || cand.in_use)
+                continue;
+            if (want7935 ? (cand.map_max >= kAwdlAmsduMaxMpdu7935) :
+                           (cand.map_max <= kAwdlAmsduMaxMpdu)) {
+                cand.in_use = true;
                 borrowedSlot = s;
                 break;
+            }
+        }
+        if (borrowedSlot < 0 && !want7935) {
+            for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
+                if (sc->sc_tx_pool[s].ready && !sc->sc_tx_pool[s].in_use) {
+                    sc->sc_tx_pool[s].in_use = true;
+                    borrowedSlot = s;
+                    break;
+                }
             }
         }
         if (borrowedSlot < 0)

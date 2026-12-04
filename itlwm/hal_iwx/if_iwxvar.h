@@ -377,11 +377,12 @@ struct iwx_tx_data {
 #define IWX_TX_CMD_SLOTS_PER_PAGE 8
 #define IWX_TX_CMD_SLOT_STRIDE    512
 #define IWX_TX_CMD_MAX_PAGES      (IWX_MIN_256_BA_QUEUE_SIZE_GEN3 / IWX_TX_CMD_SLOTS_PER_PAGE)
-#define IWX_TX_POOL_COUNT         4
+#define IWX_TX_POOL_COUNT         3
 
 struct iwx_tx_pool_slot {
 	bool in_use;
 	bool ready;
+	size_t map_max;
 	struct iwx_dma_info desc_dma;
 	struct iwx_dma_info bc_tbl;
 	struct iwx_dma_info cmd_pages[IWX_TX_CMD_MAX_PAGES];
