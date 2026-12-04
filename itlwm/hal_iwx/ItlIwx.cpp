@@ -125,6 +125,7 @@ static uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
 static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
+static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 static uint64_t iwx_uptime_us();
 static int iwx_awdl_mld_go_filter(struct iwx_softc *, uint32_t, bool);
 static uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);
@@ -12279,9 +12280,16 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
     center = chan == 149 ? 5775 : 5210;
 }
 
+static bool iwx_awdl_want_ibss(const struct iwx_softc *sc)
+{
+    return sc->sc_use_mld_api && sc->sc_ic.ic_state != IEEE80211_S_RUN &&
+        !sc->sc_mld_active_links;
+}
+
 static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
-    if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan))
+    if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan) ||
+        sc->sc_listener_ibss != iwx_awdl_want_ibss(sc))
         return false;
     const bool hasDiscovery = sc->sc_awdl_discovery_stage == 2;
     const bool privateDiscovery = sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
@@ -12382,7 +12390,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     const auto retryMs = [now](uint64_t retryUS) {
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
-    const char *mode = !sc->sc_listener_up ? "none" : sc->sc_listener_go ? "go" : "listener";
+    const char *mode = !sc->sc_listener_up ? "none" : sc->sc_listener_ibss ? "ibss" : sc->sc_listener_go ? "go" : "listener";
     size_t used = snprintf(buf, len,
         "up=%d mode=%s chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
         "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
@@ -14046,7 +14054,8 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         cmd.sta_id = htole32(sta);
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_LINK);
-        cmd.assoc_id = htole32(2 + slot);
+        if (!sc->sc_listener_ibss)
+            cmd.assoc_id = htole32(2 + slot);
         cmd.sp_length = htole32(128);
         if (iwx_mimo_enabled(sc))
             cmd.mimo = htole32(1);
@@ -14379,7 +14388,8 @@ iwx_awdl_peer_task(void *arg)
         cmd.station_type = htole32(IWX_STA_LINK);
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         if (sc->sc_listener_go) {
-            cmd.assoc_id = htole32(1);
+            if (!sc->sc_listener_ibss)
+                cmd.assoc_id = htole32(1);
             cmd.sp_length = htole32(128);
         }
         IEEE80211_ADDR_COPY(cmd.peer_mld_address, target);
@@ -15422,7 +15432,7 @@ iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc)
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ;
     if (promisc)
         filter |= IWX_MLD_MAC_CFG_FILTER_PROMISC;
-    cmd.mac_type = htole32(IWX_FW_MAC_TYPE_GO);
+    cmd.mac_type = htole32(sc->sc_listener_ibss ? IWX_FW_MAC_TYPE_IBSS : IWX_FW_MAC_TYPE_GO);
     if (ic->ic_awdl_addr_gen) {
         IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_awdl_addr);
     } else {
@@ -15542,7 +15552,7 @@ iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
     if (!sc->sc_use_mld_api || !sc->sc_listener_go)
         return 0;
     const int generation = sc->sc_generation;
-    const bool wantGoPromisc = !iwx_awdl_mld_has_peer(sc);
+    const bool wantGoPromisc = !sc->sc_listener_ibss;
     int err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_MODIFY, wantGoPromisc);
     if (generation != sc->sc_generation)
         return ENXIO;
@@ -15649,6 +15659,8 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
         IEEE80211_ADDR_COPY(cmd.local_link_addr, ic->ic_myaddr);
         cmd.local_link_addr[0] ^= 0x02;
     }
+    if (sc->sc_listener_ibss)
+        IEEE80211_ADDR_COPY(cmd.ibss_bssid_addr, kAwdlBssid);
     if (action == IWX_FW_CTXT_ACTION_MODIFY) {
         static const uint8_t bz_fifo[] = { 1, 0, 2, 3 };
         cmd.active = htole32(active);
@@ -15696,7 +15708,7 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             "scan=%u scanpending=%u scanbatch=%u scanbg=%u wclscan=%u rocPending=%d rocRunning=%d "
             "rocUid=%u rocChannel=%u listen=%u cmdver=%u",
             (unsigned long long)iwx_uptime_us(), sc->sc_generation,
-            IWX_LISTENER_MAC_ID, go ? IWX_FW_MAC_TYPE_GO : IWX_FW_MAC_TYPE_LISTENER,
+            IWX_LISTENER_MAC_ID, sc->sc_listener_ibss ? IWX_FW_MAC_TYPE_IBSS : go ? IWX_FW_MAC_TYPE_GO : IWX_FW_MAC_TYPE_LISTENER,
             IWX_LISTENER_LINK_ID, phy->id, ieee80211_chan2number(ic, phy->channel),
             phy->channel->ic_flags, phy->mld_width,
             ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ieee80211_chan2number(ic, ni->ni_chan) : 0,
@@ -15915,15 +15927,15 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
             sizeof(struct ieee80211_ie_vhtcap) + sizeof(struct ieee80211_ie_vht_operation)];
     } __packed cmd = {};
     static_assert(offsetof(decltype(cmd), frame) == 32, "Beacon Template v13 ABI");
+    const bool ibss = sc->sc_listener_ibss;
     cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
-    cmd.tim_length = htole32(sizeof(tim) - 2);
     auto *wh = reinterpret_cast<struct ieee80211_frame *>(cmd.frame);
     wh->i_fc[0] = IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_BEACON;
     memset(wh->i_addr1, 0xff, sizeof(wh->i_addr1));
     IEEE80211_ADDR_COPY(wh->i_addr2, sc->sc_ic.ic_awdl_addr);
-    IEEE80211_ADDR_COPY(wh->i_addr3, wh->i_addr2);
+    IEEE80211_ADDR_COPY(wh->i_addr3, ibss ? kAwdlBssid : wh->i_addr2);
     cmd.frame[32] = kAwdlGoBeaconInterval;
-    cmd.frame[34] = IEEE80211_CAPINFO_ESS;
+    cmd.frame[34] = ibss ? IEEE80211_CAPINFO_IBSS : IEEE80211_CAPINFO_ESS;
     memcpy(cmd.frame + 36, ies, sizeof(ies));
     uint8_t *end = cmd.frame + 36 + sizeof(ies);
     if (IEEE80211_IS_CHAN_2GHZ(phy.channel)) {
@@ -15931,9 +15943,12 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
         *end++ = 1;
         *end++ = ieee80211_chan2number(&ic, phy.channel);
     }
-    cmd.tim_offset = htole32(end - cmd.frame);
-    memcpy(end, tim, sizeof(tim));
-    end += sizeof(tim);
+    if (!ibss) {
+        cmd.tim_length = htole32(sizeof(tim) - 2);
+        cmd.tim_offset = htole32(end - cmd.frame);
+        memcpy(end, tim, sizeof(tim));
+        end += sizeof(tim);
+    }
     if (phy.mld_width != IEEE80211_CHAN_WIDTH_20) {
         end = ieee80211_add_htcaps(end, &ic);
         *end++ = IEEE80211_ELEMID_HTOP;
@@ -16120,7 +16135,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     if (go && (!ic->ic_awdl_addr_gen ||
         iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_BEACON_TEMPLATE_CMD) != 13))
         return ENOTSUP;
+    const bool ibss = go && iwx_awdl_want_ibss(sc);
     sc->sc_listener_go = go;
+    sc->sc_listener_ibss = ibss;
     sc->sc_listener_bi = go ? kAwdlGoBeaconInterval : ic->ic_awdl_sync_period_tu;
     setupStage(1);
     if (go && !isset(sc->sc_ucode_api, kSmartFifoOffload)) {
@@ -16155,7 +16172,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             cmd.local_mld_addr[0] ^= 0x02;
         }
         if (go) {
-            err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD, true);
+            err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD, !ibss);
             if (err)
                 goto fail;
         } else {
@@ -16366,8 +16383,13 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
         cmd.mfp = htole32(1);
-        memset(cmd.peer_mld_address, 0xff, sizeof(cmd.peer_mld_address));
-        memset(cmd.peer_link_address, 0xff, sizeof(cmd.peer_link_address));
+        if (ibss) {
+            IEEE80211_ADDR_COPY(cmd.peer_mld_address, kAwdlBssid);
+            IEEE80211_ADDR_COPY(cmd.peer_link_address, kAwdlBssid);
+        } else {
+            memset(cmd.peer_mld_address, 0xff, sizeof(cmd.peer_mld_address));
+            memset(cmd.peer_link_address, 0xff, sizeof(cmd.peer_link_address));
+        }
         iwx_record_sta_config(sc, "awdl-bcast", &cmd);
         err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, staCmdSize, &cmd);
@@ -16446,7 +16468,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 6;
     }
     if (go)
-        XYLog("AWDL GO primary=%u center=%u mode=%u\n", chan,
+        XYLog("AWDL %s primary=%u center=%u mode=%u\n", ibss ? "IBSS" : "GO", chan,
             sc->sc_listener_phy.mld_center_freq, iwx_phy_context_width(ic, &sc->sc_listener_phy));
     ic->ic_awdl_roc_qid = queue;
     sc->sc_listener_chan = chan;
@@ -16569,8 +16591,10 @@ fail:
             sc->sc_listener_retry_us = iwx_uptime_us() + 1000000;
         }
     }
-    if (generation == sc->sc_generation)
+    if (generation == sc->sc_generation) {
         sc->sc_listener_go = 0;
+        sc->sc_listener_ibss = false;
+    }
     return err;
 }
 
@@ -16757,6 +16781,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_candidate = 0;
     sc->sc_listener_retry_us = sc->sc_listener_last_data_us = 0;
     sc->sc_listener_go = false;
+    sc->sc_listener_ibss = false;
     iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
     if (restoreStation)
         iwx_mld_roc_unblock_emlsr(sc);
@@ -21477,6 +21502,7 @@ iwx_stop(struct _ifnet *ifp)
     memset(sc->sc_legacy_peers, 0, sizeof(sc->sc_legacy_peers));
     sc->sc_listener_up = 0;
     sc->sc_listener_go = 0;
+    sc->sc_listener_ibss = false;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;

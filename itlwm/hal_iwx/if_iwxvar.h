@@ -1047,6 +1047,7 @@ struct iwx_softc {
 	bool sc_listener_stop_pending;
 	uint8_t sc_listener_refitting;
 	bool sc_listener_go;
+	bool sc_listener_ibss;
 	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
 	uint8_t sc_awdl_discovery_context;
 	bool sc_awdl_legacy_protection;
