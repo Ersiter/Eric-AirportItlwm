@@ -467,6 +467,7 @@ private:
     uint32_t fTxLastLen;
     uint8_t fChanSeq[400];     // raw apple80211_awdl_sync_channel_sequence
     bool fChanSeqValid;
+    bool fHighDutyChanSeq;
 
     uint64_t fRxAF;
     uint64_t fRxAFDropped;

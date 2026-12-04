@@ -1103,6 +1103,9 @@ struct iwx_softc {
 	uint8_t sc_awdl_peer_busy;
 	uint8_t sc_awdl_peer_tlc_configured;
 	bool sc_awdl_peer_rate_ready;
+	uint8_t sc_awdl_mld_tx_ba_state;
+	uint8_t sc_awdl_mld_tx_ba_token;
+	uint64_t sc_awdl_mld_tx_ba_retry_us;
 	bool sc_awdl_peer_llw_rate_ready;
 	uint8_t sc_awdl_peer_rate_chan;
 	uint8_t sc_awdl_peer_rate_width;

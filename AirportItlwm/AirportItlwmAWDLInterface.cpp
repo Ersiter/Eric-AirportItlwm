@@ -1943,7 +1943,7 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
     if (!ic || !ic->ic_awdl_listen)
         return ENOTSUP;
     ic->ic_awdl_tx_pending = ((fDataPlane && fDataPlane->txCount() > 0) ||
-                              fLowLatencyDataQCount > 0) ? 1 : 0;
+                              fLowLatencyDataQCount > 0 || fHighDutyChanSeq) ? 1 : 0;
     int err = ic->ic_awdl_listen(ic, (uint8_t)chan, (uint16_t)dwellTU);
     if (err) {
         fListenBusy++;
@@ -4368,6 +4368,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fAwaitingMasterSync = false;
     memset(fChanSeq, 0, sizeof(fChanSeq));
     fChanSeqValid = false;
+    fHighDutyChanSeq = false;
     fInAW = false;
     fTsfOffset = 0;
     fTsfValid = false;
@@ -5259,10 +5260,14 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
     memcpy(fChanSeq, raw, sizeof(fChanSeq));
     fChanSeqValid = true;
     char seq[kChanSeqMax * 4 + 1] = {};
+    unsigned active5gSlots = 0;
     for (unsigned i = 0, n = 0; i < raw[kChanSeqCount] && n + 4 < sizeof(seq); i++) {
         const apple80211_channel *c = (const apple80211_channel *)(raw + kChanSeqEntries) + i;
+        if (c->channel == 149 || c->channel == 44)
+            active5gSlots++;
         n += snprintf(seq + n, sizeof(seq) - n, " %u", c->channel);
     }
+    fHighDutyChanSeq = active5gSlots >= 4;
     AWDL_LOG("count %u enc %u step %u:%s", raw[kChanSeqCount], raw[6], raw[kChanSeqStep], seq);
     setProperty("AWDLChanSeq", seq);
     char hdr[32];
