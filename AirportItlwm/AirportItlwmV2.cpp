@@ -8,6 +8,9 @@
 
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
+#ifdef AIRPORT_WCL
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <sys/_netstat.h>
 #include <crypto/sha1.h>
@@ -161,6 +164,13 @@ bool AirportItlwm::init(OSDictionary *properties)
     pmPolicyMaker = nullptr;
     enableAwaitingPowerOn = false;
     enableDeferrals = 0;
+#ifdef AIRPORT_WCL
+    lidRadioWasUp = false;
+    lidFirmwareReady = false;
+    lidWakeWaiting = false;
+    radioOffGeneration = 0;
+    sleepRadioGeneration = 0;
+#endif
     memset(geo_location_cc, 0, sizeof(geo_location_cc));
     return ret;
 }
@@ -626,6 +636,14 @@ createVirtualInterface(ether_addr *address, UInt role)
     return IO80211Controller::createVirtualInterface(address, role);
 }
 #endif
+
+// #130: tell the router we are leaving before macOS reboots or powers off.
+void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
+{
+    if (fHalService && (specifier == kIOMessageSystemWillRestart || specifier == kIOMessageSystemWillPowerOff))
+        fHalService->leaveNetwork();
+    super::systemWillShutdown(specifier);
+}
 
 void AirportItlwm::stop(IOService *provider)
 {
@@ -1099,13 +1117,10 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
 #endif
     if_setlladdr(&fHalService->get80211Controller()->ic_ac.ac_if, (const UInt8 *)addrP);
 #ifdef AIRPORT_WCL
-    // if_setlladdr only refreshes ac_enaddr; scanning and probe requests read
-    // ic_myaddr, so apply the new address there before deciding on a restart.
-    IEEE80211_ADDR_COPY(ic->ic_myaddr, address);
-    // WCL rotates the scan address after every driver-available notification.
-    // Restarting the firmware for each rotation never converges; with no
-    // association in place the next scan simply uses the new address.
-    if ((ic->ic_if.if_flags & IFF_RUNNING) && ic->ic_state > IEEE80211_S_SCAN) {
+    // if_setlladdr only refreshes ac_enaddr; applyMacAddress() updates ic_myaddr
+    // and any legacy scan config without restarting the firmware while disconnected.
+    if ((ic->ic_if.if_flags & IFF_RUNNING) && fHalService->applyMacAddress() != kIOReturnSuccess) {
+        IEEE80211_ADDR_COPY(ic->ic_myaddr, address);
         ic->ic_wcl_mac_reconfig = true;
 #else
     if (fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT) {
@@ -1444,6 +1459,10 @@ setPOWER(OSObject *object,
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
         if (pd->power_state[0] == 0) {
+            power_state = 0;
+#ifdef AIRPORT_WCL
+            __atomic_add_fetch(&radioOffGeneration, 1U, __ATOMIC_RELEASE);
+#endif
             if (fAWDLIf)
                 fAWDLIf->stopForPowerOff();
             fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
@@ -1714,28 +1733,90 @@ void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOff;
+#ifdef AIRPORT_WCL
+    sleepRadioGeneration = __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE);
+    lidRadioWasUp = power_state && fHalService &&
+        (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP);
+    lidWakeAvailability(false);
+#endif
     enableAwaitingPowerOn = false;
     disableAdapter(bsdInterface);
     pmPolicyMaker->acknowledgeSetPowerState();
 }
 
+#ifdef AIRPORT_WCL
+static bool wokeFromClamshell()
+{
+    auto *root = IOService::getPMRootDomain();
+    if (!root)
+        return false;
+    auto *reason = root->copyProperty(kRootDomainSleepReasonKey);
+    auto *text = OSDynamicCast(OSString, reason);
+    const bool clamshell = text && text->isEqualTo(kIOPMClamshellSleepKey);
+    if (reason)
+        reason->release();
+    if (!clamshell)
+        return false;
+    auto *lid = root->copyProperty(kAppleClamshellStateKey);
+    const bool open = lid == kOSBooleanFalse;
+    if (lid)
+        lid->release();
+    return open;
+}
+
+void AirportItlwm::lidWakeAvailability(bool ready)
+{
+    lidFirmwareReady = ready && pmPowerState == kPowerStateOn;
+    if (lidWakeWaiting) {
+        lidWakeWaiting = false;
+        getCommandGate()->commandWakeup(&lidWakeWaiting);
+    }
+}
+
+void AirportItlwm::restoreLidRadio()
+{
+    const bool wasUp = lidRadioWasUp;
+    const uint32_t generation = sleepRadioGeneration;
+    lidRadioWasUp = false;
+    if (!wasUp || !power_state || generation != __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE))
+        return;
+    if (!bsdInterface || !fHalService || !watchdogTimer || isInactive() ||
+        !getCommandGate() || !fWatchdogWorkLoop || !fWatchdogWorkLoop->inGate())
+        return;
+    const bool alreadyUp = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP) != 0;
+    if (alreadyUp && lidFirmwareReady)
+        return;
+    const bool waitClamshell = wokeFromClamshell();
+    AbsoluteTime deadline = {};
+    clock_interval_to_deadline(1000, kMillisecondScale, reinterpret_cast<uint64_t *>(&deadline));
+    if (waitClamshell)
+        lidWakeWaiting = true;
+    const IOReturn start = alreadyUp ? kIOReturnSuccess : enableAdapter(bsdInterface);
+    if (start == kIOReturnSuccess)
+        enableAwaitingPowerOn = false;
+    while (waitClamshell && start == kIOReturnSuccess && lidWakeWaiting && power_state &&
+           generation == __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE)) {
+        if (getCommandGate()->commandSleep(&lidWakeWaiting, deadline, THREAD_UNINT) != THREAD_AWAKENED)
+            break;
+    }
+    lidWakeWaiting = false;
+    if (generation != __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE) && !power_state &&
+        fHalService && (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
+        disableAdapter(bsdInterface);
+}
+#endif
+
 void AirportItlwm::setPowerStateOn()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOn;
-    /*
-     * Sleep takes the adapter down through setPowerStateOff and nothing brings
-     * it back: the framework only re-enables an interface it considers it
-     * disabled, and the WCL stack does not ask here. The interface then stays
-     * down until the user toggles Wi-Fi, which is exactly the "does not
-     * reconnect after sleep" report.
-     *
-     * Enabling is idempotent: ItlIwx::enable returns at once when the interface
-     * is already up, so a setPOWER that arrives afterwards is unaffected.
-     */
+#ifdef AIRPORT_WCL
+    restoreLidRadio();
+#else
     if (bsdInterface != nullptr && fHalService != nullptr &&
         !(fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
         enableAdapter(bsdInterface);
+#endif
     pmPolicyMaker->acknowledgeSetPowerState();
     // Wi-Fi was asked for while the card was still off: start it now that it is powered. The interface has IFF_UP
     // by then only if an earlier start went through, and ItlIwx::enable returns at once in that case.

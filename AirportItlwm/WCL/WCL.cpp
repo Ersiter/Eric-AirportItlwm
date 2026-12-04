@@ -1657,6 +1657,7 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                  */
                 instance->postMessage(this, AirportWCL::DriverAvailable, &event, sizeof(event), false);
             }
+            instance->lidWakeAvailability(ready);
             if (ready) {
                 deferWCLCountryUpdate();
                 resumeWCLScan();

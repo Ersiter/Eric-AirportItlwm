@@ -51,6 +51,8 @@ public:
 #ifdef AIRPORT_WCL
     virtual IOReturn setScanHomeAwayTime(uint32_t) { return kIOReturnUnsupported; }
 #endif
+    virtual IOReturn applyMacAddress() { return kIOReturnUnsupported; }
+    virtual void leaveNetwork() {}
     
     virtual ItlDriverInfo *getDriverInfo() = 0;
     

@@ -253,6 +253,9 @@ private:
     IOTimerEventSource *fPeerCacheTimer;
     bool fNativePeerCache = false;
     unsigned fNativePeerCacheAsked = 0, fNativePeerCacheAlready = 0;
+    uint32_t fLastSyncRole = 0;
+    uint64_t fPeerActivityRx = 0, fPeerActivityTx = 0;
+    uint64_t fLastPubPeerActivityRx = 0, fLastPubPeerActivityTx = 0;
     // macOS waits up to 3 s after setAWDL_OOB_REQUEST for event 69.
     // A firmware TX completion that confirms the peer ACK supplies this event.
     static constexpr unsigned kUmiAckDepth = 8;
@@ -265,6 +268,7 @@ private:
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
     void notePeerDataRx(const uint8_t *address, uint64_t now);
+    void notePeerDataTx(const uint8_t *address, uint64_t now);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
     uint32_t fEncryptionType;
@@ -299,7 +303,8 @@ private:
         uint64_t seenUs;
         uint64_t observedUs;
         uint64_t cacheDataUs, cacheAskedUs;
-        uint64_t lastDataRxUs;
+        uint64_t lastDataRxUs, lastDataTxUs;
+        uint64_t cacheRxGivenUs, cacheTxGivenUs;
         ItlAWDL::PeerPauseState pauseState;
         ItlAWDL::PeerPauseState gateHoldState;
         uint8_t observedChannel;

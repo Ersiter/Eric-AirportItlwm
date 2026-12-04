@@ -465,6 +465,9 @@ IOReturn ItlIwx::disable(IONetworkInterface *netif)
         XYLog("%s already in diactivating state\n", __FUNCTION__);
         return kIOReturnSuccess;
     }
+    com.sc_scan_zero_mgmt_streak = 0;
+    com.sc_ever_heard_rx = 0;
+    com.sc_flr_auto_disarmed = 0;
     ifp->if_flags &= ~IFF_UP;
     iwx_activate(&com, DVACT_QUIESCE);
     return kIOReturnSuccess;
@@ -7188,7 +7191,10 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
             IC2IFP(ic)->netStat->inputErrors++;
         return; /* drop */
     }
-    
+
+    sc->sc_ever_heard_rx = 1;
+    sc->sc_flr_auto_disarmed = 0;
+
     len = le16toh(desc->mpdu_len);
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
         /* Allow control frames in monitor mode. */
@@ -10428,6 +10434,112 @@ iwx_fill_probe_req(struct iwx_softc *sc, struct iwx_scan_probe_req *preq)
 
     
     return 0;
+}
+
+// Apply the new MAC address from ac_enaddr without restarting the firmware
+// while no MAC/station context is active (#130).
+IOReturn ItlIwx::
+applyMacAddress()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return kIOReturnUnsupported;
+    if (!loop->inGate())
+        return gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->applyMacAddress();
+            }, this);
+
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct _ifnet *ifp = IC2IFP(ic);
+    if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE |
+                         IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)))
+        return kIOReturnUnsupported;
+
+    const bool legacyConfig = !isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG);
+    if (legacyConfig && (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        return kIOReturnUnsupported;
+
+    uint8_t previous[ETHER_ADDR_LEN];
+    IEEE80211_ADDR_COPY(previous, ic->ic_myaddr);
+    IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
+    const int generation = sc->sc_generation;
+    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0 && generation == sc->sc_generation) {
+        IEEE80211_ADDR_COPY(ic->ic_myaddr, previous);
+        return kIOReturnUnsupported;
+    }
+    return kIOReturnSuccess;
+}
+
+static uint32_t itlLeaveSent, itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut;
+static int itlLeaveWait;
+static bool itlLeaving;
+
+void ItlIwx::
+leaveNetwork()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return;
+    if (!loop->inGate()) {
+        gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                static_cast<ItlIwx *>(arg0)->leaveNetwork();
+                return kIOReturnSuccess;
+            }, this);
+        return;
+    }
+    iwx_leave_bss(&com);
+}
+
+void ItlIwx::
+iwx_leave_bss(struct iwx_softc *sc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211_node *ni = ic->ic_bss;
+    struct _ifnet *ifp = IC2IFP(ic);
+    const int qid = sc->first_data_qid;
+    if (itlLeaving || ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN ||
+        !ni || !ni->ni_port_valid || !(ifp->if_flags & IFF_RUNNING) ||
+        !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+        (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SHUTDOWN)) ||
+        qid < 0 || qid >= int(nitems(sc->txq)))
+        return;
+
+    const uint32_t saved = ni->ni_flags;
+    const bool protect = (ni->ni_flags & IEEE80211_NODE_MFP) &&
+        (ni->ni_flags & IEEE80211_NODE_TXRXPROT) == IEEE80211_NODE_TXRXPROT &&
+        ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_CCMP;
+    if (protect)
+        ni->ni_flags |= IEEE80211_NODE_TXMGMTPROT;
+    IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
+    ni->ni_flags = (ni->ni_flags & ~IEEE80211_NODE_TXMGMTPROT) |
+        (saved & IEEE80211_NODE_TXMGMTPROT);
+    ++itlLeaveSent;
+    if (protect)
+        ++itlLeaveProtected;
+
+    const int generation = sc->sc_generation;
+    const uint64_t deadlineUs = iwx_uptime_us() + 100000ULL;
+    bool drained = !sc->txq[qid].queued;
+    itlLeaving = true;
+    while (!drained && generation == sc->sc_generation && iwx_uptime_us() < deadlineUs) {
+        AbsoluteTime step = {};
+        clock_interval_to_deadline(5, kMillisecondScale, reinterpret_cast<uint64_t *>(&step));
+        (void)getMainCommandGate()->commandSleep(&itlLeaveWait, step, THREAD_UNINT);
+        drained = !sc->txq[qid].queued;
+    }
+    itlLeaving = false;
+    ++(drained ? itlLeaveDrained : itlLeaveTimedOut);
+    char text[96];
+    snprintf(text, sizeof(text), "deauth sent %u (protected %u); sent in time %u, timed out %u",
+        itlLeaveSent, itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut);
+    if (sc->sc_pcitag)
+        sc->sc_pcitag->setProperty("AirportItlwm-LeaveNetwork", text);
 }
 
 int ItlIwx::
@@ -19921,28 +20033,44 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
             iwx_publish_diagnostics(sc);
         }
 #endif
+        const uint64_t awdlRxNow =
+            (uint64_t)ic->ic_awdl_listen_rx_all + ic->ic_awdl_rx_uc_action +
+            ic->ic_awdl_rx_uc_data + ic->ic_awdl_rx_uc_other;
+        const bool heardAnyRx = sc->sc_scan_rx_mgmt > 0 || awdlRxNow > sc->sc_scan_awdl_rx_base;
         bool scheduleFlrRecovery = false;
-        if (sc->sc_scan_rx_mgmt > 0) {
+        if (heardAnyRx) {
             sc->sc_scan_zero_mgmt_streak = 0;
+            sc->sc_ever_heard_rx = 1;
+            sc->sc_flr_auto_disarmed = 0;
         } else if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
                    status == IWX_SCAN_OFFLOAD_COMPLETED &&
                    !(sc->sc_flags & IWX_FLAG_SCAN_ABORTING) &&
+                   !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)) &&
+                   (IC2IFP(ic)->if_flags & IFF_UP) &&
                    sc->sc_scan_batch_channels >= 10 &&
                    sc->sc_scan_rx_bad_channel == 0 &&
                    ic->ic_state < IEEE80211_S_RUN) {
-            if (sc->sc_scan_zero_mgmt_streak < 255)
-                sc->sc_scan_zero_mgmt_streak++;
-            if (sc->sc_scan_zero_mgmt_streak >= 2)
-                sc->sc_flr_pending = 1;
-            if (sc->sc_scan_zero_mgmt_streak >= 3) {
-                uint64_t now_us = iwx_uptime_us();
-                if (sc->sc_flr_last_us == 0 ||
-                    now_us - sc->sc_flr_last_us >= 120ULL * 1000000ULL) {
-                    sc->sc_flr_last_us = now_us;
-                    scheduleFlrRecovery = true;
-                    XYLog("%s: BE200 zero-rx scan streak=%u (ch=%u), scheduling PCIe FLR recovery\n",
-                          DEVNAME(sc), sc->sc_scan_zero_mgmt_streak, sc->sc_scan_batch_channels);
-                    task_add(systq, &sc->init_task);
+            const bool newFwErr = sc->sc_fw_error_count > sc->sc_flr_last_fw_err;
+            const bool eligible = (sc->sc_ever_heard_rx || newFwErr) &&
+                (!sc->sc_flr_auto_disarmed || newFwErr);
+            if (eligible) {
+                if (sc->sc_scan_zero_mgmt_streak < 255)
+                    sc->sc_scan_zero_mgmt_streak++;
+                if (sc->sc_scan_zero_mgmt_streak >= 2)
+                    sc->sc_flr_pending = 1;
+                if (sc->sc_scan_zero_mgmt_streak >= 3) {
+                    uint64_t now_us = iwx_uptime_us();
+                    if (sc->sc_flr_last_us == 0 ||
+                        now_us - sc->sc_flr_last_us >= 120ULL * 1000000ULL) {
+                        sc->sc_flr_last_us = now_us;
+                        sc->sc_flr_auto_disarmed = 1;
+                        sc->sc_flr_last_fw_err = sc->sc_fw_error_count;
+                        scheduleFlrRecovery = true;
+                        XYLog("%s: BE200 zero-rx scan streak=%u (ch=%u fwErr=%u), scheduling one-shot PCIe FLR recovery\n",
+                              DEVNAME(sc), sc->sc_scan_zero_mgmt_streak,
+                              sc->sc_scan_batch_channels, sc->sc_fw_error_count);
+                        task_add(systq, &sc->init_task);
+                    }
                 }
             }
         }
@@ -21105,6 +21233,12 @@ iwx_stop(struct _ifnet *ifp)
     }
 
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
+    const int leaveGeneration = sc->sc_generation;
+    iwx_leave_bss(sc);
+    if (leaveGeneration != sc->sc_generation && (ifp->if_flags & IFF_RUNNING))
+        return;
+    if (!sc->sc_flr_pending)
+        sc->sc_scan_zero_mgmt_streak = 0;
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     int i, s = splnet();

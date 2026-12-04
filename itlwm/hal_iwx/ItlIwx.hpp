@@ -152,6 +152,8 @@ public:
     virtual void detach(IOPCIDevice *device) override;
     IOReturn enable(IONetworkInterface *netif) override;
     IOReturn disable(IONetworkInterface *netif) override;
+    IOReturn applyMacAddress() override;
+    void leaveNetwork() override;
     virtual struct ieee80211com *get80211Controller() override;
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
@@ -603,6 +605,7 @@ public:
     int    iwx_init_hw(struct iwx_softc *);
     int    iwx_init(struct _ifnet *);
     static void    iwx_start(struct _ifnet *);
+    void    iwx_leave_bss(struct iwx_softc *);
     void    iwx_stop(struct _ifnet *);
     static void    iwx_watchdog(struct _ifnet *);
     static int    iwx_ioctl(struct _ifnet *, u_long, caddr_t);

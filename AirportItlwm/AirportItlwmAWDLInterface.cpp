@@ -971,6 +971,9 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     trackPeer(af, payload, wh->i_addr2, rxUs, channel);
 
     fRxAF++;
+    if (!IEEE80211_IS_MULTICAST(wh->i_addr1) && IEEE80211_ADDR_EQ(wh->i_addr1, &fMac) &&
+        fNativePeerCache)
+        notePeerCacheData(wh->i_addr2, hostUs());
     noteRxGap(wh->i_addr2, hostUs());
     uint64_t *chanCount = listenChannel == 6 ? &fRxAFChan6 :
         listenChannel == 44 ? &fRxAFChan44 :
@@ -1212,6 +1215,7 @@ stopAWTimeline(bool stopRadio)
     if (!fAWRunning)
         return;
     fAWRunning = false;
+    fLastSyncRole = 0;
     fMasterResyncPending = false;
     if (fAWTimer)
         fAWTimer->cancelTimeout();
@@ -1262,6 +1266,7 @@ teardownAW()
 {
     const bool wasRunning = fAWRunning;
     fAWRunning = false;
+    fLastSyncRole = 0;
     fMasterResyncPending = false;
     fListenAlignedActive = false;
     fListenAlignedAtUs = 0;
@@ -1349,6 +1354,14 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
 extern "C" void *itlSkywalkGetPeerManager(void *interface) __asm__("__ZN23IO80211SkywalkInterface14getPeerManagerEv");
 extern "C" const uint8_t itlMonitorAWDLDataMode[] __asm__("__ZN22IO80211AWDLPeerManager19monitorAWDLDataModeEv");
 extern const uintptr_t itlAWDLPeerManagerVtable[] __asm__("__ZTV22IO80211AWDLPeerManager");
+#if __IO80211_TARGET == __MAC_26_0 && !defined(ITL_MACOS27)
+extern "C" void *itlPeerManagerFindPeer(void *peerManager, const uint8_t *address)
+    __asm__("__ZN18IO80211PeerManager8findPeerEPh");
+extern "C" void itlPeerSetLastRxUnicast(void *peer, unsigned long long when)
+    __asm__("__ZN11IO80211Peer28setLastRxUnicastLinkActivityEy");
+extern "C" void itlPeerSetLastQueuePacket(void *peer, unsigned long long when)
+    __asm__("__ZN11IO80211Peer18setLastQueuePacketEy");
+#endif
 #ifdef ITL_MACOS27
 extern "C" const uint8_t itlUnicastInputCount[] __asm__("__ZN18IO80211PeerManager27getUnicastPacketsInputCountEv");
 extern "C" const uint8_t itlUnicastOutputCount[] __asm__("__ZN18IO80211PeerManager28getUnicastPacketsOutputCountEv");
@@ -1501,6 +1514,13 @@ postAWEvents()
     // The firmware listener's channel is selected separately for radio work.
     ev.chan = slotChannel;
     postMessage(kAWDLMsgAWStart, &ev, sizeof(ev), true);
+    if (fLastSyncRole != ev.role) {
+        fLastSyncRole = ev.role;
+        uint8_t rolePayload[16] = {};
+        const uint32_t role = ev.role;
+        memcpy(rolePayload, &role, sizeof(role));
+        postMessage(46, rolePayload, sizeof(rolePayload), false);
+    }
     maybeListen(ownChannelAt(seq), seq);
 
     fInAW = true;
@@ -3101,9 +3121,9 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     uint8_t *v = p + 3;
     // This field describes the current extended AW, whose sequence is below.
     const uint8_t currentChannel = count ? chanAt(seq) : 0;
-    v[0] = channelNumber(currentChannel ? currentChannel : chan);
+    v[0] = channelNumber(chan == 6 ? 6 : (currentChannel ? currentChannel : chan));
     put16(v + 1, down);                     // tx_down_counter
-    v[3] = masterChan;
+    v[3] = chan == 6 ? 6 : masterChan;
     v[4] = 0;                               // guard time
     put16(v + 5, (uint16_t)period);         // aw_period
     put16(v + 7, (uint16_t)(fSyncParams.synchronization_frame_period ?: IEEE80211_AWDL_DEFAULT_SYNC_PERIOD_TU));
@@ -3145,6 +3165,8 @@ sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
         fTxRefused++;
         return EMSGSIZE;
     }
+    const uint32_t phyTx = static_cast<uint32_t>(hostUs());
+    memcpy(frame + sizeof(struct ieee80211_frame) + 8, &phyTx, sizeof(phyTx));
     int err = ic->ic_awdl_tx(ic, chan, frame, len);
     if (err) {
         fTxRefused++;
@@ -3482,8 +3504,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (!lowLatency) {
                 fDataSeq += sent;
                 fDataTx += sent;
-                if (fNativePeerCache && !group)
-                    notePeerCacheData(eh, hostUs());
+                if (!group) {
+                    const uint64_t txNowUs = hostUs();
+                    notePeerDataTx(eh, txNowUs);
+                    if (fNativePeerCache)
+                        notePeerCacheData(eh, txNowUs);
+                }
             }
             if (ifp)
                 ifnet_stat_increment_out(ifp, sent, 0, 0);
@@ -4776,8 +4802,11 @@ postUmiAcks()
 void AirportItlwmAWDLInterface::
 peerCacheTimerFired(OSObject *owner, IOTimerEventSource *)
 {
-    if (auto *self = OSDynamicCast(AirportItlwmAWDLInterface, owner))
+    if (auto *self = OSDynamicCast(AirportItlwmAWDLInterface, owner)) {
         self->postPeerCacheCompletions();
+        if (self->fAWRunning && self->fNativePeerCache)
+            self->requestNativePeerCache(hostUs());
+    }
 }
 
 void AirportItlwmAWDLInterface::
@@ -4813,19 +4842,51 @@ notePeerDataRx(const uint8_t *address, uint64_t now)
     for (auto &peer : fPeers) {
         if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, address)) {
             peer.lastDataRxUs = now;
-            break;
+            return;
         }
     }
+    auto &peer = peerRecord(address);
+    if (!IEEE80211_ADDR_EQ(&peer.mac, address)) {
+        peer = {};
+        IEEE80211_ADDR_COPY(&peer.mac, address);
+    }
+    peer.observedUs = now ? now : 1;
+    peer.lastDataRxUs = now;
+}
+
+void AirportItlwmAWDLInterface::
+notePeerDataTx(const uint8_t *address, uint64_t now)
+{
+    if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
+        return;
+    for (auto &peer : fPeers) {
+        if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, address)) {
+            peer.lastDataTxUs = now;
+            return;
+        }
+    }
+    auto &peer = peerRecord(address);
+    if (!IEEE80211_ADDR_EQ(&peer.mac, address)) {
+        peer = {};
+        IEEE80211_ADDR_COPY(&peer.mac, address);
+    }
+    peer.observedUs = now ? now : 1;
+    peer.lastDataTxUs = now;
 }
 
 void AirportItlwmAWDLInterface::
 notePeerCacheData(const uint8_t *address, uint64_t now)
 {
-    if (!fAWRunning)
+    if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
         return;
     auto &peer = peerRecord(address);
-    if ((!peer.seenUs && !peer.observedUs) || !IEEE80211_ADDR_EQ(&peer.mac, address))
-        return;
+    if (!IEEE80211_ADDR_EQ(&peer.mac, address)) {
+        peer = {};
+        IEEE80211_ADDR_COPY(&peer.mac, address);
+        peer.observedUs = now ? now : 1;
+    } else if (!peer.seenUs && !peer.observedUs) {
+        peer.observedUs = now ? now : 1;
+    }
     if (peer.cacheDataUs && now - peer.cacheDataUs > kPeerCacheActiveUs)
         peer.cacheConfirmed = false;
     peer.cacheDataUs = now;
@@ -4853,6 +4914,51 @@ requestNativePeerCache(uint64_t now)
             setProperty("AWDLPeerCacheAlready", ++fNativePeerCacheAlready, 32);
         }
         break;
+    }
+    // D1: pass per-peer RX/TX activity timestamps to IO80211PeerManager so peers stay cached across transfers.
+    void *pm = itlSkywalkGetPeerManager(static_cast<IO80211SkywalkInterface *>(this));
+    if (pm && (reinterpret_cast<uintptr_t>(pm) < 0xffffff8000000000ULL ||
+               *reinterpret_cast<const uintptr_t *>(pm) !=
+                   reinterpret_cast<uintptr_t>(itlAWDLPeerManagerVtable + 2)))
+        pm = nullptr;
+    if (!pm)
+        return;
+    bool activityUpdated = false;
+    for (auto &peer : fPeers) {
+        if (!peer.seenUs && !peer.observedUs)
+            continue;
+        const bool needRx = peer.lastDataRxUs > peer.cacheRxGivenUs && peer.lastDataRxUs <= now;
+        const bool needTx = peer.lastDataTxUs > peer.cacheTxGivenUs && peer.lastDataTxUs <= now;
+        if (!needRx && !needTx)
+            continue;
+        void *nativePeer = itlPeerManagerFindPeer(pm, peer.mac.octet);
+        if (!nativePeer)
+            continue;
+        uint64_t absTime = 0;
+        if (needRx) {
+            nanoseconds_to_absolutetime(peer.lastDataRxUs * 1000, &absTime);
+            itlPeerSetLastRxUnicast(nativePeer, absTime);
+            peer.cacheRxGivenUs = peer.lastDataRxUs;
+            ++fPeerActivityRx;
+            activityUpdated = true;
+        }
+        if (needTx) {
+            nanoseconds_to_absolutetime(peer.lastDataTxUs * 1000, &absTime);
+            itlPeerSetLastQueuePacket(nativePeer, absTime);
+            peer.cacheTxGivenUs = peer.lastDataTxUs;
+            ++fPeerActivityTx;
+            activityUpdated = true;
+        }
+    }
+    if (activityUpdated) {
+        if (fPeerActivityRx != fLastPubPeerActivityRx) {
+            fLastPubPeerActivityRx = fPeerActivityRx;
+            setProperty("AWDLPeerActivityRx", fPeerActivityRx, 64);
+        }
+        if (fPeerActivityTx != fLastPubPeerActivityTx) {
+            fLastPubPeerActivityTx = fPeerActivityTx;
+            setProperty("AWDLPeerActivityTx", fPeerActivityTx, 64);
+        }
     }
 #endif
 }

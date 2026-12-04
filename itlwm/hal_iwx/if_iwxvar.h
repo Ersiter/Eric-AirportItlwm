@@ -902,8 +902,12 @@ struct iwx_softc {
 	uint16_t sc_scan_batch_channels;
 	uint8_t sc_scan_zero_mgmt_streak;
 	uint8_t sc_flr_pending;
+	uint8_t sc_ever_heard_rx;
+	uint8_t sc_flr_auto_disarmed;
 	uint32_t sc_pcie_flr_count;
+	uint32_t sc_flr_last_fw_err;
 	uint64_t sc_flr_last_us;
+	uint64_t sc_scan_awdl_rx_base;
 	uint8_t sc_scan_uid;
 	uint32_t sc_scan_rx_mgmt;
 	uint32_t sc_scan_rx_bad_channel;

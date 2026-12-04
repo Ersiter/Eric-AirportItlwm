@@ -382,6 +382,9 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     memset(sc->sc_scan_rx_drop, 0, sizeof(sc->sc_scan_rx_drop));
     sc->sc_scan_rx_base_badchan = ic->ic_stats.is_rx_badchan;
     sc->sc_scan_rx_base_mismatch = ic->ic_stats.is_rx_chanmismatch;
+    sc->sc_scan_awdl_rx_base =
+        (uint64_t)ic->ic_awdl_listen_rx_all + ic->ic_awdl_rx_uc_action +
+        ic->ic_awdl_rx_uc_data + ic->ic_awdl_rx_uc_other;
     sc->sc_scan_batch_sent = 1;
     sc->sc_scan_batch_channels = cp->count;
     sc->sc_scan_batch_pending = 1;

@@ -81,6 +81,7 @@ public:
     virtual void free() override;
     virtual IOService* probe(IOService* provider, SInt32* score) override;
     virtual bool start(IOService *provider) override;
+    virtual void systemWillShutdown(IOOptionBits specifier) override;
     virtual void stop(IOService *provider) override;
     virtual IOReturn enable(IO80211SkywalkInterface *netif) AIRPORT_LEGACY_OVERRIDE;
     virtual IOReturn disable(IO80211SkywalkInterface *netif) AIRPORT_LEGACY_OVERRIDE;
@@ -262,6 +263,15 @@ public:
     // Wi-Fi was asked for while the card's power was still off; it is started in setPowerStateOn.
     bool enableAwaitingPowerOn;
     uint32_t enableDeferrals;
+#ifdef AIRPORT_WCL
+    bool lidRadioWasUp;
+    bool lidFirmwareReady;
+    bool lidWakeWaiting;
+    uint32_t radioOffGeneration;
+    uint32_t sleepRadioGeneration;
+    void lidWakeAvailability(bool ready);
+    void restoreLidRadio();
+#endif
     void enableAdapterWhenPowered();
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
