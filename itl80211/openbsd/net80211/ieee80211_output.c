@@ -2222,6 +2222,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 #ifdef AIRPORT_WCL
         + ieee80211_mld_assoc_req_size(ic) + 4
 #endif
+        + 9
         );
 	if (m == NULL)
 		return NULL;
@@ -2326,6 +2327,18 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
         }
     }
 #endif
+    /*
+     * Append the Apple Device IE (OUI 00:17:f2, type 0x0a, TLV 0x00 len 1 val 0x04),
+     * matching WCLWnmAgent::addAppleDeviceIE. iOS Personal Hotspot in hidden Instant
+     * Hotspot mode rejects association requests that omit this IE.
+     */
+    {
+        static const u_int8_t apple_device_ie[9] = {
+            IEEE80211_ELEMID_VENDOR, 7, 0x00, 0x17, 0xf2, 0x0a, 0x00, 0x01, 0x04
+        };
+        memcpy(frm, apple_device_ie, sizeof(apple_device_ie));
+        frm += sizeof(apple_device_ie);
+    }
 
     size_t l = frm - mtod(m, u_int8_t *);
     mbuf_pkthdr_setlen(m, l);

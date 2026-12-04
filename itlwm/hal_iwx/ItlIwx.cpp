@@ -3589,6 +3589,15 @@ iwx_pcie_flr(struct iwx_softc *sc)
         IOSleep(1);
     }
 
+    UInt8 pmCap = 0;
+    if (sc->sc_pcitag->findPCICapability(kIOPCIPowerManagementCapability, &pmCap) && pmCap) {
+        uint16_t pmcsr = sc->sc_pcitag->configRead16(pmCap + 4);
+        sc->sc_pcitag->configWrite16(pmCap + 4, static_cast<uint16_t>((pmcsr & ~0x3u) | 0x3u));
+        IOSleep(25);
+        sc->sc_pcitag->configWrite16(pmCap + 4, static_cast<uint16_t>(pmcsr & ~0x3u));
+        IOSleep(25);
+    }
+
     uint16_t devctl = sc->sc_pcitag->configRead16(sc->sc_cap_off + PCI_PCIE_DCSR);
     sc->sc_pcitag->configWrite16(sc->sc_cap_off + PCI_PCIE_DCSR,
                                  static_cast<uint16_t>(devctl | PCI_PCIE_DCSR_INITIATE_FLR));
