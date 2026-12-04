@@ -1205,9 +1205,25 @@ startAWTimeline()
 void AirportItlwmAWDLInterface::
 stopForPowerOff()
 {
+    fResumeSyncAfterPowerOff = fSyncEnabled;
+    fResumeTimelineAfterPowerOff = fAWRunning || fSyncEnabled;
     fSyncEnabled = false;
     setProperty("AWDLSyncEnabled", false);
-    stopAWTimeline(false);
+    stopAWTimeline(true);
+}
+
+void AirportItlwmAWDLInterface::
+resumeAfterPowerOff()
+{
+    const bool resumeTimeline = fResumeTimelineAfterPowerOff;
+    const bool resumeSync = fResumeSyncAfterPowerOff;
+    fResumeTimelineAfterPowerOff = false;
+    fResumeSyncAfterPowerOff = false;
+    if (!resumeTimeline || !awTimelineAllowed())
+        return;
+    fSyncEnabled = resumeSync;
+    setProperty("AWDLSyncEnabled", resumeSync);
+    startAWTimeline();
 }
 
 void AirportItlwmAWDLInterface::

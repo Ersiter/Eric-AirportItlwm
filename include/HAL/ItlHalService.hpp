@@ -31,6 +31,7 @@
 #include "ItlDriverInfo.hpp"
 #include "ItlDriverController.hpp"
 #include "ItlSap.hpp"
+#include "ItlWow.hpp"
 
 #include <net80211/ieee80211_var.h>
 #include <sys/_task.h>
@@ -97,6 +98,20 @@ public:
         return kIOReturnNotReady;
     }
     virtual struct ieee80211com *getSoftAPController() { return nullptr; }
+
+    virtual bool supportsWowlan() const { return false; }
+    virtual IOReturn configureWow(const ItlWowConfig &) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn setWowEnabled(bool) { return kIOReturnNotReady; }
+    virtual bool getWowEnabled() const { return false; }
+    virtual IOReturn setMagicPacketEnabled(bool) { return kIOReturnNotReady; }
+    virtual IOReturn setWowRekeyMaterial(const ItlWowRekeyMaterial &) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn enterD3Wowlan() { return kIOReturnNotReady; }
+    virtual IOReturn exitD3Wowlan() { return kIOReturnNotReady; }
+    virtual bool wowlanEntered() const { return false; }
 
     virtual void free() override;
 

@@ -74,6 +74,8 @@ public:
     uint32_t ieLength() const { return fIeLength; }
     const uint8_t *ieBytes() const { return fIe; }
     void notifyLink(bool up);
+    void suspendForPowerOff();
+    void resumeAfterPowerOff();
 
 private:
     static bool transmitFrame(OSObject *, const uint8_t *, size_t);
@@ -101,6 +103,7 @@ private:
     bool fAllMulticast;
     bool fHidden;
     bool fActive;
+    bool fResumeAfterPowerOff;
     bool fPlaneStarted;
 };
 

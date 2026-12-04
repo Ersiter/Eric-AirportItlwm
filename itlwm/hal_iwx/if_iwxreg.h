@@ -2006,6 +2006,9 @@ struct iwx_tx_queue_cfg_rsp {
 #define IWX_WOWLAN_KEK_KCK_MATERIAL    0xe4
 #define IWX_WOWLAN_GET_STATUSES        0xe5
 #define IWX_WOWLAN_TX_POWER_PER_DB    0xe6
+#define IWX_WOWLAN_WAKE_PKT_NOTIFICATION 0xfc
+#define IWX_WOWLAN_INFO_NOTIFICATION    0xfd
+#define IWX_D3_END_NOTIFICATION         0xfe
 
 /* and for NetDetect */
 #define IWX_NET_DETECT_CONFIG_CMD        0x54

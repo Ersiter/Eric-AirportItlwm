@@ -147,6 +147,8 @@ class ItlIwx : public ItlHalService, ItlDriverInfo, ItlDriverController {
     
 public:
     //kext
+    bool initWithController(IOEthernetController *, IOWorkLoop *,
+        IOCommandGate *) override;
     void free() override;
     virtual bool attach(IOPCIDevice *device) override;
     virtual void detach(IOPCIDevice *device) override;
@@ -166,6 +168,15 @@ public:
     IOReturn transmitSoftAP(mbuf_t) override;
     IOReturn kickSoftAPStation(const uint8_t *, uint16_t) override;
     struct ieee80211com *getSoftAPController() override;
+    bool supportsWowlan() const override;
+    IOReturn configureWow(const ItlWowConfig &) override;
+    IOReturn setWowEnabled(bool) override;
+    bool getWowEnabled() const override;
+    IOReturn setMagicPacketEnabled(bool) override;
+    IOReturn setWowRekeyMaterial(const ItlWowRekeyMaterial &) override;
+    IOReturn enterD3Wowlan() override;
+    IOReturn exitD3Wowlan() override;
+    bool wowlanEntered() const override;
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
@@ -681,6 +692,13 @@ public:
     static void    iwx_mcc_task(void *);
     int    iwx_activate(struct iwx_softc *, int);
     int    iwx_resume(struct iwx_softc *);
+
+    ItlWowConfig wowConfig;
+    bool wowEnabled;
+    bool wowSupported;
+    bool wowInD3;
+    bool wowD3EndNotified;
+    bool wowInfoProcessed;
     
 public:
     IOInterruptEventSource* fInterrupt;

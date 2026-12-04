@@ -259,6 +259,23 @@ setCIPHER_KEY(OSObject *object, struct apple80211_key *key)
     if (!key || key->key_len > sizeof(key->key) + sizeof(key->pad) ||
         key->key_rsc_len > sizeof(key->key_rsc))
         return kIOReturnBadArgument;
+    if (fHalService && (key->wowl_kck_len || key->wowl_kek_len)) {
+        ItlWowRekeyMaterial material = {};
+        material.kckLength = (uint8_t)MIN(key->wowl_kck_len,
+            sizeof(material.kck));
+        material.kekLength = (uint8_t)MIN(key->wowl_kek_len,
+            sizeof(material.kek));
+        memcpy(material.kck, key->wowl_kck_key, material.kckLength);
+        memcpy(material.kek, key->wowl_kek_key, material.kekLength);
+        material.akm = (current_authtype_upper &
+            APPLE80211_AUTHTYPE_WPA2_PSK) ? 0x000fac02 : 0x000fac01;
+        material.gtkCipher = key->key_cipher_type ==
+            APPLE80211_CIPHER_AES_CCM ? 0x000fac04 : 0x000fac02;
+        material.valid = material.kckLength && material.kekLength;
+        if (fHalService->setWowRekeyMaterial(material) ==
+            kIOReturnSuccess)
+            fWowConfig.rekey = material;
+    }
     const char* keydump = hexdump(key->key, key->key_len);
     const char* rscdump = hexdump(key->key_rsc, key->key_rsc_len);
     const char* eadump = hexdump(key->key_ea.octet, APPLE80211_ADDR_LEN);
@@ -673,14 +690,58 @@ setBTCOEX_PROFILES(OSObject *object, struct apple80211_btc_profiles_data *data)
 IOReturn AirportItlwm::
 getWOW_PARAMETERS(OSObject *object, struct apple80211_wow_parameter_data *data)
 {
-    return kIOReturnError;
+    if (!data)
+        return kIOReturnBadArgument;
+    data->version = APPLE80211_VERSION;
+    data->wake_cond_map[0] = fWowConfig.wakeConditions;
+    data->beacon_loss_time = fWowConfig.beaconLossTime;
+    data->pattern_count = fWowConfig.patternCount;
+    for (uint32_t i = 0; i < fWowConfig.patternCount &&
+            i < APPLE80211_MAX_WOW_PATTERNS; i++) {
+        if (!data->patterns[i].pattern ||
+            data->patterns[i].len < fWowConfig.patternLengths[i])
+            return kIOReturnNoSpace;
+        if (fWowConfig.patternLengths[i] &&
+            copyout(fWowConfig.patterns[i],
+                (user_addr_t)data->patterns[i].pattern,
+                fWowConfig.patternLengths[i]) != 0)
+            return kIOReturnBadArgument;
+        data->patterns[i].len = fWowConfig.patternLengths[i];
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn AirportItlwm::
 setWOW_PARAMETERS(OSObject *object, struct apple80211_wow_parameter_data *data)
 {
-    XYLog("%s pattern_count=%d\n", __FUNCTION__, data->pattern_count);
-    return kIOReturnError;
+    if (!data || data->pattern_count > APPLE80211_MAX_WOW_PATTERNS ||
+        !fHalService)
+        return kIOReturnBadArgument;
+    ItlWowConfig config = fWowConfig;
+    config.wakeConditions = data->wake_cond_map[0];
+    config.beaconLossTime = data->beacon_loss_time;
+    config.patternCount = 0;
+    config.magicPacket = (config.wakeConditions &
+        (1U << ItlWowWakeConditionMagicPacket)) != 0;
+    memset(config.patternLengths, 0, sizeof(config.patternLengths));
+    memset(config.patterns, 0, sizeof(config.patterns));
+    for (uint32_t i = 0; i < data->pattern_count; i++) {
+        const size_t length = MIN(data->patterns[i].len,
+            (size_t)ItlWowMaxPatternLength);
+        if (!length)
+            continue;
+        if (!data->patterns[i].pattern)
+            return kIOReturnBadArgument;
+        if (copyin((user_addr_t)data->patterns[i].pattern,
+                config.patterns[config.patternCount], length) != 0)
+            return kIOReturnBadArgument;
+        config.patternLengths[config.patternCount] = (uint8_t)length;
+        config.patternCount++;
+    }
+    const IOReturn result = fHalService->configureWow(config);
+    if (result == kIOReturnSuccess)
+        fWowConfig = config;
+    return result;
 }
 
 IOReturn AirportItlwm::
@@ -738,7 +799,10 @@ getCARD_CAPABILITIES(OSObject *object,
     // WPA not enabled, like on Apple cards
 
     cd->version = APPLE80211_VERSION;
-    cd->capabilities[2] = 0xFF; // BURST, WME, SHORT_GI_40MHZ, SHORT_GI_20MHZ, WOW, TSN, ?, ?
+    cd->capabilities[2] = 0xEF; // BURST, WME, SHORT_GI_40MHZ, SHORT_GI_20MHZ, TSN, ?, ?
+    if (magicPacketSupported && fHalService &&
+        fHalService->supportsWowlan())
+        cd->capabilities[2] |= 1 << (APPLE80211_CAP_WOW - 16);
     cd->capabilities[3] = 0x2B;
     cd->capabilities[4] = 0xAD;
     cd->capabilities[5] = 0x80;//isCntryDefaultSupported

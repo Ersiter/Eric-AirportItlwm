@@ -194,6 +194,7 @@ AirportItlwmSapInterface::init(IO80211Controller *controller, ether_addr *mac,
     fAllMulticast = false;
     fHidden = false;
     fActive = false;
+    fResumeAfterPowerOff = false;
     fPlaneStarted = false;
     return true;
 }
@@ -822,6 +823,47 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
         notifyLink(true);
     }
     return result;
+}
+
+void
+AirportItlwmSapInterface::suspendForPowerOff()
+{
+    fResumeAfterPowerOff = fActive;
+    if (fActive)
+        stopHostAP();
+}
+
+void
+AirportItlwmSapInterface::resumeAfterPowerOff()
+{
+    if (!fResumeAfterPowerOff || !fController)
+        return;
+    fResumeAfterPowerOff = false;
+
+    apple80211_network_data network = {};
+    network.version = APPLE80211_VERSION;
+    network.nd_mode = APPLE80211_AP_MODE_INFRA;
+    network.nd_auth_upper = fSecurity == ItlSapSecurityMode::Wpa2Psk ?
+        APPLE80211_AUTHTYPE_WPA2_PSK :
+        fSecurity == ItlSapSecurityMode::Wpa3Sae ?
+        APPLE80211_AUTHTYPE_WPA3_SAE :
+        fSecurity == ItlSapSecurityMode::Wpa3Transition ?
+        APPLE80211_AUTHTYPE_WPA2_PSK | APPLE80211_AUTHTYPE_WPA3_SAE : 0;
+    network.nd_channel.version = APPLE80211_VERSION;
+    network.nd_channel.channel = fChannel;
+    network.nd_channel.flags = fBandwidth >= 160 ?
+        APPLE80211_C_FLAG_160MHZ : fBandwidth >= 80 ?
+        APPLE80211_C_FLAG_80MHZ : fBandwidth >= 40 ?
+        APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
+    network.nd_ssid_len = fSsidLength;
+    memcpy(network.nd_ssid, fSsid, fSsidLength);
+    network.nd_key.version = APPLE80211_VERSION;
+    network.nd_key.key_cipher_type = APPLE80211_CIPHER_AES_CCM;
+    if (fSecurity != ItlSapSecurityMode::Open)
+        network.nd_key.key_len = 8;
+
+    const IOReturn result = startHostAP(&network);
+    setProperty("SoftAPResumeAfterWake", result);
 }
 
 void

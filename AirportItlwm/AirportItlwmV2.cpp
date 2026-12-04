@@ -164,6 +164,9 @@ bool AirportItlwm::init(OSDictionary *properties)
 #endif
     power_state = 0;
     pmPolicyMaker = nullptr;
+    magicPacketSupported = false;
+    magicPacketEnabled = false;
+    wowSession = false;
     enableAwaitingPowerOn = false;
     enableDeferrals = 0;
 #ifdef AIRPORT_WCL
@@ -1410,7 +1413,8 @@ IOReturn AirportItlwm::setMulticastList(IOEthernetAddress* addr, UInt32 len)
 IOReturn AirportItlwm::getPacketFilters(const OSSymbol *group, UInt32 *filters) const
 {
     IOReturn    rtn = kIOReturnSuccess;
-    if (group == gIOEthernetWakeOnLANFilterGroup && magicPacketSupported)
+    if (group == gIOEthernetWakeOnLANFilterGroup && magicPacketSupported &&
+        fHalService && fHalService->supportsWowlan())
         *filters = kIOEthernetWakeOnMagicPacket;
     else if (group == gIONetworkFilterGroup)
         *filters = kIOPacketFilterMulticast | kIOPacketFilterPromiscuous;
@@ -1494,6 +1498,9 @@ getCARD_CAPABILITIES(OSObject *object,
     cd->capabilities[2] = (1 << (APPLE80211_CAP_WME - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_40MHZ - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_20MHZ - 16));
+    if (magicPacketSupported && fHalService &&
+        fHalService->supportsWowlan())
+        cd->capabilities[2] |= 1 << (APPLE80211_CAP_WOW - 16);
     // Apple80211Scan/ScanAsync reject native scan requests without capability 22.
     cd->capabilities[2] |= 0x40;
     // Capability 73 (byte 9, 0x02): Apple80211Scan/ScanAsync use SCAN_REQ_MULTIPLE (type 86) for a
@@ -1537,7 +1544,10 @@ getCARD_CAPABILITIES(OSObject *object,
             cd->capabilities[3] |= 0x20;
     }
 #else
-    cd->capabilities[2] = 0xFF; // BURST, WME, SHORT_GI_40MHZ, SHORT_GI_20MHZ, WOW, TSN, ?, ?
+    // Keep the capability byte stable while reporting WOW only for a HAL
+    // that can keep the firmware and PCI function alive in D3.
+    cd->capabilities[2] = (magicPacketSupported && fHalService &&
+        fHalService->supportsWowlan()) ? 0xFF : 0xEF;
     cd->capabilities[3] = 0x2B;
     cd->capabilities[5] = 0x40;
     cd->capabilities[6] = (
@@ -1860,10 +1870,11 @@ bool AirportItlwm::initPCIPowerManagment(IOPCIDevice *provider)
     provider->findPCICapability(kIOPCIPowerManagementCapability,
                                 &pmPCICapPtr);
     if (pmPCICapPtr) {
-        UInt16 pciPMCReg = provider->configRead32( pmPCICapPtr ) >> 16;
-        if (pciPMCReg & kPCIPMCPMESupportFromD3Cold)
+        UInt16 pciPMCReg = provider->configRead32(pmPCICapPtr) >> 16;
+        if (pciPMCReg & (kPCIPMCPMESupportFromD3Hot |
+                kPCIPMCPMESupportFromD3Cold))
             magicPacketSupported = true;
-        provider->configWrite16((pmPCICapPtr + 4), 0x8000 );
+        provider->configWrite16(pmPCICapPtr + 4, kPCIPMCSPMEStatus);
         IOSleep(10);
     }
     return true;
@@ -1920,6 +1931,10 @@ IOReturn AirportItlwm::setPowerState(unsigned long powerStateOrdinal, IOService 
 IOReturn AirportItlwm::setWakeOnMagicPacket(bool active)
 {
     magicPacketEnabled = active;
+    setProperty("ItlwmMagicPacketEnabled", active);
+    if (fHalService && fHalService->setMagicPacketEnabled(active) !=
+        kIOReturnSuccess)
+        return kIOReturnError;
     return kIOReturnSuccess;
 }
 
@@ -1978,9 +1993,95 @@ IOReturn AirportItlwm::registerWithPolicyMaker(IOService *policyMaker)
     return ret;
 }
 
+
+bool AirportItlwm::prepareWowlan()
+{
+    if (!fHalService || !magicPacketSupported ||
+        !fHalService->supportsWowlan() ||
+        !(magicPacketEnabled || fHalService->getWowEnabled()))
+        return false;
+    auto *ic = fHalService->get80211Controller();
+    if (!ic || ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
+        !ic->ic_bss->ni_port_valid)
+        return false;
+#ifdef __PRIVATE_SPI__
+    if (bsdInterface) {
+        bsdInterface->stopOutputThread();
+        bsdInterface->flushOutputQueue();
+    }
+#endif
+    ifq_flush(&ic->ic_ac.ac_if.if_snd);
+    mq_purge(&ic->ic_mgtq);
+    if (watchdogTimer) {
+        watchdogTimer->cancelTimeout();
+        watchdogTimer->disable();
+    }
+#ifdef ITL_AWDL_TARGET
+    if (fSapIf)
+        fSapIf->suspendForPowerOff();
+    if (fAWDLIf)
+        fAWDLIf->stopForPowerOff();
+#endif
+    setProperty("ItlwmWowPrepare", true);
+    return true;
+}
+
+void AirportItlwm::restoreWowlanInterfaces()
+{
+#ifdef ITL_AWDL_TARGET
+    if (fSapIf)
+        fSapIf->resumeAfterPowerOff();
+    if (fAWDLIf)
+        fAWDLIf->resumeAfterPowerOff();
+#endif
+#ifdef __PRIVATE_SPI__
+    if (bsdInterface && (currentStatus & kIONetworkLinkActive))
+        bsdInterface->startOutputThread();
+#endif
+    if (watchdogTimer) {
+        watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
+        watchdogTimer->enable();
+    }
+    setProperty("ItlwmWowPrepare", false);
+}
+
 void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
+    if (prepareWowlan()) {
+        IOReturn wowResult = kIOReturnBusy;
+        for (unsigned attempt = 0; attempt < 5 &&
+                wowResult == kIOReturnBusy; attempt++) {
+            if (attempt)
+                IOSleep(20);
+            wowResult = fHalService->enterD3Wowlan();
+        }
+        if (wowResult == kIOReturnSuccess) {
+            if (pciNub && pmPCICapPtr) {
+                UInt16 pmcsr = pciNub->configRead16(pmPCICapPtr + 4);
+                pmcsr &= ~kPCIPMCSPMEEnable;
+                pmcsr |= kPCIPMCSPMEStatus;
+                pciNub->configWrite16(pmPCICapPtr + 4, pmcsr);
+                pciNub->configWrite16(pmPCICapPtr + 4,
+                    pmcsr | kPCIPMCSPMEEnable);
+            }
+            const IOReturn pciResult = pciNub ?
+                pciNub->enablePCIPowerManagement(kPCIPMCSPowerStateD3) :
+                kIOReturnNotReady;
+            if (pciResult == kIOReturnSuccess) {
+                wowSession = true;
+                pmPowerState = kPowerStateOff;
+                setProperty("ItlwmWowEntered", true);
+                pmPolicyMaker->acknowledgeSetPowerState();
+                return;
+            }
+            setProperty("ItlwmWowPCIError", pciResult, 32);
+            fHalService->exitD3Wowlan();
+        }
+        setProperty("ItlwmWowEnterError", wowResult, 32);
+        setProperty("ItlwmWowPrepare", false);
+    }
+    wowSession = false;
     pmPowerState = kPowerStateOff;
 #ifdef AIRPORT_WCL
     sleepRadioGeneration = __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE);
@@ -2058,12 +2159,40 @@ void AirportItlwm::restoreLidRadio()
 void AirportItlwm::setPowerStateOn()
 {
     XYLog("%s\n", __FUNCTION__);
+    bool wowRestart = false;
+    if (wowSession) {
+        wowSession = false;
+        if (pciNub) {
+            pciNub->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
+            if (pmPCICapPtr) {
+                const UInt16 pmcsr = pciNub->configRead16(pmPCICapPtr + 4);
+                pciNub->configWrite16(pmPCICapPtr + 4,
+                    (pmcsr & ~kPCIPMCSPMEEnable) | kPCIPMCSPMEStatus);
+            }
+        }
+        const IOReturn wowResult = fHalService ?
+            fHalService->exitD3Wowlan() : kIOReturnNotReady;
+        setProperty("ItlwmWowExitError", wowResult, 32);
+        if (wowResult == kIOReturnSuccess) {
+            restoreWowlanInterfaces();
+            pmPowerState = kPowerStateOn;
+            setProperty("ItlwmWowEntered", false);
+            pmPolicyMaker->acknowledgeSetPowerState();
+            return;
+        }
+        if (bsdInterface)
+            disableAdapter(bsdInterface);
+        wowRestart = true;
+    }
     pmPowerState = kPowerStateOn;
 #ifdef AIRPORT_WCL
     restoreLidRadio();
+    if (wowRestart && power_state && bsdInterface && fHalService)
+        enableAdapter(bsdInterface);
 #else
     if (bsdInterface != nullptr && fHalService != nullptr &&
-        !(fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
+        (wowRestart || !(fHalService->get80211Controller()->
+            ic_ac.ac_if.if_flags & IFF_UP)))
         enableAdapter(bsdInterface);
 #endif
     pmPolicyMaker->acknowledgeSetPowerState();

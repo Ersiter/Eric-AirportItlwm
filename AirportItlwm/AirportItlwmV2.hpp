@@ -236,6 +236,8 @@ public:
     virtual IOReturn setWakeOnMagicPacket( bool active ) override;
     void setPowerStateOff(void);
     void setPowerStateOn(void);
+    bool prepareWowlan();
+    void restoreWowlanInterfaces();
     void unregistPM();
     bool initPCIPowerManagment(IOPCIDevice *provider);
 
@@ -292,6 +294,7 @@ public:
     void enableAdapterWhenPowered();
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
+    bool wowSession;
     static int awdlActionFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi);
     static int awdlDataFrameHandler(struct ieee80211com *ic, mbuf_t m, struct ieee80211_rxinfo *rxi);
     static void awdlUnicastMIAck(struct ieee80211com *ic, const uint8_t *peer);
