@@ -14,6 +14,13 @@
 
 struct ieee80211com;
 
+enum class ItlSapSecurityMode : uint8_t {
+    Open,
+    Wpa2Psk,
+    Wpa3Transition,
+    Wpa3Sae,
+};
+
 struct ItlSapKey {
     uint32_t cipher;
     uint16_t flags;
@@ -41,6 +48,8 @@ struct ItlSapConfig {
     uint32_t rsnIeLength;
     bool hidden;
     bool wpa2;
+    bool wpa3;
+    ItlSapSecurityMode security;
     uint16_t beaconInterval;
     uint16_t maxStations;
     uint8_t ssid[32];
@@ -76,6 +85,77 @@ struct ItlSapCsaUpdate {
     uint8_t channel;
     uint8_t count;
 };
+
+static inline ItlSapSecurityMode
+ItlSapSelectSecurity(bool wpa2Requested, bool wpa3Requested,
+                    bool saePasswordAvailable)
+{
+    if (!wpa2Requested && !wpa3Requested)
+        return ItlSapSecurityMode::Open;
+    if (wpa3Requested && saePasswordAvailable)
+        return wpa2Requested ? ItlSapSecurityMode::Wpa3Transition :
+            ItlSapSecurityMode::Wpa3Sae;
+    return ItlSapSecurityMode::Wpa2Psk;
+}
+
+static inline uint32_t
+ItlSapBuildRsnIe(ItlSapSecurityMode mode, uint8_t *bytes, size_t capacity)
+{
+    if (!bytes || mode == ItlSapSecurityMode::Open)
+        return 0;
+
+    const bool sae = mode == ItlSapSecurityMode::Wpa3Sae ||
+        mode == ItlSapSecurityMode::Wpa3Transition;
+    const bool psk = mode == ItlSapSecurityMode::Wpa2Psk ||
+        mode == ItlSapSecurityMode::Wpa3Transition;
+    const uint8_t akmCount = (sae ? 1 : 0) + (psk ? 1 : 0);
+    const uint32_t rsnLength = 22 + (akmCount - 1) * 4;
+    const uint32_t total = rsnLength + (sae ? 3 : 0);
+    if (total > capacity)
+        return 0;
+
+    uint8_t *p = bytes;
+    *p++ = IEEE80211_ELEMID_RSN;
+    *p++ = (uint8_t)(rsnLength - 2);
+    *p++ = 1;
+    *p++ = 0;
+    *p++ = 0x00;
+    *p++ = 0x0f;
+    *p++ = 0xac;
+    *p++ = 0x04;
+    *p++ = 1;
+    *p++ = 0;
+    *p++ = 0x00;
+    *p++ = 0x0f;
+    *p++ = 0xac;
+    *p++ = 0x04;
+    *p++ = akmCount;
+    *p++ = 0;
+    if (psk) {
+        *p++ = 0x00;
+        *p++ = 0x0f;
+        *p++ = 0xac;
+        *p++ = 0x02;
+    }
+    if (sae) {
+        *p++ = 0x00;
+        *p++ = 0x0f;
+        *p++ = 0xac;
+        *p++ = 0x08;
+    }
+    const uint16_t caps = mode == ItlSapSecurityMode::Wpa2Psk ? 0 :
+        (mode == ItlSapSecurityMode::Wpa3Sae ?
+            IEEE80211_RSNCAP_MFPC | IEEE80211_RSNCAP_MFPR :
+            IEEE80211_RSNCAP_MFPC);
+    *p++ = (uint8_t)caps;
+    *p++ = (uint8_t)(caps >> 8);
+    if (sae) {
+        *p++ = IEEE80211_ELEMID_RSNXE;
+        *p++ = 1;
+        *p++ = IEEE80211_RSNXECAP_H2E;
+    }
+    return (uint32_t)(p - bytes);
+}
 
 static inline bool
 ItlSapChannelUsable(const struct ieee80211_channel *channel, bool larUsable)

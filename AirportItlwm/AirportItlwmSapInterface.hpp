@@ -31,6 +31,9 @@ public:
     void stop(IOService *) override;
     void free() override;
     IOReturn setMacAddress(ether_addr &) override;
+    UInt getHardwareAssists() override;
+    bool setMulticastAddresses(ether_addr const *, unsigned int) override;
+    void setAllMulticastModeEnable(bool) override;
 
     IOReturn getSSID(apple80211_ssid_data *) override;
     IOReturn getCHANNEL(apple80211_channel_data *) override;
@@ -70,13 +73,12 @@ public:
     uint32_t maxPeers() const { return fMaxPeers; }
     uint32_t ieLength() const { return fIeLength; }
     const uint8_t *ieBytes() const { return fIe; }
-    uint32_t rsnIeLength() const { return fRsnIeLength; }
-    const uint8_t *rsnIeBytes() const { return fRsnIe; }
     void notifyLink(bool up);
 
 private:
     static bool transmitFrame(OSObject *, const uint8_t *, size_t);
     bool bridgeEthernet(mbuf_t, bool &, bool &);
+    bool applyMulticastFilter();
     IOReturn startHostAP(apple80211_network_data *);
     void stopHostAP();
 
@@ -92,9 +94,11 @@ private:
     uint32_t fBeaconInterval;
     uint32_t fMaxPeers;
     uint32_t fIeLength;
-    uint32_t fRsnIeLength;
     uint8_t fIe[1024];
-    uint8_t fRsnIe[257];
+    ether_addr fMulticast[256];
+    uint32_t fMulticastCount;
+    ItlSapSecurityMode fSecurity;
+    bool fAllMulticast;
     bool fHidden;
     bool fActive;
     bool fPlaneStarted;

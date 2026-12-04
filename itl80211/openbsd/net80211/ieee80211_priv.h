@@ -110,6 +110,8 @@ int ieee80211_sae_derive_secret_keys(uint8_t *, uint8_t *, uint8_t *,
 int ieee80211_sae_verify_confirm(const uint8_t *, size_t, const uint8_t *,
 	const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *,
 	const uint8_t *, const uint8_t *);
+u_int8_t *ieee80211_add_sae_commit(u_int8_t *, const struct ieee80211_node *);
+u_int8_t *ieee80211_add_sae_confirm(u_int8_t *, struct ieee80211_node *);
 
 /* unaligned big endian access */
 #define BE_READ_2(p)				\

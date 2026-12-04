@@ -899,6 +899,7 @@ struct ieee80211com {
 #endif
 	uint32_t		ic_sap_ie_len;
 	uint32_t		ic_sap_rsn_ie_len;
+	uint8_t			ic_sap_sae_mode;	/* 0: none, 1: transition, 2: required */
 	u_int8_t		ic_sap_ie[1024];
 	u_int8_t		ic_sap_rsn_ie[257];
     u_int16_t       ic_deauth_reason;

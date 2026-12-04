@@ -772,8 +772,6 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.ssidLength = MIN(data->nd_ssid_len, (uint32_t)sizeof(config.ssid));
     memcpy(config.ssid, data->nd_ssid, config.ssidLength);
     config.hidden = interface->hidden();
-    config.wpa2 = data->nd_auth_upper != 0 || data->nd_key.key_len != 0 ||
-        config.rsnIeLength != 0;
     config.beaconInterval = (uint16_t)interface->beaconInterval();
     config.maxStations = (uint16_t)interface->maxPeers();
     config.key.cipher = data->nd_key.key_cipher_type;
@@ -785,6 +783,21 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.key.length = MIN(data->nd_key.key_len, (uint32_t)sizeof(config.key.key));
     memcpy(config.key.key, data->nd_key.key, config.key.length);
     config.key.valid = config.key.length != 0;
+    const bool wpa3Requested = data->nd_auth_upper &
+        (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
+    const bool explicitWpa2 = data->nd_auth_upper &
+        (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
+    const bool wpa2Requested = explicitWpa2 ||
+        (!wpa3Requested && config.credentialLength);
+    const bool saePasswordAvailable = config.credentialLength >= 8 &&
+        config.credentialLength <= 63;
+    config.security = ItlSapSelectSecurity(wpa2Requested, wpa3Requested,
+        saePasswordAvailable);
+    config.wpa2 = config.security != ItlSapSecurityMode::Open;
+    config.wpa3 = config.security == ItlSapSecurityMode::Wpa3Sae ||
+        config.security == ItlSapSecurityMode::Wpa3Transition;
+    config.rsnIeLength = ItlSapBuildRsnIe(config.security, config.rsnIe,
+        sizeof(config.rsnIe));
     config.ieLength = MIN(interface->ieLength(), (uint32_t)sizeof(config.ie));
     if (config.ieLength)
         memcpy(config.ie, interface->ieBytes(), config.ieLength);
@@ -794,10 +807,6 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
         memcpy(config.ie + config.ieLength, data->nd_ie_data, length);
         config.ieLength += length;
     }
-    config.rsnIeLength = MIN(interface->rsnIeLength(),
-        (uint32_t)sizeof(config.rsnIe));
-    if (config.rsnIeLength)
-        memcpy(config.rsnIe, interface->rsnIeBytes(), config.rsnIeLength);
     const IOReturn result = fHalService->startSoftAP(config);
     if (result == kIOReturnSuccess) {
         interface->setProperty("SoftAPState", "RUN");
@@ -819,6 +828,15 @@ IOReturn
 AirportItlwm::configureSoftAP(ItlSapAction action, const void *data)
 {
     return fHalService ? fHalService->configureSoftAP(action, data) :
+        kIOReturnNotReady;
+}
+
+IOReturn
+AirportItlwm::configureSoftAPMulticast(const ether_addr *addresses,
+                                       uint32_t count, bool allMulti)
+{
+    return fHalService ?
+        fHalService->configureSoftAPMulticast(addresses, count, allMulti) :
         kIOReturnNotReady;
 }
 

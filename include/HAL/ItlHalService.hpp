@@ -35,6 +35,8 @@
 #include <net80211/ieee80211_var.h>
 #include <sys/_task.h>
 
+struct ether_addr;
+
 class ItlHalService : public OSObject {
     OSDeclareAbstractStructors(ItlHalService)
     
@@ -70,6 +72,10 @@ public:
     virtual IOReturn startSoftAP(const ItlSapConfig &) { return kIOReturnNotReady; }
     virtual IOReturn stopSoftAP() { return kIOReturnNotReady; }
     virtual IOReturn configureSoftAP(ItlSapAction, const void *) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t,
+                                               bool) {
         return kIOReturnNotReady;
     }
     virtual IOReturn installSoftAPKey(const ItlSapKey &, bool) {

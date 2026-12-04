@@ -1254,7 +1254,7 @@ ieee80211_add_rsnxe(u_int8_t *frm, struct ieee80211com *ic,
 	return ieee80211_add_rsnxe_h2e(frm);
 }
 
-static u_int8_t *
+u_int8_t *
 ieee80211_add_sae_commit(u_int8_t *frm, const struct ieee80211_node *ni)
 {
 	LE_WRITE_2(frm, IEEE80211_SAE_CURVE_ID_P256);
@@ -1279,7 +1279,7 @@ ieee80211_add_sae_commit(u_int8_t *frm, const struct ieee80211_node *ni)
 	return frm;
 }
 
-static u_int8_t *
+u_int8_t *
 ieee80211_add_sae_confirm(u_int8_t *frm, struct ieee80211_node *ni)
 {
 	HMAC_SHA256_CTX ctx;

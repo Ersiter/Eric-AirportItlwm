@@ -167,6 +167,7 @@ public:
     IOReturn startSoftAP(class AirportItlwmSapInterface *, apple80211_network_data *);
     IOReturn stopSoftAP();
     IOReturn configureSoftAP(ItlSapAction, const void *);
+    IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t, bool);
     IOReturn installSoftAPKey(const ItlSapKey &, bool);
     IOReturn addSoftAPStation(const uint8_t *, uint16_t);
     IOReturn removeSoftAPStation(const uint8_t *, uint16_t);

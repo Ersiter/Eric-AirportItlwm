@@ -133,6 +133,8 @@ iwm_send_bt_init_conf(struct iwm_softc *sc)
     
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT))
         bt_cmd.enabled_modules |= IWM_BT_COEX_MPLUT_ENABLED;
+    if (sc->sc_sap.active && sc->sc_sap.channel <= 14)
+        bt_cmd.enabled_modules |= IWM_BT_COEX_CORUN_ENABLED;
     
     return iwm_send_cmd_pdu(sc, IWM_BT_CONFIG, 0, sizeof(bt_cmd),
                             &bt_cmd);

@@ -3623,7 +3623,7 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
 {
     const struct ieee80211_frame *wh;
     const u_int8_t *frm, *efrm;
-    const u_int8_t *ssid, *rates, *xrates, *rsnie, *wpaie, *wmeie, *htcaps;
+    const u_int8_t *ssid, *rates, *xrates, *rsnie, *rsnxe, *wpaie, *wmeie, *htcaps;
     u_int16_t capinfo, bintval;
     int resp, status = 0;
     struct ieee80211_rsnparams rsn;
@@ -3659,7 +3659,7 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
     } else
         resp = IEEE80211_FC0_SUBTYPE_ASSOC_RESP;
     
-    ssid = rates = xrates = rsnie = wpaie = wmeie = htcaps = NULL;
+    ssid = rates = xrates = rsnie = rsnxe = wpaie = wmeie = htcaps = NULL;
     while (frm + 2 <= efrm) {
         if (frm + 2 + frm[1] > efrm) {
             ic->ic_stats.is_rx_elem_toosmall++;
@@ -3677,6 +3677,9 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
                 break;
             case IEEE80211_ELEMID_RSN:
                 rsnie = frm;
+                break;
+            case IEEE80211_ELEMID_RSNXE:
+                rsnxe = frm;
                 break;
             case IEEE80211_ELEMID_QOS_CAP:
                 break;
@@ -3837,6 +3840,18 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
             ni->ni_rsnprotos = IEEE80211_PROTO_NONE;
             goto end;
         }
+        if ((rsn.rsn_akms & IEEE80211_AKM_SAE) &&
+            ni->ni_sae.sae_state != SAE_STATE_ACCEPTED) {
+            status = IEEE80211_STATUS_BAD_AKMP;
+            ni->ni_rsnprotos = IEEE80211_PROTO_NONE;
+            goto end;
+        }
+        if (ic->ic_sap_sae_mode == 2 &&
+            !(rsn.rsn_akms & IEEE80211_AKM_SAE)) {
+            status = IEEE80211_STATUS_BAD_AKMP;
+            ni->ni_rsnprotos = IEEE80211_PROTO_NONE;
+            goto end;
+        }
         if (rsn.rsn_nciphers != 1 ||
             !(rsn.rsn_ciphers & ic->ic_bss->ni_rsnciphers)) {
             status = IEEE80211_STATUS_BAD_PAIRWISE_CIPHER;
@@ -3901,6 +3916,14 @@ ieee80211_recv_assoc_req(struct ieee80211com *ic, mbuf_t m,
         ni->ni_rsngroupcipher = ic->ic_bss->ni_rsngroupcipher;
         ni->ni_rsngroupmgmtcipher = ic->ic_bss->ni_rsngroupmgmtcipher;
         ni->ni_rsncaps = rsn.rsn_caps;
+        ni->ni_rsnxecaps = 0;
+        ni->ni_rsnxe_len = 0;
+        if (rsnxe && ieee80211_rsnxe_valid(rsnxe,
+                (size_t)rsnxe[1] + 2)) {
+            ni->ni_rsnxecaps = rsnxe[2];
+            ni->ni_rsnxe_len = rsnxe[1] + 2;
+            memcpy(ni->ni_rsnxe, rsnxe, ni->ni_rsnxe_len);
+        }
         
         if (ieee80211_is_8021x_akm((enum ieee80211_akm)ni->ni_rsnakms)) {
             struct ieee80211_pmk *pmk = NULL;

@@ -151,17 +151,6 @@ validIeLength(const uint8_t *bytes, size_t capacity)
     return length <= capacity ? length : 0;
 }
 
-const uint8_t kAppleWpa2RsnIe[] = {
-    IEEE80211_ELEMID_RSN, 20,
-    1, 0,
-    0x00, 0x0f, 0xac, 0x04,
-    1, 0,
-    0x00, 0x0f, 0xac, 0x04,
-    1, 0,
-    0x00, 0x0f, 0xac, 0x02,
-    0, 0,
-};
-
 }
 
 AirportItlwmSapInterface *
@@ -198,9 +187,11 @@ AirportItlwmSapInterface::init(IO80211Controller *controller, ether_addr *mac,
     fBeaconInterval = 100;
     fMaxPeers = 8;
     fIeLength = 0;
-    fRsnIeLength = 0;
     memset(fIe, 0, sizeof(fIe));
-    memset(fRsnIe, 0, sizeof(fRsnIe));
+    memset(fMulticast, 0, sizeof(fMulticast));
+    fMulticastCount = 0;
+    fSecurity = ItlSapSecurityMode::Open;
+    fAllMulticast = false;
     fHidden = false;
     fActive = false;
     fPlaneStarted = false;
@@ -258,6 +249,37 @@ AirportItlwmSapInterface::setMacAddress(ether_addr &address)
     if (fStack)
         memcpy(fStack->ic_myaddr, fMac.octet, sizeof(fMac.octet));
     return kIOReturnSuccess;
+}
+
+UInt
+AirportItlwmSapInterface::getHardwareAssists()
+{
+    // The Skywalk copy path carries completed Ethernet frames. Keep TCP/IP
+    // checksum generation in the host stack.
+    return 0;
+}
+
+bool
+AirportItlwmSapInterface::setMulticastAddresses(ether_addr const *addresses,
+                                                unsigned int count)
+{
+    if (count && !addresses)
+        return false;
+    if (count > nitems(fMulticast))
+        count = nitems(fMulticast);
+    fAllMulticast = false;
+    fMulticastCount = count;
+    if (count)
+        memcpy(fMulticast, addresses, count * sizeof(fMulticast[0]));
+    return !fActive || applyMulticastFilter();
+}
+
+void
+AirportItlwmSapInterface::setAllMulticastModeEnable(bool enabled)
+{
+    fAllMulticast = enabled;
+    if (fActive)
+        applyMulticastFilter();
 }
 
 IOReturn
@@ -609,12 +631,13 @@ AirportItlwmSapInterface::setRSN_CONF(apple80211_rsn_conf_data *data)
     if (!data)
         return kIOReturnBadArgument;
     ItlSapRsnUpdate update = {};
-    update.length = sizeof(kAppleWpa2RsnIe);
-    memcpy(update.bytes, kAppleWpa2RsnIe, sizeof(kAppleWpa2RsnIe));
-    if (update.length > sizeof(fRsnIe))
+    const ItlSapSecurityMode security =
+        fSecurity == ItlSapSecurityMode::Open ?
+            ItlSapSecurityMode::Wpa2Psk : fSecurity;
+    update.length = ItlSapBuildRsnIe(security, update.bytes,
+        sizeof(update.bytes));
+    if (!update.length)
         return kIOReturnBadArgument;
-    fRsnIeLength = update.length;
-    memcpy(fRsnIe, update.bytes, update.length);
     return fActive ? fController->configureSoftAP(ItlSapSetRsnIe, &update) :
         kIOReturnSuccess;
 }
@@ -769,10 +792,33 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
         data->nd_channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
         data->nd_channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
     fAuthUpper = data->nd_auth_upper;
+    const bool wpa3Requested = fAuthUpper &
+        (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
+    const bool explicitWpa2 = fAuthUpper &
+        (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
+    const bool credentialPresent = data->nd_key.key_len != 0;
+    const bool wpa2Requested = explicitWpa2 ||
+        (!wpa3Requested && credentialPresent);
+    const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
+        data->nd_key.key_len <= 63;
+    fSecurity = ItlSapSelectSecurity(wpa2Requested, wpa3Requested,
+        saePasswordAvailable);
     IOReturn result = fController->startSoftAP(this, data);
     if (result == kIOReturnSuccess) {
         fStack = fController->getSoftAPController();
         fActive = true;
+        const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
+            "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
+            "WPA2_WPA3_TRANSITION" : fSecurity == ItlSapSecurityMode::Wpa2Psk ?
+            "WPA2_PSK" : "OPEN";
+        setProperty("SoftAPSecurity", securityName);
+        setProperty("SoftAPChecksumOffload", "disabled");
+        if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
+            setProperty("SoftAPSecurityFallback", "WPA2_PSK");
+        if (!applyMulticastFilter()) {
+            stopHostAP();
+            return kIOReturnError;
+        }
         notifyLink(true);
     }
     return result;
@@ -796,6 +842,21 @@ AirportItlwmSapInterface::notifyLink(bool up)
     if (fPlane)
         fPlane->setLink(up);
     postMessage(APPLE80211_M_LINK_CHANGED, nullptr, 0, false);
+}
+
+bool
+AirportItlwmSapInterface::applyMulticastFilter()
+{
+    if (!fActive || !fController)
+        return false;
+    const ether_addr *addresses = fAllMulticast ? nullptr : fMulticast;
+    const uint32_t count = fAllMulticast ? 0 : fMulticastCount;
+    const IOReturn result = fController->configureSoftAPMulticast(addresses,
+        count, fAllMulticast);
+    setProperty("SoftAPMulticastAll", fAllMulticast);
+    setProperty("SoftAPMulticastCount", count, 32);
+    setProperty("SoftAPMulticastError", result != kIOReturnSuccess, 32);
+    return result == kIOReturnSuccess;
 }
 
 bool

@@ -15,6 +15,7 @@
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_node.h>
 #include <net80211/ieee80211_proto.h>
+#include <net80211/ieee80211_priv.h>
 #include <net/if_llc.h>
 #include <sys/_netstat.h>
 
@@ -97,6 +98,82 @@ sapValidIeList(const uint8_t *bytes, uint32_t length)
         cursor += elementLength;
     }
     return true;
+}
+
+int
+sapConfigureSecurity(struct ieee80211com *ic, const ItlSapConfig &config)
+{
+    if (!ic || config.security == ItlSapSecurityMode::Open)
+        return 0;
+
+    struct ieee80211_wpaparams wpa = {};
+    wpa.i_enabled = 1;
+    wpa.i_protos = IEEE80211_WPA_PROTO_WPA2;
+    wpa.i_ciphers = IEEE80211_WPA_CIPHER_CCMP;
+    wpa.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
+    const bool sae = config.security == ItlSapSecurityMode::Wpa3Sae ||
+        config.security == ItlSapSecurityMode::Wpa3Transition;
+    const bool psk = config.security == ItlSapSecurityMode::Wpa2Psk ||
+        config.security == ItlSapSecurityMode::Wpa3Transition;
+    wpa.i_akms = (psk ? IEEE80211_WPA_AKM_PSK : 0) |
+        (sae ? IEEE80211_WPA_AKM_SAE : 0);
+    if (ieee80211_ioctl_setwpaparms(ic, &wpa) != ENETRESET)
+        return EINVAL;
+
+    ic->ic_sap_sae_mode = config.security == ItlSapSecurityMode::Wpa3Sae ? 2 :
+        config.security == ItlSapSecurityMode::Wpa3Transition ? 1 : 0;
+    if (config.security == ItlSapSecurityMode::Wpa3Sae)
+        ic->ic_flags |= IEEE80211_F_MFPR;
+    else
+        ic->ic_flags &= ~IEEE80211_F_MFPR;
+
+    if (psk) {
+        if (config.credentialLength == 32 &&
+            config.key.cipher == APPLE80211_CIPHER_PMK) {
+            memcpy(ic->ic_psk, config.credential, sizeof(ic->ic_psk));
+        } else if (config.credentialLength >= 8 &&
+                   config.credentialLength <= 64) {
+            char passphrase[65] = {};
+            memcpy(passphrase, config.credential, config.credentialLength);
+            const int error = pbkdf2_sha1(passphrase, config.ssid,
+                config.ssidLength, 4096, ic->ic_psk, sizeof(ic->ic_psk));
+            explicit_bzero(passphrase, sizeof(passphrase));
+            if (error)
+                return error;
+        } else {
+            return EINVAL;
+        }
+        ic->ic_flags |= IEEE80211_F_PSK;
+    }
+
+    if (sae) {
+        if (config.credentialLength < 8 || config.credentialLength > 63)
+            return EINVAL;
+        memcpy(ic->ic_sae_password, config.credential,
+            config.credentialLength);
+        ic->ic_sae_password_len = config.credentialLength;
+        if (ieee80211_sae_password_to_pt(ic->ic_sae_pt, config.credential,
+                config.credentialLength, config.ssid, config.ssidLength) != 0)
+            return EINVAL;
+        ic->ic_sae_pt_valid = 1;
+    } else {
+        explicit_bzero(ic->ic_sae_password, sizeof(ic->ic_sae_password));
+        explicit_bzero(ic->ic_sae_pt, sizeof(ic->ic_sae_pt));
+        ic->ic_sae_password_len = 0;
+        ic->ic_sae_pt_valid = 0;
+    }
+    if (ic->ic_bss) {
+        ic->ic_bss->ni_rsnprotos = ic->ic_rsnprotos;
+        ic->ic_bss->ni_rsnakms = ic->ic_rsnakms;
+        ic->ic_bss->ni_rsnciphers = ic->ic_rsnciphers;
+        ic->ic_bss->ni_rsngroupcipher = ic->ic_rsngroupcipher;
+        ic->ic_bss->ni_rsngroupmgmtcipher = ic->ic_rsngroupmgmtcipher;
+        ic->ic_bss->ni_rsncaps = (ic->ic_caps & IEEE80211_C_MFP) ?
+            IEEE80211_RSNCAP_MFPC : 0;
+        if (ic->ic_flags & IEEE80211_F_MFPR)
+            ic->ic_bss->ni_rsncaps |= IEEE80211_RSNCAP_MFPR;
+    }
+    return 0;
 }
 
 struct iwx_sap_client *
@@ -498,6 +575,10 @@ ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
                     sap.stack, sap.stack->ic_des_chan)];
         }
     }
+    sc->sc_pcitag->setProperty("SoftAPBTCoex",
+        selected <= 14 ? "CORUN" : "NORMAL");
+    sc->sc_pcitag->setProperty("SoftAPBTCoexError",
+        iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPChannel", selected, 32);
     return iwx_sap_beacon(sc);
 }
@@ -881,6 +962,9 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     for (auto &key : sap.early_keys)
         if (key.valid && (err = iwx_sap_install_key_legacy(sc, key, false)))
             goto fail_active;
+    sc->sc_pcitag->setProperty("SoftAPBTCoex", sap.channel <= 14 ? "CORUN" : "NORMAL");
+    sc->sc_pcitag->setProperty("SoftAPBTCoexError",
+        iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPState", "RUN");
     sc->sc_pcitag->setProperty("SoftAPChannel", sap.channel, 32);
     sc->sc_pcitag->setProperty("SoftAPTsfId", sap.tsf_id, 32);
@@ -1162,6 +1246,9 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     for (auto &key : sap.early_keys)
         if (key.valid && (err = iwx_sap_install_key(sc, key, false)))
             goto fail_active;
+    sc->sc_pcitag->setProperty("SoftAPBTCoex", sap.channel <= 14 ? "CORUN" : "NORMAL");
+    sc->sc_pcitag->setProperty("SoftAPBTCoexError",
+        iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPEarlyKeyCount", (uint64_t)0, 32);
     sc->sc_pcitag->setProperty("SoftAPState", "RUN");
     sc->sc_pcitag->setProperty("SoftAPChannel", sap.channel, 32);
@@ -1260,6 +1347,9 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
         client.qid = -1;
     bzero(sap.early_keys, sizeof(sap.early_keys));
     const int restore = iwx_sap_restore_awdl(sc);
+    sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
+    sc->sc_pcitag->setProperty("SoftAPBTCoexError",
+        iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPState", "STOPPED");
     sc->sc_pcitag->setProperty("SoftAPRestoreAWDL", restore, 32);
     return restore;
@@ -1332,34 +1422,9 @@ ItlIwx::startSoftAP(const ItlSapConfig &config)
     enableEapolWorker(ic, com.sc_nswq);
     ieee80211_media_init(&ic->ic_if);
 
-    if (sap.config.wpa2) {
-        struct ieee80211_wpaparams wpa = {};
-        wpa.i_enabled = 1;
-        wpa.i_protos = IEEE80211_WPA_PROTO_WPA2;
-        wpa.i_akms = IEEE80211_WPA_AKM_PSK;
-        wpa.i_ciphers = IEEE80211_WPA_CIPHER_CCMP;
-        wpa.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
-        ieee80211_ioctl_setwpaparms(ic, &wpa);
-        if (sap.config.credentialLength == 32 &&
-            sap.config.key.cipher == APPLE80211_CIPHER_PMK) {
-            memcpy(ic->ic_psk, sap.config.credential, 32);
-        } else if (sap.config.credentialLength >= 8 &&
-                   sap.config.credentialLength <= 64) {
-            char passphrase[65] = {};
-            memcpy(passphrase, sap.config.credential,
-                sap.config.credentialLength);
-            if (pbkdf2_sha1(passphrase, sap.config.ssid,
-                    sap.config.ssidLength, 4096, ic->ic_psk,
-                    sizeof(ic->ic_psk)) != 0) {
-                explicit_bzero(passphrase, sizeof(passphrase));
-                goto fail_stack;
-            }
-            explicit_bzero(passphrase, sizeof(passphrase));
-        } else {
-            goto fail_stack;
-        }
-        ic->ic_flags |= IEEE80211_F_PSK;
-    }
+    err = sapConfigureSecurity(ic, sap.config);
+    if (err)
+        goto fail_stack;
 
     ieee80211_create_ibss(ic, ic->ic_des_chan);
     err = iwx_sap_setup(&com);
@@ -1586,26 +1651,10 @@ ItlIwx::configureSoftAP(ItlSapAction action, const void *data)
         memcpy(com.sc_sap.config.rsnIe, update->bytes, update->length);
         com.sc_sap.config.wpa2 = update->length != 0;
         if (com.sc_sap.config.wpa2) {
-            struct ieee80211_wpaparams wpa = {};
-            wpa.i_enabled = 1;
-            wpa.i_protos = IEEE80211_WPA_PROTO_WPA2;
-            wpa.i_akms = IEEE80211_WPA_AKM_PSK;
-            wpa.i_ciphers = IEEE80211_WPA_CIPHER_CCMP;
-            wpa.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
-            const int error = ieee80211_ioctl_setwpaparms(
-                com.sc_sap.stack, &wpa);
+            const int error = sapConfigureSecurity(com.sc_sap.stack,
+                com.sc_sap.config);
             if (error)
                 return sapIOReturn(error);
-            com.sc_sap.stack->ic_flags |= IEEE80211_F_PSK;
-            if (com.sc_sap.stack->ic_bss) {
-                struct ieee80211com *ic = com.sc_sap.stack;
-                struct ieee80211_node *ni = ic->ic_bss;
-                ni->ni_rsnprotos = ic->ic_rsnprotos;
-                ni->ni_rsnakms = ic->ic_rsnakms;
-                ni->ni_rsnciphers = ic->ic_rsnciphers;
-                ni->ni_rsngroupcipher = ic->ic_rsngroupcipher;
-                ni->ni_rsngroupmgmtcipher = ic->ic_rsngroupmgmtcipher;
-            }
         }
         return iwx_sap_beacon(&com) ? kIOReturnError : kIOReturnSuccess;
     }
@@ -1630,6 +1679,40 @@ ItlIwx::configureSoftAP(ItlSapAction action, const void *data)
     }
     }
     return kIOReturnBadArgument;
+}
+
+IOReturn
+ItlIwx::configureSoftAPMulticast(const ether_addr *addresses, uint32_t count,
+                                 bool allMulti)
+{
+    auto &sap = com.sc_sap;
+    if (!sap.active || !sap.stack || sap.stack->ic_state != IEEE80211_S_RUN ||
+        !sap.stack->ic_bss)
+        return kIOReturnNotReady;
+    if (!allMulti && count && !addresses)
+        return kIOReturnBadArgument;
+    uint32_t addressCount = allMulti ? 0 : count;
+    if (addressCount > UINT8_MAX)
+        addressCount = 0;
+    const size_t length = roundup(sizeof(struct iwx_mcast_filter_cmd) +
+        addressCount * ETHER_ADDR_LEN, 4);
+    auto *cmd = static_cast<struct iwx_mcast_filter_cmd *>(
+        malloc(length, 0, M_NOWAIT | M_ZERO));
+    if (!cmd)
+        return kIOReturnNoMemory;
+    cmd->pass_all = addressCount == 0;
+    cmd->count = (uint8_t)addressCount;
+    IEEE80211_ADDR_COPY(cmd->bssid, sap.stack->ic_bss->ni_bssid);
+    for (uint32_t i = 0; i < addressCount; i++)
+        IEEE80211_ADDR_COPY(&cmd->addr_list[i * ETHER_ADDR_LEN],
+            addresses[i].octet);
+    const int error = iwx_send_cmd_pdu(&com, IWX_MCAST_FILTER_CMD,
+        IWX_CMD_ASYNC, length, cmd);
+    ::free(cmd);
+    com.sc_pcitag->setProperty("SoftAPMulticastCount", addressCount, 32);
+    com.sc_pcitag->setProperty("SoftAPMulticastAll", allMulti ||
+        addressCount == 0);
+    return sapIOReturn(error);
 }
 
 IOReturn

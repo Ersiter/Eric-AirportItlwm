@@ -158,6 +158,8 @@ public:
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;
     IOReturn configureSoftAP(ItlSapAction, const void *) override;
+    IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t,
+                                      bool) override;
     IOReturn installSoftAPKey(const ItlSapKey &, bool) override;
     IOReturn addSoftAPStation(const uint8_t *, uint16_t) override;
     IOReturn removeSoftAPStation(const uint8_t *, uint16_t) override;

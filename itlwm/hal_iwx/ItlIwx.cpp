@@ -20304,6 +20304,8 @@ iwx_send_bt_init_conf(struct iwx_softc *sc)
         modules |= IWX_BT_COEX_MPLUT_ENABLED;
     if (!sc->sc_use_mld_api)
         modules |= IWX_BT_COEX_SYNC2SCO_ENABLED;
+    if (sc->sc_sap.active && sc->sc_sap.channel <= 14)
+        modules |= IWX_BT_COEX_CORUN_ENABLED;
     bt_cmd.mode = htole32(IWX_BT_COEX_NW);
     bt_cmd.enabled_modules = htole32(modules);
     XYLog("%s: mode=%u modules=0x%x\n", __FUNCTION__,
