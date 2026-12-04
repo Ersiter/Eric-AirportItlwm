@@ -130,6 +130,7 @@ static int iwx_awdl_mld_go_filter(struct iwx_softc *, uint32_t, bool);
 static uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);
 static bool iwx_awdl_mld_has_peer(const struct iwx_softc *);
 static bool iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *);
+static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
 static bool iwx_awdl_transfer_active(const struct iwx_softc *, uint64_t);
 static void iwx_awdl_sync_sta_data_pause(struct iwx_softc *, uint64_t);
 static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
@@ -12467,8 +12468,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
          */
         const uint64_t listenNow = iwx_uptime_us();
         if (sc->sc_use_mld_api) {
-            // Pending discovery can wake a GO, but cannot keep an existing GO off home.
-            if (!sc->sc_listener_up && ic->ic_awdl_tx_pending) {
+            if (ic->ic_awdl_tx_pending) {
                 const uint64_t until = listenNow + 12000000ULL;
                 if (until > sc->sc_awdl_discovery_go_until_us)
                     sc->sc_awdl_discovery_go_until_us = until;
@@ -12583,13 +12583,18 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             if (sc->sc_use_mld_api && !sc->sc_listener_refitting) {
                 if (sc->sc_listener_candidate != target)
                     sc->sc_listener_candidate = 0;
-                const bool retarget = sc->sc_listener_go &&
+                const bool addrChanged = ic->ic_awdl_addr_gen &&
+                    sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen;
+                const bool retarget = addrChanged || (sc->sc_listener_go &&
                     (!iwx_awdl_go_matches_channel(sc, target) ||
                      (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
-                      !iwx_awdl_mld_allow_offhome_go(sc)));
+                      !iwx_awdl_mld_allow_offhome_go(sc))));
                 if ((sc->sc_listener_retry_us || retarget) &&
                     iwx_uptime_us() >= sc->sc_listener_retry_us)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+            } else if (!sc->sc_use_mld_api && !sc->sc_listener_refitting &&
+                ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) {
+                task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             }
             if (sc->sc_listener_go && !target)
                 return EAGAIN;
@@ -12964,12 +12969,15 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     const uint8_t chan = ic->ic_awdl_listen_chan;
+    const bool ch6 = sc->sc_use_mld_api && sc->sc_listener_go &&
+        chan != sc->sc_listener_chan && chan == ic->ic_awdl_listener_tx_chan;
     const uint8_t sta = iwx_awdl_peer_station(sc, sc->sc_awdl_ba_peer);
     const bool primary = sta == IWX_AWDL_PEER_STA_ID;
     const auto *peer = sta >= IWX_AWDL_SECONDARY_STA_ID && sta != 0xff ?
         &sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID] : nullptr;
-    const int qid = primary ? sc->sc_awdl_peer_mgmt_qid : peer ? peer->mgmt_qid : -1;
-    const bool paused = primary ? sc->sc_awdl_peer_paused : peer && peer->paused;
+    const int qid = ch6 ? (sc->sc_awdl_ch6_roc ? sc->sc_awdl_ch6_qid : -1) :
+        (primary ? sc->sc_awdl_peer_mgmt_qid : peer ? peer->mgmt_qid : -1);
+    const bool paused = !ch6 && (primary ? sc->sc_awdl_peer_paused : peer && peer->paused);
     if (!sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_pending || sc->sc_awdl_peer_busy ||
         paused || qid < 0 || chan != sc->sc_awdl_ba_reply_chan ||
         !iwx_awdl_tx_ready(ic, chan) ||
@@ -13222,7 +13230,7 @@ iwx_awdl_update_low_latency(struct iwx_softc *sc)
     if (!sc->sc_use_mld_api || (!sc->sc_listener_up && !sc->sc_listener_setting_up))
         return 0;
     const int generation = sc->sc_generation;
-    const bool lowLatency = sc->sc_awdl_low_latency != 0 || sc->sc_awdl_sta_data_paused;
+    const bool lowLatency = iwx_awdl_go_want_low_latency(sc, iwx_uptime_us());
     struct iwx_mac_low_latency_cmd lowLatencyCmd = {};
     lowLatencyCmd.mac_id = htole32(IWX_LISTENER_MAC_ID);
     lowLatencyCmd.low_latency_rx = lowLatency;
@@ -13233,6 +13241,7 @@ iwx_awdl_update_low_latency(struct iwx_softc *sc)
         return ENXIO;
     if (err)
         return err;
+    sc->sc_awdl_go_low_latency = lowLatency;
     sc->sc_pcitag->setProperty("AWDLLowLatency", lowLatency);
     return 0;
 }
@@ -14438,6 +14447,9 @@ done:
         }
     }
     sc->sc_awdl_peer_busy = 0;
+    iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
+    if (generation != sc->sc_generation)
+        return;
     iwx_awdl_peer_retry_pending(sc);
     that->iwx_awdl_ba_reply(sc);
     if ((sc->sc_awdl_ba_pending && iwx_awdl_peer_station(sc, sc->sc_awdl_ba_peer) != 0xff) ||
@@ -14484,16 +14496,19 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
     const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     const int isData = type == IEEE80211_FC0_TYPE_DATA;
-    if (sc->sc_use_mld_api && isData && !sc->sc_listener_up) {
-        const uint64_t until = iwx_uptime_us() + 12000000ULL;
+    const int unicast = !IEEE80211_IS_MULTICAST(wh->i_addr1);
+    if (sc->sc_use_mld_api && isData) {
+        const uint64_t nowUs = iwx_uptime_us();
+        const uint64_t until = nowUs + 12000000ULL;
         if (until > sc->sc_awdl_discovery_go_until_us)
             sc->sc_awdl_discovery_go_until_us = until;
+        if (unicast)
+            sc->sc_awdl_uc_tx_attempt_us = nowUs;
     }
     const int qosData = isData && subtype == IEEE80211_FC0_SUBTYPE_QOS &&
         len >= sizeof(*wh) + 2;
     const uint16_t qos = qosData ? frame[sizeof(*wh)] |
         ((uint16_t)frame[sizeof(*wh) + 1] << 8) : 0;
-    const int unicast = !IEEE80211_IS_MULTICAST(wh->i_addr1);
     const int llwData = unicast && qosData && (qos & IEEE80211_QOS_TID) == 6;
     const bool standing = sc->sc_use_mld_api && sc->sc_listener_up;
     const bool goWindow = standing && sc->sc_listener_go && chan == sc->sc_listener_chan;
@@ -15385,9 +15400,33 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
         return false;
     if (sc->sc_awdl_low_latency != 0)
         return true;
-    return iwx_awdl_mld_has_peer(sc) && sc->sc_listener_last_data_us &&
+    if (!iwx_awdl_mld_has_peer(sc))
+        return false;
+    const bool recentAck = sc->sc_listener_last_data_us &&
         nowUs >= sc->sc_listener_last_data_us &&
         (nowUs - sc->sc_listener_last_data_us) < 2000000ULL;
+    const bool recentAttempt = sc->sc_awdl_uc_tx_attempt_us &&
+        nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
+        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 2000000ULL;
+    return recentAck || recentAttempt;
+}
+
+static bool
+iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
+{
+    if (sc->sc_awdl_low_latency != 0 || sc->sc_awdl_sta_data_paused)
+        return true;
+    if (!sc->sc_use_mld_api || !sc->sc_listener_up || !sc->sc_listener_go ||
+        sc->sc_listener_chan == iwx_awdl_go_home_channel(sc) ||
+        !iwx_awdl_mld_has_peer(sc))
+        return false;
+    const bool recentAck = sc->sc_listener_last_data_us &&
+        nowUs >= sc->sc_listener_last_data_us &&
+        (nowUs - sc->sc_listener_last_data_us) < 3000000ULL;
+    const bool recentAttempt = sc->sc_awdl_uc_tx_attempt_us &&
+        nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
+        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL;
+    return recentAck || recentAttempt;
 }
 
 static void
@@ -15396,17 +15435,19 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     const uint32_t mode = itlAWDLCoexMode();
     const bool wantPause = sc->sc_use_mld_api && mode == kItlAWDLCoexDedicated &&
         sc->sc_listener_go && iwx_awdl_transfer_active(sc, nowUs);
-    if (sc->sc_awdl_sta_data_paused == wantPause)
-        return;
-    sc->sc_awdl_sta_data_paused = wantPause;
-    if (sc->sc_pcitag) {
-        sc->sc_pcitag->setProperty("AWDLCoexMode", mode, 32);
-        sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", wantPause);
-    }
     ItlIwx *that = container_of(sc, ItlIwx, com);
-    if (sc->sc_use_mld_api && sc->sc_listener_up)
+    const bool pauseChanged = sc->sc_awdl_sta_data_paused != wantPause;
+    if (pauseChanged) {
+        sc->sc_awdl_sta_data_paused = wantPause;
+        if (sc->sc_pcitag) {
+            sc->sc_pcitag->setProperty("AWDLCoexMode", mode, 32);
+            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", wantPause);
+        }
+    }
+    if (sc->sc_use_mld_api && sc->sc_listener_up && !sc->sc_listener_setting_up &&
+        (pauseChanged || sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs)))
         that->iwx_awdl_update_low_latency(sc);
-    if (!wantPause)
+    if (pauseChanged && !wantPause)
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
 }
 
@@ -16339,6 +16380,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     // A private discovery PHY needs bounded windows beside the GO.
     ic->ic_awdl_listener_dwell_limit_tu = sc->sc_awdl_discovery_stage == 2 &&
         sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id ? kIWXAWDLDiscoveryMaxTU : 0;
+    sc->sc_listener_addr_gen = ic->ic_awdl_addr_gen;
     sc->sc_listener_up = 1;
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
     ic->ic_awdl_tx_qos = 1;
@@ -16627,6 +16669,9 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_chan = sc->sc_listener_up = sc->sc_listener_refitting = 0;
+    sc->sc_listener_addr_gen = 0;
+    sc->sc_awdl_go_low_latency = false;
+    sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_peer_rate_chan = 0;
     sc->sc_awdl_peer_rate_width = 0;
     sc->sc_awdl_peer_rate_ready = false;
@@ -16773,6 +16818,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if ((err = iwx_legacy_listener_mac(sc, IWX_FW_CTXT_ACTION_MODIFY, sc->sc_listener_chan,
             sameChannel)) != 0)
             ic->ic_awdl_listener_code = err;
+        else
+            sc->sc_listener_addr_gen = ic->ic_awdl_addr_gen;
         return;
     }
     if (sc->sc_listener_refitting || sc->sc_awdl_peer_busy || sc->sc_listener_stop_pending)
@@ -16780,10 +16827,11 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
     const uint64_t now = iwx_uptime_us();
-    if (go && (!iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan) ||
+    if ((ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) ||
+        (go && (!iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan) ||
         (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
-         (!iwx_awdl_mld_allow_offhome_go(sc) || now < sc->sc_listener_retry_us)))) {
-        iwx_awdl_mld_standing_stop(sc, true);
+         (!iwx_awdl_mld_allow_offhome_go(sc) || now < sc->sc_listener_retry_us))))) {
+        iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
         return;
     }
     if (chan == sc->sc_listener_chan) {
@@ -17151,6 +17199,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
         if (err)
             XYLogE("AWDL protection context setup (%d)\n", err);
     }
+    sc->sc_listener_addr_gen = ic->ic_awdl_addr_gen;
     sc->sc_listener_up = 1;
     ic->ic_awdl_listener_stage = 0;
     ic->ic_awdl_listener_code = 0;
@@ -21342,11 +21391,14 @@ iwx_stop(struct _ifnet *ifp)
     memset(sc->sc_legacy_peers, 0, sizeof(sc->sc_legacy_peers));
     sc->sc_listener_up = 0;
     sc->sc_listener_go = 0;
+    sc->sc_listener_addr_gen = 0;
+    sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;
     sc->sc_awdl_legacy_protection = false;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
     sc->sc_awdl_discovery_go_until_us = 0;
+    sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;

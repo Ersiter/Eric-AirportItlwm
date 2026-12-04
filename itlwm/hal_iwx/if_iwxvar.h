@@ -1051,10 +1051,13 @@ struct iwx_softc {
 	uint8_t sc_awdl_discovery_context;
 	bool sc_awdl_legacy_protection;
 	bool sc_awdl_sta_data_paused;
+	bool sc_awdl_go_low_latency;
 	bool sc_awdl_cdb_separate_lmac;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
+	uint32_t sc_listener_addr_gen;	/* ic_awdl_addr_gen the standing listener was programmed with */
 	uint64_t sc_awdl_discovery_deadline_us;
 	uint64_t sc_awdl_discovery_go_until_us;
+	uint64_t sc_awdl_uc_tx_attempt_us;
 	uint32_t sc_awdl_last_uc_rx;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
