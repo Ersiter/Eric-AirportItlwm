@@ -1125,6 +1125,9 @@ struct iwx_softc {
 	bool sc_awdl_peer_sta_config_dirty;
 	struct ieee80211_ie_htcap sc_awdl_peer_ht;
 	struct ieee80211_ie_vhtcap sc_awdl_peer_vht;
+	bool sc_awdl_peer_he;
+	bool sc_awdl_he_active;     /* IBSS HE MAC/Link/TLC currently active */
+	bool sc_awdl_he_disabled;   /* latched after any IBSS HE FW error/assert */
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;
