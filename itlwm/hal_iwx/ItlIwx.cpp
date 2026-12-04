@@ -14098,9 +14098,36 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
             tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = rates;
     }
-    if (version == 4)
-        return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+    const bool tryHe = sc->sc_use_mld_api && peerHe && peerVht &&
+        (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
+        width >= IWX_TLC_MNG_CH_WIDTH_40MHZ;
+    if (version == 4) {
+        if (tryHe) {
+            struct iwx_tlc_config_cmd_v4 heTlc = tlc;
+            heTlc.mode = IWX_TLC_MNG_MODE_HE;
+            for (unsigned nss = 0; nss < streams; nss++) {
+                if (tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80])
+                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(0x0fff);
+                if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ &&
+                    tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160])
+                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(0x0fff);
+            }
+            const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+                IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
+            if (heErr == 0) {
+                XYLog("AWDL TLC v4 sta=%u mode=HE width=%u flags=0x%x max_mpdu=%u\n",
+                      staId, width, le16toh(heTlc.flags), maxMpduLen);
+                return 0;
+            }
+            XYLog("AWDL TLC v4 HE fallback to VHT sta=%u err=%d\n", staId, heErr);
+        }
+        const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
             IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(tlc), &tlc);
+        if (err == 0)
+            XYLog("AWDL TLC v4 sta=%u mode=%u width=%u flags=0x%x max_mpdu=%u\n",
+                  staId, tlc.mode, width, le16toh(tlc.flags), maxMpduLen);
+        return err;
+    }
 
     struct iwx_tlc_config_cmd_v6 mldTlc = {};
     mldTlc.sta_mask = htole32(staMask);
@@ -14117,9 +14144,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         for (unsigned bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
             mldTlc.ht_rates[nss][bw] = htole32(le16toh(tlc.ht_rates[nss][bw]));
 
-    if (sc->sc_use_mld_api && peerHe && peerVht &&
-        (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
-        width >= IWX_TLC_MNG_CH_WIDTH_40MHZ) {
+    if (tryHe) {
         struct iwx_tlc_config_cmd_v6 heTlc = mldTlc;
         heTlc.mode = IWX_TLC_MNG_MODE_HE;
         for (unsigned nss = 0; nss < streams; nss++) {
@@ -14132,16 +14157,16 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
             IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
         if (heErr == 0) {
-            XYLog("AWDL TLC sta=%u mode=HE width=%u flags=0x%x max_mpdu=%u\n",
+            XYLog("AWDL TLC v6 sta=%u mode=HE width=%u flags=0x%x max_mpdu=%u\n",
                   staId, width, le16toh(heTlc.flags), maxMpduLen);
             return 0;
         }
-        XYLog("AWDL TLC HE fallback to VHT sta=%u err=%d\n", staId, heErr);
+        XYLog("AWDL TLC v6 HE fallback to VHT sta=%u err=%d\n", staId, heErr);
     }
     const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
         IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(mldTlc), &mldTlc);
     if (err == 0)
-        XYLog("AWDL TLC sta=%u mode=%u width=%u flags=0x%x max_mpdu=%u\n",
+        XYLog("AWDL TLC v6 sta=%u mode=%u width=%u flags=0x%x max_mpdu=%u\n",
               staId, mldTlc.mode, width, le16toh(mldTlc.flags), maxMpduLen);
     return err;
 }
