@@ -274,7 +274,6 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
         return from;
     };
 
-    const bool dozing = !shortFrame && isPeerDozing(peer, chan, nowUs);
     const uint64_t minLeadUs = kGateLeadUs > kPeerResumeLateUs ? kGateLeadUs : kPeerResumeLateUs;
     SendGateReason reasonAtNow = SendGateReason::Away;
     bool reasonSet = false;
@@ -288,40 +287,14 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
             const bool peerLeavesBeforeEnd = rawRe < endUs;
             const uint64_t tailMargin = (peerLeavesBeforeEnd && kPeerPauseEarlyUs > guardUs) ? kPeerPauseEarlyUs : guardUs;
             const uint64_t earliestInRun = rs + minLeadUs;
-            uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
+            const uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
 
             if (at + tailMargin <= re) {
-                if (!dozing || peer.slotUs <= kAwActiveWindowUs) {
-                    if (at == nowUs)
-                        return { SendGateReason::Open, nowUs };
-                    if (!reasonSet)
-                        reasonAtNow = SendGateReason::Away;
-                    return { reasonAtNow, at };
-                }
-
-                // Peer is on our channel, but idle: open only within first 16 TU of an AW.
-                while (at + tailMargin <= re) {
-                    const int64_t k = slotIndexAt(peer, at);
-                    const uint64_t sStart = static_cast<uint64_t>(ref + k * slotUs);
-                    const uint64_t intoSlot = at >= sStart ? at - sStart : 0;
-                    if (intoSlot < kAwActiveWindowUs) {
-                        if (at == nowUs)
-                            return { SendGateReason::Open, nowUs };
-                        if (!reasonSet)
-                            reasonAtNow = SendGateReason::Away;
-                        return { reasonAtNow, at };
-                    }
-                    if (!reasonSet) {
-                        reasonAtNow = (candidate == nowUs && at == nowUs)
-                            ? SendGateReason::Doze
-                            : SendGateReason::Away;
-                        reasonSet = true;
-                    }
-                    const uint64_t nextSlot = sStart + static_cast<uint64_t>(slotUs);
-                    if (nextSlot <= at)
-                        break;
-                    at = nextSlot;
-                }
+                if (at == nowUs)
+                    return { SendGateReason::Open, nowUs };
+                if (!reasonSet)
+                    reasonAtNow = SendGateReason::Away;
+                return { reasonAtNow, at };
             }
         }
         if (!reasonSet) {

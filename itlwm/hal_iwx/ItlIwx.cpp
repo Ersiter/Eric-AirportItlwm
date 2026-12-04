@@ -8199,13 +8199,13 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     }
 
     missed = le32toh(mbn->consec_missed_beacons_since_last_rx);
-    // Tiered coexistence: during idle/discovery tear down off-home GO on >=3 missed beacons
-    // to protect STA Wi-Fi; during active AWDL data/LLW transfer keep GO alive so transfers finish.
-    if (sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go &&
-        sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) && missed >= 3 &&
-        !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
-        sc->sc_listener_retry_us = iwx_uptime_us() + 10000000ULL;
-        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    // Tiered coexistence: on >=3 missed beacons outside active AWDL data/LLW transfers, back off
+    // off-home P2P operations for 5s and tear down any off-home GO so STA recovers beacons cleanly.
+    if (sc->sc_use_mld_api && missed >= 3 && !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
+        sc->sc_listener_retry_us = iwx_uptime_us() + 5000000ULL;
+        if (sc->sc_listener_up && sc->sc_listener_go &&
+            sc->sc_listener_chan != iwx_awdl_go_home_channel(sc))
+            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }
     if (missed > ic->ic_bmissthres && ic->ic_mgt_timer == 0) {
         if (ic->ic_if.if_flags & IFF_DEBUG) {
@@ -12468,14 +12468,14 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         if (sc->sc_use_mld_api) {
             // Pending discovery can wake a GO, but cannot keep an existing GO off home.
             if (!sc->sc_listener_up && ic->ic_awdl_tx_pending) {
-                const uint64_t until = listenNow + 15000000ULL;
+                const uint64_t until = listenNow + 12000000ULL;
                 if (until > sc->sc_awdl_discovery_go_until_us)
                     sc->sc_awdl_discovery_go_until_us = until;
             }
-            const uint32_t ucRx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
+            const uint32_t ucRx = ic->ic_awdl_rx_uc_data;
             if (ucRx != sc->sc_awdl_last_uc_rx) {
                 sc->sc_awdl_last_uc_rx = ucRx;
-                const uint64_t until = listenNow + 20000000ULL;
+                const uint64_t until = listenNow + 12000000ULL;
                 if (until > sc->sc_awdl_discovery_go_until_us)
                     sc->sc_awdl_discovery_go_until_us = until;
             }
@@ -12625,6 +12625,12 @@ roc:
     // MLD ROC cannot receive the group data needed for discovery; allow it only when off-home GO is suppressed.
     if (standing && sc->sc_use_mld_api && !allowBoundedRoc)
         return EAGAIN;
+    if (sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_RUN &&
+        chan != iwx_awdl_go_home_channel(sc)) {
+        const uint64_t rocNow = iwx_uptime_us();
+        if (rocNow < sc->sc_listener_retry_us && !iwx_awdl_transfer_active(sc, rocNow))
+            return EBUSY;
+    }
     if (iwx_p2p_listen_enabled()) {
         err = that->iwx_p2p_roc(sc, chan, dwell_tu);
         if (!err)
@@ -14478,7 +14484,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     const int isData = type == IEEE80211_FC0_TYPE_DATA;
     if (sc->sc_use_mld_api && isData && !sc->sc_listener_up) {
-        const uint64_t until = iwx_uptime_us() + 15000000ULL;
+        const uint64_t until = iwx_uptime_us() + 12000000ULL;
         if (until > sc->sc_awdl_discovery_go_until_us)
             sc->sc_awdl_discovery_go_until_us = until;
     }
@@ -14546,7 +14552,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 return EINPROGRESS;
         }
     }
-    if (standing) {
+    if (standing && !ch6) {
         if (sc->sc_awdl_discovery_stage == 2 && !isData && !unicast) {
             if (!sc->sc_awdl_discovery_ready ||
                 iwx_uptime_us() >= sc->sc_awdl_discovery_deadline_us)
@@ -14645,6 +14651,11 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 6);
     } else {
         ic->ic_awdl_tx_sent++;
+        if (sc->sc_use_mld_api && unicastData) {
+            const uint64_t until = iwx_uptime_us() + 12000000ULL;
+            if (until > sc->sc_awdl_discovery_go_until_us)
+                sc->sc_awdl_discovery_go_until_us = until;
+        }
         if (sc->sc_listener_go) {
             /*
              * GO transmit diagnosis: frames handed to the firmware and the depth
@@ -15360,11 +15371,7 @@ iwx_awdl_has_discovered_peer(const struct ieee80211com *ic)
 static bool
 iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
 {
-    static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
-    if (sc->sc_ic.ic_state != IEEE80211_S_RUN ||
-        iwx_awdl_mld_has_peer(sc) ||
-        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, zero) ||
-        sc->sc_awdl_low_latency != 0)
+    if (sc->sc_ic.ic_state != IEEE80211_S_RUN || sc->sc_awdl_low_latency != 0)
         return true;
     return sc->sc_awdl_discovery_go_until_us != 0 &&
         iwx_uptime_us() < sc->sc_awdl_discovery_go_until_us;
