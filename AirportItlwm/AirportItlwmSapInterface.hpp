@@ -97,6 +97,11 @@ private:
     uint32_t fMaxPeers;
     uint32_t fIeLength;
     uint8_t fIe[1024];
+    uint8_t fCredential[64];
+    uint32_t fCredentialLength;
+    uint32_t fKeyCipher;
+    uint16_t fKeyFlags;
+    uint16_t fKeyIndex;
     ether_addr fMulticast[256];
     uint32_t fMulticastCount;
     ItlSapSecurityMode fSecurity;

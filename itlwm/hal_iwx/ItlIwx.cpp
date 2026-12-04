@@ -1003,7 +1003,8 @@ static void
 iwx_apply_wowlan_state(struct iwx_softc *sc, struct iwx_node *node,
     const uint64_t *unicastPn, const uint64_t *multicastPn,
     uint64_t tscPn, uint8_t groupKeyId, const uint8_t *groupKey,
-    unsigned groupKeyLen, const uint16_t *qosSeq, uint16_t nonQosSeq,
+    unsigned groupKeyLen, const uint16_t *qosSeq, uint8_t qosSeqMask,
+    bool hasNonQosSeq, uint16_t nonQosSeq,
     uint32_t wakeReasons, uint32_t rekeys)
 {
     auto *ic = &sc->sc_ic;
@@ -1022,11 +1023,13 @@ iwx_apply_wowlan_state(struct iwx_softc *sc, struct iwx_node *node,
         key.k_len = length;
         key.k_tsc = MAX(key.k_tsc, tscPn);
     }
-    node->in_ni.ni_txseq =
-        (uint16_t)((nonQosSeq + 0x10) & 0x0fff);
+    if (hasNonQosSeq)
+        node->in_ni.ni_txseq =
+            (uint16_t)((nonQosSeq + 0x10) & 0x0fff);
     for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
-        node->in_ni.ni_qos_txseqs[tid] =
-            (uint16_t)((qosSeq[tid] + 0x10) & 0x0fff);
+        if (qosSeqMask & (1U << tid))
+            node->in_ni.ni_qos_txseqs[tid] =
+                (uint16_t)((qosSeq[tid] + 0x10) & 0x0fff);
     sc->sc_pcitag->setProperty("ItlwmWowWakeReason", wakeReasons, 32);
     sc->sc_pcitag->setProperty("ItlwmWowRekeys", rekeys, 32);
 }
@@ -1058,6 +1061,7 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
     uint64_t multicastPn[IwxWowMaxTid] = {};
     uint64_t tscPn = 0;
     uint16_t qosSeq[IwxWowMaxTid] = {};
+    uint8_t qosSeqMask = 0;
     uint16_t nonQosSeq = 0;
     uint8_t groupKeyId = UINT8_MAX;
     uint8_t groupKey[32] = {};
@@ -1108,6 +1112,7 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
             consumeMgmtKey(igtk, 4);
         for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
             qosSeq[tid] = le16toh(notif->qos[tid]);
+        qosSeqMask = 0xff;
         wakeReasons = le32toh(notif->reasons);
         rekeys = le32toh(notif->rekeys);
         wakePacketLength = le32toh(notif->wakePacketLength);
@@ -1124,6 +1129,7 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
             consumeMgmtKey(bigtk, 6);
         for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
             qosSeq[tid] = le16toh(notif->qos[tid]);
+        qosSeqMask = 0xff;
         wakeReasons = le32toh(notif->reasons);
         rekeys = le32toh(notif->rekeys);
         parsed = true;
@@ -1137,8 +1143,10 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
             consumeMgmtKey(igtk, 4);
         for (const auto &bigtk : notif->bigtk)
             consumeMgmtKey(bigtk, 6);
-        if (notif->offloadedTid < IwxWowMaxTid)
+        if (notif->offloadedTid < IwxWowMaxTid) {
             qosSeq[notif->offloadedTid] = le16toh(notif->qos);
+            qosSeqMask |= (uint8_t)(1U << notif->offloadedTid);
+        }
         wakeReasons = le32toh(notif->reasons);
         rekeys = le32toh(notif->rekeys);
         parsed = true;
@@ -1152,8 +1160,10 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
             consumeMgmtKey(igtk, 4);
         for (const auto &bigtk : notif->bigtk)
             consumeMgmtKey(bigtk, 6);
-        if (notif->offloadedTid < IwxWowMaxTid)
+        if (notif->offloadedTid < IwxWowMaxTid) {
             qosSeq[notif->offloadedTid] = le16toh(notif->qos);
+            qosSeqMask |= (uint8_t)(1U << notif->offloadedTid);
+        }
         wakeReasons = le32toh(notif->reasons);
         rekeys = le32toh(notif->rekeys);
         parsed = true;
@@ -1162,8 +1172,8 @@ iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
     if (!parsed)
         return;
     iwx_apply_wowlan_state(&that->com, node, unicastPn, multicastPn,
-        tscPn, groupKeyId, groupKey, groupKeyLen, qosSeq,
-        nonQosSeq, wakeReasons, rekeys);
+        tscPn, groupKeyId, groupKey, groupKeyLen, qosSeq, qosSeqMask,
+        false, nonQosSeq, wakeReasons, rekeys);
     that->wowInfoProcessed = true;
     that->com.sc_pcitag->setProperty("ItlwmWowInfoVersion", version, 32);
     if (wakePacketLength)
@@ -1265,14 +1275,19 @@ enterD3Wowlan()
             "virtual-interface-busy");
         return kIOReturnBusy;
     }
-    if (ic->ic_bss->ni_rsnprotos != 0 &&
-        (ic->ic_bss->ni_pairwise_key.k_cipher == 0 ||
-            ic->ic_def_txkey < 0 ||
-            ic->ic_def_txkey >= nitems(ic->ic_nw_keys) ||
-            ic->ic_nw_keys[ic->ic_def_txkey].k_cipher == 0)) {
-        com.sc_pcitag->setProperty("ItlwmWowEnterError",
-            "keys-not-ready");
-        return kIOReturnNotReady;
+    if (ic->ic_bss->ni_rsnprotos != 0) {
+        bool hasGroupKey = false;
+        for (unsigned kid = 0; kid < MIN(nitems(ic->ic_nw_keys), 4U); kid++) {
+            if (ic->ic_nw_keys[kid].k_cipher != 0) {
+                hasGroupKey = true;
+                break;
+            }
+        }
+        if (ic->ic_bss->ni_pairwise_key.k_cipher == 0 || !hasGroupKey) {
+            com.sc_pcitag->setProperty("ItlwmWowEnterError",
+                "keys-not-ready");
+            return kIOReturnNotReady;
+        }
     }
 
     auto *node = reinterpret_cast<struct iwx_node *>(ic->ic_bss);
@@ -1731,10 +1746,11 @@ exitD3Wowlan()
                 parsed = true;
             }
 
-            iwx_apply_wowlan_state(&com, bss, unicastPn,
-                multicastPn, tscPn, groupKeyId, groupKey,
-                groupKeyLen, qosSeq, nonQosSeq, wakeReasons,
-                rekeys);
+            if (parsed)
+                iwx_apply_wowlan_state(&com, bss, unicastPn,
+                    multicastPn, tscPn, groupKeyId, groupKey,
+                    groupKeyLen, qosSeq, 0xff, true, nonQosSeq,
+                    wakeReasons, rekeys);
             com.sc_pcitag->setProperty("ItlwmWowStatusVersion",
                 parseV7 ? 7 : 6, 32);
             if (!parsed)

@@ -241,6 +241,12 @@ sapSendLink(struct ItlIwx *that, struct iwx_softc *sc, uint32_t action,
 int
 sapRemoveStation(struct ItlIwx *that, struct iwx_softc *sc, uint8_t station)
 {
+    if (!sc->sc_use_mld_api) {
+        struct iwx_rm_sta_cmd cmd = {};
+        cmd.sta_id = station;
+        return that->iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0,
+            sizeof(cmd), &cmd);
+    }
     struct iwx_mld_mvm_remove_sta_cmd cmd = {};
     cmd.sta_id = htole32(station);
     return that->iwx_send_cmd_pdu(sc,
@@ -475,6 +481,8 @@ ItlIwx::iwx_sap_update_ies(struct iwx_softc *sc)
         const uint32_t length = 2 + sap.config.ie[cursor + 1];
         if (sap.config.ie[cursor] == IEEE80211_ELEMID_RSN &&
             !sap.config.rsnIeLength) {
+            if (length > sizeof(sap.config.rsnIe))
+                return EINVAL;
             sap.config.rsnIeLength = length;
             memcpy(sap.config.rsnIe, sap.config.ie + cursor, length);
         } else {
@@ -544,7 +552,7 @@ ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
     sap.phy.mld_config_valid = 1;
     sap.phy.mld_width = width == 80 ? IEEE80211_CHAN_WIDTH_80 :
         width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_20;
-    sap.phy.mld_center_freq = selected <= 14 ? sap.phy.channel->ic_freq : 0;
+    sap.phy.mld_center_freq = 0;
     int err = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
         oldOwned ? IWX_FW_CTXT_ACTION_MODIFY : IWX_FW_CTXT_ACTION_ADD, 0);
     if (!err && !oldOwned) {
@@ -892,6 +900,8 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     {
         struct iwx_mac_ctx_cmd cmd = {};
         iwx_mac_ctxt_cmd_common(sc, bss, &cmd, IWX_FW_CTXT_ACTION_ADD);
+        IEEE80211_ADDR_COPY(cmd.node_addr, sap.config.address);
+        IEEE80211_ADDR_COPY(cmd.bssid_addr, sap.config.address);
         cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.mac_type = htole32(IWX_FW_MAC_TYPE_GO);
@@ -974,6 +984,7 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
 fail_active:
     sap.active = false;
     sap.legacy = false;
+    sap.mcast_ready = false;
 fail_queues:
     sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
     sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID);
@@ -1062,6 +1073,9 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
     for (auto &client : sap.clients)
         client.qid = -1;
     memset(sap.early_keys, 0, sizeof(sap.early_keys));
+    sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
+    sc->sc_pcitag->setProperty("SoftAPBTCoexError",
+        iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPState", "STOPPED");
     return 0;
 }
@@ -1135,7 +1149,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     if (!sap.phy_owned && !sap.phy.channel) {
         iwx_sap_free_tsf(sc, sap.tsf_id);
         iwx_sap_restore_awdl(sc);
-        return err;
+        return EINVAL;
     }
     sap.mac_id = IWX_LISTENER_MAC_ID;
     sap.link_id = IWX_LISTENER_LINK_ID;
@@ -1152,8 +1166,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
         sap.phy.mld_config_valid = 1;
         sap.phy.mld_width = sap.width == 80 ? IEEE80211_CHAN_WIDTH_80 :
             sap.width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_20;
-        sap.phy.mld_center_freq = sap.width == 80 ? 5775 :
-            sap.width == 40 ? sap.phy.channel->ic_freq : 0;
+        sap.phy.mld_center_freq = 0;
         err = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
             IWX_FW_CTXT_ACTION_ADD, 0);
         if (err)
@@ -1262,6 +1275,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
 
 fail_active:
     sap.active = false;
+    sap.mcast_ready = false;
 fail_queues:
     if (sap.mcast_qid >= 0)
         sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
@@ -1520,7 +1534,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
     cmd->hdr.qid = ring->qid;
     cmd->hdr.idx = idx;
     uint32_t rateFlags = 0;
-    uint32_t commandFlags = txFlags;
+    uint32_t commandFlags = 0;
     const struct iwx_rate *rate = iwx_tx_fill_cmd(sc, (struct iwx_node *)ni,
         wh, &commandFlags, &rateFlags);
     if (!rate) {
@@ -1528,6 +1542,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
         ieee80211_release_node(ic, ni);
         return EINVAL;
     }
+    commandFlags |= txFlags;
     const uint32_t totalLength = mbuf_pkthdr_len(m);
     const uint32_t headerLength = ieee80211_get_hdrlen(wh);
     const uint16_t offload = itlTxOffloadHeader(headerLength, false);
@@ -1759,8 +1774,13 @@ ItlIwx::transmitSoftAP(mbuf_t packet)
     }
     struct ieee80211_node *ni = nullptr;
     packet = ieee80211_encap(&com.sc_sap.stack->ic_if, packet, &ni);
-    if (!packet || !ni)
+    if (!packet || !ni) {
+        if (packet)
+            mbuf_freem(packet);
+        if (ni)
+            ieee80211_release_node(com.sc_sap.stack, ni);
         return kIOReturnError;
+    }
     return iwx_sap_tx_mpdu(&com, com.sc_sap.stack, packet, ni,
         EDCA_AC_BE) ? kIOReturnError : kIOReturnSuccess;
 }
@@ -1771,10 +1791,14 @@ ItlIwx::iwx_rx_ic(struct iwx_softc *sc, const struct ieee80211_frame *wh)
     if (!sc->sc_sap.active || !sc->sc_sap.stack || !wh)
         return &sc->sc_ic;
     const auto type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+    const auto subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+    const bool broadcastProbeReq = type == IEEE80211_FC0_TYPE_MGT &&
+        subtype == IEEE80211_FC0_SUBTYPE_PROBE_REQ &&
+        IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+        (IEEE80211_IS_MULTICAST(wh->i_addr3) ||
+         IEEE80211_ADDR_EQ(wh->i_addr3, sc->sc_sap.config.address));
     const bool apDestination = IEEE80211_ADDR_EQ(wh->i_addr1,
-        sc->sc_sap.config.address) ||
-        (type == IEEE80211_FC0_TYPE_MGT &&
-         IEEE80211_IS_MULTICAST(wh->i_addr1));
+        sc->sc_sap.config.address) || broadcastProbeReq;
     const bool apBssid = IEEE80211_ADDR_EQ(wh->i_addr3,
         sc->sc_sap.config.address);
     const bool clientSource = sapClient(sc, wh->i_addr2) != nullptr;
@@ -1794,17 +1818,20 @@ ItlIwx::iwx_sap_start(struct _ifnet *ifp)
     while ((m = mq_dequeue(&ic->ic_mgtq)) != nullptr) {
         auto *ni = (struct ieee80211_node *)mbuf_pkthdr_rcvif(m);
         if (!ni)
-            ni = ic->ic_bss;
-        if (that->iwx_sap_tx_mpdu(sc, ic, m, ni, EDCA_AC_BE))
-            ieee80211_release_node(ic, ni);
+            ni = ic->ic_bss ? ieee80211_ref_node(ic->ic_bss) : nullptr;
+        that->iwx_sap_tx_mpdu(sc, ic, m, ni, EDCA_AC_BE);
     }
     while ((m = ifq_dequeue(&ifp->if_snd)) != nullptr) {
         struct ieee80211_node *ni = nullptr;
         m = ieee80211_encap(ifp, m, &ni);
-        if (!m || !ni)
+        if (!m || !ni) {
+            if (m)
+                mbuf_freem(m);
+            if (ni)
+                ieee80211_release_node(ic, ni);
             continue;
-        if (that->iwx_sap_tx_mpdu(sc, ic, m, ni, EDCA_AC_BE))
-            ieee80211_release_node(ic, ni);
+        }
+        that->iwx_sap_tx_mpdu(sc, ic, m, ni, EDCA_AC_BE);
     }
 }
 

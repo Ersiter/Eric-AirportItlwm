@@ -1952,7 +1952,8 @@ ieee80211_get_probe_resp(struct ieee80211com *ic, struct ieee80211_node *ni)
 		2 + rs->rs_nrates - IEEE80211_RATE_SIZE : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ic->ic_bss->ni_rsnprotos & IEEE80211_PROTO_RSN)) ?
-		2 + IEEE80211_RSNIE_MAXLEN : 0) +
+		max(2 + IEEE80211_RSNIE_MAXLEN,
+		    ic->ic_opmode == IEEE80211_M_HOSTAP ? ic->ic_sap_rsn_ie_len : 0) : 0) +
 	    ((ic->ic_flags & IEEE80211_F_QOS) ? 2 + 18 : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ic->ic_bss->ni_rsnprotos & IEEE80211_PROTO_WPA)) ?
@@ -2951,7 +2952,8 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 		2 + rs->rs_nrates - IEEE80211_RATE_SIZE : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ni->ni_rsnprotos & IEEE80211_PROTO_RSN)) ?
-		2 + IEEE80211_RSNIE_MAXLEN : 0) +
+		max(2 + IEEE80211_RSNIE_MAXLEN,
+		    ic->ic_opmode == IEEE80211_M_HOSTAP ? ic->ic_sap_rsn_ie_len : 0) : 0) +
 	    ((ic->ic_flags & IEEE80211_F_QOS) ? 2 + 18 : 0) +
 	    (((ic->ic_flags & IEEE80211_F_RSNON) &&
 	      (ni->ni_rsnprotos & IEEE80211_PROTO_WPA)) ?
@@ -2994,7 +2996,7 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 		frm = ieee80211_add_xrates(frm, rs);
 	if ((ic->ic_flags & IEEE80211_F_RSNON) &&
 	    (ni->ni_rsnprotos & IEEE80211_PROTO_RSN)) {
-		if (ic->ic_sap_rsn_ie_len) {
+		if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_sap_rsn_ie_len) {
 			memcpy(frm, ic->ic_sap_rsn_ie, ic->ic_sap_rsn_ie_len);
 			frm += ic->ic_sap_rsn_ie_len;
 		} else
@@ -3010,7 +3012,7 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni)
 		frm = ieee80211_add_htop(frm, ic);
 		frm = ieee80211_add_wme_param(frm, ic);
 	}
-	if (ic->ic_sap_ie_len) {
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_sap_ie_len) {
 		memcpy(frm, ic->ic_sap_ie, ic->ic_sap_ie_len);
 		frm += ic->ic_sap_ie_len;
 	}

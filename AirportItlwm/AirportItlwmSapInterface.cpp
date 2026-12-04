@@ -188,6 +188,11 @@ AirportItlwmSapInterface::init(IO80211Controller *controller, ether_addr *mac,
     fMaxPeers = 8;
     fIeLength = 0;
     memset(fIe, 0, sizeof(fIe));
+    memset(fCredential, 0, sizeof(fCredential));
+    fCredentialLength = 0;
+    fKeyCipher = 0;
+    fKeyFlags = 0;
+    fKeyIndex = 0;
     memset(fMulticast, 0, sizeof(fMulticast));
     fMulticastCount = 0;
     fSecurity = ItlSapSecurityMode::Open;
@@ -221,6 +226,8 @@ void
 AirportItlwmSapInterface::stop(IOService *provider)
 {
     stopHostAP();
+    explicit_bzero(fCredential, sizeof(fCredential));
+    fCredentialLength = 0;
     if (fPlane) {
         fPlane->stop();
         delete fPlane;
@@ -233,6 +240,8 @@ AirportItlwmSapInterface::stop(IOService *provider)
 void
 AirportItlwmSapInterface::free()
 {
+    explicit_bzero(fCredential, sizeof(fCredential));
+    fCredentialLength = 0;
     if (fPlane) {
         fPlane->stop();
         delete fPlane;
@@ -510,6 +519,18 @@ AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
 {
     if (!data || data->key_len > sizeof(data->key))
         return kIOReturnBadArgument;
+    if (!fStack)
+        return kIOReturnNotReady;
+
+    const bool isMulticast = (data->key_flags & APPLE80211_KEY_FLAG_MULTICAST) != 0;
+    if (isMulticast && data->key_index >= nitems(fStack->ic_nw_keys))
+        return kIOReturnBadArgument;
+    struct ieee80211_node *ni = fStack->ic_bss;
+    if (!isMulticast)
+        ni = ieee80211_find_node(fStack, data->key_ea.octet);
+    if (!ni)
+        return kIOReturnNotFound;
+
     ItlSapKey key = {};
     key.cipher = data->key_cipher_type;
     key.flags = data->key_flags;
@@ -521,36 +542,33 @@ AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
     memcpy(key.key, data->key, key.length);
     if (data->key_rsc_len)
         for (unsigned i = 0; i < MIN(data->key_rsc_len, 8U); ++i)
-            key.rxSequence = (key.rxSequence << 8) | data->key_rsc[i];
+            key.rxSequence |= ((uint64_t)data->key_rsc[i]) << (8U * i);
     key.valid = true;
 
-    if (!fStack)
-        return kIOReturnNotReady;
     IOReturn result = fController->installSoftAPKey(key, false);
     if (result != kIOReturnSuccess)
         return result;
 
-    struct ieee80211_key software = {};
-    software.k_id = key.index;
-    software.k_len = key.length;
-    software.k_cipher = key.cipher == APPLE80211_CIPHER_AES_CCM ?
+    struct ieee80211_key *slot = isMulticast ?
+        &fStack->ic_nw_keys[key.index] : &ni->ni_pairwise_key;
+    ieee80211_delete_key(fStack, ni, slot);
+    memset(slot, 0, sizeof(*slot));
+    slot->k_id = key.index;
+    slot->k_len = key.length;
+    slot->k_cipher = key.cipher == APPLE80211_CIPHER_AES_CCM ?
         IEEE80211_CIPHER_CCMP : IEEE80211_CIPHER_TKIP;
-    software.k_flags = (key.flags & APPLE80211_KEY_FLAG_MULTICAST) ?
-        IEEE80211_KEY_GROUP : 0;
+    slot->k_flags = isMulticast ? IEEE80211_KEY_GROUP : 0;
     if (key.flags & APPLE80211_KEY_FLAG_TX)
-        software.k_flags |= IEEE80211_KEY_TX;
-    memcpy(software.k_key, key.key, key.length);
-    software.k_rsc[0] = key.rxSequence;
-    software.k_tsc = key.txSequence;
-    struct ieee80211_node *ni = fStack->ic_bss;
-    if (!(key.flags & APPLE80211_KEY_FLAG_MULTICAST))
-        ni = ieee80211_find_node(fStack, key.address);
-    if (!ni)
-        return kIOReturnNotFound;
-    result = ieee80211_set_key(fStack, ni, &software) == 0 ?
+        slot->k_flags |= IEEE80211_KEY_TX;
+    memcpy(slot->k_key, key.key, key.length);
+    slot->k_rsc[0] = key.rxSequence;
+    slot->k_tsc = key.txSequence;
+    result = ieee80211_set_key(fStack, ni, slot) == 0 ?
         kIOReturnSuccess : kIOReturnError;
     if (result != kIOReturnSuccess)
         fController->installSoftAPKey(key, true);
+    else if (isMulticast)
+        fStack->ic_def_txkey = key.index;
     return result;
 }
 
@@ -802,6 +820,15 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
         (!wpa3Requested && credentialPresent);
     const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
         data->nd_key.key_len <= 63;
+    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(fCredential),
+        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
+    fCredentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
+    explicit_bzero(fCredential, sizeof(fCredential));
+    if (fCredentialLength)
+        memcpy(fCredential, data->nd_key.key, fCredentialLength);
+    fKeyCipher = data->nd_key.key_cipher_type;
+    fKeyFlags = data->nd_key.key_flags;
+    fKeyIndex = data->nd_key.key_index;
     fSecurity = ItlSapSelectSecurity(wpa2Requested, wpa3Requested,
         saePasswordAvailable);
     IOReturn result = fController->startSoftAP(this, data);
@@ -851,16 +878,22 @@ AirportItlwmSapInterface::resumeAfterPowerOff()
         APPLE80211_AUTHTYPE_WPA2_PSK | APPLE80211_AUTHTYPE_WPA3_SAE : 0;
     network.nd_channel.version = APPLE80211_VERSION;
     network.nd_channel.channel = fChannel;
-    network.nd_channel.flags = fBandwidth >= 160 ?
+    network.nd_channel.flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
+        APPLE80211_C_FLAG_5GHZ;
+    network.nd_channel.flags |= fBandwidth >= 160 ?
         APPLE80211_C_FLAG_160MHZ : fBandwidth >= 80 ?
         APPLE80211_C_FLAG_80MHZ : fBandwidth >= 40 ?
         APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
     network.nd_ssid_len = fSsidLength;
     memcpy(network.nd_ssid, fSsid, fSsidLength);
     network.nd_key.version = APPLE80211_VERSION;
-    network.nd_key.key_cipher_type = APPLE80211_CIPHER_AES_CCM;
-    if (fSecurity != ItlSapSecurityMode::Open)
-        network.nd_key.key_len = 8;
+    network.nd_key.key_cipher_type = fKeyCipher ?: APPLE80211_CIPHER_AES_CCM;
+    network.nd_key.key_flags = fKeyFlags;
+    network.nd_key.key_index = fKeyIndex;
+    if (fSecurity != ItlSapSecurityMode::Open && fCredentialLength) {
+        network.nd_key.key_len = fCredentialLength;
+        memcpy(network.nd_key.key, fCredential, fCredentialLength);
+    }
 
     const IOReturn result = startHostAP(&network);
     setProperty("SoftAPResumeAfterWake", result);

@@ -357,6 +357,8 @@ ItlIwm::iwm_sap_update_ies(struct iwm_softc *sc)
         const uint32_t elementLength = 2 + sap.config.ie[cursor + 1];
         if (sap.config.ie[cursor] == IEEE80211_ELEMID_RSN &&
             !sap.config.rsnIeLength) {
+            if (elementLength > sizeof(sap.config.rsnIe))
+                return EINVAL;
             sap.config.rsnIeLength = elementLength;
             memcpy(sap.config.rsnIe, sap.config.ie + cursor, elementLength);
         } else {
@@ -493,6 +495,8 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
     {
         struct iwm_mac_ctx_cmd cmd = {};
         iwm_mac_ctxt_cmd_common(sc, bss, &cmd, IWM_FW_CTXT_ACTION_ADD);
+        IEEE80211_ADDR_COPY(cmd.node_addr, sap.config.address);
+        IEEE80211_ADDR_COPY(cmd.bssid_addr, sap.config.address);
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.mac_type = htole32(IWM_FW_MAC_TYPE_GO);
@@ -566,8 +570,10 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
     for (auto &key : sap.early_keys)
         if (key.valid) {
             const int keyError = iwm_sap_install_key(sc, key, false);
-            if (keyError)
+            if (keyError) {
+                err = keyError;
                 goto fail_active;
+            }
         }
     sc->sc_pcitag->setProperty("SoftAPBTCoex", sap.channel <= 14 ? "CORUN" : "NORMAL");
     sc->sc_pcitag->setProperty("SoftAPBTCoexError",
@@ -584,6 +590,7 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
 
 fail_active:
     sap.active = false;
+    sap.mcast_ready = false;
 fail_queues:
     sapRemoveQueue(this, sc, sap.mcast_qid, IWM_SAP_MCAST_STA_ID,
         IWM_TID_NON_QOS);
@@ -599,7 +606,10 @@ fail_binding: {
             sap.phy.id, sap.phy.color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
-        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        const size_t size = isset(sc->sc_enabled_capa,
+            IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
+            sizeof(cmd) : sizeof(struct iwm_binding_cmd_v1);
+        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
     }
 fail_mac: {
         struct iwm_mac_ctx_cmd cmd = {};
@@ -641,7 +651,10 @@ ItlIwm::iwm_sap_teardown(struct iwm_softc *sc)
             sap.phy.id, sap.phy.color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
-        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        const size_t size = isset(sc->sc_enabled_capa,
+            IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
+            sizeof(cmd) : sizeof(struct iwm_binding_cmd_v1);
+        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
     }
     {
         struct iwm_mac_ctx_cmd cmd = {};
@@ -866,10 +879,14 @@ ItlIwm::iwm_rx_ic(struct iwm_softc *sc, const struct ieee80211_frame *wh)
     if (!sc->sc_sap.active || !sc->sc_sap.stack || !wh)
         return &sc->sc_ic;
     const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+    const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+    const bool broadcastProbeReq = type == IEEE80211_FC0_TYPE_MGT &&
+        subtype == IEEE80211_FC0_SUBTYPE_PROBE_REQ &&
+        IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+        (IEEE80211_IS_MULTICAST(wh->i_addr3) ||
+         IEEE80211_ADDR_EQ(wh->i_addr3, sc->sc_sap.config.address));
     const bool destination = IEEE80211_ADDR_EQ(wh->i_addr1,
-        sc->sc_sap.config.address) ||
-        (type == IEEE80211_FC0_TYPE_MGT &&
-         IEEE80211_IS_MULTICAST(wh->i_addr1));
+        sc->sc_sap.config.address) || broadcastProbeReq;
     const bool bssid = IEEE80211_ADDR_EQ(wh->i_addr3,
         sc->sc_sap.config.address);
     if (destination || bssid || sapClient(sc, wh->i_addr2) ||
@@ -960,7 +977,7 @@ fail_stack:
     bzero(ic, sizeof(*ic));
     ::free(ic);
     sap.stack = nullptr;
-    return sapIOReturn(EINVAL);
+    return sapIOReturn(err ? err : EINVAL);
 }
 
 IOReturn
@@ -1109,8 +1126,13 @@ ItlIwm::transmitSoftAP(mbuf_t packet)
         return kIOReturnBadArgument;
     struct ieee80211_node *ni = nullptr;
     packet = ieee80211_encap(&com.sc_sap.stack->ic_if, packet, &ni);
-    if (!packet || !ni)
+    if (!packet || !ni) {
+        if (packet)
+            mbuf_freem(packet);
+        if (ni)
+            ieee80211_release_node(com.sc_sap.stack, ni);
         return kIOReturnError;
+    }
     if (iwm_tx(&com, packet, ni, EDCA_AC_BE, com.sc_sap.stack)) {
         ieee80211_release_node(com.sc_sap.stack, ni);
         return kIOReturnError;
@@ -1134,15 +1156,24 @@ ItlIwm::iwm_sap_start(struct _ifnet *ifp)
     while ((m = mq_dequeue(&ic->ic_mgtq)) != nullptr) {
         auto *ni = (struct ieee80211_node *)mbuf_pkthdr_rcvif(m);
         if (!ni)
-            ni = ic->ic_bss;
+            ni = ic->ic_bss ? ieee80211_ref_node(ic->ic_bss) : nullptr;
+        if (!ni) {
+            mbuf_freem(m);
+            continue;
+        }
         if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic))
             ieee80211_release_node(ic, ni);
     }
     while ((m = ifq_dequeue(&ifp->if_snd)) != nullptr) {
         struct ieee80211_node *ni = nullptr;
         m = ieee80211_encap(ifp, m, &ni);
-        if (!m || !ni)
+        if (!m || !ni) {
+            if (m)
+                mbuf_freem(m);
+            if (ni)
+                ieee80211_release_node(ic, ni);
             continue;
+        }
         if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic))
             ieee80211_release_node(ic, ni);
     }

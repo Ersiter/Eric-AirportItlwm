@@ -1694,8 +1694,9 @@ ieee80211_auth_sae_hostap_clear(struct ieee80211_node *ni)
 
 static void
 ieee80211_auth_sae_hostap(struct ieee80211com *ic,
+    const struct ieee80211_frame *wh,
     const uint8_t *sae_data, size_t sae_len, struct ieee80211_node *ni,
-    u_int16_t seq, u_int16_t status)
+    struct ieee80211_rxinfo *rxi, u_int16_t seq, u_int16_t status)
 {
 	uint8_t pwe[IEEE80211_SAE_MAX_ECC_PRIME_LEN * 2] = {0};
 	uint8_t scalar[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
@@ -1711,14 +1712,30 @@ ieee80211_auth_sae_hostap(struct ieee80211com *ic,
 	const uint8_t *peer_y = NULL;
 	uint16_t failure = IEEE80211_STATUS_UNSPECIFIED;
 
+	if (ic->ic_state != IEEE80211_S_RUN)
+		goto out;
+	if (ni == ic->ic_bss) {
+		if (seq != IEEE80211_AUTH_OPEN_REQUEST)
+			goto out;
+		ni = ieee80211_find_node(ic, wh->i_addr2);
+		if (ni == NULL)
+			ni = ieee80211_alloc_node(ic, wh->i_addr2);
+		if (ni == NULL)
+			goto out;
+		IEEE80211_ADDR_COPY(ni->ni_bssid, ic->ic_bss->ni_bssid);
+		ni->ni_rssi = rxi->rxi_rssi;
+		ni->ni_rstamp = rxi->rxi_tstamp;
+		ni->ni_chan = ic->ic_bss->ni_chan;
+	}
 	if (ic->ic_sap_sae_mode == 0 || !ic->ic_sae_pt_valid ||
 	    ni == ic->ic_bss)
 		goto reject;
 
 	if (seq == IEEE80211_AUTH_OPEN_REQUEST) {
-		if (status != IEEE80211_STATUS_SUCCESS &&
-		    status != IEEE80211_STATUS_H2E)
+		if (status != IEEE80211_STATUS_H2E)
 			goto reject;
+		if (ni->ni_sae.sae_state == SAE_STATE_ACCEPTED)
+			ieee80211_auth_sae_hostap_clear(ni);
 		if (ni->ni_sae.sae_state == SAE_STATE_NOTHING) {
 			if (ieee80211_sae_derive_password_elem(pwe, ic->ic_sae_pt,
 			    ic->ic_myaddr, ni->ni_macaddr) != 0 ||
@@ -1830,7 +1847,8 @@ ieee80211_auth_sae_hostap(struct ieee80211com *ic,
 	}
 
 reject:
-	if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ni != NULL &&
+	    ni != ic->ic_bss) {
 		ic->ic_stats.is_rx_auth_fail++;
 		ieee80211_auth_sae_hostap_clear(ni);
 		ieee80211_send_sap_sae(ic, ni, failure, seq, false);
@@ -1853,7 +1871,8 @@ ieee80211_auth_sae(struct ieee80211com *ic, const struct ieee80211_frame *wh,
 	struct ieee80211_rxinfo *rxi, u_int16_t seq, u_int16_t status)
 {
 	if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
-		ieee80211_auth_sae_hostap(ic, sae_data, sae_len, ni, seq, status);
+		ieee80211_auth_sae_hostap(ic, wh, sae_data, sae_len, ni, rxi,
+		    seq, status);
 		return;
 	}
 	const uint8_t *scalar, *element_x, *element_y;

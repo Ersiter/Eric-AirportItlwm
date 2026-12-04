@@ -262,9 +262,9 @@ setCIPHER_KEY(OSObject *object, struct apple80211_key *key)
     if (fHalService && (key->wowl_kck_len || key->wowl_kek_len)) {
         ItlWowRekeyMaterial material = {};
         material.kckLength = (uint8_t)MIN(key->wowl_kck_len,
-            sizeof(material.kck));
+            MIN(sizeof(material.kck), sizeof(key->wowl_kck_key)));
         material.kekLength = (uint8_t)MIN(key->wowl_kek_len,
-            sizeof(material.kek));
+            MIN(sizeof(material.kek), sizeof(key->wowl_kek_key)));
         memcpy(material.kck, key->wowl_kck_key, material.kckLength);
         memcpy(material.kek, key->wowl_kek_key, material.kekLength);
         material.akm = (current_authtype_upper &

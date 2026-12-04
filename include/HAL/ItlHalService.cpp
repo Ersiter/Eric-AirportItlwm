@@ -61,26 +61,29 @@ enableEapolWorker(struct ieee80211com *ic, struct taskq *queue)
         return;
     eapolQueue = queue;
     static const char taskName[sizeof(authorizationTask.name)] = "itl_m4_authorize";
-    task_set(&authorizationTask, [](void *arg) {
-        auto *owner = static_cast<ItlHalService *>(arg);
-        auto *ic = owner->get80211Controller();
-        owner->getMainCommandGate()->runAction(
-            [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
-                ieee80211_m4_authorize(ic);
-                return kIOReturnSuccess;
-            }, ic);
-        owner->release();
-    }, this, taskName);
-    task_set(&sapAuthorizationTask, [](void *arg) {
-        auto *ic = static_cast<struct ieee80211com *>(arg);
-        auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
-        owner->getMainCommandGate()->runAction(
-            [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
-                ieee80211_m4_authorize(ic);
-                return kIOReturnSuccess;
-            }, ic);
-        owner->release();
-    }, ic, taskName);
+    if (ic == get80211Controller()) {
+        task_set(&authorizationTask, [](void *arg) {
+            auto *owner = static_cast<ItlHalService *>(arg);
+            auto *ic = owner->get80211Controller();
+            owner->getMainCommandGate()->runAction(
+                [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
+                    ieee80211_m4_authorize(ic);
+                    return kIOReturnSuccess;
+                }, ic);
+            owner->release();
+        }, this, taskName);
+    } else {
+        task_set(&sapAuthorizationTask, [](void *arg) {
+            auto *ic = static_cast<struct ieee80211com *>(arg);
+            auto *owner = static_cast<ItlHalService *>(ic->ic_eapol_worker);
+            owner->getMainCommandGate()->runAction(
+                [](OSObject *, void *ic, void *, void *, void *) -> IOReturn {
+                    ieee80211_m4_authorize(ic);
+                    return kIOReturnSuccess;
+                }, ic);
+            owner->release();
+        }, ic, taskName);
+    }
     ic->ic_eapol_worker = this;
     ic->ic_defer_eapol_key_input = deferEapol;
     ic->ic_schedule_m4_authorize = scheduleAuthorization;

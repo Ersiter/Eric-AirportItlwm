@@ -382,9 +382,9 @@ setCIPHER_KEY(struct apple80211_key *key)
     if (fHalService && (key->wowl_kck_len || key->wowl_kek_len)) {
         ItlWowRekeyMaterial material = {};
         material.kckLength = (uint8_t)MIN(key->wowl_kck_len,
-            sizeof(material.kck));
+            MIN(sizeof(material.kck), sizeof(key->wowl_kck_key)));
         material.kekLength = (uint8_t)MIN(key->wowl_kek_len,
-            sizeof(material.kek));
+            MIN(sizeof(material.kek), sizeof(key->wowl_kek_key)));
         memcpy(material.kck, key->wowl_kck_key, material.kckLength);
         memcpy(material.kek, key->wowl_kek_key, material.kekLength);
         material.akm = (current_authtype_upper &
@@ -1334,10 +1334,12 @@ IOReturn AirportItlwmSkywalkInterface::setWOW_PARAMETERS(
         config.patternLengths[config.patternCount] = (uint8_t)length;
         config.patternCount++;
     }
-    fWowConfig = config;
-    const IOReturn result = fHalService->configureWow(fWowConfig);
-    setProperty("ItlwmWowPatternCount", fWowConfig.patternCount, 32);
-    setProperty("ItlwmWowWakeConditions", fWowConfig.wakeConditions, 32);
+    const IOReturn result = fHalService->configureWow(config);
+    if (result == kIOReturnSuccess) {
+        fWowConfig = config;
+        setProperty("ItlwmWowPatternCount", fWowConfig.patternCount, 32);
+        setProperty("ItlwmWowWakeConditions", fWowConfig.wakeConditions, 32);
+    }
     return result;
 }
 

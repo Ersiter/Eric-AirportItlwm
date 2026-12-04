@@ -780,8 +780,9 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.key.cipher = data->nd_key.key_cipher_type;
     config.key.flags = data->nd_key.key_flags;
     config.key.index = data->nd_key.key_index;
-    config.credentialLength = MIN(data->nd_key.key_len,
-        (uint32_t)sizeof(config.credential));
+    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(config.credential),
+        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
+    config.credentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
     memcpy(config.credential, data->nd_key.key, config.credentialLength);
     config.key.length = MIN(data->nd_key.key_len, (uint32_t)sizeof(config.key.key));
     memcpy(config.key.key, data->nd_key.key, config.key.length);
@@ -2180,6 +2181,8 @@ void AirportItlwm::setPowerStateOn()
             pmPolicyMaker->acknowledgeSetPowerState();
             return;
         }
+        setProperty("ItlwmWowEntered", false);
+        setProperty("ItlwmWowPrepare", false);
         if (bsdInterface)
             disableAdapter(bsdInterface);
         wowRestart = true;
