@@ -2826,7 +2826,11 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
     }
 #endif
     
-    if ((ni = ieee80211_find_node(ic, wh->i_addr2)) == NULL) {
+    ni = ieee80211_find_node(ic, wh->i_addr2);
+#ifndef IEEE80211_STA_ONLY
+    const bool is_new = ni == NULL;
+#endif
+    if (ni == NULL) {
         ni = ieee80211_alloc_node(ic, wh->i_addr2);
         if (ni == NULL)
             return;

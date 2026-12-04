@@ -3896,7 +3896,8 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     if (type == IEEE80211_FC0_TYPE_MGT) {
 #ifndef IEEE80211_STA_ONLY
         /* Tell HW to set timestamp in probe responses. */
-        if (subtype == IEEE80211_FC0_SUBTYPE_PROBE_RESP)
+        if (ic->ic_opmode == IEEE80211_M_HOSTAP &&
+            subtype == IEEE80211_FC0_SUBTYPE_PROBE_RESP)
             flags |= IWN_TX_INSERT_TSTAMP;
 #endif
         if (subtype == IEEE80211_FC0_SUBTYPE_ASSOC_REQ ||

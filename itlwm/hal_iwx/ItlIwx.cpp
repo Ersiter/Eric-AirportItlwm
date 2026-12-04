@@ -15551,10 +15551,6 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA | IWX_MAC_QOS_FLG_TGN);
         const auto mode = g24 ? IEEE80211_MODE_11G : IEEE80211_MODE_11A;
         auto acParams = go ? ieee80211_edca_table[mode] : ic->ic_edca_ac;
-#ifndef IEEE80211_STA_ONLY
-        if (go)
-            acParams = ieee80211_qap_edca_table[mode];
-#endif
         for (int i = 0; i < EDCA_NUM_AC; i++) {
             const auto *ac = &acParams[i];
             int txf = bz_fifo[i];

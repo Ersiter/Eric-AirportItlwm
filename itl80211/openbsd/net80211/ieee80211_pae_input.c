@@ -190,7 +190,8 @@ ieee80211_eapol_key_input(struct ieee80211com *ic, mbuf_t m,
             if (info & EAPOL_KEY_KEYACK)
                 ieee80211_recv_4way_msg3(ic, key, ni);
 #ifndef IEEE80211_STA_ONLY
-            else
+            else if (ic->ic_opmode == IEEE80211_M_HOSTAP ||
+                     ic->ic_opmode == IEEE80211_M_IBSS)
                 ieee80211_recv_4way_msg2or4(ic, key, ni);
 #endif
         } else if (info & EAPOL_KEY_KEYACK)

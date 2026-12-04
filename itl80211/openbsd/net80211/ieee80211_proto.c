@@ -2026,6 +2026,11 @@ justcleanup:
 #ifndef IEEE80211_STA_ONLY
 			if (ic->ic_opmode == IEEE80211_M_HOSTAP)
 				timeout_del(&ic->ic_rsn_timeout);
+			if (ic->ic_opmode == IEEE80211_M_HOSTAP ||
+			    ic->ic_opmode == IEEE80211_M_IBSS) {
+				timeout_del(&ic->ic_inact_timeout);
+				timeout_del(&ic->ic_node_cache_timeout);
+			}
 #endif
 			ieee80211_ba_del(ni);
 			timeout_del(&ic->ic_bgscan_timeout);
