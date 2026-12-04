@@ -16460,15 +16460,13 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             return ENXIO;
         if (err)
             goto fail;
-        // Suppress on-air 0x80 IBSS beacons (matching iwl_mld_start_ap_ibss which activates
-        // the link without BEACON_TEMPLATE_CMD) to avoid airtime overhead and peer TSF merges.
-        if (!ibss) {
-            err = iwx_awdl_go_beacon(sc);
-            if (generation != sc->sc_generation)
-                return ENXIO;
-            if (err)
-                goto fail;
-        }
+        // BE200 FW92 UMAC asserts (0x20100232) at first TBTT (~48ms) if an active IBSS link
+        // has no BEACON_TEMPLATE_CMD installed; always install the beacon template.
+        err = iwx_awdl_go_beacon(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
+            goto fail;
     }
     setupStage(6);
     if (generation != sc->sc_generation) {
