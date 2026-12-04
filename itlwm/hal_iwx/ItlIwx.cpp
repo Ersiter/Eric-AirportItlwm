@@ -15880,6 +15880,13 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             if ((go) && i == EDCA_AC_VO)
                 cmd.ac[txf].fifos_mask |= 1 << IWX_TX_FIFO_MCAST;
         }
+        if (changes & IWX_MLD_LINK_CONTEXT_MODIFY_HE_PARAMS) {
+            cmd.htc_trig_based_pkt_ext = 0;
+            cmd.frame_time_rts_th = htole16(0x03ff); /* HE RTS threshold disabled */
+            cmd.bss_color = 0;
+            cmd.flags |= htole32(IWX_MLD_LINK_FLG_BSS_COLOR_DIS);
+            cmd.flags_mask |= htole32(IWX_MLD_LINK_FLG_BSS_COLOR_DIS);
+        }
         cmd.modify_mask = htole32(changes);
     }
     if (active && (changes & IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE) &&
@@ -16481,13 +16488,22 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     link_active = true;
     if (go) {
-        const uint32_t full = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
+        const uint32_t baseFull = IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO |
             IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
             IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
             IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING;
+        const bool tryHeLink = ibss && sc->sc_listener_phy.channel &&
+            !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel);
+        const uint32_t full = baseFull | (tryHeLink ? IWX_MLD_LINK_CONTEXT_MODIFY_HE_PARAMS : 0);
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, full, 1);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (err && tryHeLink) {
+            XYLog("AWDL IBSS HE link params fallback err=%d\n", err);
+            err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, baseFull, 1);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+        }
         if (err)
             goto fail;
         // BE200 FW92 UMAC asserts (0x20100232) at first TBTT (~48ms) if an active IBSS link
