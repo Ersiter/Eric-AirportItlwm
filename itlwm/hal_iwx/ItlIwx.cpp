@@ -119,6 +119,7 @@ static bool iwx_awdl_standalone_roc(const struct iwx_softc *);
 static bool iwx_legacy_any(const struct iwx_softc *, bool queue = false);
 static iwx_legacy_peer *iwx_legacy_peer_find(struct iwx_softc *, const uint8_t *address = nullptr, int qid = -1, int station = -1);
 static bool iwx_awdl_multipeer_enabled();
+static bool iwx_awdl_peer_addr_invalid(const struct iwx_softc *, const uint8_t *);
 static bool iwx_awdl_tx_amsdu_enabled();
 static uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
@@ -12868,13 +12869,29 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
     }
 }
 
+static bool
+iwx_awdl_peer_addr_invalid(const struct iwx_softc *sc, const uint8_t *addr)
+{
+    if (!addr || IEEE80211_IS_MULTICAST(addr) ||
+        IEEE80211_ADDR_EQ(addr, iwx_awdl_zero_addr))
+        return true;
+    const struct ieee80211com *ic = &sc->sc_ic;
+    if (IEEE80211_ADDR_EQ(addr, ic->ic_myaddr))
+        return true;
+    if (ic->ic_awdl_addr_gen && IEEE80211_ADDR_EQ(addr, ic->ic_awdl_addr))
+        return true;
+    if (ic->ic_bss && IEEE80211_ADDR_EQ(addr, ic->ic_bss->ni_macaddr))
+        return true;
+    return false;
+}
+
 void ItlIwx::
 iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
     int ampduParam)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
-    if (IEEE80211_IS_MULTICAST(peer) || IEEE80211_ADDR_EQ(peer, zero))
+    if (iwx_awdl_peer_addr_invalid(sc, peer))
         return;
     if (!sc->sc_use_mld_api) {
         if ((op == 0 || op == 6) && ampduParam >= 0)
@@ -13814,6 +13831,27 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
     const int generation = sc->sc_generation;
     const int sta = IWX_AWDL_SECONDARY_STA_ID + slot;
     if (!peer.added) {
+        if (!sc->sc_listener_up || !sc->sc_listener_go || !sc->sc_listener_chan ||
+            sc->sc_listener_stop_pending ||
+            (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+            return EAGAIN;
+        bool duplicatePeer = iwx_awdl_peer_addr_invalid(sc, peer.addr) ||
+            (sc->sc_awdl_peer_added && IEEE80211_ADDR_EQ(peer.addr, sc->sc_awdl_peer_addr));
+        if (!duplicatePeer) {
+            for (unsigned otherIdx = 0; otherIdx < nitems(sc->sc_awdl_secondary); otherIdx++) {
+                if (otherIdx == slot)
+                    continue;
+                const auto &other = sc->sc_awdl_secondary[otherIdx];
+                if (other.used && other.added && IEEE80211_ADDR_EQ(other.addr, peer.addr)) {
+                    duplicatePeer = true;
+                    break;
+                }
+            }
+        }
+        if (duplicatePeer) {
+            peer = {};
+            return EEXIST;
+        }
         struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
         const int version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
         if (version != 1 && version != 2 && version != IWX_FW_CMD_VER_UNKNOWN)
@@ -13824,6 +13862,7 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         cmd.station_type = htole32(IWX_STA_LINK);
         IEEE80211_ADDR_COPY(cmd.peer_mld_address, peer.addr);
         IEEE80211_ADDR_COPY(cmd.peer_link_address, peer.addr);
+        iwx_record_sta_config(sc, "awdl-sec", &cmd);
         const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD), 0, size, &cmd);
         if (err || generation != sc->sc_generation)
@@ -13876,6 +13915,10 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
 int ItlIwx::
 iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, bool lowLatency)
 {
+    if (iwx_awdl_peer_addr_invalid(sc, addr) ||
+        (sc->sc_awdl_peer_added && IEEE80211_ADDR_EQ(addr, sc->sc_awdl_peer_addr)) ||
+        IEEE80211_ADDR_EQ(addr, sc->sc_awdl_peer_target))
+        return -EINVAL;
     const uint64_t now = iwx_uptime_us();
     struct iwx_awdl_secondary_peer *freePeer = nullptr;
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary) &&
@@ -13954,7 +13997,9 @@ iwx_awdl_peer_task(void *arg)
     const int generation = sc->sc_generation;
     that->iwx_awdl_listener_refit(sc);
     if (generation != sc->sc_generation || sc->sc_listener_refitting ||
-        sc->sc_listener_retry_us || !sc->sc_listener_chan) {
+        sc->sc_listener_stop_pending || sc->sc_listener_retry_us ||
+        !sc->sc_listener_up || !sc->sc_listener_chan ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
         iwx_awdl_peer_retry_pending(sc);
         return;
     }
@@ -13962,9 +14007,7 @@ iwx_awdl_peer_task(void *arg)
     sc->sc_awdl_peer_busy = true;
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
         auto &peer = sc->sc_awdl_secondary[i];
-        if (!peer.used || (!peer.remove && peer.tlc_configured &&
-            peer.data_qid >= 0 && peer.mgmt_qid >= 0 &&
-            (!peer.llw_requested || peer.llw_qid >= 0)))
+        if (!peer.used || !peer.remove)
             continue;
         const int error = that->iwx_awdl_secondary_update(sc, i);
         if (generation != sc->sc_generation)
@@ -13973,7 +14016,9 @@ iwx_awdl_peer_task(void *arg)
             iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
             iwx_awdl_peer_retry_schedule(sc, peer.retry_us, error);
         }
-        if (sc->sc_flags & IWX_FLAG_HW_ERR) {
+        if (!sc->sc_listener_up || !sc->sc_listener_chan ||
+            sc->sc_listener_stop_pending ||
+            (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
             sc->sc_awdl_peer_busy = false;
             return;
         }
@@ -14003,9 +14048,8 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_ba_reply_pending = 0;
     }
 
-    if (sc->sc_awdl_peer_added) {
-        if (IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr))
-            goto configure_peer;
+    if (sc->sc_awdl_peer_added &&
+        !IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr)) {
         if (queuesPending()) {
             err = that->iwx_flush_sta_tids(sc, IWX_AWDL_PEER_STA_ID, 0xffff);
             if (generation != sc->sc_generation)
@@ -14090,9 +14134,49 @@ iwx_awdl_peer_task(void *arg)
         }
     }
 
+    if (!sc->sc_listener_up || !sc->sc_listener_chan ||
+        sc->sc_listener_stop_pending ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+        sc->sc_awdl_peer_busy = false;
+        return;
+    }
+
+    for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
+        auto &peer = sc->sc_awdl_secondary[i];
+        if (!peer.used || peer.remove || (peer.tlc_configured &&
+            peer.data_qid >= 0 && peer.mgmt_qid >= 0 &&
+            (!peer.llw_requested || peer.llw_qid >= 0)))
+            continue;
+        const int error = that->iwx_awdl_secondary_update(sc, i);
+        if (generation != sc->sc_generation)
+            return;
+        if (error) {
+            iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
+            iwx_awdl_peer_retry_schedule(sc, peer.retry_us, error);
+        }
+        if (!sc->sc_listener_up || !sc->sc_listener_chan ||
+            sc->sc_listener_stop_pending ||
+            (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+            sc->sc_awdl_peer_busy = false;
+            return;
+        }
+    }
+
+    if (!sc->sc_listener_up || !sc->sc_listener_chan ||
+        sc->sc_listener_stop_pending ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        goto done;
     if (IEEE80211_ADDR_EQ(target, zero))
         goto done;
-configure_peer:
+    if (iwx_awdl_peer_addr_invalid(sc, target)) {
+        if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, target))
+            memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
+        goto done;
+    }
+    for (const auto &other : sc->sc_awdl_secondary) {
+        if (other.used && other.added && IEEE80211_ADDR_EQ(other.addr, target))
+            goto done;
+    }
     if (!sc->sc_awdl_peer_added || sc->sc_awdl_peer_sta_config_dirty) {
         struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
         int version = that->iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
@@ -14115,6 +14199,7 @@ configure_peer:
                     IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT : ampdu & IEEE80211_AMPDU_PARAM_LE);
         }
         sc->sc_awdl_peer_sta_config_dirty = false;
+        iwx_record_sta_config(sc, "awdl-peer", &cmd);
         err = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD), 0, size, &cmd);
         if (generation != sc->sc_generation)
@@ -14364,10 +14449,12 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         } else if (unicast) {
             const bool multi = sc->sc_listener_go && iwx_awdl_multipeer_enabled() &&
                 sc->sc_capa_num_stations > IWX_AWDL_SECONDARY_STA_ID;
-            bool secondary = multi &&
+            const bool matchesPrimaryAdded = sc->sc_awdl_peer_added &&
+                IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr);
+            bool secondary = multi && !matchesPrimaryAdded &&
                 !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, iwx_awdl_zero_addr) &&
                 !IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_target);
-            if (multi)
+            if (multi && !matchesPrimaryAdded)
                 for (const auto &other : sc->sc_awdl_secondary)
                     secondary |= other.used && IEEE80211_ADDR_EQ(wh->i_addr1, other.addr);
             if (secondary) {
@@ -15980,6 +16067,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
         cmd.mfp = htole32(1);
+        iwx_record_sta_config(sc, "listener-sta", &cmd);
         err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, staCmdSize, &cmd);
         if (err)
@@ -16002,6 +16090,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.station_type = htole32(IWX_STA_MULTICAST);
         IEEE80211_ADDR_COPY(cmd.peer_mld_address, kMcastAddr);
         IEEE80211_ADDR_COPY(cmd.peer_link_address, kMcastAddr);
+        iwx_record_sta_config(sc, "awdl-mcast", &cmd);
         err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, staCmdSize, &cmd);
         if (generation != sc->sc_generation)
@@ -16042,6 +16131,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.mfp = htole32(1);
         memset(cmd.peer_mld_address, 0xff, sizeof(cmd.peer_mld_address));
         memset(cmd.peer_link_address, 0xff, sizeof(cmd.peer_link_address));
+        iwx_record_sta_config(sc, "awdl-bcast", &cmd);
         err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, staCmdSize, &cmd);
         if (err)
@@ -21595,6 +21685,31 @@ iwx_publish_tx_state(struct iwx_softc *sc)
 }
 
 void ItlIwx::
+iwx_record_sta_config(struct iwx_softc *sc, const char *caller,
+    const struct iwx_mld_sta_cfg_cmd_v2 *cmd)
+{
+#ifdef AIRPORT_WCL
+    if (!sc || !sc->sc_pcitag || !cmd)
+        return;
+    char staConfig[160];
+    snprintf(staConfig, sizeof(staConfig),
+        "gen=%d caller=%s sta=%u link=%u type=%u mfp=%u aid=%u ampdu=%u/%u addr=%02x:%02x:%02x:%02x:%02x:%02x",
+        sc->sc_generation, caller ? caller : "unknown",
+        le32toh(cmd->sta_id), le32toh(cmd->link_id),
+        le32toh(cmd->station_type), le32toh(cmd->mfp), le32toh(cmd->assoc_id),
+        le32toh(cmd->tx_ampdu_spacing), le32toh(cmd->tx_ampdu_max_size),
+        cmd->peer_link_address[0], cmd->peer_link_address[1],
+        cmd->peer_link_address[2], cmd->peer_link_address[3],
+        cmd->peer_link_address[4], cmd->peer_link_address[5]);
+    sc->sc_pcitag->setProperty("AirportItlwm-StaConfigLast", staConfig);
+#else
+    (void)sc;
+    (void)caller;
+    (void)cmd;
+#endif
+}
+
+void ItlIwx::
 iwx_nic_error(struct iwx_softc *sc)
 {
     struct iwx_error_event_table table;
@@ -21623,6 +21738,8 @@ iwx_nic_error(struct iwx_softc *sc)
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSetupStage", setup);
         if (auto queue = sc->sc_pcitag->getProperty("AirportItlwm-SCDQueueLast"))
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstSCDQueue", queue);
+        if (auto staCfg = sc->sc_pcitag->getProperty("AirportItlwm-StaConfigLast"))
+            sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstStaConfig", staCfg);
         if (auto baid = sc->sc_pcitag->getProperty("AirportItlwm-RxBaidLast"))
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstRxBaid", baid);
     }

@@ -1646,6 +1646,7 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
     }
 
 
+    iwx_record_sta_config(sc, "mld-link-sta", &sta_cmd);
     return iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
         0, cmd_size, &sta_cmd);
