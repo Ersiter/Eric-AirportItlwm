@@ -124,6 +124,7 @@ static bool iwx_awdl_tx_amsdu_enabled();
 static uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
 static constexpr unsigned kAwdlAmsduMaxMpdu7935 = 7935;
+static constexpr unsigned kAwdlTlcMaxMpdu7991 = 7991;
 static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
@@ -14673,9 +14674,11 @@ iwx_awdl_peer_task(void *arg)
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
+        const bool peerVht7991 = haveCaps && sc->sc_awdl_peer_vht.ie &&
+            (le32toh(sc->sc_awdl_peer_vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK) != 0;
         const uint16_t peerMaxMpdu = (haveCaps && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
-            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
-            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+            peerVht7991 && (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
+            kAwdlTlcMaxMpdu7991 : kAwdlAmsduMaxMpdu;
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
@@ -15141,7 +15144,9 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     if (amsdu) {
         unsigned chunks = 0;
         if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &m) != 0 || !m ||
-            mbuf_len(m) < hdrlen || mbuf_copyback(m, 0, len, frame, MBUF_DONTWAIT) != 0) {
+            mbuf_maxlen(m) < hdrlen ||
+            mbuf_copyback(m, 0, len, frame, MBUF_DONTWAIT) != 0 ||
+            mbuf_len(m) < hdrlen || mbuf_pkthdr_len(m) != len) {
             if (m)
                 mbuf_freem(m);
             return ENOMEM;

@@ -3377,7 +3377,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (!subBody || now - queuedAt(idx) > kDataMaxAgeUs)
                 break;
             const size_t subRaw = sizeof(eh) + subBody;
-            const size_t prevPad = (subCount > 1) ? ((pos + 3) & ~size_t(3)) - pos : 0;
+            const size_t payloadPos = pos - outer;
+            const size_t prevPad = (subCount > 1) ? (((payloadPos + 3) & ~size_t(3)) - payloadPos) : 0;
             if (pos + prevPad + subRaw > maxLen)
                 break;
             if (idx != startIndex &&
