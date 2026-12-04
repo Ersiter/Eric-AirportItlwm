@@ -374,12 +374,29 @@ struct iwx_tx_data {
     uint8_t awdl_fc1;
 };
 
+#define IWX_TX_CMD_SLOTS_PER_PAGE 8
+#define IWX_TX_CMD_SLOT_STRIDE    512
+#define IWX_TX_CMD_MAX_PAGES      (IWX_MIN_256_BA_QUEUE_SIZE_GEN3 / IWX_TX_CMD_SLOTS_PER_PAGE)
+#define IWX_TX_POOL_COUNT         4
+
+struct iwx_tx_pool_slot {
+	bool in_use;
+	bool ready;
+	struct iwx_dma_info desc_dma;
+	struct iwx_dma_info bc_tbl;
+	struct iwx_dma_info cmd_pages[IWX_TX_CMD_MAX_PAGES];
+	bus_dmamap_t maps[IWX_MIN_256_BA_QUEUE_SIZE_GEN3];
+};
+
 struct iwx_tx_ring {
 	struct iwx_dma_info	desc_dma;
 	struct iwx_dma_info	cmd_dma;
 	struct iwx_dma_info	bc_tbl;
 	struct iwx_tfh_tfd	*desc;
 	struct iwx_device_cmd	*cmd;
+	struct iwx_dma_info	*cmd_pages;
+	uint16_t		cmd_page_count;
+	uint8_t			pool_slot; /* 0 = non-pooled, 1..IWX_TX_POOL_COUNT = sc_tx_pool[pool_slot - 1] */
 	struct iwx_tx_data	data[IWX_MIN_256_BA_QUEUE_SIZE_GEN3];
     unsigned int    ring_count;
     unsigned int    hi_mark;
@@ -389,6 +406,26 @@ struct iwx_tx_ring {
 	int			cur;
 	int			tail;
 };
+
+static inline struct iwx_device_cmd *
+iwx_tx_cmd_slot(struct iwx_tx_ring *ring, int idx)
+{
+	if (ring->cmd_pages) {
+		uint8_t *base = (uint8_t *)ring->cmd_pages[idx / IWX_TX_CMD_SLOTS_PER_PAGE].vaddr;
+		return (struct iwx_device_cmd *)(base + (idx % IWX_TX_CMD_SLOTS_PER_PAGE) * IWX_TX_CMD_SLOT_STRIDE);
+	}
+	return &ring->cmd[idx];
+}
+
+static inline const struct iwx_device_cmd *
+iwx_tx_cmd_slot(const struct iwx_tx_ring *ring, int idx)
+{
+	if (ring->cmd_pages) {
+		const uint8_t *base = (const uint8_t *)ring->cmd_pages[idx / IWX_TX_CMD_SLOTS_PER_PAGE].vaddr;
+		return (const struct iwx_device_cmd *)(base + (idx % IWX_TX_CMD_SLOTS_PER_PAGE) * IWX_TX_CMD_SLOT_STRIDE);
+	}
+	return &ring->cmd[idx];
+}
 
 #define IWX_RX_MQ_RING_COUNT	512
 /* Linux driver optionally uses 8k buffer */
@@ -1162,6 +1199,7 @@ struct iwx_softc {
 #define sc_txtap	sc_txtapu.th
 	int			sc_txtap_len;
 #endif
+	struct iwx_tx_pool_slot *sc_tx_pool;
 };
 
 struct iwx_node {
