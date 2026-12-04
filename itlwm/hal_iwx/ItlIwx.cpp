@@ -15941,7 +15941,7 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
     memset(wh->i_addr1, 0xff, sizeof(wh->i_addr1));
     IEEE80211_ADDR_COPY(wh->i_addr2, sc->sc_ic.ic_awdl_addr);
     IEEE80211_ADDR_COPY(wh->i_addr3, ibss ? kAwdlBssid : wh->i_addr2);
-    cmd.frame[32] = kAwdlGoBeaconInterval;
+    LE_WRITE_2(cmd.frame + 32, sc->sc_listener_bi);
     cmd.frame[34] = ibss ? IEEE80211_CAPINFO_IBSS : IEEE80211_CAPINFO_ESS;
     memcpy(cmd.frame + 36, ies, sizeof(ies));
     uint8_t *end = cmd.frame + 36 + sizeof(ies);
@@ -16311,11 +16311,15 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             return ENXIO;
         if (err)
             goto fail;
-        err = iwx_awdl_go_beacon(sc);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            goto fail;
+        // Suppress on-air 0x80 IBSS beacons (matching iwl_mld_start_ap_ibss which activates
+        // the link without BEACON_TEMPLATE_CMD) to avoid airtime overhead and peer TSF merges.
+        if (!ibss) {
+            err = iwx_awdl_go_beacon(sc);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err)
+                goto fail;
+        }
     }
     setupStage(6);
     if (generation != sc->sc_generation) {
