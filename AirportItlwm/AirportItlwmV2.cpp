@@ -948,14 +948,28 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
     return status;
 }
 
+extern IOReturn airportRecordOutputPacket(IO80211SkywalkInterface *, int, int, int)
+    __asm__("__ZN23IO80211SkywalkInterface18recordOutputPacketE17apple80211_wme_acii");
+
 UInt32 AirportItlwm::enqueuePacket(mbuf_t m)
 {
     auto ic = fHalService->get80211Controller();
     auto ifp = &ic->ic_ac.ac_if;
     if (ic->ic_state == IEEE80211_S_RUN && ifp->if_snd.queue &&
-        m && mbuf_type(m) != MBUF_TYPE_FREE && (mbuf_flags(m) & MBUF_PKTHDR) &&
-        ifp->if_snd.queue->lockEnqueue(m))
-        return kIOReturnOutputSuccess;
+        m && mbuf_type(m) != MBUF_TYPE_FREE && (mbuf_flags(m) & MBUF_PKTHDR)) {
+        const unsigned length = mbuf_pkthdr_len(m);
+        uint8_t destination = 1;
+        const bool unicast = length >= sizeof(ether_header_t) &&
+            mbuf_copydata(m, 0, sizeof(destination), &destination) == 0 && !(destination & 1);
+        const unsigned trafficClass = mbuf_get_traffic_class(m);
+        if (ifp->if_snd.queue->lockEnqueue(m)) {
+            // BSD output bypasses Skywalk's normal interface-monitor accounting.
+            if (unicast)
+                airportRecordOutputPacket(fNetIf,
+                    trafficClass <= 3 ? trafficClass : 0, 1, length);
+            return kIOReturnOutputSuccess;
+        }
+    }
     if (ifp->netStat)
         ++ifp->netStat->outputErrors;
     if (m && mbuf_type(m) != MBUF_TYPE_FREE)

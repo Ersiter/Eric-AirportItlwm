@@ -13,6 +13,8 @@
 #ifdef AIRPORT_WCL
 #include <IOKit/IOCommandGate.h>
 extern IOCommandGate *_fCommandGate;
+extern IOReturn airportRecordInputPacket(IO80211SkywalkInterface *, int, int)
+    __asm__("__ZN23IO80211SkywalkInterface17recordInputPacketEii");
 #endif
 
 #define super IOEthernetInterface
@@ -173,6 +175,9 @@ inputPacket(mbuf_t packet, UInt32 length, IOOptionBits options, void *param)
     }
     if (directInput)
         param = packet;
+    const auto *ethernet = static_cast<const ether_header_t *>(mbuf_data(packet));
+    if (!(ethernet->ether_dhost[0] & 1))
+        airportRecordInputPacket(interface, 1, length ? length : mbuf_pkthdr_len(packet));
 #endif
 #ifndef AIRPORT_WCL
     ether_header_t *eh;
