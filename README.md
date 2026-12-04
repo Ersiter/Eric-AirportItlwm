@@ -65,7 +65,7 @@ The firmware for every card is built into the kext. For the BE family the hardwa
 | Argument | Effect |
 | --- | --- |
 | **`-itlawdl`** | Enable experimental AWDL, including llw0, and the firmware path selected for the adapter. On MLD cards this includes the standing GO. |
-| `itlwm_cc=XX` | Request the local two-letter country code. Firmware regulatory permissions still apply. |
+| `itlwm_cc=XX` | Request the local two-letter country code. On compatible IWX/IWM firmware this uses Intel's OEM test-mode MCC request (firmware-enforced ~2-hour active window followed by a ~15-minute cooldown; omit for daily use and let LAR learn the country from nearby APs). |
 | `itlwm_he=0` | Disable HE/EHT on WCL targets. Enabled by default when firmware supports it. |
 | `-itlwpa2transition` | Opt in to WPA2-Personal selection on eligible WPA2/WPA3 transition networks. Off by default; excludes 6 GHz and MLO. |
 | `itlwm_log=1` | Enable verbose driver logging. Debug builds already include verbose logs. |

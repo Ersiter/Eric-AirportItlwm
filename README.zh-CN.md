@@ -65,7 +65,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 参数 | 作用 |
 | --- | --- |
 | **`-itlawdl`** | 启用实验性 AWDL（包括 llw0）及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。 |
-| `itlwm_cc=XX` | 请求所在地的双字母国家码，实际可用信道仍受固件监管权限约束。 |
+| `itlwm_cc=XX` | 请求所在地的双字母国家码。在兼容的 IWX/IWM 固件上会使用 Intel OEM 测试模式 MCC 请求（受固件约 2 小时有效窗口与约 15 分钟冷却期限制，冷却期间会回落 `00` 且收不到信标；日常建议移除该参数，让 LAR 自动从周边 AP 学习国家码）。 |
 | `itlwm_he=0` | 在 WCL 目标上关闭 HE/EHT，固件支持时默认开启。 |
 | `-itlwpa2transition` | 可选地在符合条件的 WPA2/WPA3 过渡网络选择 WPA2 个人级，默认关闭，不适用于 6 GHz 与 MLO。 |
 | `itlwm_log=1` | 开启详细驱动日志，Debug 构建已包含详细日志。 |

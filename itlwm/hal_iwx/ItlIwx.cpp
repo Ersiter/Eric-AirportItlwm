@@ -12244,13 +12244,14 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
     if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan))
         return false;
+    const bool hasDiscovery = sc->sc_awdl_discovery_stage == 2;
     const bool privateDiscovery = sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
     if (chan != iwx_awdl_go_home_channel(sc))
-        return privateDiscovery;
+        return !hasDiscovery || privateDiscovery;
     uint8_t width;
     uint16_t center;
     iwx_awdl_go_width(sc, width, center);
-    return !privateDiscovery && width == sc->sc_listener_phy.mld_width &&
+    return (!hasDiscovery || !privateDiscovery) && width == sc->sc_listener_phy.mld_width &&
         center == sc->sc_listener_phy.mld_center_freq;
 }
 
@@ -16293,14 +16294,12 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         data_queue_added = true;
     }
-    if (go) {
-        setupStage(14);
-        err = iwx_awdl_discovery_setup(sc);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            goto fail;
-    }
+    // Do not attach a separate P2P_DEVICE discovery link to an active MLD GO:
+    // SESSION_PROTECTION_CMD (P2P_DEVICE_DISCOV) on IWX_P2P_MAC_ID preempts
+    // IWX_LISTENER_MAC_ID and freezes all GO TX queues (unicast/mcast/bcast)
+    // for the entire AW window, causing unicast frames to flush after the AW
+    // ends with FAIL_LONG_LIMIT (0x83). The active GO link already owns its
+    // PHY (offline/same-channel) or time-slices natively via firmware MCC.
     /* Apply the traffic registration before publishing the link and queues. */
     setupStage(10);
     err = iwx_awdl_update_low_latency(sc);
@@ -17657,7 +17656,7 @@ iwx_awdl_stop(struct ieee80211com *ic)
     }
     sc->sc_listener_stop_pending = false;
     sc->sc_awdl_discovery_go_until_us = 0;
-    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
+    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     const int generation = sc->sc_generation;
     if (ic->ic_awdl_peer_pause)
         ic->ic_awdl_peer_pause(ic, nullptr, 0);
@@ -21348,7 +21347,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
     sc->sc_awdl_discovery_go_until_us = 0;
-    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_action + ic->ic_awdl_rx_uc_data;
+    sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     sc->sc_awdl_discovery_request_us = sc->sc_awdl_discovery_start_us = 0;
     sc->sc_awdl_discovery_duration_tu = sc->sc_awdl_discovery_start_delay_tu = 0;
