@@ -648,6 +648,22 @@ iwm_get_scan_req_umac_data(struct iwm_softc *sc, struct iwm_scan_req_umac *req)
 /* adaptive dwell default APs number in social channels (1, 6, 11) */
 #define IWM_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL 10
 
+static inline uint32_t
+iwm_scan_priority(struct iwm_softc *sc, uint32_t prio)
+{
+    if (!isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_EXT_SCAN_PRIORITY))
+        return htole32(prio);
+    switch (prio) {
+    case IWM_SCAN_PRIORITY_HIGH:
+        return htole32(IWM_SCAN_PRIORITY_EXT_6);
+    case IWM_SCAN_PRIORITY_MEDIUM:
+        return htole32(IWM_SCAN_PRIORITY_EXT_4);
+    case IWM_SCAN_PRIORITY_LOW:
+    default:
+        return htole32(IWM_SCAN_PRIORITY_EXT_2);
+    }
+}
+
 int ItlIwm::
 iwm_umac_scan(struct iwm_softc *sc, int bgscan)
 {
@@ -710,7 +726,7 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
             req->v7.adwell_max_budget =
             htole16(IWM_SCAN_ADWELL_MAX_BUDGET_FULL_SCAN);
         
-        req->v7.scan_priority = htole32(IWM_SCAN_PRIORITY_HIGH);
+        req->v7.scan_priority = iwm_scan_priority(sc, IWM_SCAN_PRIORITY_HIGH);
         req->v7.max_out_time[IWM_SCAN_LB_LMAC_IDX] = 0;
         req->v7.suspend_time[IWM_SCAN_LB_LMAC_IDX] = 0;
         
@@ -730,7 +746,7 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
         req->v1.fragmented_dwell = 44;
         req->v1.extended_dwell = 90;
 
-        req->v1.scan_priority = htole32(IWM_SCAN_PRIORITY_HIGH);
+        req->v1.scan_priority = iwm_scan_priority(sc, IWM_SCAN_PRIORITY_HIGH);
     }
     
     if (bgscan) {
@@ -755,7 +771,8 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
         }
     }
 
-    req->ooc_priority = htole32(IWM_SCAN_PRIORITY_HIGH);
+    req->ooc_priority = iwm_scan_priority(sc,
+        bgscan ? IWM_SCAN_PRIORITY_LOW : IWM_SCAN_PRIORITY_HIGH);
     
     cmd_data = iwm_get_scan_req_umac_data(sc, req);
     chanparam = iwm_get_scan_req_umac_chan_param(sc, req);

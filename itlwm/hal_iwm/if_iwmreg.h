@@ -5205,6 +5205,15 @@ struct iwm_scan_channel_opt {
 #define IWM_SCAN_PRIORITY_MEDIUM    1
 #define IWM_SCAN_PRIORITY_HIGH        2
 
+#define IWM_SCAN_PRIORITY_EXT_0_LOWEST  0
+#define IWM_SCAN_PRIORITY_EXT_1     1
+#define IWM_SCAN_PRIORITY_EXT_2     2
+#define IWM_SCAN_PRIORITY_EXT_3     3
+#define IWM_SCAN_PRIORITY_EXT_4     4
+#define IWM_SCAN_PRIORITY_EXT_5     5
+#define IWM_SCAN_PRIORITY_EXT_6     6
+#define IWM_SCAN_PRIORITY_EXT_7_HIGHEST 7
+
 /**
  * iwm_scan_req_lmac - SCAN_REQUEST_CMD_API_S_VER_1
  * @reserved1: for alignment and future use

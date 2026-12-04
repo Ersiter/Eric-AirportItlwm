@@ -10931,7 +10931,7 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
             timeout;
     }
     
-    req->ooc_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
+    req->ooc_priority = htole32(bgscan ? IWX_SCAN_PRIORITY_EXT_2 : IWX_SCAN_PRIORITY_EXT_6);
     
     cmd_data = iwx_get_scan_req_umac_data(sc, req);
     chanparam = iwx_get_scan_req_umac_chan_param(sc, req);
@@ -11068,7 +11068,7 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     
     general_params = &req->scan_params.general_params;
     
-    req->ooc_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
+    req->ooc_priority = htole32(bgscan ? IWX_SCAN_PRIORITY_EXT_2 : IWX_SCAN_PRIORITY_EXT_6);
     
     if (!scanActive)
         gen_flags |= IWX_UMAC_SCAN_GEN_FLAGS_V2_FORCE_PASSIVE;
@@ -11203,7 +11203,7 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     
     general_params = &req->scan_params.general_params;
     
-    req->ooc_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
+    req->ooc_priority = htole32(bgscan ? IWX_SCAN_PRIORITY_EXT_2 : IWX_SCAN_PRIORITY_EXT_6);
     
     if (!scanActive)
         gen_flags |= IWX_UMAC_SCAN_GEN_FLAGS_V2_FORCE_PASSIVE;
@@ -12631,7 +12631,7 @@ roc:
     // MLD ROC cannot receive the group data needed for discovery; allow it only when off-home GO is suppressed.
     if (standing && sc->sc_use_mld_api && !allowBoundedRoc)
         return EAGAIN;
-    if (sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_RUN &&
+    if (ic->ic_state == IEEE80211_S_RUN &&
         chan != iwx_awdl_go_home_channel(sc)) {
         const uint64_t rocNow = iwx_uptime_us();
         if (rocNow < sc->sc_listener_retry_us && !iwx_awdl_transfer_active(sc, rocNow))
@@ -20155,7 +20155,8 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     }
     const bool wasBgscan = (sc->sc_flags & IWX_FLAG_BGSCAN) != 0;
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
-    if (wasBgscan && sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_RUN) {
+    if (wasBgscan && (sc->sc_use_mld_api || !sc->sc_listener_up) &&
+        ic->ic_state == IEEE80211_S_RUN) {
         const uint64_t now = iwx_uptime_us();
         if (!iwx_awdl_transfer_active(sc, now)) {
             const uint64_t deferUntil = now + 1500000ULL;
