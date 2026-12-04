@@ -12344,7 +12344,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
          */
         const uint64_t listenNow = iwx_uptime_us();
         if (sc->sc_use_mld_api) {
-            if (ic->ic_awdl_tx_pending) {
+            // Pending discovery can wake a GO, but cannot keep an existing GO off home.
+            if (!sc->sc_listener_up && ic->ic_awdl_tx_pending) {
                 const uint64_t until = listenNow + 15000000ULL;
                 if (until > sc->sc_awdl_discovery_go_until_us)
                     sc->sc_awdl_discovery_go_until_us = until;
@@ -14270,7 +14271,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
     const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     const int isData = type == IEEE80211_FC0_TYPE_DATA;
-    if (sc->sc_use_mld_api && isData) {
+    if (sc->sc_use_mld_api && isData && !sc->sc_listener_up) {
         const uint64_t until = iwx_uptime_us() + 15000000ULL;
         if (until > sc->sc_awdl_discovery_go_until_us)
             sc->sc_awdl_discovery_go_until_us = until;
@@ -14453,10 +14454,6 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                     (unsigned)ic->ic_awdl_tx_busy, (unsigned)ic->ic_awdl_tx_err);
                 sc->sc_pcitag->setProperty("AWDLGoTxState", state);
             }
-        }
-        if (unicast && isData) {
-            sc->sc_listener_last_data_us = iwx_uptime_us();
-            iwx_awdl_sync_sta_data_pause(sc, sc->sc_listener_last_data_us);
         }
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 0);
