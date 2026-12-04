@@ -12179,11 +12179,11 @@ iwx_awdl_record_completion(struct iwx_softc *sc, int qid, int statusSlot, int fr
     record->attributed = attributed;
     record->frame_type = txd ? txd->awdl_fc0 : 0;
     record->frame_control1 = txd ? txd->awdl_fc1 : 0;
-    if (txd) {
+    if (txd && (sc->txq[qid].cmd || sc->txq[qid].cmd_pages)) {
         const size_t txSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
             sizeof(struct iwx_tx_cmd_gen3) : sizeof(struct iwx_tx_cmd_gen2);
         const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(
-            sc->txq[qid].cmd[statusFrame].data + txSize);
+            iwx_tx_cmd_slot(&sc->txq[qid], statusFrame)->data + txSize);
         IEEE80211_ADDR_COPY(record->addr1, wh->i_addr1);
         IEEE80211_ADDR_COPY(record->addr2, wh->i_addr2);
         if (sc->sc_use_mld_api && IEEE80211_IS_MULTICAST(wh->i_addr1))
