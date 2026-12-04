@@ -12441,7 +12441,9 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         (ic->ic_flags & IEEE80211_F_BGSCAN))
         return EBUSY;
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested)
+    if (ic->ic_wcl_scan_requested &&
+        (!sc->sc_listener_up || ic->ic_wcl_join_requested ||
+         !iwx_awdl_transfer_active(sc, iwx_uptime_us())))
         return EBUSY;
 #endif
     if (chan == 0 || chan > IEEE80211_CHAN_MAX || ic->ic_channels[chan].ic_flags == 0)
@@ -15490,10 +15492,10 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
         return false;
     const bool recentAck = sc->sc_listener_last_data_us &&
         nowUs >= sc->sc_listener_last_data_us &&
-        (nowUs - sc->sc_listener_last_data_us) < 2000000ULL;
+        (nowUs - sc->sc_listener_last_data_us) < 3000000ULL;
     const bool recentAttempt = sc->sc_awdl_uc_tx_attempt_us &&
         nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 2000000ULL;
+        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL;
     return recentAck || recentAttempt;
 }
 
