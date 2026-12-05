@@ -28,6 +28,7 @@ bool AirportItlwm::init(OSDictionary *properties)
 {
     bool ret = super::init(properties);
     awdlSyncEnable = true;
+    fHalAttached = false;
     bzero(&fWowConfig, sizeof(fWowConfig));
     power_state = 0;
     memset(geo_location_cc, 0, sizeof(geo_location_cc));
@@ -401,8 +402,10 @@ bool AirportItlwm::start(IOService *provider)
         releaseAll();
         return false;
     }
+    fHalAttached = true;
     if (!attachInterface((IONetworkInterface **)&fNetIf, true)) {
         XYLogE("attach to interface fail\n");
+        fHalAttached = false;
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -411,6 +414,7 @@ bool AirportItlwm::start(IOService *provider)
     fWatchdogWorkLoop = IOWorkLoop::workLoop();
     if (fWatchdogWorkLoop == NULL) {
         XYLogE("init watchdog workloop fail\n");
+        fHalAttached = false;
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -419,6 +423,7 @@ bool AirportItlwm::start(IOService *provider)
     watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
     if (!watchdogTimer) {
         XYLogE("init watchdog fail\n");
+        fHalAttached = false;
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -508,7 +513,10 @@ void AirportItlwm::stop(IOService *provider)
     super::stop(provider);
     disableAdapter(fNetIf);
     setLinkStatus(kIONetworkLinkValid);
-    fHalService->detach(pciNub);
+    if (fHalAttached) {
+        fHalAttached = false;
+        fHalService->detach(pciNub);
+    }
     ether_ifdetach(ifp);
     detachInterface(fNetIf, true);
     OSSafeReleaseNULL(fNetIf);

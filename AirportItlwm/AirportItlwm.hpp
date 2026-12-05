@@ -245,6 +245,7 @@ public:
     AirportItlwmInterface *fNetIf;
     IOWorkLoop *fWatchdogWorkLoop;
     ItlHalService *fHalService;
+    bool fHalAttached;
     
     //pm
     thread_call_t powerOnThreadCall;
