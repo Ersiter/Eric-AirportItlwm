@@ -7343,7 +7343,8 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) == 1 :
         iwx_awdl_legacy_ba_enabled();
     sc->sc_ic.ic_awdl_peer_pause = canPausePeer ? iwx_awdl_peer_pause : nullptr;
-    sc->sc_ic.ic_awdl_service_ba = canPausePeer ? iwx_awdl_service_ba : nullptr;
+    sc->sc_ic.ic_awdl_service_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ?
+        iwx_awdl_service_ba : nullptr;
     sc->sc_ic.ic_awdl_rx_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_rx_ba : NULL;
     sc->sc_ic.ic_awdl_peer_cache = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ? iwx_awdl_peer_cache : NULL;
 #ifdef AIRPORT_VTD
