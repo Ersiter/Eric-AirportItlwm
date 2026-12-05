@@ -149,7 +149,7 @@ iwx_mld_limit_link_resources(struct iwx_softc *sc)
         max_links = sc->sc_capa_num_stations - IWX_MONITOR_STA_ID;
 
     /* A standing AWDL listener holds the last PHY context (iwx_mld_listener_setup). */
-    if (sc->sc_listener_up && max_links > IWX_NUM_PHY_CTX - 1)
+    if (iwx_awdl_listener_is_up(sc) && max_links > IWX_NUM_PHY_CTX - 1)
         max_links = IWX_NUM_PHY_CTX - 1;
 
     while (ic->ic_mld_link_count > max_links) {
@@ -314,7 +314,7 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     if (!link_mask || (link_mask & ~configured_links))
         return EINVAL;
     /* Reserve a link for standing AWDL throughout its setup and lifetime. */
-    if (sc->sc_listener_setting_up || sc->sc_listener_up) {
+    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_is_up(sc)) {
         link_mask = 1U << primary_link;
         emlsr_active = false;
     }
@@ -745,7 +745,7 @@ iwx_mld_select_links(struct iwx_softc *sc, uint8_t *primary, bool *emlsr)
     }
     *primary = best;
     links = 1U << best;
-    if (sc->sc_mld_emlsr_blocked || sc->sc_listener_setting_up || sc->sc_listener_up)
+    if (sc->sc_mld_emlsr_blocked || iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_is_up(sc))
         return links;
 
     for (int a = 0; a < count; a++) {
@@ -1065,7 +1065,7 @@ iwx_mld_tpt_task(void *arg)
         return;
 
     if ((sc->sc_mld_emlsr_blocked & IWX_MLD_EMLSR_BLOCKED_ROC) &&
-        !sc->sc_listener_up && !sc->sc_aux_roc_pending && !sc->sc_aux_roc_running &&
+        !iwx_awdl_listener_is_up(sc) && !iwx_awdl_roc_busy(sc) &&
         (!sc->sc_mld_roc_last || now >= sc->sc_mld_roc_last + IWX_MLD_ROC_IDLE_SEC)) {
         sc->sc_mld_emlsr_blocked &= ~IWX_MLD_EMLSR_BLOCKED_ROC;
         unblocked = true;
@@ -2747,7 +2747,7 @@ void ItlIwx::
 iwx_mld_roc_unblock_emlsr(struct iwx_softc *sc)
 {
 #ifdef AIRPORT_WCL
-    if (sc->sc_listener_up || sc->sc_aux_roc_pending || sc->sc_aux_roc_running)
+    if (iwx_awdl_listener_is_up(sc) || iwx_awdl_roc_busy(sc))
         return;
     sc->sc_mld_roc_last = 0;
     if (!(sc->sc_mld_emlsr_blocked & IWX_MLD_EMLSR_BLOCKED_ROC))

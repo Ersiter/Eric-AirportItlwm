@@ -537,11 +537,12 @@ public:
     int    iwx_aux_roc(struct iwx_softc *, uint8_t, uint16_t);
     int    iwx_p2p_phy_cmd(struct iwx_softc *, struct iwx_phy_ctxt *, uint32_t);
     int    iwx_p2p_binding_cmd(struct iwx_softc *, int);
-    int    iwx_p2p_setup(struct iwx_softc *, uint8_t);
+    int    iwx_p2p_setup(struct iwx_softc *, uint8_t, enum iwx_awdl_roc_kind);
     int    iwx_p2p_set_channel(struct iwx_softc *, uint8_t);
-    int    iwx_p2p_roc(struct iwx_softc *, uint8_t, uint16_t);
+    int    iwx_p2p_roc(struct iwx_softc *, uint8_t, uint16_t,
+                       enum iwx_awdl_roc_kind = IWX_AWDL_ROC_P2P_DISC);
     int    iwx_p2p_session_cmd(struct iwx_softc *, uint32_t, uint32_t);
-    void   iwx_p2p_roc_event(struct iwx_softc *, uint32_t, uint32_t);
+    void   iwx_p2p_roc_event(struct iwx_softc *, int, bool);
     int    iwx_mld_p2p_setup(struct iwx_softc *);
     int    iwx_mld_p2p_stop(struct iwx_softc *);
     int    iwx_mld_p2p_mac_cmd(struct iwx_softc *, uint32_t, bool, bool);

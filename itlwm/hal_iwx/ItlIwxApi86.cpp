@@ -33,7 +33,7 @@ static constexpr uint8_t IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS = 2;
 static bool
 iwx_awdl_scan_respect_go(struct iwx_softc *sc)
 {
-    return sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go;
+    return sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && sc->sc_listener_go;
 }
 
 static bool
@@ -55,7 +55,7 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
 #ifdef AIRPORT_WCL
     struct ieee80211com *ic = &sc->sc_ic;
     // A standing P2P link still needs home time after infrastructure disconnects.
-    const bool activeLink = bgscan || (sc->sc_use_mld_api && sc->sc_listener_up);
+    const bool activeLink = bgscan || (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc));
     // Fragment associated MLD background scans (44 TU out / 95 TU home) so periodic
     // airportd scans do not stall active STA TCP/WebSocket streams.
     const uint32_t awayMs = (sc->sc_use_mld_api && bgscan && !ic->ic_wcl_scan_away_time_ms) ?

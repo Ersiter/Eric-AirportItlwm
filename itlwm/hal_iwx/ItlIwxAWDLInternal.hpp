@@ -26,6 +26,14 @@ inline uint8_t iwx_num_of_ant(uint8_t mask)
         !!((mask) & IWX_ANT_C);
 }
 
+inline bool iwx_awdl_listener_tx_window(const struct iwx_softc *sc, uint8_t chan)
+{
+    // The legacy listener can also open a window on its secondary TX context.
+    return iwx_awdl_listener_active(sc) &&
+        (chan == sc->sc_listener_chan ||
+         (!sc->sc_use_mld_api && chan == sc->sc_ic.ic_awdl_listener_tx_chan));
+}
+
 uint64_t iwx_uptime_us();
 #ifdef AIRPORT_WCL
 void iwx_record_diagnostic(struct iwx_softc *sc, const char *event,

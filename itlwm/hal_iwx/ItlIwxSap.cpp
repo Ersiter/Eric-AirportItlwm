@@ -342,7 +342,7 @@ ItlIwx::iwx_sap_update_quota(struct iwx_softc *sc)
         const bool stationPhy = !!(sc->sc_mld_phy_active & (1U << i)) ||
             (mainNode && mainNode->in_phyctxt == &sc->sc_phyctxt[i] &&
              sc->sc_ic.ic_state == IEEE80211_S_RUN);
-        const bool awdlPhy = sc->sc_listener_up && !sc->sc_sap.awdl_demoted &&
+        const bool awdlPhy = iwx_awdl_listener_is_up(sc) && !sc->sc_sap.awdl_demoted &&
             &sc->sc_listener_phy == &sc->sc_phyctxt[i];
         if ((stationPhy || awdlPhy ||
              (sc->sc_sap.active && i == sapPhy)) && !present[i]) {
@@ -357,7 +357,7 @@ ItlIwx::iwx_sap_update_quota(struct iwx_softc *sc)
         const uint8_t phy = phys[i];
         const uint8_t color = sc->sc_sap.active && phy == sapPhy ?
             sc->sc_sap.phy.color :
-            (sc->sc_listener_up && &sc->sc_listener_phy == &sc->sc_phyctxt[phy] ?
+            (iwx_awdl_listener_is_up(sc) && &sc->sc_listener_phy == &sc->sc_phyctxt[phy] ?
              sc->sc_listener_phy.color : sc->sc_phyctxt[phy].color);
         cmd.quotas[i].id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy, color));
         cmd.quotas[i].quota = htole32(split);
@@ -871,7 +871,7 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     sap.tsf_id = tsf;
     uint8_t phyId = UINT8_MAX;
     auto *mainBss = reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss);
-    const auto *listenerPhy = sc->sc_listener_up ? &sc->sc_listener_phy : nullptr;
+    const auto *listenerPhy = iwx_awdl_listener_is_up(sc) ? &sc->sc_listener_phy : nullptr;
     for (uint8_t i = 0; i < IWX_NUM_PHY_CTX; i++) {
         const bool mainPhy = mainBss && mainBss->in_phyctxt == &sc->sc_phyctxt[i];
         if (!mainPhy && listenerPhy != &sc->sc_phyctxt[i]) {

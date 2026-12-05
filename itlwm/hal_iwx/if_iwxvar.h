@@ -807,6 +807,29 @@ struct iwx_sap_state {
     ItlSapKey early_keys[IWX_SAP_KEY_CACHE];
 };
 
+enum iwx_awdl_listener_state : uint8_t {
+	IWX_AWDL_LISTENER_DOWN = 0,
+	IWX_AWDL_LISTENER_SETTING_UP,
+	IWX_AWDL_LISTENER_UP_IDLE,
+	IWX_AWDL_LISTENER_UP_ACTIVE,
+	IWX_AWDL_LISTENER_REFITTING,
+};
+
+enum iwx_awdl_roc_state : uint8_t {
+	IWX_AWDL_ROC_IDLE = 0,
+	IWX_AWDL_ROC_PENDING,
+	IWX_AWDL_ROC_RUNNING,
+	IWX_AWDL_ROC_CANCELING,
+	IWX_AWDL_ROC_START_REJECTED,
+};
+
+enum iwx_awdl_roc_kind : uint8_t {
+	IWX_AWDL_ROC_NONE = 0,
+	IWX_AWDL_ROC_P2P_DISC,
+	IWX_AWDL_ROC_CH6_COEX,
+	IWX_AWDL_ROC_AUX_TE,
+};
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -1081,15 +1104,12 @@ struct iwx_softc {
     struct iwx_rxba_data sc_rxba_data[IWX_MAX_BAID];
 
 	uint32_t sc_time_event_uid;
-	/* AWDL listen: a one-channel passive scan with its own uid. */
-	int sc_awdl_listen_active;
+	bool sc_awdl_v14_scan_active;	/* One-channel passive scan with its own UID. */
 	uint32_t sc_awdl_listen_count;
 	uint32_t sc_awdl_listen_fail;
-	/* Aux ROC (HOT_SPOT_CMD) state for the AWDL listen. */
-	int sc_aux_roc_pending;		/* sent, response not seen yet */
-	int sc_aux_roc_running;		/* between TE START and END */
-	int sc_mld_roc_canceling;	/* waiting for the ROC REMOVE response */
-	int sc_mld_roc_start_rejected;	/* await END or REMOVE without admitting TX */
+	/* Ephemeral AWDL remain-on-channel. */
+	enum iwx_awdl_roc_state sc_awdl_roc_state;
+	enum iwx_awdl_roc_kind sc_awdl_roc_kind;
 	int sc_aux_roc_sta;		/* aux station added for the ROC (ADD_STA v12+) */
 	uint32_t sc_aux_roc_sta_err;
 	uint32_t sc_aux_roc_fail_streak;	/* reset on setup success or firmware restart */
@@ -1097,7 +1117,7 @@ struct iwx_softc {
 	uint32_t sc_aux_roc_sta_code;	/* errno or ADD_STA status of the last failure */
 	int sc_aux_roc_qid;		/* firmware-assigned aux tx queue */
     int sc_awdl_ch6_qid;
-    bool sc_awdl_ch6_roc;
+
 	/* P2P Device listen (-itlawdlp2p): objects that exist in the firmware. */
 	int sc_p2p_mac;
 	int sc_p2p_promisc;	/* IN_PROMISC currently set on the P2P MAC */
@@ -1105,7 +1125,7 @@ struct iwx_softc {
 	int sc_p2p_bound;
 	int sc_p2p_sta;
 	int sc_p2p_queue;
-	uint8_t sc_p2p_roc_chan;	/* channel of the pending/running P2P ROC (MLD API) */
+	uint8_t sc_p2p_roc_chan;	/* channel of the firmware ROC */
 	uint32_t sc_mld_roc_last;	/* uptime in seconds of the last P2P ROC request */
 
 	uint32_t sc_p2p_addr_gen;	/* ic_awdl_addr_gen the P2P MAC was programmed with */
@@ -1126,10 +1146,9 @@ struct iwx_softc {
 	uint32_t sc_aux_roc_sent;
 	uint32_t sc_aux_roc_resp_err;
 	uint32_t sc_aux_roc_started;
-	uint8_t sc_listener_up;  /* listener resources are allocated */
-	uint8_t sc_listener_setting_up;
+
+	enum iwx_awdl_listener_state sc_listener_state;
 	bool sc_listener_stop_pending;
-	uint8_t sc_listener_refitting;
 	bool sc_listener_go;
 	bool sc_listener_ibss;
 	bool sc_listener_ibss_linked_failed;
@@ -1261,6 +1280,94 @@ struct iwx_softc {
 #endif
 	struct iwx_tx_pool_slot *sc_tx_pool;
 };
+
+inline bool iwx_awdl_listener_is_up(const struct iwx_softc *sc)
+{
+    return sc->sc_listener_state == IWX_AWDL_LISTENER_UP_IDLE ||
+        sc->sc_listener_state == IWX_AWDL_LISTENER_UP_ACTIVE ||
+        sc->sc_listener_state == IWX_AWDL_LISTENER_REFITTING;
+}
+
+inline bool iwx_awdl_listener_setting_up(const struct iwx_softc *sc)
+{
+    return sc->sc_listener_state == IWX_AWDL_LISTENER_SETTING_UP;
+}
+
+inline bool iwx_awdl_listener_refitting(const struct iwx_softc *sc)
+{
+    return sc->sc_listener_state == IWX_AWDL_LISTENER_REFITTING;
+}
+
+inline bool iwx_awdl_listener_active(const struct iwx_softc *sc)
+{
+    return sc->sc_listener_state == IWX_AWDL_LISTENER_UP_ACTIVE;
+}
+
+inline bool iwx_awdl_roc_pending(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_state == IWX_AWDL_ROC_PENDING;
+}
+
+inline bool iwx_awdl_roc_running(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_state == IWX_AWDL_ROC_RUNNING;
+}
+
+inline bool iwx_awdl_roc_canceling(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_state == IWX_AWDL_ROC_CANCELING;
+}
+
+inline bool iwx_awdl_roc_start_rejected(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_state == IWX_AWDL_ROC_START_REJECTED;
+}
+
+inline bool iwx_awdl_roc_busy(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_state != IWX_AWDL_ROC_IDLE;
+}
+
+inline bool iwx_awdl_roc_is_ch6(const struct iwx_softc *sc)
+{
+    return sc->sc_awdl_roc_kind == IWX_AWDL_ROC_CH6_COEX;
+}
+
+// The request timestamp is published immediately before sending the P2P ADD.
+inline bool iwx_awdl_roc_preparing(const struct iwx_softc *sc)
+{
+    return iwx_awdl_roc_pending(sc) && sc->sc_awdl_roc_kind != IWX_AWDL_ROC_AUX_TE &&
+        !sc->sc_p2p_req_us;
+}
+
+inline bool iwx_awdl_ch6_roc_preparing(const struct iwx_softc *sc)
+{
+    return iwx_awdl_roc_is_ch6(sc) && iwx_awdl_roc_preparing(sc);
+}
+
+inline bool iwx_awdl_away_from_sta(const struct iwx_softc *sc)
+{
+    return iwx_awdl_roc_busy(sc) || (iwx_awdl_listener_active(sc) && !sc->sc_listener_go);
+}
+
+inline bool iwx_awdl_window_active(const struct iwx_softc *sc)
+{
+    return iwx_awdl_listener_active(sc) || iwx_awdl_roc_running(sc) ||
+        sc->sc_awdl_v14_scan_active;
+}
+
+// Both fields are published together under the driver's workloop gate.
+inline void iwx_awdl_roc_reset(struct iwx_softc *sc)
+{
+    sc->sc_awdl_roc_state = IWX_AWDL_ROC_IDLE;
+    sc->sc_awdl_roc_kind = IWX_AWDL_ROC_NONE;
+}
+
+inline void iwx_awdl_roc_begin(struct iwx_softc *sc, enum iwx_awdl_roc_kind kind)
+{
+    sc->sc_awdl_roc_kind = kind;
+    sc->sc_awdl_roc_state = IWX_AWDL_ROC_PENDING;
+}
 
 struct iwx_node {
 	struct ieee80211_node in_ni;
