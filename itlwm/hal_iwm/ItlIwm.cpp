@@ -148,8 +148,22 @@ enable(IONetworkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
+    com.sc_enable_calls++;
+    if (com.sc_pcitag) {
+        com.sc_pcitag->setProperty("AirportItlwm-EnableCalls", com.sc_enable_calls, 32);
+        com.sc_pcitag->setProperty("AirportItlwm-LastIfUpClear",
+            com.sc_last_ifup_clear ? com.sc_last_ifup_clear : "none");
+    }
     if (ifp->if_flags & IFF_UP) {
         XYLog("%s already in activating state\n", __FUNCTION__);
+        return kIOReturnSuccess;
+    }
+    if (ifp->if_flags & IFF_RUNNING) {
+        /*
+         * The controller is already initialised; a normal enable must not
+         * power-cycle it (that would abort whatever scan is in flight).
+         */
+        ifp->if_flags |= IFF_UP;
         return kIOReturnSuccess;
     }
     ifp->if_flags |= IFF_UP;
@@ -162,6 +176,12 @@ IOReturn ItlIwm::
 disable(IONetworkInterface *netif)
 {
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
+    com.sc_disable_calls++;
+    com.sc_last_ifup_clear = "ItlIwm::disable";
+    if (com.sc_pcitag) {
+        com.sc_pcitag->setProperty("AirportItlwm-DisableCalls", com.sc_disable_calls, 32);
+        com.sc_pcitag->setProperty("AirportItlwm-LastIfUpClear", com.sc_last_ifup_clear);
+    }
     if (!(ifp->if_flags & IFF_UP)) {
         XYLog("%s already in diactivating state\n", __FUNCTION__);
         return kIOReturnSuccess;

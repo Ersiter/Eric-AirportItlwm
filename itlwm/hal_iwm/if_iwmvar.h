@@ -698,6 +698,15 @@ struct iwm_softc {
 	const char *sc_restart_reason;
 	uint32_t sc_restart_count;
 
+	/* Activation diagnostics and restart-storm guard (interface enable/disable path). */
+	bool sc_suspended;
+	bool sc_wake_restart_pending;
+	uint32_t sc_enable_calls;
+	uint32_t sc_disable_calls;
+	uint32_t sc_restart_suppressed;
+	uint64_t sc_last_restart_ns;
+	const char *sc_last_ifup_clear;
+
 //	struct rwlock ioctl_rwl;
 
 	int sc_cap_off; /* PCIe caps */

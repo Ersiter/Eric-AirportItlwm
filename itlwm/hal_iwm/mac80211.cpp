@@ -6510,6 +6510,21 @@ void
 iwm_schedule_restart(struct iwm_softc *sc, const char *event, const char *function, int line, int error,
     uint32_t detail)
 {
+    /*
+     * A restart storm (every activation/power transition asking for a firmware rebuild)
+     * aborts any scan in flight. Keep hard firmware/hardware failures immediate; allow
+     * at most one rebuild per second for the recurring "wakeup"/reconfig style events.
+     */
+    const bool fatal = !strcmp(event, "fw-error") || !strcmp(event, "hw-error") ||
+        !strcmp(event, "rfkill") || !strcmp(event, "tx-timeout") || !strcmp(event, "ct-kill");
+    uint64_t now_ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+    if (!fatal && sc->sc_last_restart_ns && now_ns - sc->sc_last_restart_ns < 1000000000ULL) {
+        sc->sc_restart_suppressed++;
+        iwm_publish_diagnostics(sc);
+        return;
+    }
+    sc->sc_last_restart_ns = now_ns;
     iwm_record_diagnostic(sc, event, function, line, error, detail);
     sc->sc_restart_reason = event;
     // kprintf never reaches the unified log; IOLog does, and restarts are rare.
@@ -6546,6 +6561,11 @@ iwm_publish_diagnostics(struct iwm_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-DiagnosticSequence",
         __atomic_load_n(&sc->sc_diagnostic_sequence, __ATOMIC_ACQUIRE), 32);
     sc->sc_pcitag->setProperty("AirportItlwm-RestartCount", sc->sc_restart_count, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RestartSuppressed", sc->sc_restart_suppressed, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-EnableCalls", sc->sc_enable_calls, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-DisableCalls", sc->sc_disable_calls, 32);
+    if (sc->sc_last_ifup_clear)
+        sc->sc_pcitag->setProperty("AirportItlwm-LastIfUpClear", sc->sc_last_ifup_clear);
 }
 
 // The firmware keeps its own record of why it stopped. Read it before iwm_stop() powers the device down (a task, device
@@ -6608,6 +6628,7 @@ iwm_init_task(void *arg1)
         }
         if (error && !(ifp->if_flags & IFF_RUNNING)) {
             sc->sc_ic.ic_wcl_mac_reconfig = false;
+            sc->sc_last_ifup_clear = "iwm_init_task:init-failed";
             ifp->if_flags &= ~IFF_UP;
             XYLogE("WCL: initialization failed %d; activation can be retried\n", error);
             if (sc->sc_ic.ic_event_handler)
@@ -6852,20 +6873,34 @@ iwm_activate(struct iwm_softc *sc, int act)
         case DVACT_QUIESCE:
             if (ifp->if_flags & IFF_RUNNING) {
                 //                rw_enter_write(&sc->ioctl_rwl);
+                sc->sc_suspended = true;
                 iwm_stop(ifp);
                 //                rw_exit(&sc->ioctl_rwl);
             }
             break;
         case DVACT_RESUME:
             err = iwm_resume(sc);
-            if (err)
+            if (err) {
                 XYLog("%s: could not initialize hardware\n",
                       DEVNAME(sc));
+            } else {
+                /* Only a resume after a real quiesce earns a firmware rebuild below. */
+                sc->sc_wake_restart_pending = sc->sc_suspended;
+            }
             break;
         case DVACT_WAKEUP:
-            /* Hardware should be up at this point. */
-            if (iwm_set_hw_ready(sc))
+            /*
+             * OpenBSD ends activation here: QUIESCE stopped the hardware and
+             * RESUME re-armed it. Rebuild only when the interface is still
+             * wanted up and a previous quiesce left firmware unloaded. A plain
+             * enable of an already running controller keeps its firmware.
+             */
+            if (sc->sc_wake_restart_pending && (ifp->if_flags & IFF_UP) &&
+                !(ifp->if_flags & IFF_RUNNING) &&
+                !(sc->sc_flags & IWM_FLAG_SHUTDOWN) && iwm_set_hw_ready(sc))
                 IWM_RESTART(sc, "wakeup", 0, 0);
+            sc->sc_wake_restart_pending = false;
+            sc->sc_suspended = false;
             break;
     }
     
