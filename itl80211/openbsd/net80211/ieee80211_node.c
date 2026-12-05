@@ -828,7 +828,9 @@ ieee80211_node_detach(struct _ifnet *ifp)
     ieee80211_free_allnodes(ic, 1);
 #ifndef IEEE80211_STA_ONLY
     free(ic->ic_aid_bitmap);
+    ic->ic_aid_bitmap = NULL;
     free(ic->ic_tim_bitmap);
+    ic->ic_tim_bitmap = NULL;
     timeout_del(&ic->ic_inact_timeout);
     timeout_free(&ic->ic_inact_timeout);
     timeout_del(&ic->ic_node_cache_timeout);
