@@ -459,11 +459,123 @@ struct iwx_mld_sec_key_cmd {
 } __packed; /* SEC_KEY_CMD_API_S_VER_1 */
 
 static_assert(sizeof(iwx_mld_mac_config_cmd) == 52, "MLD MAC command ABI");
+
+/* MAC_CONFIG v3/v4 (core 102+): the gen fields become single bytes. */
+struct iwx_mld_mac_config_cmd_v3 {
+	/* COMMON_INDEX_HDR_API_S_VER_1 */
+	uint32_t id_and_color;
+	uint32_t action;
+	/* MAC_CONTEXT_TYPE_API_E */
+	uint32_t mac_type;
+	uint8_t local_mld_addr[6];
+	uint16_t reserved_for_local_mld_addr;
+	uint32_t filter_flags;
+	uint8_t he_support;
+	uint8_t he_ap_support;
+	uint8_t eht_support;
+	uint8_t uhr_support;
+	uint32_t reserved;
+	uint32_t nic_not_ack_enabled;
+	union {
+		struct iwx_mld_mac_client_data client;
+		struct iwx_mld_mac_p2p_dev_data p2p_dev;
+	};
+} __packed; /* MAC_CONTEXT_CONFIG_CMD_API_S_VER_3 */
+static_assert(sizeof(iwx_mld_mac_config_cmd_v3) == 52,
+    "MLD MAC v3 command ABI");
+static_assert(offsetof(iwx_mld_mac_config_cmd_v3, he_support) == 24,
+    "MLD MAC v3 he_support offset");
+static_assert(offsetof(iwx_mld_mac_config_cmd_v3, uhr_support) == 27,
+    "MLD MAC v3 uhr_support offset");
+static_assert(offsetof(iwx_mld_mac_config_cmd_v3, nic_not_ack_enabled) == 32,
+    "MLD MAC v3 nic_not_ack offset");
+
+struct iwx_mld_mac_nan_data {
+	uint8_t ndi_addrs[2][8];
+	uint32_t count;
+} __packed; /* MAC_CONTEXT_CONFIG_NAN_DATA_API_S */
+static_assert(sizeof(iwx_mld_mac_nan_data) == 20, "MLD MAC NAN data size");
+
+struct iwx_mld_mac_config_cmd_v4 {
+	/* COMMON_INDEX_HDR_API_S_VER_1 */
+	uint32_t id_and_color;
+	uint32_t action;
+	/* MAC_CONTEXT_TYPE_API_E */
+	uint32_t mac_type;
+	uint8_t local_mld_addr[6];
+	uint16_t reserved_for_local_mld_addr;
+	uint32_t filter_flags;
+	uint8_t he_support;
+	uint8_t he_ap_support;
+	uint8_t eht_support;
+	uint8_t uhr_support;
+	uint32_t reserved;
+	uint32_t nic_not_ack_enabled;
+	union {
+		struct iwx_mld_mac_client_data client;
+		struct iwx_mld_mac_p2p_dev_data p2p_dev;
+		struct iwx_mld_mac_nan_data nan;
+	};
+} __packed; /* MAC_CONTEXT_CONFIG_CMD_API_S_VER_4 */
+static_assert(sizeof(iwx_mld_mac_config_cmd_v4) == 56,
+    "MLD MAC v4 command ABI");
+static_assert(offsetof(iwx_mld_mac_config_cmd_v4, nic_not_ack_enabled) == 32,
+    "MLD MAC v4 nic_not_ack offset");
 static_assert(offsetof(iwx_mld_mac_config_cmd, client.data_policy) == 44,
     "MLD MAC client data_policy ABI");
 static_assert(sizeof(iwx_mld_link_config_cmd) == 208, "MLD LINK command ABI");
 static_assert(sizeof(iwx_mld_mvm_sta_cfg_cmd) == 96, "MLD STA v1 command ABI");
 static_assert(sizeof(iwx_mld_sta_cfg_cmd_v2) == 104, "MLD STA v2 command ABI");
+
+/* STA_CONFIG v3 (core 102+): 104 -> 112 bytes. cip/epp are v4-only, so 0. */
+struct iwx_mld_sta_cfg_cmd_v3 {
+	uint32_t sta_id;
+	uint32_t link_mask;
+	uint8_t peer_mld_address[ETHER_ADDR_LEN];
+	uint16_t reserved_for_peer_mld_address;
+	uint8_t peer_link_address[ETHER_ADDR_LEN];
+	uint16_t reserved_for_peer_link_address;
+	uint32_t station_type;
+	uint32_t assoc_id;
+	uint32_t beamform_flags;
+	uint32_t mfp;
+	uint32_t mimo;
+	uint32_t mimo_protection;
+	uint32_t ack_enabled;
+	uint8_t cip_defer;
+	uint8_t epp_robust;
+	uint16_t reserved1;
+	uint32_t tx_ampdu_spacing;
+	uint32_t tx_ampdu_max_size;
+	uint32_t sp_length;
+	uint32_t uapsd_acs;
+	struct iwx_mld_he_pkt_ext_v2 pkt_ext;
+	uint32_t htc_flags;
+	uint8_t use_ldpc_x2_cw;
+	uint8_t use_icf;
+	uint8_t dps_pad_time;
+	uint8_t dps_trans_delay;
+	uint8_t dps_enabled;
+	uint8_t mic_prep_pad_delay;
+	uint8_t mic_compute_pad_delay;
+	uint8_t nmi_sta_id;
+	uint8_t ndi_local_addr[6];
+	uint8_t reserved[2];
+} __packed; /* STA_CMD_API_S_VER_3 */
+static_assert(sizeof(iwx_mld_sta_cfg_cmd_v3) == 112,
+    "MLD STA v3 command ABI");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, link_mask) == 4,
+    "MLD STA v3 link_mask offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, cip_defer) == 52,
+    "MLD STA v3 cip_defer offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, htc_flags) == 92,
+    "MLD STA v3 htc_flags offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, dps_enabled) == 100,
+    "MLD STA v3 dps_enabled offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, nmi_sta_id) == 103,
+    "MLD STA v3 nmi_sta_id offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, ndi_local_addr) == 104,
+    "MLD STA v3 ndi_local_addr offset");
 static_assert(sizeof(iwx_mld_scd_queue_cfg_cmd) == 36, "MLD SCD v3 command ABI");
 static_assert(sizeof(iwx_mld_sec_key_cmd) == 80, "MLD SEC_KEY v1 command ABI");
 

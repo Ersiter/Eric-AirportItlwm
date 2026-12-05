@@ -2930,11 +2930,13 @@ iwx_read_firmware(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwarePrefix", sc->sc_be.prefix);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPILimit", sc->sc_be.max_api, 32);
     int err = ENOENT;
+    sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "pending");
     for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index); ++index) {
         sc->sc_fwname = sc->sc_be.firmware;
         XYLogE("BE firmware candidate %s PNVM %s\n", sc->sc_fwname, sc->sc_be.pnvm);
         if (getFWDescByName(sc->sc_fwname) == NULL || getFWDescByName(sc->sc_be.pnvm) == NULL) {
             XYLog("BE candidate resource pair unavailable\n");
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "missing-resource");
             continue;
         }
         err = iwx_read_firmware_file(sc);
@@ -2944,15 +2946,21 @@ iwx_read_firmware(struct iwx_softc *sc)
             !IwxBE::compatible(sc->sc_fw_api,
                 isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
                 [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); }))) {
-            XYLog("BE firmware API/command ABI rejected: %s\n", sc->sc_fwname);
+            XYLog("BE firmware API/command ABI rejected: %s api %u expected %u\n",
+                sc->sc_fwname, sc->sc_fw_api, sc->sc_be.selected_api);
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState",
+                sc->sc_fw_api != sc->sc_be.selected_api ? "api-mismatch" : "abi-reject");
             iwx_fw_info_free(&sc->sc_fw);
             sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
             err = ENOTSUP;
         }
         if (!err) {
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
+            if (sc->sc_fw_api >= 102)
+                sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-only");
             sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", sc->sc_be.pnvm);
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareCandidateIndex", index, 32);
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "loaded");
             return 0;
         }
     }
@@ -6384,10 +6392,10 @@ iwx_setup_he_rates(struct iwx_softc *sc)
             IWX_MLD_LINK_CONFIG_CMD);
         uint8_t sta_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD);
-        mld_he_api = mac_version == 2 &&
-            (link_version == 1 || link_version == 2 ||
+        mld_he_api = mac_version >= 2 && mac_version <= 4 &&
+            (link_version == 1 || link_version == 2 || link_version == 8 ||
                 link_version == IWX_FW_CMD_VER_UNKNOWN) &&
-            (sta_version == 1 || sta_version == 2 ||
+            (sta_version == 1 || sta_version == 2 || sta_version == 3 ||
                 sta_version == IWX_FW_CMD_VER_UNKNOWN);
     } else {
         version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
@@ -6438,6 +6446,8 @@ iwx_setup_he_rates(struct iwx_softc *sc)
         CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) >= IWL_CFG_RF_TYPE_FM &&
         (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD) == 2 ||
+         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+            IWX_MLD_STA_CONFIG_CMD) == 3 ||
          iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD) == 1 ||
          iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
@@ -9883,8 +9893,14 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.rxchain_info |= htole32(active_cnt <<
                                 IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
     /* v4 reserves this word; v5 reuses it for optional SBB parameters. */
-    if (phy_ver >= 4)
+    if (phy_ver >= 4) {
+        /*
+         * v5 reserves this word; v6 reinterprets it as sbb_bandwidth,
+         * sbb_ctrl_channel_loc and puncture_mask. Zero disables SBB and
+         * puncturing, which is the accepted core-102 default.
+         */
         cmd.rxchain_info = 0;
+    }
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, 0x08) != 2)
@@ -9964,7 +9980,7 @@ iwx_phy_ctxt_cmd(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     struct ieee80211_channel *chan = ctxt->channel;
     
     uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
-    if (phy_ver == 3 || phy_ver == 4 || phy_ver == 5)
+    if (phy_ver == 3 || phy_ver == 4 || phy_ver == 5 || phy_ver == 6)
         return iwx_phy_ctxt_cmd_v3(sc, ctxt, chains_static,
                                    chains_dynamic, action, apply_time);
     
@@ -20320,6 +20336,16 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
             return false;
         }
         sc->sc_be.max_api = gl_api;
+    } else if (sc->sc_be.family == IwxBE::BZ) {
+        int bz_core = 0;
+        const bool forced = PE_parse_boot_argn("itlbzcore", &bz_core, sizeof(bz_core)) != 0;
+        if (forced && (bz_core < 102 || bz_core > 109)) {
+            XYLogE("Invalid itlbzcore=%d; BZ core firmware needs 102..109, staying on 92\n", bz_core);
+            bz_core = 0;
+        }
+        // Default stays 92 so removing the boot-arg returns to the shipped ABI.
+        sc->sc_be.max_api = forced && bz_core ? (unsigned)bz_core : 92;
+        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", forced && bz_core ? bz_core : 92, 32);
     }
     XYLogE("Found PCI dev %04x/%04x, rev=0x%x, rfid=0x%x fw: %s\n",
           device, subsystem_device,
