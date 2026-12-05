@@ -305,8 +305,21 @@ bool ItlIwx::attach(IOPCIDevice *device)
     pci.pa_dmat = dmaArena;
 #endif
     if (!iwx_attach(&com, &pci)) {
-        detach(device);
-        releaseAll();
+        if (com.sc_ifattach_done) {
+            /*
+             * iwx_attach() failed after ieee80211_ifattach(): a full
+             * teardown (rings/DMA/node tables plus 802.11 state) is needed.
+             */
+            detach(device);
+        } else {
+            /*
+             * No 802.11 state exists yet; never run ifdetach() on a
+             * partially initialized ic. iwx_attach() already freed the
+             * rings/DMA through its fail labels.
+             */
+            XYLogE("attach unwind (ifattach=0)\n");
+            releaseAll();
+        }
         return false;
     }
     return true;
@@ -379,7 +392,10 @@ detach(IOPCIDevice *device)
     if (sc->sc_dmat)
         sc->sc_dmat->reclaim();
 #endif
-    ieee80211_ifdetach(ifp);
+    if (sc->sc_ifattach_done) {
+        sc->sc_ifattach_done = false;
+        ieee80211_ifdetach(ifp);
+    }
 #ifndef AIRPORT_VTD
     taskq_destroy(systq);
     taskq_destroy(com.sc_nswq);
@@ -20314,6 +20330,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     
     if_attach(ifp);
     ieee80211_ifattach(ifp, getController());
+    sc->sc_ifattach_done = true;
     ieee80211_media_init(ifp);
     
 #if NBPFILTER > 0
