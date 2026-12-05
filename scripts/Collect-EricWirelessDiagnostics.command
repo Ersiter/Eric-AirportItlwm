@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# R18 - Eric wireless diagnostics for Wi-Fi, AirDrop, Instant Hotspot and Bluetooth.
+# R19 - Eric wireless diagnostics for Wi-Fi, AirDrop, Instant Hotspot and Bluetooth.
 export LC_ALL=C COPYFILE_DISABLE=1
 umask 077
 wireless_log_level=debug
@@ -36,7 +36,7 @@ stream_pid=
 timeline_pid=
 mdns_pid=
 mdns_drop_pid=
-awdl_tcp_pid=
+awdl_transport_pid=
 hotspot_pids=()
 
 stop_recording() {
@@ -46,7 +46,7 @@ stop_recording() {
         /bin/kill -TERM "$pid" 2>/dev/null
         pids+=("$pid")
     done
-    for pid in "$stream_pid" "$timeline_pid" "$mdns_pid" "$mdns_drop_pid" "$awdl_tcp_pid"; do
+    for pid in "$stream_pid" "$timeline_pid" "$mdns_pid" "$mdns_drop_pid" "$awdl_transport_pid"; do
         if [ -n "$pid" ]; then
             /bin/kill "$pid" 2>/dev/null
             pids+=("$pid")
@@ -65,7 +65,7 @@ stop_recording() {
     timeline_pid=
     mdns_pid=
     mdns_drop_pid=
-    awdl_tcp_pid=
+    awdl_transport_pid=
     hotspot_pids=()
 }
 trap 'stop_recording; /bin/rm -r -- "$work"' EXIT
@@ -254,9 +254,9 @@ if [ "$focus" = wireless ]; then
             while ! /sbin/ifconfig awdl0 >/dev/null 2>&1; do
                 /bin/sleep 1
             done
-            exec /usr/sbin/tcpdump -p -ni awdl0 -el -s 128 'tcp'
-        ) > "$work/awdl-tcp.txt" 2>&1 &
-        awdl_tcp_pid=$!
+            exec /usr/sbin/tcpdump -p -ni awdl0 -tttt -el -s 128 'tcp or (udp and not port 5353)'
+        ) > "$work/awdl-transport.txt" 2>&1 &
+        awdl_transport_pid=$!
     fi
 fi
 
@@ -312,7 +312,7 @@ if [ "$focus" = wireless ]; then
         done
         awdl_captures=(awdl-mdns awdl-mdns-drops)
         if [ "$stream_level" = debug ]; then
-            awdl_captures+=(awdl-tcp)
+            awdl_captures+=(awdl-transport)
         fi
         for capture in "${awdl_captures[@]}"; do
             echo "[$capture]"
