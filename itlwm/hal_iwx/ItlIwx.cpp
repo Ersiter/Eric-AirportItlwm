@@ -125,6 +125,7 @@ static uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 static constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
 static constexpr unsigned kAwdlAmsduMaxMpdu7935 = 7935;
 static constexpr unsigned kAwdlTlcMaxMpdu7991 = 7991;
+static constexpr unsigned kAwdlAmsduMaxMpdu11454 = 11454;
 static constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
@@ -3214,10 +3215,10 @@ iwx_alloc_tx_pool(struct iwx_softc *sc)
     uint32_t readyCount = 0;
     for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
         auto &slot = sc->sc_tx_pool[s];
-        /* Keep total pool DMA footprint <= 18.25 MB inside the 64 MB ItlwmDMAPool:
-         * slot 0 reserves 7935B maps for BE200 AWDL data; slots 1..2 use 3839B maps. */
+        /* Keep total pool DMA footprint <= 22.25 MB inside the 64 MB ItlwmDMAPool:
+         * slot 0 reserves 11454B (12KB/map) for BE200 AWDL data; slots 1..2 use 3839B (4KB/map). */
         const size_t slotMapMax = (s == 0 && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) ?
-            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+            kAwdlAmsduMaxMpdu11454 : kAwdlAmsduMaxMpdu;
         const size_t descSize = IWX_MIN_256_BA_QUEUE_SIZE_GEN3 * sizeof(struct iwx_tfh_tfd);
         if (iwx_dma_contig_alloc(sc->sc_dmat, &slot.desc_dma, descSize, 256) != 0)
             goto slot_fail;
@@ -4276,20 +4277,20 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
 
     int borrowedSlot = -1;
     if (size == IWX_MIN_256_BA_QUEUE_SIZE_GEN3 && sc->sc_tx_pool != NULL) {
-        const bool want7935 = sc->sc_use_mld_api && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+        const bool wantLargeAmsdu = sc->sc_use_mld_api && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
             sta_id == IWX_AWDL_PEER_STA_ID && tid == 0;
         for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
             auto &cand = sc->sc_tx_pool[s];
             if (!cand.ready || cand.in_use)
                 continue;
-            if (want7935 ? (cand.map_max >= kAwdlAmsduMaxMpdu7935) :
-                           (cand.map_max <= kAwdlAmsduMaxMpdu)) {
+            if (wantLargeAmsdu ? (cand.map_max >= kAwdlAmsduMaxMpdu11454) :
+                                 (cand.map_max <= kAwdlAmsduMaxMpdu)) {
                 cand.in_use = true;
                 borrowedSlot = s;
                 break;
             }
         }
-        if (borrowedSlot < 0 && !want7935) {
+        if (borrowedSlot < 0 && !wantLargeAmsdu) {
             for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
                 if (sc->sc_tx_pool[s].ready && !sc->sc_tx_pool[s].in_use) {
                     sc->sc_tx_pool[s].in_use = true;
@@ -4362,8 +4363,9 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
             paddr += sizeof(struct iwx_device_cmd);
             const bool mldAwdlDataQ = sc->sc_use_mld_api &&
                 sta_id != IWX_STATION_ID && tid != IWX_MGMT_TID && tid != IWX_MAX_TID_COUNT;
-            const size_t mapSize = (mldAwdlDataQ && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) ?
-                kAwdlAmsduMaxMpdu7935 :
+            const size_t mapSize = (mldAwdlDataQ && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+                sta_id == IWX_AWDL_PEER_STA_ID && tid == 0) ?
+                kAwdlAmsduMaxMpdu11454 :
                 ((mldAwdlDataQ || (!sc->sc_use_mld_api && owner &&
                   iwx_awdl_tx_amsdu_enabled())) ? kAwdlAmsduMaxMpdu : MCLBYTES);
             err = bus_dmamap_create(sc->sc_dmat, mapSize,
@@ -14692,11 +14694,17 @@ iwx_awdl_peer_task(void *arg)
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
-        const bool peerVht7991 = haveCaps && sc->sc_awdl_peer_vht.ie &&
-            (le32toh(sc->sc_awdl_peer_vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK) != 0;
-        const uint16_t peerMaxMpdu = (haveCaps && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
-            peerVht7991 && (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
-            kAwdlTlcMaxMpdu7991 : kAwdlAmsduMaxMpdu;
+        const uint32_t peerVhtMaxMpdu = (haveCaps && sc->sc_awdl_peer_vht.ie) ?
+            (le32toh(sc->sc_awdl_peer_vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK) : 0;
+        const bool peerHt7935 = haveCaps &&
+            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935) != 0;
+        uint16_t peerMaxMpdu = kAwdlAmsduMaxMpdu;
+        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ && peerHt7935) {
+            if (peerVhtMaxMpdu >= IEEE80211_VHTCAP_MAX_MPDU_LENGTH_11454)
+                peerMaxMpdu = kAwdlAmsduMaxMpdu11454;
+            else if (peerVhtMaxMpdu >= IEEE80211_VHTCAP_MAX_MPDU_LENGTH_7991)
+                peerMaxMpdu = kAwdlTlcMaxMpdu7991;
+        }
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
@@ -14822,10 +14830,20 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
             !sc->sc_awdl_peer_rate_ready || sc->sc_awdl_peer_paused || sc->sc_awdl_peer_busy ||
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
             return 0;
-        const size_t maxMpdu = (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+        size_t maxMpdu = kAwdlAmsduMaxMpdu;
+        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
             IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer) &&
-            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) ?
-            kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+            (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935)) {
+            const uint32_t vhtMax = sc->sc_awdl_peer_vht.ie ?
+                (le32toh(sc->sc_awdl_peer_vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK) : 0;
+            const auto &ring = sc->txq[sc->sc_awdl_peer_qid];
+            const size_t ringMapMax = (ring.pool_slot > 0 && ring.pool_slot <= IWX_TX_POOL_COUNT && sc->sc_tx_pool) ?
+                sc->sc_tx_pool[ring.pool_slot - 1].map_max : kAwdlAmsduMaxMpdu11454;
+            if (vhtMax >= IEEE80211_VHTCAP_MAX_MPDU_LENGTH_11454 && ringMapMax >= kAwdlAmsduMaxMpdu11454)
+                maxMpdu = kAwdlAmsduMaxMpdu11454;
+            else if (vhtMax >= IEEE80211_VHTCAP_MAX_MPDU_LENGTH_7991 && ringMapMax >= kAwdlAmsduMaxMpdu7935)
+                maxMpdu = kAwdlAmsduMaxMpdu7935;
+        }
         return maxMpdu > overhead ? maxMpdu - overhead : 0;
     }
     const auto *p = iwx_legacy_peer_find(sc, peer);
@@ -15155,7 +15173,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         (sc->sc_use_mld_api && IEEE80211_IS_MULTICAST(wh->i_addr1));
     const size_t qosExtra = qosData && subtype == IEEE80211_FC0_SUBTYPE_DATA ? 2 : 0;
     const size_t maxAmsduLen = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-        kAwdlAmsduMaxMpdu7935 : kAwdlAmsduMaxMpdu;
+        kAwdlAmsduMaxMpdu11454 : kAwdlAmsduMaxMpdu;
     if (len + qosExtra > (amsdu ? maxAmsduLen : MCLBYTES))
         return EINVAL;
 
