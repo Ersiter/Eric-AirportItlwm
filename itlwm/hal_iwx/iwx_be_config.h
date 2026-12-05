@@ -134,6 +134,10 @@ inline bool candidate(Selection &selection, unsigned index, bool alt = false)
     // GL86 retains its shipped calibration; GL92 uses the independently pinned resource.
     if (api == 92 && strcmp(prefix, "iwlwifi-gl-c0-fm-c0") == 0)
         snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-92.pnvm", prefix);
+    else if (api >= 100)
+        // The core images were published with a different PNVM payload than
+        // the shipped 92 one; keep 92 byte-identical and use a separate file.
+        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-c10x.pnvm", prefix);
     else
         snprintf(selection.pnvm, sizeof(selection.pnvm), "%s.pnvm", prefix);
     return true;
@@ -142,13 +146,29 @@ inline bool candidate(Selection &selection, unsigned index, bool alt = false)
 template <typename Lookup>
 inline bool compatible(unsigned api, bool mld, Lookup version)
 {
-    if ((api != 86 && api != 92) || !mld)
+    if (!mld)
         return false;
-    unsigned phy = version(1, 8), link = version(3, 9), sta = version(3, 0x0a);
-    return phy >= 3 && phy <= 5 &&
-        (link == 1 || link == 2 || (api == 86 && link == IWX_FW_CMD_VER_UNKNOWN)) &&
-        version(3, 8) == 2 && (sta == 1 || sta == 2 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
+    if (api == 86 || api == 92) {
+        /* The shipped set: unchanged, command versions included. */
+        unsigned phy = version(1, 8), link = version(3, 9), sta = version(3, 0x0a);
+        return phy >= 3 && phy <= 5 &&
+            (link == 1 || link == 2 || (api == 86 && link == IWX_FW_CMD_VER_UNKNOWN)) &&
+            version(3, 8) == 2 && (sta == 1 || sta == 2 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
+            version(5, 0x18) == 1 && version(5, 0x17) == 3 &&
+            version(5, 0x16) == 2 && version(5, 8) == 2;
+    }
+    if (api < 102 || api > 109)
+        return false;
+    /* Core 102-109: measured command versions from the ucode TLV, not the API guess. */
+    const unsigned phy = version(1, 8), mac = version(3, 8);
+    const unsigned link = version(3, 9), sta = version(3, 0x0a);
+    const unsigned rlc = version(5, 8);
+    return phy >= 3 && phy <= 6 &&
+        mac >= 2 && mac <= 4 &&
+        (link == 1 || link == 2 || link == 8) &&
+        sta >= 1 && sta <= 3 &&
+        (rlc == 2 || rlc == 3) &&
         version(5, 0x18) == 1 && version(5, 0x17) == 3 &&
-        version(5, 0x16) == 2 && version(5, 8) == 2;
+        version(5, 0x16) == 2;
 }
 }
