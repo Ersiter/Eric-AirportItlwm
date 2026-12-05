@@ -1064,6 +1064,16 @@
 		C289FEC63AA74E2F98F2F2AC /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = E9C9633E3F634031A25FEA80 /* ieee80211_sae.c */; };
 		D46644B68CFC4A469AF7F14D /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = E9C9633E3F634031A25FEA80 /* ieee80211_sae.c */; };
 		1113DC0822F6441DB271CD90 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = E9C9633E3F634031A25FEA80 /* ieee80211_sae.c */; };
+		C3C8ACEAFE4F343F94F0B424 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		25AA8D1747E0E3361FE9FCF4 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		7F64F4F7B855C10EF51A046D /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		CBDAD942D56AE87ADF3BF26F /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		562F90434FEC22B1B1E652E0 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		FAB91ADDB41C68609AE42594 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		836B938A58020482A9F3A087 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		D1FEFA22460F023E033EB0D7 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		D1E7DD565B2A8160F650BB2F /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
+		D3752EE8E0B17900ACE74DDC /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1356,6 +1366,8 @@
 		F8D6CD542442E0D100D2A454 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F8D6CD622442E8F200D2A454 /* ItlIwx.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = ItlIwx.hpp; sourceTree = "<group>"; };
 		F8D6CD642442E8F200D2A454 /* ItlIwx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwx.cpp; sourceTree = "<group>"; };
+		44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxAWDL.cpp; sourceTree = "<group>"; };
+		A888587144395BEB447DE2EF /* ItlIwxAWDLInternal.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = ItlIwxAWDLInternal.hpp; sourceTree = "<group>"; };
 		2FCFFCACFACE2B6B898E0941 /* ItlIwxApi86.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxApi86.cpp; sourceTree = "<group>"; };
 		6805B64BC9316BE1F210EADC /* ItlIwxMld.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxMld.cpp; sourceTree = "<group>"; };
 		B128BCB3B843CA6787661F3E /* if_iwxapi86.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = if_iwxapi86.h; sourceTree = "<group>"; };
@@ -1792,6 +1804,8 @@
 				F8D6CD6D2442F20C00D2A454 /* if_iwxvar.h */,
 				F8D6CD622442E8F200D2A454 /* ItlIwx.hpp */,
 				F8D6CD642442E8F200D2A454 /* ItlIwx.cpp */,
+				44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */,
+				A888587144395BEB447DE2EF /* ItlIwxAWDLInternal.hpp */,
 				B1C2D3E4F5061728394A5B03 /* ItlIwxSap.cpp */,
 				2FCFFCACFACE2B6B898E0941 /* ItlIwxApi86.cpp */,
 				6805B64BC9316BE1F210EADC /* ItlIwxMld.cpp */,
@@ -2771,6 +2785,7 @@
 				F8A4307325062CE300EA545E /* zutil.c in Sources */,
 				F8294FE424FCBF5100239253 /* FwBinary.cpp in Sources */,
 				F8ED134424FBB5B70068C831 /* ItlIwx.cpp in Sources */,
+				C3C8ACEAFE4F343F94F0B424 /* ItlIwxAWDL.cpp in Sources */,
 				D572A7717906063013656EEE /* ItlIwxMld.cpp in Sources */,
 				C26F731CAE3E760DAA702821 /* ItlIwxApi86.cpp in Sources */,
 				F8C772922443439A00A1B8A0 /* compat.cpp in Sources */,
@@ -2906,6 +2921,7 @@
 				35CBE6A0251CB89700435CBC /* zutil.c in Sources */,
 				35CBE6A1251CB89700435CBC /* ItlHalService.cpp in Sources */,
 				35CBE6A2251CB89700435CBC /* ItlIwx.cpp in Sources */,
+				25AA8D1747E0E3361FE9FCF4 /* ItlIwxAWDL.cpp in Sources */,
 				A23591609721807BEB08060E /* ItlIwxMld.cpp in Sources */,
 				12ECDC36BDA11A6815179B8D /* ItlIwxApi86.cpp in Sources */,
 				35CBE6A3251CB89700435CBC /* utils.cpp in Sources */,
@@ -2992,6 +3008,7 @@
 				35CBE70A251CB8BF00435CBC /* zutil.c in Sources */,
 				35CBE70B251CB8BF00435CBC /* ItlHalService.cpp in Sources */,
 				35CBE70C251CB8BF00435CBC /* ItlIwx.cpp in Sources */,
+				7F64F4F7B855C10EF51A046D /* ItlIwxAWDL.cpp in Sources */,
 				3C0BDC9B097B306A022AC0E2 /* ItlIwxMld.cpp in Sources */,
 				E54F8782330C9C1457C7DA3D /* ItlIwxApi86.cpp in Sources */,
 				35CBE70D251CB8BF00435CBC /* utils.cpp in Sources */,
@@ -3078,6 +3095,7 @@
 				35CBE775251CB8CA00435CBC /* zutil.c in Sources */,
 				35CBE776251CB8CA00435CBC /* ItlHalService.cpp in Sources */,
 				35CBE777251CB8CA00435CBC /* ItlIwx.cpp in Sources */,
+				CBDAD942D56AE87ADF3BF26F /* ItlIwxAWDL.cpp in Sources */,
 				2BA96DCF9727C12B03821E3F /* ItlIwxMld.cpp in Sources */,
 				859DFE87DDBE5405604C3747 /* ItlIwxApi86.cpp in Sources */,
 				35CBE778251CB8CA00435CBC /* utils.cpp in Sources */,
@@ -3163,6 +3181,7 @@
 				F897ECFC266EFF93005EE8F7 /* zutil.c in Sources */,
 				F897ECFD266EFF93005EE8F7 /* ItlHalService.cpp in Sources */,
 				F897ECFE266EFF93005EE8F7 /* ItlIwx.cpp in Sources */,
+				562F90434FEC22B1B1E652E0 /* ItlIwxAWDL.cpp in Sources */,
 				E1FFB2245384D00D34A2C3EA /* ItlIwxMld.cpp in Sources */,
 				CC0EEDFD28CA17A736929173 /* ItlIwxApi86.cpp in Sources */,
 				F897ECFF266EFF93005EE8F7 /* utils.cpp in Sources */,
@@ -3251,6 +3270,7 @@
 				F89B6C1F250231E4000F77FF /* zutil.c in Sources */,
 				F89B6BF12502316A000F77FF /* ItlHalService.cpp in Sources */,
 				F89B6BF025023162000F77FF /* ItlIwx.cpp in Sources */,
+				FAB91ADDB41C68609AE42594 /* ItlIwxAWDL.cpp in Sources */,
 				B9345A3CE8712AA37ABE46C9 /* ItlIwxMld.cpp in Sources */,
 				4C2A8256483DFF4572B0B6C8 /* ItlIwxApi86.cpp in Sources */,
 				F89B6BE22502315B000F77FF /* utils.cpp in Sources */,
@@ -3336,6 +3356,7 @@
 				F8AE653B285471560085B4CF /* zutil.c in Sources */,
 				F8AE653C285471560085B4CF /* ItlHalService.cpp in Sources */,
 				F8AE653D285471560085B4CF /* ItlIwx.cpp in Sources */,
+				836B938A58020482A9F3A087 /* ItlIwxAWDL.cpp in Sources */,
 				8E75689B1CDEB7A06A56A12B /* ItlIwxMld.cpp in Sources */,
 				5F7022FA9CA57DE560758E47 /* ItlIwxApi86.cpp in Sources */,
 				F8AE653E285471560085B4CF /* utils.cpp in Sources */,
@@ -3430,6 +3451,7 @@
 				F8B210ED2A2EC2680043ECBD /* zutil.c in Sources */,
 				F8B210EE2A2EC2680043ECBD /* ItlHalService.cpp in Sources */,
 				F8B210EF2A2EC2680043ECBD /* ItlIwx.cpp in Sources */,
+				D1FEFA22460F023E033EB0D7 /* ItlIwxAWDL.cpp in Sources */,
 				3A9DB8B460994F213E3BE28D /* ItlIwxMld.cpp in Sources */,
 				1BF6EBAC01596D2D096A673F /* ItlIwxApi86.cpp in Sources */,
 				F8B210F02A2EC2680043ECBD /* utils.cpp in Sources */,
@@ -3523,6 +3545,7 @@
 				F8D94CDB2B9ABFE20081A3C4 /* zutil.c in Sources */,
 				F8D94CDC2B9ABFE20081A3C4 /* ItlHalService.cpp in Sources */,
 				F8D94CDD2B9ABFE20081A3C4 /* ItlIwx.cpp in Sources */,
+				D1E7DD565B2A8160F650BB2F /* ItlIwxAWDL.cpp in Sources */,
 				14BA3EB9CA00385AEA097AC1 /* ItlIwxMld.cpp in Sources */,
 				05CE876E5DD1273BACA2257F /* ItlIwxApi86.cpp in Sources */,
 				F8D94CDE2B9ABFE20081A3C4 /* utils.cpp in Sources */,
@@ -3615,6 +3638,7 @@
 				F8D94CDB2B9ABFE20081A3C4 /* zutil.c in Sources */,
 				F8D94CDC2B9ABFE20081A3C4 /* ItlHalService.cpp in Sources */,
 				F8D94CDD2B9ABFE20081A3C4 /* ItlIwx.cpp in Sources */,
+				D3752EE8E0B17900ACE74DDC /* ItlIwxAWDL.cpp in Sources */,
 				14BA3EB9CA00385AEA097AC1 /* ItlIwxMld.cpp in Sources */,
 				05CE876E5DD1273BACA2257F /* ItlIwxApi86.cpp in Sources */,
 				F8D94CDE2B9ABFE20081A3C4 /* utils.cpp in Sources */,
