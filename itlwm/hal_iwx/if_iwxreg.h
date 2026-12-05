@@ -387,6 +387,17 @@ struct iwx_prph_scratch_rbd_cfg {
     __le32 reserved;
 } __packed; /* PERIPH_SCRATCH_RBD_CFG_S */
 
+struct iwx_prph_scratch_uefi_cfg {
+    __le64 base_addr;
+    __le32 size;
+    __le32 reserved;
+} __packed; /* PERIPH_SCRATCH_UEFI_CFG_S */
+
+struct iwx_prph_scratch_step_cfg {
+    __le32 mbx_addr_0;
+    __le32 mbx_addr_1;
+} __packed;
+
 /*
  * struct iwx_prph_scratch_ctrl_cfg - prph scratch ctrl and config
  * @version: version information of context info and HW
@@ -394,6 +405,8 @@ struct iwx_prph_scratch_rbd_cfg {
  * @pnvm_cfg: ror configuration
  * @hwm_cfg: hwm configuration
  * @rbd_cfg: default RX queue configuration
+ * @reduce_power_cfg: UEFI power reduction table
+ * @step_cfg: STEP mailbox configuration
  */
 struct iwx_prph_scratch_ctrl_cfg {
     struct iwx_prph_scratch_version version;
@@ -401,6 +414,8 @@ struct iwx_prph_scratch_ctrl_cfg {
     struct iwx_prph_scratch_pnvm_cfg pnvm_cfg;
     struct iwx_prph_scratch_hwm_cfg hwm_cfg;
     struct iwx_prph_scratch_rbd_cfg rbd_cfg;
+    struct iwx_prph_scratch_uefi_cfg reduce_power_cfg;
+    struct iwx_prph_scratch_step_cfg step_cfg;
 } __packed; /* PERIPH_SCRATCH_CTRL_CFG_S */
 
 /*
@@ -411,7 +426,9 @@ struct iwx_prph_scratch_ctrl_cfg {
  */
 struct iwx_prph_scratch {
     struct iwx_prph_scratch_ctrl_cfg ctrl_cfg;
-    __le32 reserved[16];
+    __le32 fseq_override;
+    __le32 step_analog_params;
+    __le32 reserved[8];
     struct iwx_context_info_dram dram;
 } __packed; /* PERIPH_SCRATCH_S */
 
@@ -502,6 +519,19 @@ struct iwx_context_info_gen3 {
     __le32 prph_scratch_size;
     __le32 reserved;
 } __packed; /* IPC_CONTEXT_INFO_S */
+
+static_assert(sizeof(struct iwx_prph_scratch_ctrl_cfg) == 84,
+              "BZ PRPH scratch control ABI");
+static_assert(offsetof(struct iwx_prph_scratch_ctrl_cfg, reduce_power_cfg) == 60,
+              "BZ PRPH scratch reduced-power offset");
+static_assert(offsetof(struct iwx_prph_scratch_ctrl_cfg, step_cfg) == 76,
+              "BZ PRPH scratch STEP offset");
+static_assert(offsetof(struct iwx_prph_scratch, dram) == 124,
+              "BZ PRPH scratch DRAM offset");
+static_assert(sizeof(struct iwx_prph_scratch) == 1660,
+              "BZ PRPH scratch ABI");
+static_assert(sizeof(struct iwx_context_info_gen3) == 104,
+              "BZ context-info ABI");
 
 #define IWX_MQ_RX_TABLE_SIZE    512
 

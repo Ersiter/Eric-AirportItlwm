@@ -2596,6 +2596,12 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     }
     prph_sc_ctrl->version.mac_id = htole16(mac_id);
     prph_sc_ctrl->version.size = htole16(sizeof(*prph_scratch) / 4);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        sc->sc_pcitag->setProperty("AirportItlwm-ScratchSize",
+            (uint32_t)sizeof(*prph_scratch), 32);
+        sc->sc_pcitag->setProperty("AirportItlwm-ScratchDramOffset",
+            (uint32_t)offsetof(struct iwx_prph_scratch, dram), 32);
+    }
     
     control_flags = IWX_PRPH_SCRATCH_RB_SIZE_4K;
     control_flags |= IWX_PRPH_SCRATCH_MTR_MODE;
@@ -2606,6 +2612,8 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
         htole64(sc->rxq.free_desc_dma.paddr);
     
     prph_sc_ctrl->control.control_flags = htole32(control_flags);
+    prph_sc_ctrl->step_cfg.mbx_addr_0 = 0;
+    prph_sc_ctrl->step_cfg.mbx_addr_1 = 0;
     
     /* allocate ucode sections in dram and set addresses */
     err = iwx_init_fw_sec(sc, fws, &prph_scratch->dram);
@@ -2646,6 +2654,9 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
         htole16(IWX_TFD_QUEUE_CB_SIZE(IWX_CMD_QUEUE_SIZE_GEN3));
     ctxt_info_gen3->mcr_size =
         htole16(IWX_RX_QUEUE_CB_SIZE(sc->rxq.count));
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        sc->sc_pcitag->setProperty("AirportItlwm-ContextInfoSize",
+            (uint32_t)sizeof(*ctxt_info_gen3), 32);
     
     /* Allocate IML. */
     if (!sc->sc_iml_len || sc->sc_iml_len > IWX_IML_MAX_LEN) {
@@ -2669,6 +2680,8 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     IWX_WRITE64(sc, IWX_CSR_IML_DATA_ADDR,
             sc->iml_dma.paddr);
     IWX_WRITE(sc, IWX_CSR_IML_SIZE_ADDR, sc->sc_iml_len);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        sc->sc_pcitag->setProperty("AirportItlwm-ImlSize", sc->sc_iml_len, 32);
 
     IWX_SETBITS(sc, IWX_CSR_CTXT_INFO_BOOT_CTRL,
             IWX_CSR_AUTO_FUNC_BOOT_ENA);
@@ -4769,7 +4782,7 @@ iwx_apm_init(struct iwx_softc *sc)
      */
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
         IWX_SETBITS(sc, IWX_CSR_GP_CNTRL,
-                    IWX_CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY |
+                    IWX_CSR_GP_CNTRL_REG_FLAG_BZ_MAC_ACCESS_REQ |
                     IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT);
         ready = IWX_CSR_GP_CNTRL_REG_FLAG_MAC_STATUS;
     } else {
@@ -5192,6 +5205,14 @@ iwx_stop_device(struct iwx_softc *sc)
 void ItlIwx::
 iwx_nic_config(struct iwx_softc *sc)
 {
+    /*
+     * CSR_HW_IF_CONFIG_REG aliases CSR_CTXT_INFO_BOOT_CTRL at offset 0 on
+     * BZ; never write the legacy MAC/PHY fields into the Gen3 boot-control
+     * register.
+     */
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        return;
+
     uint8_t radio_cfg_type, radio_cfg_step, radio_cfg_dash;
     uint32_t mask, val, reg_val = 0;
     
