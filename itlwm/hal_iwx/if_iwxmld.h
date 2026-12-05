@@ -530,7 +530,7 @@ static_assert(sizeof(iwx_mld_sta_cfg_cmd_v2) == 104, "MLD STA v2 command ABI");
 /* STA_CONFIG v3 (core 102+): 104 -> 112 bytes. cip/epp are v4-only, so 0. */
 struct iwx_mld_sta_cfg_cmd_v3 {
 	uint32_t sta_id;
-	uint32_t link_id;
+	uint32_t link_mask;
 	uint8_t peer_mld_address[ETHER_ADDR_LEN];
 	uint16_t reserved_for_peer_mld_address;
 	uint8_t peer_link_address[ETHER_ADDR_LEN];
@@ -564,6 +564,8 @@ struct iwx_mld_sta_cfg_cmd_v3 {
 } __packed; /* STA_CMD_API_S_VER_3 */
 static_assert(sizeof(iwx_mld_sta_cfg_cmd_v3) == 112,
     "MLD STA v3 command ABI");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, link_mask) == 4,
+    "MLD STA v3 link_mask offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, cip_defer) == 52,
     "MLD STA v3 cip_defer offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, htc_flags) == 92,

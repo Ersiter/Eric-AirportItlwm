@@ -2931,8 +2931,7 @@ iwx_read_firmware(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPILimit", sc->sc_be.max_api, 32);
     int err = ENOENT;
     sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "pending");
-    for (unsigned pass = 0; pass < 2; pass++) {
-    for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index, pass != 0); ++index) {
+    for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index); ++index) {
         sc->sc_fwname = sc->sc_be.firmware;
         XYLogE("BE firmware candidate %s PNVM %s\n", sc->sc_fwname, sc->sc_be.pnvm);
         if (getFWDescByName(sc->sc_fwname) == NULL || getFWDescByName(sc->sc_be.pnvm) == NULL) {
@@ -2957,12 +2956,13 @@ iwx_read_firmware(struct iwx_softc *sc)
         }
         if (!err) {
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
+            if (sc->sc_fw_api >= 102)
+                sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-only");
             sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", sc->sc_be.pnvm);
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareCandidateIndex", index, 32);
             sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "loaded");
             return 0;
         }
-    }
     }
     if (err) {
         uint32_t api_limit = sc->sc_be.max_api ? sc->sc_be.max_api : 92;
@@ -6392,10 +6392,10 @@ iwx_setup_he_rates(struct iwx_softc *sc)
             IWX_MLD_LINK_CONFIG_CMD);
         uint8_t sta_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD);
-        mld_he_api = mac_version == 2 &&
-            (link_version == 1 || link_version == 2 ||
+        mld_he_api = mac_version >= 2 && mac_version <= 4 &&
+            (link_version == 1 || link_version == 2 || link_version == 8 ||
                 link_version == IWX_FW_CMD_VER_UNKNOWN) &&
-            (sta_version == 1 || sta_version == 2 ||
+            (sta_version == 1 || sta_version == 2 || sta_version == 3 ||
                 sta_version == IWX_FW_CMD_VER_UNKNOWN);
     } else {
         version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
@@ -6446,6 +6446,8 @@ iwx_setup_he_rates(struct iwx_softc *sc)
         CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) >= IWL_CFG_RF_TYPE_FM &&
         (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD) == 2 ||
+         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+            IWX_MLD_STA_CONFIG_CMD) == 3 ||
          iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD) == 1 ||
          iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
@@ -9978,7 +9980,7 @@ iwx_phy_ctxt_cmd(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     struct ieee80211_channel *chan = ctxt->channel;
     
     uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
-    if (phy_ver == 3 || phy_ver == 4 || phy_ver == 5)
+    if (phy_ver == 3 || phy_ver == 4 || phy_ver == 5 || phy_ver == 6)
         return iwx_phy_ctxt_cmd_v3(sc, ctxt, chains_static,
                                    chains_dynamic, action, apply_time);
     

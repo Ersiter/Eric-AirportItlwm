@@ -1659,6 +1659,8 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
         memset(&sta_v3, 0, sizeof(sta_v3));
         // v2 and v3 share the layout through 96; only the tail moved.
         memcpy(&sta_v3, &sta_cmd, sizeof(sta_cmd));
+        // v3 carries a bitmask, not a link id (upstream requires one bit).
+        sta_v3.link_mask = htole32(1U << link_slot);
         return iwx_send_cmd_pdu(sc,
             IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, sizeof(sta_v3), &sta_v3);
@@ -1752,6 +1754,9 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
     }
     if (in->in_ni.ni_flags & IEEE80211_NODE_EHTOP)
         changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
+    // LINK v3 removed puncture from this command; do not ask for a dead field.
+    if (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) >= 3)
+        changes &= ~IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
 
     memset(&link_cmd, 0, sizeof(link_cmd));
     iwx_mld_modify_link_fill(sc, in, &link_cmd, changes,
@@ -1806,9 +1811,19 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
     cmd.action = htole32(action);
 
     if (action == IWX_FW_CTXT_ACTION_REMOVE) {
-        err = iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
+        if (mac_ver == 4) {
+            struct iwx_mld_mac_config_cmd_v4 v4;
+            memset(&v4, 0, sizeof(v4));
+            v4.id_and_color = cmd.id_and_color;
+            v4.action = cmd.action;
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(v4), &v4);
+        } else {
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(cmd), &cmd);
+        }
         if (!err)
             sc->sc_mld_mac_associated = 0;
         return err;
@@ -2449,7 +2464,7 @@ iwx_mld_auth(struct iwx_softc *sc)
     int link_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
 
     if (ic->ic_opmode != IEEE80211_M_STA ||
-        (link_version != 1 && link_version != 2 &&
+        (link_version != 1 && link_version != 2 && link_version != 8 &&
             link_version != IWX_FW_CMD_VER_UNKNOWN) ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
         return ENOTSUP;

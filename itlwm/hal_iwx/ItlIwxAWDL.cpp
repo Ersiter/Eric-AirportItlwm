@@ -2561,6 +2561,7 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
             struct iwx_mld_sta_cfg_cmd_v3 v3;
             memset(&v3, 0, sizeof(v3));
             memcpy(&v3, &cmd, sizeof(cmd));
+            v3.link_mask = htole32(1U << IWX_LISTENER_LINK_ID);
             err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
                 IWX_MLD_STA_CONFIG_CMD), 0, sizeof(v3), &v3);
         } else {

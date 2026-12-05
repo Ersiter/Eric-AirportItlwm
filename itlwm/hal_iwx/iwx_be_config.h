@@ -56,8 +56,6 @@ struct Selection {
     unsigned max_api;
     unsigned selected_api;
     char prefix[40];
-    char alt_prefix[40];
-    bool has_alt;
     char firmware[64];
     char pnvm[64];
 };
@@ -78,17 +76,6 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
         return false;
     int length = snprintf(selection.prefix, sizeof(selection.prefix), "iwlwifi-%s-%c0-%s%s-%c0",
         selection.family == GL ? "gl" : "bz", 'a' + step, rf, cdb ? "4" : "", 'a' + rfstep);
-    /*
-     * BZ keeps the bz prefix first (shipped 92 assets and field logs), with a
-     * gl fallback matching the upstream BZ registration. Only FM/non-CDB
-     * combinations exist under the gl names.
-     */
-    selection.has_alt = false;
-    if (selection.family == BZ && CSR_HW_RFID_TYPE(rfid) == IWL_CFG_RF_TYPE_FM && !cdb) {
-        int alt = snprintf(selection.alt_prefix, sizeof(selection.alt_prefix),
-            "iwlwifi-gl-%c0-%s-%c0", 'a' + step, rf, 'a' + rfstep);
-        selection.has_alt = alt > 0 && (unsigned)alt < sizeof(selection.alt_prefix);
-    }
     return length > 0 && (unsigned)length < sizeof(selection.prefix);
 }
 
@@ -118,15 +105,13 @@ inline unsigned apiAt(const Selection &selection, unsigned index)
     return 0;
 }
 
-inline bool candidate(Selection &selection, unsigned index, bool alt = false)
+inline bool candidate(Selection &selection, unsigned index)
 {
-    const char *prefix = alt ? selection.alt_prefix : selection.prefix;
-    if (alt && !selection.has_alt)
-        return false;
     unsigned api = apiAt(selection, index);
     if (!api)
         return false;
     selection.selected_api = api;
+    const char *prefix = selection.prefix;
     if (api >= 100)
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
     else
