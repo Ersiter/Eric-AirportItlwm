@@ -2434,15 +2434,17 @@ ownChannelAt(uint16_t seq) const
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
     /*
-     * With a 5 GHz home link, announce every macOS slot except entry 0 as
-     * unavailable. Peers then keep data on the home channel instead of
+     * With an MLD 5 GHz data home, announce every macOS slot except entry 0
+     * as unavailable. Peers then keep data on the home channel instead of
      * following us into a ch6 discovery window; entry 0 keeps macOS's own
-     * channel so discovery still works.
+     * channel. ic_awdl_home_chan stays the infrastructure/homeOnly field, so
+     * iwn (home=6) keeps its previous announcement.
      */
-    if (c->channel && ic && ic->ic_awdl_home_chan) {
-        if (c->channel != ic->ic_awdl_home_chan && channelSequenceIndex(seq) != 0)
+    if (c->channel && ic && ic->ic_awdl_announce_home_chan) {
+        if (c->channel != ic->ic_awdl_announce_home_chan && channelSequenceIndex(seq) != 0)
             return 0;
-        return c->channel == ic->ic_awdl_home_chan ? ic->ic_awdl_home_chan : (uint8_t)c->channel;
+        return c->channel == ic->ic_awdl_announce_home_chan ?
+            ic->ic_awdl_announce_home_chan : (uint8_t)c->channel;
     }
     // A standing link cannot follow the rest of the system's hopping sequence. Keep idle slots.
     if (c->channel && ic && ic->ic_awdl_listener_chan)
@@ -3685,7 +3687,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
                         continue;
                     const uint64_t gateLimitUs = ItlAWDL::sendGateHoldLimitUs(
-                        toScheduleView(peer), fTxChan, ic->ic_awdl_home_chan);
+                        toScheduleView(peer), fTxChan, ic->ic_awdl_announce_home_chan, txUs);
                     if (frameRetryAt == txUs) {
                         peer.gateHoldState.step(false, txUs, gateLimitUs);
                     } else {

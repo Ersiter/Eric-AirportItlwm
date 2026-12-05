@@ -163,7 +163,7 @@ inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uin
 // Idle/low-duty peers (1-2 slots per 16-entry ~1.05s cycle) are away > 450 ms between visits.
 // Allow send-gate holds up to one full peer cycle before forced resume (clamped at 1.5s).
 inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
-    uint8_t homeChan = 0) {
+    uint8_t homeChan = 0, uint64_t nowUs = 0) {
     if (!validSchedule(peer) || !chan || countChannelEntries(peer, chan) == 0)
         return kPeerPauseCeilingUs;
     const uint64_t cycleUs = static_cast<uint64_t>(peer.slotUs) * kPeerSeqEntries + kPeerResumeLateUs + 2000;
@@ -172,14 +172,26 @@ inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
         return kPeerPauseCeilingUs;
     /*
      * A 5 GHz home link is the data channel. When the peer's 16-slot plan also
-     * visits the 2.4 GHz discovery channel, holding our queue through a full
-     * peer cycle is the 0.5-1 s data gap behind the PTO spikes. Cap that hold
-     * to the normal pause ceiling and reopen at the next home slot; the
-     * announced non-home slots already stay unavailable.
+     * visits the 2.4 GHz discovery channel, shorten the hold only if the peer
+     * reaches home again within the pause ceiling. Otherwise keep the normal
+     * hold: releasing early would transmit to a peer that is not there.
      */
     if (homeChan && homeChan != 6 &&
-        countChannelEntries(peer, 6) && countChannelEntries(peer, homeChan))
-        return limit > kPeerPauseMaxUs ? kPeerPauseMaxUs : limit;
+        countChannelEntries(peer, 6) && countChannelEntries(peer, homeChan)) {
+        int64_t slot = slotIndexAt(peer, nowUs);
+        for (unsigned step = 0; step < kPeerSeqEntries; ++step, ++slot) {
+            if (peerChannelForSlot(peer, slot) != homeChan)
+                continue;
+            const int64_t start = peer.refUs + slot * static_cast<int64_t>(peer.slotUs);
+            if (start <= static_cast<int64_t>(nowUs))
+                continue;
+            const uint64_t waitUs = static_cast<uint64_t>(start) - nowUs +
+                kPeerResumeLateUs + 2000;
+            if (waitUs > kPeerPauseMaxUs)
+                break;
+            return waitUs < limit ? waitUs : limit;
+        }
+    }
     return limit;
 }
 
