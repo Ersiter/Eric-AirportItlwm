@@ -401,6 +401,7 @@ public:
     int    iwx_send_cmd(struct iwx_softc *, struct iwx_host_cmd *);
     int    iwx_send_cmd_impl(struct iwx_softc *, struct iwx_host_cmd *);
     int    iwx_wait_notification(struct iwx_softc *, int *, int, uint32_t);
+    void   iwx_bz_boot_snapshot(struct iwx_softc *, const char *);
     int    iwx_send_cmd_pdu(struct iwx_softc *, uint32_t, uint32_t, uint16_t,
             const void *);
     int    iwx_send_cmd_status(struct iwx_softc *, struct iwx_host_cmd *,

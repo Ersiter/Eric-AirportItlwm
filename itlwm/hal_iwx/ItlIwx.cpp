@@ -2936,6 +2936,15 @@ iwx_read_firmware(struct iwx_softc *sc)
             return 0;
         }
     }
+    if (err) {
+        XYLogE("BE firmware: no usable %s ucode/PNVM pair (api limit %u)\n",
+            sc->sc_be.prefix, sc->sc_be.max_api);
+        if (sc->sc_be.family == IwxBE::BZ) {
+            XYLogE("BZ needs iwlwifi-bz-b0-*-<api>.ucode for api 102..109 "
+                "(92 is the only bundled revision) plus its matching PNVM\n");
+            err = ENOTSUP;
+        }
+    }
     return err;
 }
 
@@ -7182,6 +7191,29 @@ iwx_wait_notification(struct iwx_softc *sc, int *value, int bits, uint32_t milli
     return generation == sc->sc_generation ? 0 : ENXIO;
 }
 
+void ItlIwx::
+iwx_bz_boot_snapshot(struct iwx_softc *sc, const char *when)
+{
+    uint32_t scratch = IWX_READ(sc, IWX_CSR_FUNC_SCRATCH);
+    uint32_t gp = IWX_READ(sc, IWX_CSR_GP_CNTRL);
+    uint32_t iml = IWX_READ(sc, IWX_CSR_IML_SIZE_ADDR);
+    uint32_t stage = 0, ipc = 0;
+
+    if (sc->prph_info_dma.vaddr) {
+        struct iwx_prph_info *info =
+            (struct iwx_prph_info *)sc->prph_info_dma.vaddr;
+        stage = le32toh(info->boot_stage_mirror);
+        ipc = le32toh(info->ipc_status_mirror);
+    }
+    sc->sc_pcitag->setProperty("AirportItlwm-BootFuncScratch", scratch, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-BootGpControl", gp, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-BootImlSizeReadback", iml, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-BootPrphStage", stage, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-BootIpcStatus", ipc, 32);
+    XYLogE("BZ %s: FUNC_SCRATCH=0x%x (want 0x%x) GP_CNTRL=0x%x IML_SIZE=%u boot_stage=%u ipc=0x%x\n",
+        when, scratch, IWX_CSR_FUNC_SCRATCH_INIT_VALUE, gp, iml, stage, ipc);
+}
+
 int ItlIwx::
 iwx_load_firmware(struct iwx_softc *sc)
 {
@@ -7203,6 +7235,15 @@ iwx_load_firmware(struct iwx_softc *sc)
         return err;
     }
     
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        /*
+         * Let ROM fetch the context before sampling the boot handshake.
+         * These registers tell us whether the 2 s ALIVE wait can succeed
+         * instead of leaving only a timeout as the failure signal.
+         */
+        DELAY(10000);
+        iwx_bz_boot_snapshot(sc, "post-kick");
+    }
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "wait-alive");
     err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 2000);
     if (err == ENXIO)
@@ -7213,6 +7254,8 @@ iwx_load_firmware(struct iwx_softc *sc)
 #ifdef AIRPORT_VTD
         sc->sc_dmat->deferRecycling();
 #endif
+        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+            iwx_bz_boot_snapshot(sc, "wait-alive-fail");
         if (iwx_nic_lock(sc)) {
             XYLog("SecBoot CPU1 Status: 0x%x, CPU2 Status: 0x%x\n",
                   iwx_read_umac_prph(sc, IWX_UMAG_SB_CPU_1_STATUS),
