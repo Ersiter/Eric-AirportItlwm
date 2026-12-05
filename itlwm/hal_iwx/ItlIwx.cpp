@@ -263,6 +263,20 @@ int iwx_debug = 1;
 #define DPRINTF(x)    do { ; } while (0)
 #endif
 
+bool ItlIwx::init()
+{
+    if (!ItlHalService::init())
+        return false;
+    /*
+     * iwx_softc is held by value. Zero it once at object init, before any
+     * start() path can read it (including failures before
+     * initWithController()) or store ic_event_handler / boot-arg flags.
+     */
+    bzero(&com, sizeof(com));
+    com.sc_msix = 0;
+    return true;
+}
+
 bool ItlIwx::attach(IOPCIDevice *device)
 {
     com.sc_aux_roc_fail_streak = 0;
@@ -628,14 +642,6 @@ bool ItlIwx::
 initWithController(IOEthernetController *controller, IOWorkLoop *workloop,
     IOCommandGate *commandGate)
 {
-    /*
-     * iwx_softc is held by value and was never zeroed. Clear it once here,
-     * before attach() relies on fields such as sc_msix, and before
-     * AirportItlwm::start() stores the event handler / boot-arg user flags
-     * into sc_ic. Any later re-init starts from a clean softc again.
-     */
-    bzero(&com, sizeof(com));
-    com.sc_msix = 0;
     if (!ItlHalService::initWithController(controller, workloop, commandGate))
         return false;
     memset(&wowConfig, 0, sizeof(wowConfig));

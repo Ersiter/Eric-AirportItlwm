@@ -150,6 +150,7 @@ public:
     bool initWithController(IOEthernetController *, IOWorkLoop *,
         IOCommandGate *) override;
     void free() override;
+    bool init() override;
     virtual bool attach(IOPCIDevice *device) override;
     virtual void detach(IOPCIDevice *device) override;
     IOReturn enable(IONetworkInterface *netif) override;
