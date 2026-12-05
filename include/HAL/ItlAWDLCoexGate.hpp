@@ -162,13 +162,25 @@ inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uin
 
 // Idle/low-duty peers (1-2 slots per 16-entry ~1.05s cycle) are away > 450 ms between visits.
 // Allow send-gate holds up to one full peer cycle before forced resume (clamped at 1.5s).
-inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan) {
+inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
+    uint8_t homeChan = 0) {
     if (!validSchedule(peer) || !chan || countChannelEntries(peer, chan) == 0)
         return kPeerPauseCeilingUs;
     const uint64_t cycleUs = static_cast<uint64_t>(peer.slotUs) * kPeerSeqEntries + kPeerResumeLateUs + 2000;
+    const uint64_t limit = cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
     if (cycleUs < kPeerPauseCeilingUs)
         return kPeerPauseCeilingUs;
-    return cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
+    /*
+     * A 5 GHz home link is the data channel. When the peer's 16-slot plan also
+     * visits the 2.4 GHz discovery channel, holding our queue through a full
+     * peer cycle is the 0.5-1 s data gap behind the PTO spikes. Cap that hold
+     * to the normal pause ceiling and reopen at the next home slot; the
+     * announced non-home slots already stay unavailable.
+     */
+    if (homeChan && homeChan != 6 &&
+        countChannelEntries(peer, 6) && countChannelEntries(peer, homeChan))
+        return limit > kPeerPauseMaxUs ? kPeerPauseMaxUs : limit;
+    return limit;
 }
 
 // Evaluate whether sending to peer should pause at nowUs (including 3ms early / 1ms late margins),
