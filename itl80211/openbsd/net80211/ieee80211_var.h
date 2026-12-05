@@ -729,6 +729,7 @@ struct ieee80211com {
     volatile uint32_t ic_awdl_tx_submit_count;
     volatile uint32_t ic_awdl_tx_completion_count;
     volatile uint32_t ic_awdl_tx_completion_fail_count;
+    volatile uint32_t ic_awdl_tx_completion_fail_last;
     volatile uint32_t ic_awdl_tx_completion_mismatch_count;
     volatile uint32_t ic_awdl_tx_completion_unattributed_count;
     struct ieee80211_awdl_listen_record ic_awdl_listen_records[IEEE80211_AWDL_LISTEN_RECORDS];

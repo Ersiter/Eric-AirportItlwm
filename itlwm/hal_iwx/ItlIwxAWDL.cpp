@@ -447,8 +447,10 @@ iwx_awdl_record_completion(struct iwx_softc *sc, int qid, int statusSlot, int fr
         memset(record->addr1, 0, sizeof(record->addr1));
         memset(record->addr2, 0, sizeof(record->addr2));
     }
-    if (attributed && !iwx_tx_status_is_acked(responseStatus))
+    if (attributed && !iwx_tx_status_is_acked(responseStatus)) {
+        __atomic_store_n(&ic->ic_awdl_tx_completion_fail_last, responseStatus, __ATOMIC_RELAXED);
         __sync_add_and_fetch(&ic->ic_awdl_tx_completion_fail_count, 1);
+    }
     if ((record->expected_sta != 0xff &&
          (record->expected_sta & 0xf) != record->reported_sta) ||
         (record->expected_tid != 0xff &&
