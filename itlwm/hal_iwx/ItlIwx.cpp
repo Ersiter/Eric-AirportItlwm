@@ -2951,12 +2951,18 @@ iwx_read_firmware(struct iwx_softc *sc)
         }
     }
     if (err) {
-        XYLogE("BE firmware: no usable %s ucode/PNVM pair (api limit %u)\n",
-            sc->sc_be.prefix, sc->sc_be.max_api);
-        if (sc->sc_be.family == IwxBE::BZ) {
-            XYLogE("BZ needs iwlwifi-bz-b0-*-<api>.ucode for api 102..109 "
-                "(92 is the only bundled revision) plus its matching PNVM\n");
-            err = ENOTSUP;
+        uint32_t api_limit = sc->sc_be.max_api ? sc->sc_be.max_api : 92;
+        if (err == ENOENT) {
+            XYLogE("BE firmware: no usable %s ucode/PNVM pair (api limit %u)\n",
+                sc->sc_be.prefix, api_limit);
+            if (sc->sc_be.family == IwxBE::BZ) {
+                XYLogE("BZ needs iwlwifi-bz-b0-*-<api>.ucode for api 102..109 "
+                    "(92 is the only bundled revision) plus its matching PNVM\n");
+                err = ENOTSUP;
+            }
+        } else {
+            XYLogE("BE firmware: %s load/parse/ABI failed: err=%d (api limit %u)\n",
+                sc->sc_be.prefix, err, api_limit);
         }
     }
     return err;
