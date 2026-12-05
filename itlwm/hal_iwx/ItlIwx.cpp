@@ -293,6 +293,7 @@ bool ItlIwx::attach(IOPCIDevice *device)
     com.sc_mcc_last_valid = 0;
     com.sc_mcc_profile_synced = 0;
     com.sc_mcc_echo_valid = 0;
+    com.sc_mcc_poll_us = 0;
     pci.pa_tag = device;
     pci.workloop = getMainWorkLoop();
     wowSupported = device->hasPCIPowerManagement(
@@ -16228,6 +16229,7 @@ iwx_init_hw(struct iwx_softc *sc)
          * or the boot argument when one was given. Choosing one of the three
          * skipped the first step after every re-init.
          */
+        sc->sc_mcc_poll_us = iwx_uptime_us();
         err = iwx_send_update_mcc_cmd(sc, "ZZ",
             isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
             isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_LAR_MULTI_MCC) ?

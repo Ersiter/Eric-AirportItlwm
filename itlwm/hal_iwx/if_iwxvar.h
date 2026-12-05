@@ -989,6 +989,7 @@ struct iwx_softc {
     char sc_mcc_echo[2];           /* last country a firmware notice was answered for while associated */
     long sc_mcc_echo_sec;
     int sc_mcc_echo_valid;
+    uint64_t sc_mcc_poll_us;
     char sc_mcc_request[3];
     uint8_t sc_mcc_source;
     int sc_mcc_request_pending;

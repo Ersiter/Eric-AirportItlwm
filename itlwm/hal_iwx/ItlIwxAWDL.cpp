@@ -824,6 +824,27 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
          !iwx_awdl_standalone_roc(sc)) ||
         (ic->ic_flags & IEEE80211_F_BGSCAN))
         return EBUSY;
+    // As in ForbiddenItlwm, re-read an unresolved domain when firmware sends no country notice.
+    const uint64_t pollNow = iwx_uptime_us();
+    if (ic->ic_state == IEEE80211_S_RUN && sc->sc_driver_ready && sc->sc_nvm.lar_enabled &&
+        iwx_awdl_listener_is_up(sc) && !sc->sc_mcc_fixed &&
+        (!sc->sc_fw_mcc[0] || !memcmp(sc->sc_fw_mcc, "00", 2) || !memcmp(sc->sc_fw_mcc, "ZZ", 2)) &&
+        pollNow - sc->sc_mcc_poll_us >= 30000000ULL) {
+        const int s = splnet();
+        const bool pending = sc->sc_mcc_request_pending;
+        if (!pending) {
+            memcpy(sc->sc_mcc_request, "ZZ", sizeof(sc->sc_mcc_request));
+            sc->sc_mcc_source =
+                isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
+                isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_LAR_MULTI_MCC) ?
+                    IWX_MCC_SOURCE_GET_CURRENT : IWX_MCC_SOURCE_OLD_FW;
+            sc->sc_mcc_request_pending = 1;
+            sc->sc_mcc_poll_us = pollNow;
+        }
+        splx(s);
+        if (!pending)
+            that->iwx_add_task(sc, systq, &sc->mcc_task);
+    }
 #ifdef AIRPORT_WCL
     if (ic->ic_wcl_scan_requested) {
         const uint64_t gateNow = iwx_uptime_us();
