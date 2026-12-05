@@ -3342,7 +3342,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         packedOut = 1;
         const auto *snap = frame + hdr + 2;
         const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
-        static uint8_t aggregate[11454]; // work loop only
+        static uint8_t aggregate[3839]; // work loop only
         const size_t maxLen = MIN(limit, sizeof(aggregate));
         const size_t outer = hdr + 2;
         const size_t firstBody = frameLength - outer;
@@ -3371,7 +3371,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         size_t pos = outer + firstPadded;
         unsigned subCount = 1;
 
-        for (unsigned idx = startIndex; idx < totalCount && subCount < 7; ++idx) {
+        for (unsigned idx = startIndex; idx < totalCount && subCount < 2; ++idx) {
             const size_t subLen = lengthAt(idx);
             const size_t subBody = subLen >= sizeof(eh) ? subLen - sizeof(eh) + 16 : 0;
             if (!subBody || now - queuedAt(idx) > kDataMaxAgeUs)
@@ -3496,20 +3496,19 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             publishCoexGateState();
 
-            /* 180us QUIC micro-coalescing (RTLAirLink-style): hold small trailing batches
-             * of bulk data frames (>= 1200B) up to 180us to fill 7935B/11454B A-MSDUs.
-             * Small control/ACK frames (< 1200B) always transmit immediately with 0 added latency. */
+            /* 100us micro-coalescing for lone bulk data frames (>= 1200B) to pair into
+             * a 2-subframe 3839B A-MSDU. Small control/ACK frames always transmit immediately. */
             if (sky && qos && !group && !lowLatency && ic->ic_awdl_tx_amsdu_limit &&
-                length >= 1200 && (count - i) <= 3 && fTxEndUs > txUs + 3000 &&
-                txUs >= queuedUs && (txUs - queuedUs) < 180 &&
-                ic->ic_awdl_tx_amsdu_limit(ic, eh) >= 7000) {
-                frameRetryAt = queuedUs + 180;
+                length >= 1200 && i + 1 == count && fTxEndUs > txUs + 3000 &&
+                txUs >= queuedUs && (txUs - queuedUs) < 100 &&
+                ic->ic_awdl_tx_amsdu_limit(ic, eh) >= 3000) {
+                frameRetryAt = queuedUs + 100;
                 return EAGAIN;
             }
 
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
-            if (!result && qos && sky && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
+            if (!result && qos && sky && length >= 600 && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
                 unsigned aggregated = 1;
                 const int aggregateError = tryAggregate(i + 1, count, eh, frameLength, aggregated);
                 if (!aggregateError && aggregated > 1) {
