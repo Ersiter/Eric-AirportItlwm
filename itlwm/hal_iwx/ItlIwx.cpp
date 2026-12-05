@@ -318,6 +318,12 @@ bool ItlIwx::attach(IOPCIDevice *device)
              * rings/DMA through its fail labels.
              */
             XYLogE("attach unwind (ifattach=0)\n");
+            if (com.sc_taskq_inited) {
+                com.sc_taskq_inited = false;
+                taskq_destroy(systq);
+                taskq_destroy(com.sc_nswq);
+                com.sc_nswq = NULL;
+            }
             releaseAll();
         }
         return false;
@@ -364,8 +370,12 @@ detach(IOPCIDevice *device)
     timeout_free(&sc->sc_mld_tpt_timer);
 #ifdef AIRPORT_VTD
     releaseAll();
-    taskq_destroy(systq);
-    taskq_destroy(com.sc_nswq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+        taskq_destroy(com.sc_nswq);
+        com.sc_nswq = NULL;
+    }
 #endif
     
     for (int txq_i = 0; txq_i < nitems(sc->txq); txq_i++)
@@ -397,8 +407,12 @@ detach(IOPCIDevice *device)
         ieee80211_ifdetach(ifp);
     }
 #ifndef AIRPORT_VTD
-    taskq_destroy(systq);
-    taskq_destroy(com.sc_nswq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+        taskq_destroy(com.sc_nswq);
+        com.sc_nswq = NULL;
+    }
 #endif
     releaseAll();
 }
@@ -20344,6 +20358,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
     
     taskq_init();
+    sc->sc_taskq_inited = true;
     sc->sc_nswq = taskq_create("iwxns", 1, IPL_NET, 0);
     if (sc->sc_nswq == NULL)
         goto fail4;
