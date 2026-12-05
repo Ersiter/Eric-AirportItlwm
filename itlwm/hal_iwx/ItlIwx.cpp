@@ -4214,6 +4214,7 @@ iwx_tx_ring_init(struct iwx_softc *sc, struct iwx_tx_ring *ring, int size)
         high_mark = 2;
     ring->hi_mark = ring->ring_count - high_mark;
     ring->queued = 0;
+    ring->awdl_tx_backpressure = false;
     ring->cur = 0;
     ring->tail = 0;
 }
@@ -4347,6 +4348,7 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
     sc->qfullmsk.clear(ring->qid);
     sc->sc_tx_timer[ring->qid] = 0;
     ring->queued = 0;
+    ring->awdl_tx_backpressure = false;
     ring->cur = 0;
     ring->tail = 0;
 }
@@ -8985,6 +8987,17 @@ iwx_awdl_tx_queue(const struct iwx_softc *sc, int qid)
         iwx_awdl_peer_tx_queue(sc, qid));
 }
 
+static void
+iwx_awdl_notify_tx_reclaim(struct iwx_softc *sc, struct iwx_tx_ring *ring)
+{
+    if (!ring->awdl_tx_backpressure || !iwx_awdl_tx_queue(sc, ring->qid))
+        return;
+    ring->awdl_tx_backpressure = false;
+    auto *ic = &sc->sc_ic;
+    if (ic->ic_awdl_tx_reclaim)
+        ic->ic_awdl_tx_reclaim(ic);
+}
+
 /* iwl_txq_progress / iwl_pcie_freeze_txq_timer: freeze only the owned queue,
  * retaining its remaining timeout until the radio or peer resumes. */
 static bool
@@ -9089,6 +9102,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
             iwx_mld_m4_complete_reclaimed(&sc->sc_ic, ring, next, true);
         iwx_ampdu_txq_advance(sc, ring, next);
         if (awdl && ring->queued < queued) {
+            iwx_awdl_notify_tx_reclaim(sc, ring);
             reclaimedAwdl = true;
             if (mld) {
                 uint8_t sta, tid;
@@ -9470,7 +9484,10 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         if (awdlStatusKnown)
             iwx_rx_tx_cmd_single(sc, pkt, txd, awdlQueue);
         DPRINTFN(3, ("%s tid=%d ssn=%d idx=%d\n", __FUNCTION__, tid, ssn, idx));
+        const int queued = ring->queued;
         iwx_ampdu_txq_advance(sc, ring, idx);
+        if (awdlQueue && ring->queued < queued)
+            iwx_awdl_notify_tx_reclaim(sc, ring);
         iwx_clear_oactive(sc, ring);
     }
 }

@@ -763,6 +763,7 @@ struct ieee80211com {
     uint32_t        ic_awdl_ba_resp_sent;
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
     uint8_t         ic_awdl_local_channel_slots[3]; /* same channels, in the native sequence */
+    void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);
     bool            (*ic_awdl_service_ba)(struct ieee80211com *);

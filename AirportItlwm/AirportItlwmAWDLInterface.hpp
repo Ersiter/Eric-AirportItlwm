@@ -232,7 +232,8 @@ private:
     uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
         bool shortFrame = false, ItlAWDL::SendGateReason *reasonOut = nullptr,
         uint64_t marginOverrideUs = 0) const;
-    void kickDataTx(uint64_t now, const uint8_t *destination);
+    void kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen = 0,
+                    bool lowLatency = false);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
     void scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
@@ -300,6 +301,7 @@ private:
     uint64_t fHuntStartUs;
     uint64_t fHuntNextUs;
     uint64_t fListenNextHuntGapUs;
+    uint64_t fLastRxChanListenUs = 0;
     struct PeerSchedule {
         ether_addr mac;
         uint64_t seenUs;
@@ -367,7 +369,9 @@ private:
     // during each aligned listen dwell.
     static void txTimerFired(OSObject *owner, IOTimerEventSource *sender);
     void scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs);
+    uint64_t nextMiTxUs(uint64_t now);
     void scheduleTxTimer();
+    void setTxReclaimHook(bool enabled);
     uint64_t updatePeerPauses(ieee80211com *ic, uint64_t now);
     int sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
         const uint8_t *payload, size_t payloadLen);
@@ -450,13 +454,15 @@ private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
     uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs, fTxBackoffUntilUs;
-    uint8_t fTxPending;              // Pending PSF, data and MI events
+    uint8_t fTxPending;              // Pending data and BA events
+    bool fTxPeriodicSync = false;
+    uint64_t fNextPsfUs = 0, fPsfRetryUs = 0;
+    int64_t fNextMiSlotK = 0;
     uint32_t fTxMIOffsetUs;
     uint64_t fTxMIRetryUs = 0;
     uint32_t fTxMIBitmap;
     bool fMIFresh;                  // the MI content changed and has not gone out yet
     uint64_t fTxMIFirst;            // changed MIs sent at the start of a window
-    uint8_t fTxMISlot;
     uint64_t fTxSlotUs;
     uint16_t fTxSeq;                // 802.11 sequence number
     uint32_t fMasterChannel;        // setAWDL_MASTER_CHANNEL

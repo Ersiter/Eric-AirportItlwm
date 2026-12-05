@@ -270,7 +270,8 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
     const uint64_t now = planeHostUs();
     UInt32 accepted = 0;
     uint8_t firstDst[6] = {};
-    bool hasFirstDst = false;
+    bool hasMultipleDsts = false;
+    size_t minLen = kTxFrameMax;
     for (; accepted < count; accepted++) {
         auto *packet = (IOSkywalkPacket *)packets[accepted];
         const UInt32 length = packet ? itlSkywalkPacketGetDataLength(packet) : 0;
@@ -282,10 +283,12 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
                 self->pushTx(bytes + offset, length, now));
         if (!acceptedFrame)
             break;
-        if (!hasFirstDst) {
+        if (!accepted)
             memcpy(firstDst, bytes + offset, sizeof(firstDst));
-            hasFirstDst = true;
-        }
+        else if (!hasMultipleDsts && memcmp(firstDst, bytes + offset, sizeof(firstDst)))
+            hasMultipleDsts = true;
+        if (length < minLen)
+            minLen = length;
     }
     if (!accepted)
         return 0;
@@ -303,7 +306,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         }
     }
     if (self->fTxNotify)
-        self->fTxNotify(self->fOwner, now, hasFirstDst ? firstDst : nullptr);
+        self->fTxNotify(self->fOwner, now, hasMultipleDsts ? nullptr : firstDst, minLen);
     return accepted;
 }
 

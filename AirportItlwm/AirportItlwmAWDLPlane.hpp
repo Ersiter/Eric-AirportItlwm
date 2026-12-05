@@ -25,7 +25,7 @@ public:
     enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
     typedef bool (*TxHandler)(OSObject *, const uint8_t *, size_t);
 
-    using TxNotifyFn = void (*)(OSObject *owner, uint64_t nowUs, const uint8_t *destination);
+    using TxNotifyFn = void (*)(OSObject *owner, uint64_t nowUs, const uint8_t *destination, size_t minLen);
 
     bool start(OSObject *owner, IOSkywalkEthernetInterface *interface,
                IOWorkLoop *loop, const uint8_t *mac, TxNotifyFn txNotify = nullptr);

@@ -3249,7 +3249,11 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         ic->ic_awdl_tx_busy++;
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 5);
-        return unicastData && (standing || (legacy && qid == legacy->qid)) ? EINPROGRESS : EAGAIN;
+        if (isData) {
+            sc->txq[qid].awdl_tx_backpressure = true;
+            return ENOBUFS;
+        }
+        return EAGAIN;
     }
     if (err) {
         ic->ic_awdl_tx_err++;

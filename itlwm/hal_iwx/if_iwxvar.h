@@ -405,6 +405,7 @@ struct iwx_tx_ring {
     unsigned int    low_mark;
 	int			qid;
 	int			queued;
+	bool			awdl_tx_backpressure;
 	int			cur;
 	int			tail;
 };
