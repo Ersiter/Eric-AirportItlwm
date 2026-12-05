@@ -13996,21 +13996,21 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             if (sc->sc_awdl_he_active && !sc->sc_awdl_he_disabled) {
                 const uint32_t fmt = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_MOD_TYPE_MSK;
                 const uint32_t mcs = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_CODE_MSK;
-                if (fmt == IWX_RATE_MCS_HE_MSK && mcs >= 2) {
+                const bool lowRate = fmt == IWX_RATE_MCS_LEGACY_OFDM_MSK ||
+                    fmt == IWX_RATE_MCS_CCK_MSK || (fmt == IWX_RATE_MCS_HE_MSK && mcs == 0);
+                if (fmt == IWX_RATE_MCS_HE_MSK && mcs >= 2)
                     sc->sc_awdl_he_verified = true;
+                if (!lowRate || sc->sc_awdl_he_verified || sc->sc_awdl_tlc_notif_count < 5 ||
+                    sc->sc_ic.ic_awdl_tx_uc_data < 32 ||
+                    !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
                     sc->sc_awdl_he_low_streak = 0;
-                } else if (!sc->sc_awdl_he_verified &&
-                           (fmt == IWX_RATE_MCS_LEGACY_OFDM_MSK ||
-                            fmt == IWX_RATE_MCS_CCK_MSK ||
-                            (fmt == IWX_RATE_MCS_HE_MSK && mcs == 0))) {
-                    if (++sc->sc_awdl_he_low_streak >= 3) {
-                        sc->sc_awdl_he_disabled = true;
-                        sc->sc_awdl_he_active = false;
-                        sc->sc_awdl_peer_tlc_configured = 0;
-                        if (sc->sc_pcitag)
-                            sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-vht");
-                        iwx_add_task(sc, systq, &sc->sc_awdl_peer_task);
-                    }
+                } else if (++sc->sc_awdl_he_low_streak >= 5) {
+                    sc->sc_awdl_he_disabled = true;
+                    sc->sc_awdl_he_active = false;
+                    sc->sc_awdl_peer_tlc_configured = 0;
+                    if (sc->sc_pcitag)
+                        sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-vht");
+                    iwx_add_task(sc, systq, &sc->sc_awdl_peer_task);
                 }
             }
         }
@@ -16833,16 +16833,28 @@ iwx_watchdog(struct _ifnet *ifp)
         ifp->if_timer = 1;
     }
 
-    if (sc->sc_listener_stop_pending && !iwx_awdl_listener_setting_up(sc) &&
-        !iwx_awdl_listener_refitting(sc) && !iwx_awdl_ch6_roc_preparing(sc) && !sc->sc_awdl_peer_busy &&
-        !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
-        const int generation = sc->sc_generation;
-        iwx_awdl_stop(&sc->sc_ic);
-        if (generation != sc->sc_generation)
+    const uint64_t nowUS = iwx_uptime_us();
+    if (sc->sc_listener_stop_pending || sc->sc_mld_roc_cancel_fails ||
+        (sc->sc_aux_roc_uid_deadline_us && nowUS >= sc->sc_aux_roc_uid_deadline_us)) {
+        const IOReturn result = that->getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+                auto *that = static_cast<ItlIwx *>(arg);
+                auto *sc = &that->com;
+                if (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
+                    return kIOReturnSuccess;
+                const int generation = sc->sc_generation;
+                if (sc->sc_listener_stop_pending && !iwx_awdl_listener_setting_up(sc) &&
+                    !iwx_awdl_listener_refitting(sc) && !iwx_awdl_roc_preparing(sc) &&
+                    !iwx_awdl_roc_canceling(sc) && !sc->sc_awdl_peer_busy) {
+                    iwx_awdl_stop(&sc->sc_ic);
+                } else if (sc->sc_mld_roc_cancel_fails ||
+                    (sc->sc_aux_roc_uid_deadline_us && iwx_uptime_us() >= sc->sc_aux_roc_uid_deadline_us))
+                    that->iwx_awdl_listen_abort(sc);
+                return generation == sc->sc_generation ? kIOReturnSuccess : kIOReturnAborted;
+            }, that);
+        if (result == kIOReturnAborted)
             return;
     }
-
-    const uint64_t nowUS = iwx_uptime_us();
     bool rateRetryPending = false;
     bool rateRetryDue = false;
     const auto checkRateRetry = [&](uint64_t &retryUS) {
@@ -17839,7 +17851,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 /* Async aux ROC response: carries the time event uid. */
                 struct iwx_hs20_roc_res *res;
                 if (sc->sc_awdl_roc_kind != IWX_AWDL_ROC_AUX_TE ||
-                    !iwx_awdl_roc_pending(sc) || sc->sc_aux_roc_uid)
+                    !iwx_awdl_roc_pending(sc) || sc->sc_aux_roc_uid ||
+                    qid != IWX_DQA_CMD_QUEUE || idx != sc->sc_aux_roc_cmd_idx)
                     break;
                 if ((pkt->hdr.group_id & IWX_CMD_FAILED_MSK) ||
                     iwx_rx_packet_payload_len(pkt) < sizeof(*res)) {
@@ -17854,6 +17867,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                     sc->sc_aux_roc_resp_err++;
                 } else {
                     sc->sc_aux_roc_uid = le32toh(res->event_unique_id);
+                    if (sc->sc_aux_roc_uid)
+                        sc->sc_aux_roc_uid_deadline_us = 0;
                 }
                 iwx_aux_roc_sync_counters(sc);
                 break;

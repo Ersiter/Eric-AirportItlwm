@@ -818,6 +818,7 @@ enum iwx_awdl_listener_state : uint8_t {
 
 enum iwx_awdl_roc_state : uint8_t {
 	IWX_AWDL_ROC_IDLE = 0,
+	IWX_AWDL_ROC_PREPARING,
 	IWX_AWDL_ROC_PENDING,
 	IWX_AWDL_ROC_RUNNING,
 	IWX_AWDL_ROC_CANCELING,
@@ -1111,6 +1112,7 @@ struct iwx_softc {
 	/* Ephemeral AWDL remain-on-channel. */
 	enum iwx_awdl_roc_state sc_awdl_roc_state;
 	enum iwx_awdl_roc_kind sc_awdl_roc_kind;
+	uint8_t sc_mld_roc_cancel_fails;
 	int sc_aux_roc_sta;		/* aux station added for the ROC (ADD_STA v12+) */
 	uint32_t sc_aux_roc_sta_err;
 	uint32_t sc_aux_roc_fail_streak;	/* reset on setup success or firmware restart */
@@ -1144,6 +1146,8 @@ struct iwx_softc {
 	uint32_t sc_aux_roc_apply_gp2;	/* GP2 when the ROC was requested */
 	uint32_t sc_aux_roc_start_gp2;	/* GP2 of the TE START notification */
 	uint32_t sc_aux_roc_uid;
+	uint64_t sc_aux_roc_uid_deadline_us;
+	int sc_aux_roc_cmd_idx;
 	uint32_t sc_aux_roc_sent;
 	uint32_t sc_aux_roc_resp_err;
 	uint32_t sc_aux_roc_started;
@@ -1334,11 +1338,9 @@ inline bool iwx_awdl_roc_is_ch6(const struct iwx_softc *sc)
     return sc->sc_awdl_roc_kind == IWX_AWDL_ROC_CH6_COEX;
 }
 
-// The request timestamp is published immediately before sending the P2P ADD.
 inline bool iwx_awdl_roc_preparing(const struct iwx_softc *sc)
 {
-    return iwx_awdl_roc_pending(sc) && sc->sc_awdl_roc_kind != IWX_AWDL_ROC_AUX_TE &&
-        !sc->sc_p2p_req_us;
+    return sc->sc_awdl_roc_state == IWX_AWDL_ROC_PREPARING;
 }
 
 inline bool iwx_awdl_ch6_roc_preparing(const struct iwx_softc *sc)
@@ -1348,6 +1350,8 @@ inline bool iwx_awdl_ch6_roc_preparing(const struct iwx_softc *sc)
 
 inline bool iwx_awdl_away_from_sta(const struct iwx_softc *sc)
 {
+    if (iwx_awdl_roc_preparing(sc))
+        return false;
     return iwx_awdl_roc_busy(sc) || (iwx_awdl_listener_active(sc) && !sc->sc_listener_go);
 }
 
@@ -1357,17 +1361,20 @@ inline bool iwx_awdl_window_active(const struct iwx_softc *sc)
         sc->sc_awdl_v14_scan_active;
 }
 
-// Both fields are published together under the driver's workloop gate.
+// ROC state is published under the driver's workloop gate.
 inline void iwx_awdl_roc_reset(struct iwx_softc *sc)
 {
     sc->sc_awdl_roc_state = IWX_AWDL_ROC_IDLE;
     sc->sc_awdl_roc_kind = IWX_AWDL_ROC_NONE;
+    sc->sc_mld_roc_cancel_fails = 0;
+    sc->sc_aux_roc_uid = 0;
+    sc->sc_aux_roc_uid_deadline_us = 0;
 }
 
-inline void iwx_awdl_roc_begin(struct iwx_softc *sc, enum iwx_awdl_roc_kind kind)
+inline void iwx_awdl_roc_prepare(struct iwx_softc *sc, enum iwx_awdl_roc_kind kind)
 {
     sc->sc_awdl_roc_kind = kind;
-    sc->sc_awdl_roc_state = IWX_AWDL_ROC_PENDING;
+    sc->sc_awdl_roc_state = IWX_AWDL_ROC_PREPARING;
 }
 
 struct iwx_node {

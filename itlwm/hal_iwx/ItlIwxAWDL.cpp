@@ -593,6 +593,7 @@ static void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &ce
 }
 
 static constexpr uint16_t kIWXAWDLDiscoveryMaxTU = 128;
+static constexpr uint16_t kIWXAWDLDiscoveryLightMaxTU = 64;
 
 static uint8_t iwx_5g_unii_band(uint8_t chan)
 {
@@ -814,6 +815,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     iwx_awdl_record_listen(ic, chan, 1, 0, 0);
     if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
                         IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
+        return EBUSY;
+    if (iwx_awdl_roc_preparing(sc) || sc->sc_listener_stop_pending)
         return EBUSY;
     /* iwx_p2p_roc does its own busy check, with recovery from a lost notification. */
     if ((iwx_awdl_window_active(sc) && !iwx_p2p_listen_enabled()) ||
@@ -4359,7 +4362,9 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
     const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
     if (remainingTU < minTU)
         return EAGAIN;
-    const uint16_t budgetTU = MIN(remainingTU, kIWXAWDLDiscoveryMaxTU);
+    const uint16_t maxTU = offHome && !sc->sc_awdl_low_latency &&
+        !iwx_awdl_transfer_active(sc, now) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
+    const uint16_t budgetTU = MIN(remainingTU, maxTU);
     // Firmware counts duration from START. Reserve the measured command-to-START delay.
     const uint16_t reserveTU = offHome ?
         MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU) : 0;
@@ -5172,7 +5177,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     if (!sc->sc_listener_go)
         return 0;
     if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_refitting(sc) ||
-        iwx_awdl_ch6_roc_preparing(sc) || sc->sc_awdl_peer_busy)
+        iwx_awdl_roc_preparing(sc) || iwx_awdl_roc_canceling(sc) || sc->sc_awdl_peer_busy)
         return EBUSY;
 
     const int generation = sc->sc_generation;
@@ -6144,8 +6149,7 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     }
     const int generation = sc->sc_generation;
     const bool ch6 = kind == IWX_AWDL_ROC_CH6_COEX;
-    sc->sc_p2p_req_us = 0;
-    iwx_awdl_roc_begin(sc, kind);
+    iwx_awdl_roc_prepare(sc, kind);
     const auto fail = [&](int error) {
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -6177,7 +6181,7 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     if ((standalone ? !iwx_awdl_standalone_roc(sc) :
          (ic.ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)) ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) ||
-        (ch6 && (!iwx_awdl_listener_is_up(sc) || sc->sc_listener_stop_pending)) ||
+        sc->sc_listener_stop_pending || (ch6 && !iwx_awdl_listener_is_up(sc)) ||
         (!standalone && sc->sc_use_mld_api && (ic.ic_flags & IEEE80211_F_RSNON) &&
          !ic.ic_bss->ni_port_valid))
         return fail(EBUSY);
@@ -6200,6 +6204,7 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     sc->sc_p2p_wait = 0;
     sc->sc_p2p_dwell_tu = dwell_tu;
     sc->sc_p2p_req_us = now_us;
+    sc->sc_awdl_roc_state = IWX_AWDL_ROC_PENDING;
     err = sc->sc_use_mld_api ?
         iwx_mld_roc_cmd(sc, IWX_FW_CTXT_ACTION_ADD, dwell_tu, max_delay_tu) :
         iwx_p2p_session_cmd(sc, IWX_FW_CTXT_ACTION_ADD, dwell_tu);
@@ -6311,9 +6316,9 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     struct iwx_hs20_roc_req req;
     uint32_t gp2;
     const int generation = sc->sc_generation;
+    const bool standalone = iwx_awdl_standalone_roc(sc);
 
-    sc->sc_aux_roc_uid = 0;
-    iwx_awdl_roc_begin(sc, IWX_AWDL_ROC_AUX_TE);
+    iwx_awdl_roc_prepare(sc, IWX_AWDL_ROC_AUX_TE);
     int err = iwx_aux_roc_add_sta(sc, chan);
     if (generation != sc->sc_generation)
         return ENXIO;
@@ -6324,6 +6329,13 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         iwx_aux_roc_sync_counters(sc);
         return err;
+    }
+    if (sc->sc_listener_stop_pending ||
+        (standalone ? !iwx_awdl_standalone_roc(sc) :
+         (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)) ||
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN))) {
+        iwx_awdl_roc_reset(sc);
+        return EBUSY;
     }
 
     if (!iwx_nic_lock(sc)) {
@@ -6346,11 +6358,17 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
     sc->sc_aux_roc_apply_gp2 = gp2;
     /* Let the firmware place it around the station's beacons (Linux uses
      * 200..600 ms when associated); AW alignment is not attempted yet. */
-    req.apply_time_max_delay = htole32(200);
+    constexpr uint32_t maxDelay = 200;
+    req.apply_time_max_delay = htole32(maxDelay);
     req.duration = htole32(duration_tu);
 
     /* Async: the UID comes back before the time event START. */
     sc->sc_p2p_roc_chan = chan;
+    // With no UID, wait until even the latest possible event has expired.
+    const uint64_t maxEventUs = uint64_t(maxDelay + duration_tu) * IEEE80211_DUR_TU;
+    sc->sc_aux_roc_uid_deadline_us = iwx_uptime_us() + MAX(2000000ULL, maxEventUs);
+    sc->sc_aux_roc_cmd_idx = sc->txq[IWX_DQA_CMD_QUEUE].cur;
+    sc->sc_awdl_roc_state = IWX_AWDL_ROC_PENDING;
     err = iwx_send_cmd_pdu(sc, IWX_HOT_SPOT_CMD, IWX_CMD_ASYNC, sizeof(req), &req);
     if (err) {
         iwx_awdl_roc_reset(sc);
@@ -6398,7 +6416,7 @@ iwx_awdl_stop(struct ieee80211com *ic)
             }, that, sc);
         return;
     }
-    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_ch6_roc_preparing(sc) ||
+    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_roc_preparing(sc) ||
         (sc->sc_use_mld_api && (iwx_awdl_listener_refitting(sc) || sc->sc_awdl_peer_busy))) {
         sc->sc_listener_stop_pending = true;
         return;
@@ -6413,7 +6431,9 @@ iwx_awdl_stop(struct ieee80211com *ic)
         ic->ic_awdl_peer_pause(ic, nullptr, 0);
     if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) &&
         sc->sc_listener_go) {
-        that->iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
+        const int err = that->iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
+        if (generation == sc->sc_generation && (err == EBUSY || sc->sc_mld_roc_cancel_fails))
+            sc->sc_listener_stop_pending = true;
         return;
     }
     const int cancelError = that->iwx_awdl_listen_abort(sc);
@@ -6451,17 +6471,24 @@ iwx_mld_roc_cancel(struct iwx_softc *sc)
     const int err = iwx_mld_roc_cmd(sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (err && sc->sc_p2p_roc_chan) {
-        sc->sc_awdl_roc_state = IWX_AWDL_ROC_START_REJECTED;
+    const bool removeFailed = err && sc->sc_p2p_roc_chan;
+    if (removeFailed) {
         sc->sc_aux_roc_resp_err++;
         iwx_aux_roc_sync_counters(sc);
-        return err;
+        if (++sc->sc_mld_roc_cancel_fails < 3) {
+            sc->sc_awdl_roc_state = IWX_AWDL_ROC_START_REJECTED;
+            return err;
+        }
     }
     // Reuse the channel-change drain before admitting TX in the next ROC.
     sc->sc_p2p_roc_chan = 0;
     iwx_awdl_roc_reset(sc);
     if (!iwx_awdl_window_active(sc))
         sc->sc_ic.ic_awdl_listen_chan = 0;
+    if (removeFailed) {
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return err;
+    }
     return 0;
 }
 
@@ -6474,8 +6501,16 @@ iwx_awdl_listen_abort(struct iwx_softc *sc)
             return iwx_mld_roc_cancel(sc);
         if (iwx_awdl_roc_canceling(sc) || iwx_awdl_roc_preparing(sc))
             return EBUSY;
-        if (aux && !sc->sc_aux_roc_uid)
-            return EBUSY;
+        if (aux && !sc->sc_aux_roc_uid) {
+            if (iwx_uptime_us() < sc->sc_aux_roc_uid_deadline_us)
+                return EBUSY;
+            sc->sc_p2p_roc_chan = 0;
+            iwx_awdl_roc_reset(sc);
+            sc->sc_ic.ic_awdl_listen_chan = 0;
+            sc->sc_aux_roc_resp_err++;
+            iwx_aux_roc_sync_counters(sc);
+            return 0;
+        }
         const int generation = sc->sc_generation;
         const auto previous = sc->sc_awdl_roc_state;
         sc->sc_awdl_roc_state = IWX_AWDL_ROC_CANCELING;
