@@ -1457,7 +1457,8 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
 
     cmd->modify_mask = htole32(changes);
     cmd->flags = htole32(flags);
-    cmd->flags_mask = htole32(flags);
+    // flags_mask was removed in LINK v6; keep it zero on core 102+.
+    cmd->flags_mask = htole32(link_ver >= 6 ? 0 : flags);
     cmd->spec_link_id = ni->ni_mld_valid ? ni->ni_mld_link_id : 0;
     cmd->listen_lmac = 0;
     cmd->action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
