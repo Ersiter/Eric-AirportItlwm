@@ -640,6 +640,7 @@ struct iwx_rxba_data {
     uint16_t timeout;
     uint16_t entries_per_queue;
     uint8_t awdl_dialog;
+    bool is_awdl;
     struct timeval last_rx;
     CTimeout *session_timer;
     struct iwx_softc *sc;
@@ -1134,7 +1135,10 @@ struct iwx_softc {
 	uint32_t sc_awdl_tlc_amsdu_size;
 	uint32_t sc_awdl_tlc_amsdu_enabled;
 	uint32_t sc_awdl_tlc_rate;
+	uint32_t sc_awdl_tlc_rate_kbps;
 	bool sc_awdl_tlc_amsdu_valid;
+	bool sc_awdl_he_verified;
+	uint8_t sc_awdl_he_low_streak;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;

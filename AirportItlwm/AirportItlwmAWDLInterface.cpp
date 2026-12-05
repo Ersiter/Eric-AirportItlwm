@@ -4848,9 +4848,12 @@ postUmiAcks()
     memcpy(peers, fUmiAckPeers, sizeof(peers));
     fUmiAckCount = 0;
     for (unsigned i = 0; i < count; i++) {
-        uint8_t status[32] = {};
+        uint8_t status[64] = {};
         memcpy(status, peers[i], 6);            // status[6] = 0: acknowledged
-        postMessage(APPLE80211_M_AWDL_UNICAST_AF_STATUS, status, sizeof(status), false);
+        if (fNativePeerCache)
+            reportDataPathEvents(APPLE80211_M_AWDL_UNICAST_AF_STATUS, status, sizeof(status), false);
+        else
+            postMessage(APPLE80211_M_AWDL_UNICAST_AF_STATUS, status, sizeof(status), false);
         fUmiAckPosted++;
     }
     if (count)

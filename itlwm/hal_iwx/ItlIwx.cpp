@@ -4939,10 +4939,18 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
     rxba->baid = IWX_RX_REORDER_DATA_INVALID_BAID;
     rxba->sta_mask = 0;
     rxba->start_sn = 0;
+    rxba->is_awdl = false;
     reorder_buf->buf_size = 0;
 }
 
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
+#define RX_REORDER_BUF_TIMEOUT_AWDL_USEC (10000ULL)
+
+static inline uint64_t
+iwx_reorder_timeout_usec(const struct iwx_rxba_data *rxba)
+{
+    return (rxba && rxba->is_awdl) ? RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
+}
 
 void ItlIwx::
 iwx_rx_ba_session_expired(void *arg)
@@ -4996,7 +5004,7 @@ iwx_reorder_timer_expired(void *arg)
     
     s = splnet();
     getmicrouptime(&now);
-    USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
+    USEC_TO_TIMEVAL(iwx_reorder_timeout_usec(rxba), &timeout);
     
     for (i = 0; i < buf->buf_size ; i++) {
         index = (buf->head_sn + i) % buf->buf_size;
@@ -6813,7 +6821,7 @@ set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
         // New frames must not postpone a gap that is already being timed.
         if (!timeout_pending(&reorder_buf->reorder_timer))
-            timeout_add_usec(&reorder_buf->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+            timeout_add_usec(&reorder_buf->reorder_timer, iwx_reorder_timeout_usec(rxba));
     } else
         timeout_del(&reorder_buf->reorder_timer);
 }
@@ -7071,7 +7079,7 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     if (!is_amsdu || last_subframe)
         iwx_release_frames(sc, ni, rxba, buffer, nssn, ml);
     else if (!timeout_pending(&buffer->reorder_timer))
-        timeout_add_usec(&buffer->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+        timeout_add_usec(&buffer->reorder_timer, iwx_reorder_timeout_usec(rxba));
 
     ieee80211_release_node(ic, ni);
     return 1;
@@ -12954,6 +12962,7 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
     rxba->baid = baid;
     rxba->start_sn = ssn;
     rxba->awdl_dialog = dialog;
+    rxba->is_awdl = true;
     rxba->timeout = 0;
     getmicrouptime(&rxba->last_rx);
     timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired, rxba);
@@ -14670,6 +14679,9 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_tlc_amsdu_valid = false;
         sc->sc_awdl_tlc_amsdu_size = 0;
         sc->sc_awdl_tlc_amsdu_enabled = 0;
+        sc->sc_awdl_tlc_rate_kbps = 0;
+        sc->sc_awdl_he_verified = false;
+        sc->sc_awdl_he_low_streak = 0;
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
@@ -14797,6 +14809,8 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
             return 0;
         size_t limit = kAwdlAmsduMaxMpdu;
+        if (sc->sc_awdl_tlc_rate_kbps > 0 && sc->sc_awdl_tlc_rate_kbps < 400000)
+            return 0;
         if (sc->sc_awdl_tlc_amsdu_valid) {
             if (!(sc->sc_awdl_tlc_amsdu_enabled & 1) || sc->sc_awdl_tlc_amsdu_size < 2000)
                 return 0;
@@ -15958,6 +15972,13 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             cmd.ac[txf].aifsn = ac->ac_aifsn;
             cmd.ac[txf].fifos_mask = (1 << txf);
             cmd.ac[txf].edca_txop = htole16(ac->ac_txoplimit * 32);
+            if (go && !g24 && i == EDCA_AC_BE) {
+                /* Match RTLAirLink v0.5.0 5 GHz AWDL AC_BE TXOP burst for SIFS-spaced A-MPDU chains. */
+                cmd.ac[txf].cw_min = htole16(7);
+                cmd.ac[txf].cw_max = htole16(63);
+                cmd.ac[txf].aifsn = 2;
+                cmd.ac[txf].edca_txop = htole16(4096);
+            }
             if ((go) && i == EDCA_AC_VO)
                 cmd.ac[txf].fifos_mask |= 1 << IWX_TX_FIFO_MCAST;
         }
@@ -19200,8 +19221,30 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             sc->sc_awdl_tlc_amsdu_enabled = le32toh(notif->amsdu_enabled);
             sc->sc_awdl_tlc_amsdu_valid = true;
         }
-        if (flags & IWX_TLC_NOTIF_FLAG_RATE)
+        if (flags & IWX_TLC_NOTIF_FLAG_RATE) {
             sc->sc_awdl_tlc_rate = le32toh(notif->rate);
+            sc->sc_awdl_tlc_rate_kbps = iwx_rate_kbps(sc->sc_awdl_tlc_rate);
+            if (sc->sc_awdl_he_active && !sc->sc_awdl_he_disabled) {
+                const uint32_t fmt = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_MOD_TYPE_MSK;
+                const uint32_t mcs = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_CODE_MSK;
+                if (fmt == IWX_RATE_MCS_HE_MSK && mcs >= 2) {
+                    sc->sc_awdl_he_verified = true;
+                    sc->sc_awdl_he_low_streak = 0;
+                } else if (!sc->sc_awdl_he_verified &&
+                           (fmt == IWX_RATE_MCS_LEGACY_OFDM_MSK ||
+                            fmt == IWX_RATE_MCS_CCK_MSK ||
+                            (fmt == IWX_RATE_MCS_HE_MSK && mcs == 0))) {
+                    if (++sc->sc_awdl_he_low_streak >= 3) {
+                        sc->sc_awdl_he_disabled = true;
+                        sc->sc_awdl_he_active = false;
+                        sc->sc_awdl_peer_tlc_configured = 0;
+                        if (sc->sc_pcitag)
+                            sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-vht");
+                        iwx_add_task(sc, systq, &sc->sc_awdl_peer_task);
+                    }
+                }
+            }
+        }
         if (sc->sc_pcitag) {
             char rateStr[96] = {};
             if (sc->sc_awdl_tlc_rate)
@@ -21840,7 +21883,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_tlc_rate = 0;
+    sc->sc_awdl_tlc_rate_kbps = 0;
     sc->sc_awdl_tlc_amsdu_valid = false;
+    sc->sc_awdl_he_verified = false;
+    sc->sc_awdl_he_low_streak = 0;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;
