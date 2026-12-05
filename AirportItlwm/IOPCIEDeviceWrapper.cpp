@@ -77,7 +77,10 @@ probe(IOService *provider, SInt32 *score)
     }
     if (!isMatch && ItlIwm::iwm_match(device)) {
         isMatch = true;
-        fHalService = new ItlIwm;
+        ItlIwm *iwm = new ItlIwm;
+        if (iwm)
+            iwm->init();
+        fHalService = iwm;
     }
     if (!isMatch && ItlIwn::iwn_match(device)) {
         isMatch = true;

@@ -418,11 +418,6 @@ bool AirportItlwm::start(IOService *provider)
 #endif
 #ifdef ITL_AWDL_TARGET
     fAWDLEnabled = itlAWDLEnabled();
-    if (fAWDLEnabled && !fHalService->supportsAwdl()) {
-        XYLogF("AWDL off: HAL has no AWDL data path\n");
-        setProperty("AWDLBuildCheck", "blocked: HAL has no AWDL data path");
-        fAWDLEnabled = false;
-    }
     if (fAWDLEnabled) {
         // A macOS update that moves Apple's AWDL table would make awdl0 panic: plain Wi-Fi instead.
         const char *blocked = AirportItlwmAWDLInterface::nativeTableMismatch();
@@ -1497,24 +1492,15 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
     if (ic->ic_if.if_flags & IFF_RUNNING) {
         const IOReturn applied = fHalService->applyMacAddress();
         if (applied != kIOReturnSuccess) {
+            /*
+             * The BSD address is already updated. Do not set
+             * ic_wcl_mac_reconfig here: on a HAL without a live update it
+             * has no consumer before the next init, and WCL would defer
+             * every join for 30 s. iwm implements the live path.
+             */
             IEEE80211_ADDR_COPY(ic->ic_myaddr, address);
-            ic->ic_wcl_mac_reconfig = true;
-            if (applied != kIOReturnUnsupported) {
+            if (applied != kIOReturnUnsupported)
                 restartForMac = true;
-            } else {
-                /*
-                 * The HAL cannot reprogram the MAC live (iwm). Restarting the
-                 * card for every WCL replay aborts the scan in flight and
-                 * changes the MAC again, so the replay repeats: defer the
-                 * address to the next init instead. WCL consumes
-                 * ic_wcl_mac_reconfig at the next scan boundary.
-                 */
-                static bool deferredLogged = false;
-                if (!deferredLogged) {
-                    deferredLogged = true;
-                    XYLog("%s: MAC update deferred to the next init\n", __FUNCTION__);
-                }
-            }
         }
     }
 #else

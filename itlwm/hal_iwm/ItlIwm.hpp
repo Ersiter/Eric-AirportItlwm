@@ -38,6 +38,7 @@ class ItlIwm : public ItlHalService, ItlDriverInfo, ItlDriverController {
     
 public:
     //kext
+    bool init() override;
     void free() override;
     virtual bool attach(IOPCIDevice *device) override;
     virtual void detach(IOPCIDevice *device) override;
@@ -58,8 +59,8 @@ public:
 #endif
     IOReturn enable(IONetworkInterface *netif) override;
     IOReturn disable(IONetworkInterface *netif) override;
+    IOReturn applyMacAddress() override;
     virtual struct ieee80211com *get80211Controller() override;
-    bool supportsAwdl() const override { return false; }
     bool supportsSoftAP() const override { return true; }
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;

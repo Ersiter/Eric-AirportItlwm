@@ -17,6 +17,16 @@
 #define super ItlHalService
 OSDefineMetaClassAndStructors(ItlIwm, ItlHalService)
 
+bool ItlIwm::init()
+{
+    if (!ItlHalService::init())
+        return false;
+    /* iwm_softc is held by value; zero it once before any start() path. */
+    bzero(&com, sizeof(com));
+    com.sc_msix = 0;
+    return true;
+}
+
 void ItlIwm::
 detach(IOPCIDevice *device)
 {
@@ -125,6 +135,10 @@ releaseAll()
         timeout_del(&com.sc_led_blink_to);
         timeout_free(&com.sc_led_blink_to);
     }
+    if (com.sc_restart_to) {
+        timeout_del(&com.sc_restart_to);
+        timeout_free(&com.sc_restart_to);
+    }
     if (intrHandler) {
         if (intrHandler->intr && intrHandler->workloop) {
 //            intrHandler->intr->disable();
@@ -197,6 +211,38 @@ disable(IONetworkInterface *netif)
     }
     ifp->if_flags &= ~IFF_UP;
     iwm_activate(&com, DVACT_QUIESCE);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwm::
+applyMacAddress()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return kIOReturnUnsupported;
+    if (!loop->inGate())
+        return gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwm *>(arg0)->applyMacAddress();
+            }, this);
+
+    struct iwm_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct _ifnet *ifp = IC2IFP(ic);
+    /*
+     * Sync ic_myaddr here: iwm_mac_ctxt_cmd_common() programs node_addr
+     * from it on the next MAC context, and iwm_resume() copies ac_enaddr.
+     * A live context must not be rewritten underneath the firmware, so the
+     * restart decision stays with V2.
+     */
+    if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWM_FLAG_MAC_ACTIVE | IWM_FLAG_STA_ACTIVE |
+            IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_HW_ERR |
+            IWM_FLAG_SHUTDOWN | IWM_FLAG_RFKILL)))
+        return kIOReturnUnsupported;
+
+    IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
     return kIOReturnSuccess;
 }
 
