@@ -56,6 +56,8 @@ struct Selection {
     unsigned max_api;
     unsigned selected_api;
     char prefix[40];
+    char alt_prefix[40];
+    bool has_alt;
     char firmware[64];
     char pnvm[64];
 };
@@ -76,15 +78,37 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
         return false;
     int length = snprintf(selection.prefix, sizeof(selection.prefix), "iwlwifi-%s-%c0-%s%s-%c0",
         selection.family == GL ? "gl" : "bz", 'a' + step, rf, cdb ? "4" : "", 'a' + rfstep);
+    /*
+     * BZ keeps the bz prefix first (shipped 92 assets and field logs), with a
+     * gl fallback matching the upstream BZ registration. Only FM/non-CDB
+     * combinations exist under the gl names.
+     */
+    selection.has_alt = false;
+    if (selection.family == BZ && CSR_HW_RFID_TYPE(rfid) == IWL_CFG_RF_TYPE_FM && !cdb) {
+        int alt = snprintf(selection.alt_prefix, sizeof(selection.alt_prefix),
+            "iwlwifi-gl-%c0-%s-%c0", 'a' + step, rf, 'a' + rfstep);
+        selection.has_alt = alt > 0 && (unsigned)alt < sizeof(selection.alt_prefix);
+    }
     return length > 0 && (unsigned)length < sizeof(selection.prefix);
 }
 
 inline unsigned apiAt(const Selection &selection, unsigned index)
 {
-    const unsigned adapted[] = {92, 86};
     unsigned limit = selection.max_api;
     if (!limit)
         limit = 92;
+    if (selection.family == BZ && limit >= 102) {
+        const unsigned cores[] = {107, 106, 103, 102};
+        for (unsigned api : cores) {
+            if (api > limit)
+                continue;
+            if (index-- == 0)
+                return api;
+        }
+        /* 92 stays the unconditional fallback for every gated core build. */
+        return index == 0 ? 92 : 0;
+    }
+    const unsigned adapted[] = {92, 86};
     for (unsigned api : adapted) {
         if (api > limit || (api == 86 && selection.family != GL))
             continue;
@@ -94,18 +118,24 @@ inline unsigned apiAt(const Selection &selection, unsigned index)
     return 0;
 }
 
-inline bool candidate(Selection &selection, unsigned index)
+inline bool candidate(Selection &selection, unsigned index, bool alt = false)
 {
+    const char *prefix = alt ? selection.alt_prefix : selection.prefix;
+    if (alt && !selection.has_alt)
+        return false;
     unsigned api = apiAt(selection, index);
     if (!api)
         return false;
     selection.selected_api = api;
-    snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", selection.prefix, api);
-    // GL86 retains its shipped calibration; GL92 uses the independently pinned resource.
-    if (api == 92 && strcmp(selection.prefix, "iwlwifi-gl-c0-fm-c0") == 0)
-        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-92.pnvm", selection.prefix);
+    if (api >= 100)
+        snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
     else
-        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s.pnvm", selection.prefix);
+        snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", prefix, api);
+    // GL86 retains its shipped calibration; GL92 uses the independently pinned resource.
+    if (api == 92 && strcmp(prefix, "iwlwifi-gl-c0-fm-c0") == 0)
+        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-92.pnvm", prefix);
+    else
+        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s.pnvm", prefix);
     return true;
 }
 

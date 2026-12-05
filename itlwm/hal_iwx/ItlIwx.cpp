@@ -2930,11 +2930,14 @@ iwx_read_firmware(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwarePrefix", sc->sc_be.prefix);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPILimit", sc->sc_be.max_api, 32);
     int err = ENOENT;
-    for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index); ++index) {
+    sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "pending");
+    for (unsigned pass = 0; pass < 2; pass++) {
+    for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index, pass != 0); ++index) {
         sc->sc_fwname = sc->sc_be.firmware;
         XYLogE("BE firmware candidate %s PNVM %s\n", sc->sc_fwname, sc->sc_be.pnvm);
         if (getFWDescByName(sc->sc_fwname) == NULL || getFWDescByName(sc->sc_be.pnvm) == NULL) {
             XYLog("BE candidate resource pair unavailable\n");
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "missing-resource");
             continue;
         }
         err = iwx_read_firmware_file(sc);
@@ -2944,7 +2947,10 @@ iwx_read_firmware(struct iwx_softc *sc)
             !IwxBE::compatible(sc->sc_fw_api,
                 isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
                 [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); }))) {
-            XYLog("BE firmware API/command ABI rejected: %s\n", sc->sc_fwname);
+            XYLog("BE firmware API/command ABI rejected: %s api %u expected %u\n",
+                sc->sc_fwname, sc->sc_fw_api, sc->sc_be.selected_api);
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState",
+                sc->sc_fw_api != sc->sc_be.selected_api ? "api-mismatch" : "abi-reject");
             iwx_fw_info_free(&sc->sc_fw);
             sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
             err = ENOTSUP;
@@ -2953,8 +2959,10 @@ iwx_read_firmware(struct iwx_softc *sc)
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
             sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", sc->sc_be.pnvm);
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareCandidateIndex", index, 32);
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "loaded");
             return 0;
         }
+    }
     }
     if (err) {
         uint32_t api_limit = sc->sc_be.max_api ? sc->sc_be.max_api : 92;
@@ -20320,6 +20328,16 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
             return false;
         }
         sc->sc_be.max_api = gl_api;
+    } else if (sc->sc_be.family == IwxBE::BZ) {
+        int bz_core = 0;
+        const bool forced = PE_parse_boot_argn("itlbzcore", &bz_core, sizeof(bz_core)) != 0;
+        if (forced && (bz_core < 102 || bz_core > 109)) {
+            XYLogE("Invalid itlbzcore=%d; BZ core firmware needs 102..109, staying on 92\n", bz_core);
+            bz_core = 0;
+        }
+        // Default stays 92 so removing the boot-arg returns to the shipped ABI.
+        sc->sc_be.max_api = forced && bz_core ? (unsigned)bz_core : 92;
+        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", forced && bz_core ? bz_core : 92, 32);
     }
     XYLogE("Found PCI dev %04x/%04x, rev=0x%x, rfid=0x%x fw: %s\n",
           device, subsystem_device,
