@@ -9,6 +9,8 @@
 #include "ItlDma.hpp"
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSNumber.h>
+#include <pexpert/pexpert.h>
 
 ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
                                  uint32_t blockCount)
@@ -33,24 +35,61 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     device = pci;
     device->retain();
     owner = controller;
-    owner->setProperty("IOPCIUseDeviceMapper", kOSBooleanTrue);
     if (!device->open(owner)) {
         IOLog("AirportItlwm: DMA could not open PCI device\n");
         return false;
     }
     opened = true;
+    int bootArg = 0;
+    const bool forceDirect = PE_parse_boot_argn("-itlwmamd", &bootArg, sizeof(bootArg)) != 0;
+    bootArg = 0;
+    const bool forceVtd = PE_parse_boot_argn("-itlwmvtd", &bootArg, sizeof(bootArg)) != 0;
+
+    /*
+     * "iommu-parent" is an OSNumber on the affected AMD hosts; only a
+     * non-zero value means an IOMMU is reachable. A non-numeric parent
+     * object stays conservative (treated as present) so Intel VT-d never
+     * silently falls back to physical segments.
+     */
+    bool hasIommu = false;
+    if (OSObject *parent = device->getProperty("iommu-parent")) {
+        if (OSNumber *number = OSDynamicCast(OSNumber, parent))
+            hasIommu = number->unsigned64BitValue() != 0;
+        else
+            hasIommu = true;
+    }
+
     mapper = IOMapper::copyMapperForDevice(device);
     const char *mode = "device";
-    if (!mapper) {
-        if (device->getProperty("iommu-parent")) {
-            IOLog("AirportItlwm: DMA device mapper unavailable\n");
-            return false;
+    if (forceDirect && !forceVtd) {
+        // -itlwmamd: physical segments, even if a mapper happens to exist.
+        if (mapper) {
+            mapper->release();
+            mapper = nullptr;
         }
+        mode = "direct";
+    } else if (!mapper) {
         IOMapper::checkForSystemMapper();
         mapper = IOMapper::gSystem;
-        if (mapper)
+        if (mapper) {
             mapper->retain();
-        mode = mapper ? "system" : "direct";
+            mode = "system";
+        } else if (!hasIommu && !forceVtd) {
+            // No reachable IOMMU: IODMACommand with a null mapper returns physical segments.
+            mode = "direct";
+        } else {
+            IOLog("AirportItlwm: DMA mapper unavailable (stage=mapper iommu=%d forcedVtd=%d)\n",
+                hasIommu ? 1 : 0, forceVtd ? 1 : 0);
+            return false;
+        }
+    }
+    const char *modeName = forceVtd && mapper ? "vtd-forced" : mode;
+    if (mapper) {
+        // Only advertise the device mapper once one was actually found.
+        owner->setProperty("IOPCIUseDeviceMapper", kOSBooleanTrue);
+    } else {
+        owner->removeProperty("IOPCIUseDeviceMapper");
+        device->removeProperty("IOPCIUseDeviceMapper");
     }
     lock = IOSimpleLockAlloc();
     if (!lock)
@@ -62,15 +101,25 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         block.memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
             kIODirectionInOut | kIOMemoryHostPhysicallyContiguous | kIOMemoryMapperNone,
             BlockSize, mask);
-        if (!block.memory)
+        if (!block.memory) {
+            IOLog("AirportItlwm: DMA arena allocation failed at block %u (stage=memory)\n", i);
             return false;
-        if (block.memory->prepare() != kIOReturnSuccess)
+        }
+        if (block.memory->prepare() != kIOReturnSuccess) {
+            IOLog("AirportItlwm: DMA arena prepare failed at block %u (stage=memory)\n", i);
             return false;
+        }
         block.prepared = true;
         block.command = IODMACommand::withSpecification(kIODMACommandOutputHost64,
             bits, BlockSize, IODMACommand::kMapped, BlockSize, PageSize, mapper);
-        if (!block.command || block.command->setMemoryDescriptor(block.memory) != kIOReturnSuccess)
+        if (!block.command) {
+            IOLog("AirportItlwm: DMA command creation failed at block %u (stage=command)\n", i);
             return false;
+        }
+        if (block.command->setMemoryDescriptor(block.memory) != kIOReturnSuccess) {
+            IOLog("AirportItlwm: DMA command descriptor failed at block %u (stage=descriptor)\n", i);
+            return false;
+        }
         IODMACommand::Segment64 segment = {};
         uint64_t offset = 0;
         uint32_t count = 1;
@@ -84,8 +133,10 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         }
         block.address = segment.fIOVMAddr;
         block.vaddr = block.memory->getBytesNoCopy();
-        if (!block.vaddr)
+        if (!block.vaddr) {
+            IOLog("AirportItlwm: DMA block mapping failed at block %u (stage=vaddr)\n", i);
             return false;
+        }
     }
 #if __IO80211_TARGET == __MAC_15_2
     owner->setProperty("ItlwmDMARevision", "sequoia-vtd-1");
@@ -93,12 +144,19 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     owner->setProperty("ItlwmDMARevision", "tahoe-vtd-1");
 #endif
     owner->setProperty("ItlwmDMAMapper", mode);
+    owner->setProperty("ItlwmDMAMode", modeName);
     owner->setProperty("ItlwmDMAAddressBits", bits, 32);
     owner->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
+    if (!mapper)
+        owner->setProperty("ItlwmDMADirect", kOSBooleanTrue);
     device->setProperty("ItlwmDMAMapper", mode);
+    device->setProperty("ItlwmDMAMode", modeName);
     device->setProperty("ItlwmDMAAddressBits", bits, 32);
     device->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
-    IOLog("AirportItlwm: DMA mapper=%s bits=%u pool=%u MiB\n", mode, bits, blockCount);
+    if (!mapper)
+        device->setProperty("ItlwmDMADirect", kOSBooleanTrue);
+    IOLog("AirportItlwm: DMA mode=%s mapper=%s bits=%u pool=%u MiB\n",
+        modeName, mode, bits, blockCount);
     return true;
 }
 
