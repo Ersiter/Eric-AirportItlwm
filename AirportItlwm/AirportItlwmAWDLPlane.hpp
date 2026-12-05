@@ -32,7 +32,7 @@ public:
     bool startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
                  IOWorkLoop *loop, const uint8_t *mac, const char *prefix,
                  TxHandler txHandler = nullptr, OSObject *txContext = nullptr,
-                 TxNotifyFn txNotify = nullptr);
+                 TxNotifyFn txNotify = nullptr, UInt32 unit = 0, UInt32 mtu = 1428);
     void stop();
     bool setLink(bool up);
 
@@ -93,6 +93,8 @@ private:
     uint64_t fTxQueued;
     uint64_t fRxBad;
     UInt32 fPoolType;
+    UInt32 fUnit;
+    UInt32 fMtu;
     uint8_t fMac[6];
     char fPrefix[5];
     unsigned fAddedQueues;

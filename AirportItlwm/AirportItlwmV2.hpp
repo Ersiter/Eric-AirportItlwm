@@ -314,6 +314,7 @@ public:
     // registers the interface; if it never got that far (a failed create), stop() would free OUR pointer with
     // kfree_type and panic ("not in the expected zone early.kalloc.288"), see releaseRegistrationInfo().
     void *fLLWNetInfo, *fLLWEthInfo, *fAWDLNetInfo, *fAWDLEthInfo;
+    void *fSapNetInfo, *fSapEthInfo;
     IOReturn createAWDLInterface(struct apple80211_virt_if_create_data *data);
     IOReturn createLowLatencyInterface(char *bsdName);
     IOReturn completeLowLatencyInterface(char *bsdName);

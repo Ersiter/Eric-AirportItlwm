@@ -71,7 +71,8 @@ start(OSObject *owner, IOSkywalkEthernetInterface *interface,
 bool AirportItlwmAWDLPlane::
 startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
         IOWorkLoop *loop, const uint8_t *mac, const char *prefix,
-        TxHandler txHandler, OSObject *txContext, TxNotifyFn txNotify)
+        TxHandler txHandler, OSObject *txContext, TxNotifyFn txNotify,
+        UInt32 unit, UInt32 mtu)
 {
     if (fActive)
         return true;
@@ -85,6 +86,8 @@ startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
     fTxHandler = txHandler;
     fInterface = interface;
     fLoop = loop;
+    fUnit = unit;
+    fMtu = mtu ? mtu : 1428;
     memcpy(fMac, mac, sizeof(fMac));
     strlcpy(fPrefix, prefix ?: "awdl", sizeof(fPrefix));
 
@@ -187,12 +190,12 @@ attach(UInt32 poolType)
     put32(bytes, 0x28, 0x80);
     const char *prefix = fPrefix;
     memcpy(bytes + 0x30, &prefix, sizeof(prefix));
-    put32(bytes, 0x38, 0);
+    put32(bytes, 0x38, fUnit);
     const uint16_t headroom = 0x40;
     memcpy(bytes + 0x3c, &headroom, sizeof(headroom));
     put32(bytes, 0x40, 4);
-    put32(bytes, 0x48, 1428);
-    put32(bytes, 0x4c, 1428);
+    put32(bytes, 0x48, fMtu);
+    put32(bytes, 0x4c, fMtu);
     memcpy(bytes + 0x108, fMac, 6);
 
     const UInt32 registered = itlSkywalkRegisterEthernetInterface(fInterface, &info, queues, 4,

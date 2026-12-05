@@ -207,19 +207,46 @@ AirportItlwmSapInterface::init(IO80211Controller *controller, ether_addr *mac,
 bool
 AirportItlwmSapInterface::start(IOService *provider)
 {
-    if (!IO80211SapProtocol::start(provider))
+    return IO80211SapProtocol::start(provider);
+}
+
+bool
+AirportItlwmSapInterface::beginDataPlane()
+{
+    if (fPlaneStarted)
+        return true;
+    if (!fController)
         return false;
     if (!fPlane) {
         fPlane = new AirportItlwmAWDLPlane;
         if (!fPlane)
             return false;
     }
+    // Upstream AppleBCMWLANCore::setVIRTUAL_IF_CREATE registers SoftAP as
+    // prefix "ap", unit 1 ("ap1") with standard Ethernet MTU 1500.
     fPlaneStarted = fPlane->startAs(this,
         static_cast<IOSkywalkEthernetInterface *>(this),
-        fController->getWorkLoop(), fMac.octet, "ap", transmitFrame, this);
-    if (!fPlaneStarted)
+        fController->getWorkLoop(), fMac.octet, "ap", transmitFrame, this,
+        nullptr, 1, 1500);
+    setProperty("SoftAPPlane", fPlane->reason());
+    if (!fPlaneStarted) {
+        setProperty("SoftAPPlaneError", fPlane->reason());
         return false;
+    }
+    setProperty("SoftAPUnit", 1, 32);
+    setProperty("SoftAPMtu", 1500, 32);
     return true;
+}
+
+void
+AirportItlwmSapInterface::endDataPlane()
+{
+    if (fPlane) {
+        fPlane->stop();
+        delete fPlane;
+        fPlane = nullptr;
+    }
+    fPlaneStarted = false;
 }
 
 void
@@ -228,12 +255,7 @@ AirportItlwmSapInterface::stop(IOService *provider)
     stopHostAP();
     explicit_bzero(fCredential, sizeof(fCredential));
     fCredentialLength = 0;
-    if (fPlane) {
-        fPlane->stop();
-        delete fPlane;
-        fPlane = nullptr;
-    }
-    fPlaneStarted = false;
+    endDataPlane();
     IO80211SapProtocol::stop(provider);
 }
 

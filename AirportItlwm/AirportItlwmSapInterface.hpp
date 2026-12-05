@@ -66,6 +66,8 @@ public:
     IOReturn setMIS_MAX_STA(apple80211_mis_max_sta *) override;
 
     bool receiveEthernet(mbuf_t);
+    bool beginDataPlane();
+    void endDataPlane();
     bool active() const { return fActive; }
     void copyAddress(ether_addr &address) const { memcpy(&address, &fMac, sizeof(address)); }
     bool hidden() const { return fHidden; }

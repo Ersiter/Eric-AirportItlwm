@@ -157,6 +157,7 @@ public:
     IOReturn applyMacAddress() override;
     void leaveNetwork() override;
     virtual struct ieee80211com *get80211Controller() override;
+    bool supportsSoftAP() const override { return true; }
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;
     IOReturn configureSoftAP(ItlSapAction, const void *) override;

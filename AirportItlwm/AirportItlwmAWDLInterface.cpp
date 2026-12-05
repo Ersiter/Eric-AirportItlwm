@@ -4159,8 +4159,12 @@ setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *data)
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
     if (!controller || !data)
         return kIOReturnBadArgument;
-    if (data->role == APPLE80211_VIF_SOFT_AP)
-        return controller->createSapInterface(data);
+    if (data->role == APPLE80211_VIF_SOFT_AP) {
+        const IOReturn ret = controller->createSapInterface(data);
+        IOLog("itlwm: setVIRTUAL_IF_CREATE(SOFT_AP) -> 0x%x name=%s\n",
+            ret, (const char *)data->bsd_name);
+        return ret;
+    }
     return controller->createAWDLInterface(data);
 }
 

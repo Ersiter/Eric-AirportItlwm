@@ -161,6 +161,7 @@ bool AirportItlwm::init(OSDictionary *properties)
     fLLWStarted = false;
     memset(&fLLWMac, 0, sizeof(fLLWMac));
     fLLWNetInfo = fLLWEthInfo = fAWDLNetInfo = fAWDLEthInfo = nullptr;
+    fSapNetInfo = fSapEthInfo = nullptr;
 #endif
     power_state = 0;
     pmPolicyMaker = nullptr;
@@ -675,21 +676,49 @@ AirportItlwm::detachVirtualInterface(IO80211VirtualInterface *interface, bool fo
     return detached;
 }
 
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+static void
+takeOutSapRegistrationInfo(IOSkywalkNetworkInterface *netIf,
+                           IOSkywalkEthernetInterface *ethIf,
+                           void *ownNet, void *ownEth)
+{
+    if (netIf && netIf->mExpansionData && ownNet &&
+        netIf->mExpansionData->fRegistrationInfo == ownNet)
+        netIf->mExpansionData->fRegistrationInfo = nullptr;
+    if (ethIf && ethIf->mExpansionData2 && ownEth &&
+        ethIf->mExpansionData2->fRegistrationInfo == ownEth)
+        ethIf->mExpansionData2->fRegistrationInfo = nullptr;
+}
+
+static void
+freeSapRegistrationInfo(void *&ownNet, void *&ownEth)
+{
+    if (ownNet)
+        IOFree(ownNet, sizeof(IOSkywalkNetworkInterface::RegistrationInfo));
+    if (ownEth)
+        IOFree(ownEth, sizeof(IOSkywalkEthernetInterface::RegistrationInfo));
+    ownNet = ownEth = nullptr;
+}
+#endif
+
 IOReturn
 AirportItlwm::createSapInterface(apple80211_virt_if_create_data *data)
 {
 #if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
     if (!data || data->role != APPLE80211_VIF_SOFT_AP)
         return kIOReturnBadArgument;
+    if (!fHalService || !fHalService->supportsSoftAP())
+        return kIOReturnUnsupported;
     if (fSapIf) {
-        strlcpy((char *)data->bsd_name, fSapIf->getBSDName() ?: "ap1",
+        const char *bsdName = fSapIf->getBSDName();
+        strlcpy((char *)data->bsd_name, (bsdName && bsdName[0]) ? bsdName : "ap1",
             sizeof(data->bsd_name));
         return kIOReturnSuccess;
     }
 
     ether_addr address;
     memcpy(address.octet, data->mac, sizeof(address.octet));
-    const auto *mainIc = fHalService ? fHalService->get80211Controller() : nullptr;
+    const auto *mainIc = fHalService->get80211Controller();
     ether_addr awdlAddress = {};
     if (fAWDLIf)
         fAWDLIf->copyAddress(awdlAddress);
@@ -711,16 +740,71 @@ AirportItlwm::createSapInterface(apple80211_virt_if_create_data *data)
     }
 
     auto *sap = AirportItlwmSapInterface::withController(this, &address);
-    if (!sap)
+    if (!sap) {
+        setProperty("SoftAPCreateStatus", "alloc failed");
         return kIOReturnNoMemory;
-    if (!sap->attach(this) || !sap->start(this)) {
+    }
+    if (!sap->attach(this)) {
+        sap->release();
+        setProperty("SoftAPCreateStatus", "attach failed");
+        return kIOReturnError;
+    }
+
+    // Mirror createAWDLInterface() and AppleBCMWLANCore::setVIRTUAL_IF_CREATE:
+    // populate Skywalk registration records before start(), then register the
+    // Ethernet data plane as ap1 (unit 1, MTU 1500).
+    IOSkywalkEthernetInterface::RegistrationInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!sap->initRegistrationInfo(&info, 1, sizeof(info))) {
         sap->detach(this);
         sap->release();
+        setProperty("SoftAPCreateStatus", "initRegistrationInfo failed");
+        return kIOReturnError;
+    }
+    auto *netInfo = (IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(
+        sizeof(IOSkywalkNetworkInterface::RegistrationInfo));
+    auto *ethInfo = (IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(
+        sizeof(IOSkywalkEthernetInterface::RegistrationInfo));
+    if (!netInfo || !ethInfo) {
+        if (netInfo)
+            IOFree(netInfo, sizeof(*netInfo));
+        if (ethInfo)
+            IOFree(ethInfo, sizeof(*ethInfo));
+        sap->detach(this);
+        sap->release();
+        setProperty("SoftAPCreateStatus", "regInfo nomem");
+        return kIOReturnNoMemory;
+    }
+    memcpy(netInfo, &info, sizeof(info));
+    memcpy(ethInfo, &info, sizeof(info));
+    sap->mExpansionData->fRegistrationInfo = netInfo;
+    sap->mExpansionData2->fRegistrationInfo = ethInfo;
+    fSapNetInfo = netInfo;
+    fSapEthInfo = ethInfo;
+
+    if (!sap->start(this)) {
+        takeOutSapRegistrationInfo(sap, sap, fSapNetInfo, fSapEthInfo);
+        sap->detach(this);
+        sap->release();
+        freeSapRegistrationInfo(fSapNetInfo, fSapEthInfo);
+        setProperty("SoftAPCreateStatus", "start failed");
         return kIOReturnError;
     }
     fSapIf = sap;
-    strlcpy((char *)data->bsd_name, "ap1", sizeof(data->bsd_name));
+
+    if (!sap->beginDataPlane()) {
+        setProperty("SoftAPCreateStatus", "plane failed");
+        destroySapInterface();
+        return kIOReturnError;
+    }
+
+    const char *bsdName = sap->getBSDName();
+    strlcpy((char *)data->bsd_name, (bsdName && bsdName[0]) ? bsdName : "ap1",
+        sizeof(data->bsd_name));
     setProperty("SoftAPAddress", data->mac, sizeof(data->mac));
+    setProperty("SoftAPBSDName", (const char *)data->bsd_name);
+    setProperty("SoftAPCreateStatus", "created");
+    IOLog("itlwm: SoftAP created %s\n", (const char *)data->bsd_name);
     return kIOReturnSuccess;
 #else
     return kIOReturnNotReady;
@@ -731,13 +815,16 @@ void
 AirportItlwm::destroySapInterface()
 {
 #if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
-    if (!fSapIf)
-        return;
-    stopSoftAP();
-    fSapIf->stop(this);
-    fSapIf->detach(this);
-    fSapIf->release();
-    fSapIf = nullptr;
+    if (fSapIf) {
+        stopSoftAP();
+        fSapIf->endDataPlane();
+        takeOutSapRegistrationInfo(fSapIf, fSapIf, fSapNetInfo, fSapEthInfo);
+        fSapIf->stop(this);
+        fSapIf->detach(this);
+        fSapIf->release();
+        fSapIf = nullptr;
+    }
+    freeSapRegistrationInfo(fSapNetInfo, fSapEthInfo);
 #endif
 }
 
@@ -1554,6 +1641,15 @@ getCARD_CAPABILITIES(OSObject *object,
         if (fHalService->get80211Controller()->ic_modecaps & (1 << IEEE80211_MODE_11A))
             cd->capabilities[3] |= 0x20;
     }
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    if (fHalService && fHalService->supportsSoftAP()) {
+        // Match AppleBCMWLANCore::getCARD_CAPABILITIES:
+        // byte 0 bit 7 (0x80) = APPLE80211_CAP_HOSTAP,
+        // byte 7 bit 5 (0x20) = AP-STA SoftAP concurrency (feature flag 0x0c).
+        cd->capabilities[0] |= 1 << APPLE80211_CAP_HOSTAP;
+        cd->capabilities[7] |= 0x20;
+    }
+#endif
 #else
     // Keep the capability byte stable while reporting WOW only for a HAL
     // that can keep the firmware and PCI function alive in D3.
