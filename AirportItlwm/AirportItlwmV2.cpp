@@ -150,6 +150,7 @@ bool AirportItlwm::init(OSDictionary *properties)
     XYLog("%s\n", __PRETTY_FUNCTION__);
     bool ret = super::init(properties);
     awdlSyncEnable = true;
+    fHalAttached = false;
     fAWDLEnabled = false;
 #ifdef AIRPORT_WCL
     fAWDLIf = nullptr;
@@ -443,6 +444,7 @@ bool AirportItlwm::start(IOService *provider)
         releaseAll();
         return false;
     }
+    fHalAttached = true;
 #ifdef ITL_AWDL_TARGET
     if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
         // The card's driver has no AirDrop path (cards older than the 9260). Advertising the capability would make
@@ -459,6 +461,7 @@ bool AirportItlwm::start(IOService *provider)
     fWatchdogWorkLoop = _fWorkloop;
     if (fWatchdogWorkLoop == NULL) {
         XYLogF("init watchdog workloop fail\n");
+        fHalAttached = false;
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -468,6 +471,7 @@ bool AirportItlwm::start(IOService *provider)
     watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
     if (!watchdogTimer) {
         XYLogF("init watchdog fail\n");
+        fHalAttached = false;
         fHalService->detach(pciNub);
         super::stop(pciNub);
         releaseAll();
@@ -516,6 +520,10 @@ bool AirportItlwm::start(IOService *provider)
     }
     if (!attachInterface(fNetIf, this)) {
         XYLogF("attach to interface fail\n");
+        if (fHalAttached) {
+            fHalAttached = false;
+            fHalService->detach(pciNub);
+        }
         super::stop(provider);
         releaseAll();
         return false;
@@ -997,6 +1005,12 @@ void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
 void AirportItlwm::stop(IOService *provider)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
+    if (!fHalService) {
+        super::stop(provider);
+        OSSafeReleaseNULL(fNetIf);
+        releaseAll();
+        return;
+    }
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
 #ifdef AIRPORT_WCL
     destroySapInterface();
@@ -1009,9 +1023,14 @@ void AirportItlwm::stop(IOService *provider)
     super::stop(provider);
     disableAdapter(bsdInterface);
     setLinkStatus(kIONetworkLinkValid);
-    fHalService->detach(pciNub);
+    if (fHalAttached) {
+        fHalAttached = false;
+        if (pciNub)
+            fHalService->detach(pciNub);
+    }
     ether_ifdetach(ifp);
-    detachInterface(fNetIf, true);
+    if (fNetIf)
+        detachInterface(fNetIf, true);
     OSSafeReleaseNULL(fNetIf);
     releaseAll();
 }
@@ -1934,9 +1953,12 @@ IOReturn AirportItlwm::enableAdapter(IONetworkInterface *netif)
 
 void AirportItlwm::disableAdapter(IONetworkInterface *netif)
 {
-    watchdogTimer->cancelTimeout();
-    watchdogTimer->disable();
-    fHalService->disable(netif);
+    if (watchdogTimer) {
+        watchdogTimer->cancelTimeout();
+        watchdogTimer->disable();
+    }
+    if (fHalService)
+        fHalService->disable(netif);
 }
 
 IOReturn AirportItlwm::

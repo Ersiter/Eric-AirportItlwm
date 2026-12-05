@@ -260,6 +260,7 @@ public:
 #endif
     IOWorkLoop *fWatchdogWorkLoop;
     ItlHalService *fHalService;
+    bool fHalAttached;
     
     //IO80211
     uint8_t power_state;
