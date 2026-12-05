@@ -2560,23 +2560,30 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
     bool activeListenerTransfer = false;
-    if (listener && rxChannel && rxChannel != listener && peer && peer->hasChannels) {
-        bool peerOnListener = false;
-        for (uint8_t c : peer->channels) {
-            if (c == listener) {
-                peerOnListener = true;
-                break;
-            }
-        }
-        if (peerOnListener) {
-            for (const auto &p : fPeers) {
-                const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
-                if (lastData && lastData <= now && now - lastData <= 2000000ULL) {
-                    activeListenerTransfer = true;
-                    break;
+    if (listener && rxChannel && rxChannel != listener) {
+        bool anyActiveOnListener = false;
+        bool anyActiveOffListener = false;
+        for (const auto &p : fPeers) {
+            if (!p.seenUs && !p.observedUs)
+                continue;
+            const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
+            if (!lastData || lastData > now || now - lastData > 2000000ULL)
+                continue;
+            bool onListener = false;
+            if (p.hasChannels) {
+                for (uint8_t c : p.channels) {
+                    if (c == listener) {
+                        onListener = true;
+                        break;
+                    }
                 }
             }
+            if (onListener)
+                anyActiveOnListener = true;
+            else
+                anyActiveOffListener = true;
         }
+        activeListenerTransfer = anyActiveOnListener && !anyActiveOffListener;
     }
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
@@ -2605,7 +2612,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                            (!listener || pc == listener || pc == rxChannel);
+                            (!listener || pc == listener || (!activeListenerTransfer && pc == rxChannel));
                     });
                 chan = overlap.channel;
                 if (chan) {
@@ -3416,10 +3423,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             return ENOTSUP;
 
         // Probe the second frame before touching the aggregate buffer.
+        // Keep small (< 600 B) QUIC/TCP ACKs out of A-MSDU aggregation so they
+        // are never dragged in behind a bulk frame and delayed on retransmission.
         const size_t secondLength = lengthAt(startIndex);
         const size_t secondBody = secondLength >= sizeof(eh) ? secondLength - sizeof(eh) + 16 : 0;
         uint8_t nextEh[sizeof(eh)];
-        if (!secondBody || outer + firstPadded + sizeof(eh) + secondBody > maxLen ||
+        if (secondLength < 600 || !secondBody || outer + firstPadded + sizeof(eh) + secondBody > maxLen ||
             now - queuedAt(startIndex) > kDataMaxAgeUs ||
             copyAt(startIndex, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh))
             return ENOTSUP;
@@ -3438,7 +3447,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         for (unsigned idx = startIndex; idx < totalCount && subCount < 2; ++idx) {
             const size_t subLen = lengthAt(idx);
             const size_t subBody = subLen >= sizeof(eh) ? subLen - sizeof(eh) + 16 : 0;
-            if (!subBody || now - queuedAt(idx) > kDataMaxAgeUs)
+            if (subLen < 600 || !subBody || now - queuedAt(idx) > kDataMaxAgeUs)
                 break;
             const size_t subRaw = sizeof(eh) + subBody;
             const size_t payloadPos = pos - outer;
