@@ -2438,7 +2438,7 @@ iwm_awdl_radio_ready(const struct iwm_softc *sc)
                          IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return false;
 #ifdef AIRPORT_WCL
-    if (ic.ic_wcl_scan_requested)
+    if (ic.ic_wcl_scan_requested || ic.ic_wcl_join_requested)
         return false;
 #endif
     if (ic.ic_state == IEEE80211_S_RUN)
@@ -2552,6 +2552,14 @@ iwm_awdl_mac_context_cmd(struct iwm_softc *sc, uint32_t action)
     IEEE80211_ADDR_COPY(cmd.node_addr, addr);
     IEEE80211_ADDR_COPY(cmd.bssid_addr,
         ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : iwm_awdl_default_bssid);
+    if (in->in_phyctxt->channel && !IEEE80211_IS_CHAN_2GHZ(in->in_phyctxt->channel)) {
+        const uint8_t be = iwm_mvm_mac80211_ac_to_ucode_ac(EDCA_AC_BE);
+        cmd.ac[be].cw_min = htole16(7);
+        cmd.ac[be].cw_max = htole16(63);
+        cmd.ac[be].aifsn = 2;
+        cmd.ac[be].edca_txop = htole16(4096);
+        cmd.qos_flags |= htole32(IWM_MAC_QOS_FLG_UPDATE_EDCA);
+    }
     cmd.filter_flags = htole32(IWM_MAC_FILTER_IN_CONTROL_AND_MGMT | IWM_MAC_FILTER_ACCEPT_GRP |
         IWM_MAC_FILTER_DIS_DECRYPT | IWM_MAC_FILTER_DIS_GRP_DECRYPT |
         IWM_MAC_FILTER_IN_BEACON | IWM_MAC_FILTER_IN_PROBE_REQUEST);
@@ -3314,10 +3322,6 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         return EBUSY;
     if (!iwm_awdl_radio_ready(sc))
         return EBUSY;
-#ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested)
-        return EBUSY;
-#endif
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)

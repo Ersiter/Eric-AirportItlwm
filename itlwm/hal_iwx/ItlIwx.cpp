@@ -16977,7 +16977,18 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
         return false;
     if (sc->sc_awdl_low_latency != 0 || sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending)
         return true;
-    if (!iwx_awdl_mld_has_peer(sc))
+    bool hasPeer = false;
+    if (sc->sc_use_mld_api) {
+        hasPeer = iwx_awdl_mld_has_peer(sc);
+    } else {
+        for (const auto &p : sc->sc_legacy_peers) {
+            if (p.used && p.legacy_ba_peer_added) {
+                hasPeer = true;
+                break;
+            }
+        }
+    }
+    if (!hasPeer)
         return false;
     const bool recentAck = sc->sc_listener_last_data_us &&
         nowUs >= sc->sc_listener_last_data_us &&
@@ -17180,6 +17191,13 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             cmd.ac[txf].aifsn = ac->ac_aifsn;
             cmd.ac[txf].fifos_mask = (1 << txf);
             cmd.ac[txf].edca_txop = htole16(ac->ac_txoplimit * 32);
+            if (go && !g24 && i == EDCA_AC_BE) {
+                /* 5 GHz AWDL AC_BE TXOP burst for SIFS-spaced A-MPDU chains. */
+                cmd.ac[txf].cw_min = htole16(7);
+                cmd.ac[txf].cw_max = htole16(63);
+                cmd.ac[txf].aifsn = 2;
+                cmd.ac[txf].edca_txop = htole16(4096);
+            }
             if ((go) && i == EDCA_AC_VO)
                 cmd.ac[txf].fifos_mask |= 1 << IWX_TX_FIFO_MCAST;
         }
@@ -18351,6 +18369,14 @@ iwx_legacy_listener_mac(struct iwx_softc *sc, uint32_t action, uint8_t chan, boo
     /* The mandatory OFDM rates on both bands, CCK on 2.4 GHz only: this channel's band, not the BSS's. */
     cmd.cck_rates = htole32(chan <= 14 ? 0x0f : 0);
     cmd.ofdm_rates = htole32(0x15);
+    if (chan > 14) {
+        const uint8_t be = iwx_mvm_mac80211_ac_to_ucode_ac(EDCA_AC_BE);
+        cmd.ac[be].cw_min = htole16(7);
+        cmd.ac[be].cw_max = htole16(63);
+        cmd.ac[be].aifsn = 2;
+        cmd.ac[be].edca_txop = htole16(4096);
+        cmd.qos_flags |= htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA | IWX_MAC_QOS_FLG_TGN);
+    }
     cmd.filter_flags = htole32(IWX_MAC_FILTER_ACCEPT_GRP | IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
         IWX_MAC_FILTER_IN_BEACON | IWX_MAC_FILTER_IN_PROBE_REQUEST |
         (sameChannel ? 0 : IWX_MAC_FILTER_IN_PROMISC));
