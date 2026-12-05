@@ -5573,6 +5573,7 @@ setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
         return kIOReturnBadArgument;
     static const char kAirDropService[] = "wifid-assisted-discovery";
     static const char kSidecarService[] = "sidecar";
+    static const char kRtgCameraService[] = "MPRemoteCamera";
     auto nameMatches = [d](const char *name, size_t length) {
         if (d->name_len == length)
             return memcmp(d->name, name, length) == 0;
@@ -5584,6 +5585,8 @@ setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
         serviceBit = kAwdlTrafficAirDrop;
     else if (nameMatches(kSidecarService, sizeof(kSidecarService) - 1))
         serviceBit = kAwdlTrafficSidecar;
+    else if (nameMatches(kRtgCameraService, sizeof(kRtgCameraService) - 1))
+        serviceBit = kAwdlTrafficRTG;
     else
         return kIOReturnSuccess;
     if (!fController || !_fCommandGate)
@@ -5598,8 +5601,10 @@ setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
             return err;
         if (*serviceBit == AirportItlwmAWDLInterface::kAwdlTrafficAirDrop)
             that->setProperty("AWDLDiscoveryActive", registration->active != 0);
-        else
+        else if (*serviceBit == AirportItlwmAWDLInterface::kAwdlTrafficSidecar)
             that->setProperty("AWDLSidecarActive", registration->active != 0);
+        else
+            that->setProperty("AWDLRtgActive", registration->active != 0);
         return kIOReturnSuccess;
     }, this, d, &serviceBit);
 }
