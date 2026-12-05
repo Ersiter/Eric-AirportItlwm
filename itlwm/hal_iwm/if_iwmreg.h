@@ -4575,6 +4575,7 @@ struct iwm_lq_cmd {
 #define IWM_TX_CMD_LIFE_TIME_EXPIRED_FRAME    0
 
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
+#define RX_REORDER_BUF_TIMEOUT_AWDL_USEC (10000ULL)
 
 /*
  * TID for non QoS frames - to be written in tid_tspec

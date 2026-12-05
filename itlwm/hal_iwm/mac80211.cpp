@@ -403,7 +403,9 @@ iwm_reorder_timer_expired(void *arg)
     
     s = splnet();
     getmicrouptime(&now);
-    USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
+    const uint64_t reorderTimeoutUs = rxba->sta_id == IWM_AWDL_STA_ID ?
+        RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
+    USEC_TO_TIMEVAL(reorderTimeoutUs, &timeout);
     
     for (i = 0; i < buf->buf_size ; i++) {
         index = (buf->head_sn + i) % buf->buf_size;

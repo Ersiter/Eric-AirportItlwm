@@ -6120,6 +6120,26 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
 }
 
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
+#define RX_REORDER_BUF_TIMEOUT_AWDL_USEC (10000ULL)
+
+static inline uint64_t
+iwx_rx_reorder_timeout_us(const struct iwx_softc *sc, const struct iwx_rxba_data *rxba)
+{
+    if (!sc || !rxba)
+        return RX_REORDER_BUF_TIMEOUT_MQ_USEC;
+    if (sc->sc_use_mld_api) {
+        const uint32_t awdlStations = (1U << IWX_AWDL_PEER_STA_ID) |
+            (((1U << nitems(sc->sc_awdl_secondary)) - 1) << IWX_AWDL_SECONDARY_STA_ID);
+        if (rxba->sta_mask & awdlStations)
+            return RX_REORDER_BUF_TIMEOUT_AWDL_USEC;
+    } else {
+        for (const auto &p : sc->sc_legacy_peers) {
+            if (p.used && p.legacy_ba_peer_added && (rxba->sta_mask & (1U << p.station)))
+                return RX_REORDER_BUF_TIMEOUT_AWDL_USEC;
+        }
+    }
+    return RX_REORDER_BUF_TIMEOUT_MQ_USEC;
+}
 
 void ItlIwx::
 iwx_rx_ba_session_expired(void *arg)
@@ -6173,7 +6193,7 @@ iwx_reorder_timer_expired(void *arg)
     
     s = splnet();
     getmicrouptime(&now);
-    USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
+    USEC_TO_TIMEVAL(iwx_rx_reorder_timeout_us(sc, rxba), &timeout);
     
     for (i = 0; i < buf->buf_size ; i++) {
         index = (buf->head_sn + i) % buf->buf_size;
@@ -8001,7 +8021,7 @@ set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
         // New frames must not postpone a gap that is already being timed.
         if (!timeout_pending(&reorder_buf->reorder_timer))
-            timeout_add_usec(&reorder_buf->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+            timeout_add_usec(&reorder_buf->reorder_timer, iwx_rx_reorder_timeout_us(sc, rxba));
     } else
         timeout_del(&reorder_buf->reorder_timer);
 }
@@ -8259,7 +8279,7 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     if (!is_amsdu || last_subframe)
         iwx_release_frames(sc, ni, rxba, buffer, nssn, ml);
     else if (!timeout_pending(&buffer->reorder_timer))
-        timeout_add_usec(&buffer->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
+        timeout_add_usec(&buffer->reorder_timer, iwx_rx_reorder_timeout_us(sc, rxba));
 
     ieee80211_release_node(ic, ni);
     return 1;
@@ -18990,6 +19010,7 @@ iwx_mld_roc_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
         return;
     notif = (const struct iwx_mld_roc_notif *)pkt->data;
     if (le32toh(notif->activity) != IWX_MLD_ROC_ACTIVITY_P2P_DISC ||
+        (sc->sc_listener_up && sc->sc_listener_go && !sc->sc_awdl_ch6_roc) ||
         (!sc->sc_aux_roc_pending && !sc->sc_aux_roc_running))
         return;
     const uint32_t start = le32toh(notif->started);
@@ -19005,12 +19026,16 @@ iwx_mld_roc_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
             ++sc->sc_p2p_start_fail;
         }
         sc->sc_aux_roc_pending = 0;
+        if (sc->sc_awdl_ch6_roc)
+            sc->sc_awdl_ch6_roc = false;
         iwx_aux_roc_sync_counters(sc);
         return;
     }
     if (start && (!sc->sc_aux_roc_pending || sc->sc_mld_roc_start_rejected))
         return;
     iwx_p2p_roc_event(sc, status, start);
+    if (!start && sc->sc_awdl_ch6_roc)
+        sc->sc_awdl_ch6_roc = false;
     // Lift EMLSR ROC block immediately after an idle discovery ROC so MLO recovers cleanly.
     if (!start && !sc->sc_listener_up && !iwx_awdl_has_discovered_peer(&sc->sc_ic) &&
         !sc->sc_awdl_low_latency)

@@ -2559,6 +2559,25 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
+    bool activeListenerTransfer = false;
+    if (listener && rxChannel && rxChannel != listener && peer && peer->hasChannels) {
+        bool peerOnListener = false;
+        for (uint8_t c : peer->channels) {
+            if (c == listener) {
+                peerOnListener = true;
+                break;
+            }
+        }
+        if (peerOnListener) {
+            for (const auto &p : fPeers) {
+                const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
+                if (lastData && lastData <= now && now - lastData <= 2000000ULL) {
+                    activeListenerTransfer = true;
+                    break;
+                }
+            }
+        }
+    }
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
@@ -2595,6 +2614,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 }
             }
             if (!chan || (!allowHome && chan == home) || (listener && chan != listener && chan != rxChannel) ||
+                (activeListenerTransfer && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
             if (!peerWindow && !observedWindow) {
@@ -2607,7 +2627,11 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             int64_t start = resumeSlot ? MAX((int64_t)notBefore, listenStart - lead) : listenStart - lead;
             if (resumeSlot && (listenEnd <= (int64_t)searchFrom || listenEnd - start < kListenDwellMinTU * 1024))
                 continue;
-            uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), fListenDwellTU);
+            // Standing listeners without a firmware dwell cap (e.g. BE200 IBSS/GO) do not need
+            // artificial 160 TU (163.8 ms) splits that trigger mid-run kDataMarginUs TX stalls.
+            const uint32_t maxDwellTU = (listener && chan == listener && !standingLimit) ?
+                MAX(fListenDwellTU, 512U) : fListenDwellTU;
+            uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), maxDwellTU);
             if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
                 const int64_t end = start + (int64_t)dwell * 1024;
                 start = (int64_t)fInfraNextRocUs;
