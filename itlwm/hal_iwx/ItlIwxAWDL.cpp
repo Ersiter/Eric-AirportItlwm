@@ -123,6 +123,7 @@ static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 
 static bool iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *);
+static void iwx_awdl_listen_kick(struct iwx_softc *);
 static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
 static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
     struct ieee80211_channel *);
@@ -813,17 +814,35 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
     iwx_awdl_record_listen(ic, chan, 1, 0, 0);
+    const auto failStage = [ic](uint8_t stage, int code) {
+        ic->ic_awdl_listener_stage = stage;
+        ic->ic_awdl_listener_code = code;
+    };
     if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
-                        IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))
+                        IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) {
+        // Stage 8: hard gate (scan/shutdown/hw error/radio off); never bypassed.
+        failStage(8, EBUSY);
         return EBUSY;
-    if (iwx_awdl_roc_preparing(sc) || sc->sc_listener_stop_pending)
+    }
+    if (iwx_awdl_roc_preparing(sc) || sc->sc_listener_stop_pending) {
+        // Stage 9: a previous ROC is still being prepared or torn down.
+        failStage(9, EBUSY);
         return EBUSY;
+    }
     /* iwx_p2p_roc does its own busy check, with recovery from a lost notification. */
     if ((iwx_awdl_window_active(sc) && !iwx_p2p_listen_enabled()) ||
         ((ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN) &&
          !iwx_awdl_standalone_roc(sc)) ||
-        (ic->ic_flags & IEEE80211_F_BGSCAN))
+        (ic->ic_flags & IEEE80211_F_BGSCAN)) {
+        const bool bgscan = !!(ic->ic_flags & IEEE80211_F_BGSCAN);
+        const bool notRunning = ic->ic_state != IEEE80211_S_RUN ||
+            sc->ns_nstate != IEEE80211_S_RUN;
+        // Stage 10: station not RUN, 11: background scan, 12: another listen window holds the radio.
+        failStage(bgscan ? 11 : notRunning ? 10 : 12, EBUSY);
+        if (!bgscan)
+            iwx_awdl_listen_kick(sc);
         return EBUSY;
+    }
     // As in ForbiddenItlwm, re-read an unresolved domain when firmware sends no country notice.
     const uint64_t pollNow = iwx_uptime_us();
     if (ic->ic_state == IEEE80211_S_RUN && sc->sc_driver_ready && sc->sc_nvm.lar_enabled &&
@@ -865,8 +884,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 allowListen = true;
             }
         }
-        if (!allowListen)
+        if (!allowListen) {
+            // Stage 13: a host scan request owns the window and the ask-hold gate refused.
+            failStage(13, EBUSY);
             return EBUSY;
+        }
     }
 #endif
     if (chan == 0 || chan > IEEE80211_CHAN_MAX || ic->ic_channels[chan].ic_flags == 0)
@@ -934,8 +956,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     bool allowBoundedRoc = false;
     if (standing) {
         if (iwx_awdl_listener_setting_up(sc) || sc->sc_listener_stop_pending ||
-            (!sc->sc_use_mld_api && iwx_awdl_roc_busy(sc)))
+            (!sc->sc_use_mld_api && iwx_awdl_roc_busy(sc))) {
+            // Stage 14: this request raced an in-flight listener bring-up.
+            failStage(14, EBUSY);
             return EBUSY;
+        }
         /*
          * A failed or externally torn-down standing listener must be rebuilt
          * while AWDL remains active. The old two-attempt-per-boot limit left
@@ -1327,10 +1352,31 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     return EAGAIN;
 }
 
+static void
+iwx_awdl_listen_kick(struct iwx_softc *sc)
+{
+    if (!sc->sc_awdl_peer_added ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        return;
+    const uint64_t now = iwx_uptime_us();
+    if (sc->sc_listener_retry_us && now < sc->sc_listener_retry_us)
+        return;
+    /*
+     * A refused listen window leaves the peer with TX pending and no standing
+     * listener (AWDLQueues up=0). Rebuild it once per 250 ms; the retry is
+     * rate-limited by sc_listener_retry_us and never bypasses the hard gates.
+     */
+    sc->sc_listener_retry_us = now + 250000ULL;
+    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+}
+
 int
 iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
 {
-    const auto *sc = (const struct iwx_softc *)IC2IFP(ic)->if_softc;
+    auto *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
+
+    if (!iwx_awdl_listener_is_up(sc))
+        iwx_awdl_listen_kick(sc);
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool protectedWindow = !ch6Roc && (sc->sc_awdl_legacy_protection ||
         (sc->sc_awdl_discovery_stage == 2 &&
