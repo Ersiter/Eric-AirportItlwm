@@ -24,8 +24,10 @@ class AirportItlwmAWDLPlane {
 public:
     enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
 
+    using TxNotifyFn = void (*)(OSObject *owner, uint64_t nowUs, const uint8_t *destination);
+
     bool start(OSObject *owner, IOSkywalkEthernetInterface *interface,
-               IOWorkLoop *loop, const uint8_t *mac);
+               IOWorkLoop *loop, const uint8_t *mac, TxNotifyFn txNotify = nullptr);
     void stop();
     bool setLink(bool up);
 
@@ -68,6 +70,7 @@ private:
     void note(const char *what, int error);
 
     OSObject *fOwner;
+    TxNotifyFn fTxNotify;
     IOSkywalkEthernetInterface *fInterface;
     IOWorkLoop *fLoop;
     IOSkywalkPacketBufferPool *fTxPool;

@@ -1134,6 +1134,7 @@ struct iwx_softc {
 	uint32_t sc_awdl_tlc_amsdu_size;
 	uint32_t sc_awdl_tlc_amsdu_enabled;
 	uint32_t sc_awdl_tlc_rate;
+	bool sc_awdl_tlc_amsdu_valid;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;

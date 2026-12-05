@@ -14667,6 +14667,9 @@ iwx_awdl_peer_task(void *arg)
         }
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
+        sc->sc_awdl_tlc_amsdu_valid = false;
+        sc->sc_awdl_tlc_amsdu_size = 0;
+        sc->sc_awdl_tlc_amsdu_enabled = 0;
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
@@ -14793,7 +14796,14 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
             !sc->sc_awdl_peer_rate_ready || sc->sc_awdl_peer_paused || sc->sc_awdl_peer_busy ||
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
             return 0;
-        return kAwdlAmsduMaxMpdu > overhead ? kAwdlAmsduMaxMpdu - overhead : 0;
+        size_t limit = kAwdlAmsduMaxMpdu;
+        if (sc->sc_awdl_tlc_amsdu_valid) {
+            if (!(sc->sc_awdl_tlc_amsdu_enabled & 1) || sc->sc_awdl_tlc_amsdu_size < 2000)
+                return 0;
+            if (sc->sc_awdl_tlc_amsdu_size < limit)
+                limit = sc->sc_awdl_tlc_amsdu_size;
+        }
+        return limit > overhead ? limit - overhead : 0;
     }
     const auto *p = iwx_legacy_peer_find(sc, peer);
     if (!p || p->legacy_tx_ba != LegacyTxBa::Active || p->legacy_ba_remove || p->paused ||
@@ -17073,6 +17083,9 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_tries = 0;
 
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_tlc_configured = 0;
+    sc->sc_awdl_tlc_amsdu_valid = false;
+    sc->sc_awdl_tlc_amsdu_size = 0;
+    sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_peer_rate_ready = false;
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;
@@ -19185,6 +19198,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         if (flags & IWX_TLC_NOTIF_FLAG_AMSDU) {
             sc->sc_awdl_tlc_amsdu_size = le32toh(notif->amsdu_size);
             sc->sc_awdl_tlc_amsdu_enabled = le32toh(notif->amsdu_enabled);
+            sc->sc_awdl_tlc_amsdu_valid = true;
         }
         if (flags & IWX_TLC_NOTIF_FLAG_RATE)
             sc->sc_awdl_tlc_rate = le32toh(notif->rate);
@@ -21826,6 +21840,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_tlc_rate = 0;
+    sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;

@@ -63,7 +63,7 @@ note(const char *what, int error)
 
 bool AirportItlwmAWDLPlane::
 start(OSObject *owner, IOSkywalkEthernetInterface *interface,
-      IOWorkLoop *loop, const uint8_t *mac)
+      IOWorkLoop *loop, const uint8_t *mac, TxNotifyFn txNotify)
 {
     if (fActive)
         return true;
@@ -72,6 +72,7 @@ start(OSObject *owner, IOSkywalkEthernetInterface *interface,
         return false;
     }
     fOwner = owner;
+    fTxNotify = txNotify;
     fInterface = interface;
     fLoop = loop;
     memcpy(fMac, mac, sizeof(fMac));
@@ -254,6 +255,8 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         return 0;
     const uint64_t now = planeHostUs();
     UInt32 accepted = 0;
+    uint8_t firstDst[6] = {};
+    bool hasFirstDst = false;
     for (; accepted < count; accepted++) {
         auto *packet = (IOSkywalkPacket *)packets[accepted];
         const UInt32 length = packet ? itlSkywalkPacketGetDataLength(packet) : 0;
@@ -262,6 +265,10 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         if (!bytes || length < 14 || length > kTxFrameMax ||
             !self->pushTx(bytes + offset, length, now))
             break;
+        if (!hasFirstDst) {
+            memcpy(firstDst, bytes + offset, sizeof(firstDst));
+            hasFirstDst = true;
+        }
     }
     if (!accepted)
         return 0;
@@ -278,6 +285,8 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
             itlSkywalkPoolDeallocate(self->fTxPool, packet);
         }
     }
+    if (self->fTxNotify)
+        self->fTxNotify(self->fOwner, now, hasFirstDst ? firstDst : nullptr);
     return accepted;
 }
 

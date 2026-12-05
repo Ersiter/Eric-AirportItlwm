@@ -3496,6 +3496,18 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             publishCoexGateState();
 
+            // Micro-coalesce bulk unicast data frames (>= 1200B) for up to 180us when
+            // the queue is shallow (<= 3 frames) and > 3ms remains in the AW so back-to-back
+            // QUIC packets aggregate into A-MSDUs; small (< 1200B) ACKs/handshakes bypass
+            // with zero delay. New arrivals wake flushData() immediately via kickDataTx().
+            if (!group && qos && sky && length >= 1200 && (count - i) <= 3 &&
+                txUs >= queuedUs && (txUs - queuedUs) < 180 &&
+                fTxEndUs > txUs + 3000 && ic->ic_awdl_tx_amsdu_limit &&
+                ic->ic_awdl_tx_amsdu_limit(ic, eh) >= 2000) {
+                frameRetryAt = queuedUs + 180;
+                return EAGAIN;
+            }
+
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
             if (!result && qos && sky && length >= 600 && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
@@ -3626,7 +3638,12 @@ beginDataPlane(const ether_addr &mac)
             return false;
     }
     IOWorkLoop *loop = fController ? fController->getWorkLoop() : nullptr;
-    const bool started = fDataPlane->start(this, this, loop, mac.octet);
+    const bool started = fDataPlane->start(this, this, loop, mac.octet,
+        [](OSObject *owner, uint64_t nowUs, const uint8_t *dst) {
+            auto *self = OSDynamicCast(AirportItlwmAWDLInterface, owner);
+            if (self)
+                self->kickDataTx(nowUs, dst);
+        });
     char state[96];
     if (started)
         snprintf(state, sizeof(state), "skywalk");
