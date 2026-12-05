@@ -28,6 +28,7 @@ bool AirportItlwm::init(OSDictionary *properties)
 {
     bool ret = super::init(properties);
     awdlSyncEnable = true;
+    bzero(&fWowConfig, sizeof(fWowConfig));
     power_state = 0;
     memset(geo_location_cc, 0, sizeof(geo_location_cc));
     return ret;
@@ -765,7 +766,8 @@ useAppleRSNSupplicant(IO80211Interface *interface)
 IOReturn AirportItlwm::getPacketFilters(const OSSymbol *group, UInt32 *filters) const
 {
     IOReturn    rtn = kIOReturnSuccess;
-    if (group == gIOEthernetWakeOnLANFilterGroup && magicPacketSupported)
+    if (group == gIOEthernetWakeOnLANFilterGroup && magicPacketSupported &&
+        fHalService && fHalService->supportsWowlan())
         *filters = kIOEthernetWakeOnMagicPacket;
     else if (group == gIONetworkFilterGroup)
         *filters = kIOPacketFilterMulticast | kIOPacketFilterPromiscuous;
@@ -847,6 +849,10 @@ IOReturn AirportItlwm::setPowerState(unsigned long powerStateOrdinal, IOService 
 IOReturn AirportItlwm::setWakeOnMagicPacket(bool active)
 {
     magicPacketEnabled = active;
+    fWowConfig.magicPacket = active;
+    if (fHalService && fHalService->setMagicPacketEnabled(active) !=
+        kIOReturnSuccess)
+        return kIOReturnError;
     return kIOReturnSuccess;
 }
 

@@ -166,8 +166,9 @@ public:
     virtual IOReturn getGUARD_INTERVAL(apple80211_guard_interval_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn getMCS(apple80211_mcs_data *) AIRPORT_SKYWALK_OVERRIDE;
     virtual IOReturn getMCS_INDEX_SET(apple80211_mcs_index_set_data *) AIRPORT_SKYWALK_OVERRIDE;
-    virtual IOReturn getWOW_PARAMETERS(apple80211_wow_parameter_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
-    virtual IOReturn getWOW_ENABLED(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
+    virtual IOReturn getWOW_PARAMETERS(apple80211_wow_parameter_data *) AIRPORT_SKYWALK_OVERRIDE;
+    virtual IOReturn getWOW_ENABLED(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE;
+    virtual void setWoWEnabled(bool) AIRPORT_SKYWALK_OVERRIDE;
     virtual IOReturn getPID_LOCK(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn getSTA_IE_LIST(apple80211_sta_ie_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn getSTA_STATS(apple80211_sta_stats_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
@@ -315,8 +316,8 @@ public:
     virtual IOReturn setANTENNA_DIVERSITY(void *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setRSN_IE(apple80211_rsn_ie_data *) AIRPORT_SKYWALK_OVERRIDE;
     virtual IOReturn setBACKGROUND_SCAN(apple80211_bgscan_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
-    virtual IOReturn setWOW_PARAMETERS(apple80211_wow_parameter_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
-    virtual IOReturn setWOW_ENABLED(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
+    virtual IOReturn setWOW_PARAMETERS(apple80211_wow_parameter_data *) AIRPORT_SKYWALK_OVERRIDE;
+    virtual IOReturn setWOW_ENABLED(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE;
     virtual IOReturn setPID_LOCK(apple80211_state_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setSTA_AUTHORIZE(apple80211_sta_authorize_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setSTA_DISASSOCIATE(apple80211_sta_disassoc_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
@@ -564,6 +565,8 @@ private:
     u_int32_t current_authtype_lower;
     u_int32_t current_authtype_upper;
     bool disassocIsVoluntary;
+    ItlWowConfig fWowConfig = {};
+    bool fWowEnabled = false;
 };
 
 

@@ -163,6 +163,7 @@ public:
     // Stop and remove the AW timer; call before the interface is stopped.
     void teardownAW();
     void stopForPowerOff();
+    void resumeAfterPowerOff();
 
 private:
     // Host-side availability window timeline (what Broadcom firmware does with
@@ -487,6 +488,8 @@ private:
     bool fElectionRssiThresholdsValid;
     bool fMinRateValid;
     bool fSyncEnabled;
+    bool fResumeSyncAfterPowerOff = false;
+    bool fResumeTimelineAfterPowerOff = false;
     uint32_t fSyncState;
     enum {
         kAwdlTrafficAirDrop = 1U << 0,

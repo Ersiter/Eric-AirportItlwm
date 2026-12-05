@@ -1537,6 +1537,9 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
     explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
     clearWCLSAE(ic);
     clearWCLPMKSA();
+    ItlWowRekeyMaterial emptyRekey = {};
+    fHalService->setWowRekeyMaterial(emptyRekey);
+    fWowConfig.rekey = emptyRekey;
     ic->ic_wcl_enterprise = false;
     ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
     ic->ic_flags &= ~(IEEE80211_F_PSK | IEEE80211_F_DESBSSID |

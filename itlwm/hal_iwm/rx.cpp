@@ -354,6 +354,7 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             size_t maxlen, struct mbuf_list *ml)
 {
     struct ieee80211com *ic = &sc->sc_ic;
+    auto *that = container_of(sc, ItlIwm, com);
     struct ieee80211_rxinfo rxi;
     struct ieee80211_rx_status rx_status;
     struct iwm_rx_phy_info *phy_info;
@@ -407,14 +408,19 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_setdata(m, ((uint8_t*)pktdata + sizeof(*rx_res)), len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
+    const bool sapFrame = that->iwm_rx_ic(sc,
+        mtod(m, const struct ieee80211_frame *)) == sc->sc_sap.stack;
+    if (sapFrame)
+        ic = sc->sc_sap.stack;
     
-    if (!iwm_awdl_is_frame(sc, m) &&
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m) &&
         ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
         mbuf_freem(m);
         return;
     }
 
-    if (iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) {
+    if ((!sapFrame && iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) ||
+        (sapFrame && iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi, ic))) {
         mbuf_freem(m);
         return;
     }
@@ -425,7 +431,7 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     rate_n_flags = le32toh(phy_info->rate_n_flags);
 
     rssi = iwm_get_signal_strength(sc, &rx_status, phy_info);
-    if (!iwm_awdl_is_frame(sc, m))
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m))
         rs_update_last_rssi(sc, &rx_status);
     rssi = (0 - IWM_MIN_DBM) + rssi;    /* normalize */
     rssi = MIN(rssi, ic->ic_max_rssi);    /* clip to max. 100% */
@@ -440,7 +446,7 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
 
     iwm_rx_frame(sc, m, chanidx, rx_pkt_status,
                  (phy_flags & IWM_PHY_INFO_FLAG_SHPREAMBLE),
-                 rate_n_flags, device_timestamp, &rxi, ml);
+                 rate_n_flags, device_timestamp, &rxi, ml, ic);
 }
 
 void ItlIwm::
@@ -846,6 +852,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
                size_t maxlen, struct mbuf_list *ml)
 {
     struct ieee80211com *ic = &sc->sc_ic;
+    auto *that = container_of(sc, ItlIwm, com);
     struct ieee80211_rxinfo rxi;
     struct ieee80211_rx_status rx_status;
     struct iwm_rx_mpdu_desc *desc;
@@ -891,6 +898,10 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_setdata(m, (uint8_t*)pktdata + sizeof(*desc), len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
+    const bool sapFrame = that->iwm_rx_ic(sc,
+        mtod(m, const struct ieee80211_frame *)) == sc->sc_sap.stack;
+    if (sapFrame)
+        ic = sc->sc_sap.stack;
     
     /* Account for padding following the frame header. */
     if (desc->mac_flags2 & IWM_RX_MPDU_MFLG2_PAD) {
@@ -956,7 +967,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         }
     }
     
-    if (!iwm_awdl_is_frame(sc, m) &&
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m) &&
         ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
         mbuf_freem(m);
         return;
@@ -967,12 +978,14 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
      * the TID supplied in QoS frame headers and this TID is implicitly
      * verified as part of the CCMP nonce.
      */
-    if (iwm_rx_hwdecrypt(sc, m, le16toh(desc->status), &rxi)) {
+    const uint32_t rxStatus = le16toh(desc->status);
+    if ((!sapFrame && iwm_rx_hwdecrypt(sc, m, rxStatus, &rxi)) ||
+        (sapFrame && iwm_rx_hwdecrypt(sc, m, rxStatus, &rxi, ic))) {
         mbuf_freem(m);
         return;
     }
     
-    if (iwm_detect_duplicate(sc, m, desc, &rxi)) {
+    if (!sapFrame && iwm_detect_duplicate(sc, m, desc, &rxi)) {
         mbuf_freem(m);
         return;
     }
@@ -983,7 +996,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     device_timestamp = desc->v1.gp2_on_air_rise;
     
     rssi = iwm_rxmq_get_signal_strength(sc, &rx_status, rate_n_flags, desc);
-    if (!iwm_awdl_is_frame(sc, m))
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m))
         rs_update_last_rssi(sc, &rx_status);
     rssi = (0 - IWM_MIN_DBM) + rssi;    /* normalize */
     rssi = MIN(rssi, ic->ic_max_rssi);    /* clip to max. 100% */
@@ -993,14 +1006,14 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         rxi.rxi_tstamp = (uint32_t)le64toh(desc->v1.tsf_on_air_rise);
     rxi.rxi_chan = chanidx;
     
-    if (iwm_rx_reorder(sc, m, chanidx, desc,
+    if (!sapFrame && iwm_rx_reorder(sc, m, chanidx, desc,
                        (phy_info & IWM_RX_MPDU_PHY_SHORT_PREAMBLE),
                        rate_n_flags, device_timestamp, &rxi, ml))
         return;
     
     iwm_rx_frame(sc, m, chanidx, le16toh(desc->status),
                  (phy_info & IWM_RX_MPDU_PHY_SHORT_PREAMBLE),
-                 rate_n_flags, device_timestamp, &rxi, ml);
+                 rate_n_flags, device_timestamp, &rxi, ml, ic);
 }
 
 int ItlIwm::

@@ -25,6 +25,7 @@
 #include "ItlIwm.hpp"
 #include "ItlIwx.hpp"
 #include "ItlIwn.hpp"
+#include <HAL/ItlWow.hpp>
 
 #include "AirportItlwmInterface.hpp"
 
@@ -253,6 +254,8 @@ public:
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
     bool magicPacketSupported;
+    ItlWowConfig fWowConfig;
+
     
     //IO80211
     uint8_t power_state;

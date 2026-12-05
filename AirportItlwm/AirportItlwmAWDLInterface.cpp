@@ -10,6 +10,7 @@
 #include "AirportItlwmAWDLPlane.hpp"
 #include "AirportItlwmAWDLTimeline.hpp"
 #include "AirportItlwmSkywalkInterface.hpp"
+#include "AirportItlwmSapInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
 #include <HAL/ItlAWDLPeerCounts.hpp>
@@ -1204,9 +1205,25 @@ startAWTimeline()
 void AirportItlwmAWDLInterface::
 stopForPowerOff()
 {
+    fResumeSyncAfterPowerOff = fSyncEnabled;
+    fResumeTimelineAfterPowerOff = fAWRunning || fSyncEnabled;
     fSyncEnabled = false;
     setProperty("AWDLSyncEnabled", false);
-    stopAWTimeline(false);
+    stopAWTimeline(true);
+}
+
+void AirportItlwmAWDLInterface::
+resumeAfterPowerOff()
+{
+    const bool resumeTimeline = fResumeTimelineAfterPowerOff;
+    const bool resumeSync = fResumeSyncAfterPowerOff;
+    fResumeTimelineAfterPowerOff = false;
+    fResumeSyncAfterPowerOff = false;
+    if (!resumeTimeline || !awTimelineAllowed())
+        return;
+    fSyncEnabled = resumeSync;
+    setProperty("AWDLSyncEnabled", resumeSync);
+    startAWTimeline();
 }
 
 void AirportItlwmAWDLInterface::
@@ -3955,6 +3972,8 @@ setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *data)
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
     if (!controller || !data)
         return kIOReturnBadArgument;
+    if (data->role == APPLE80211_VIF_SOFT_AP)
+        return controller->createSapInterface(data);
     return controller->createAWDLInterface(data);
 }
 
@@ -3971,6 +3990,26 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
 
     ether_addr mac;
     memcpy(mac.octet, data->mac, sizeof(mac.octet));
+    ether_addr sapMac = {};
+    const bool sapPresent = fSapIf != nullptr;
+    if (sapPresent)
+        fSapIf->copyAddress(sapMac);
+    const auto *mainIc = fHalService ? fHalService->get80211Controller() : nullptr;
+    if (!mac.octet[0] || (mac.octet[0] & 1) ||
+        (mainIc && IEEE80211_ADDR_EQ(mac.octet, mainIc->ic_myaddr)) ||
+        (sapPresent && IEEE80211_ADDR_EQ(mac.octet, sapMac.octet))) {
+        if (mainIc)
+            memcpy(mac.octet, mainIc->ic_myaddr, sizeof(mac.octet));
+        else
+            memset(mac.octet, 0, sizeof(mac.octet));
+        mac.octet[0] |= 0x02;
+        mac.octet[5] ^= 0xa5;
+        if (mainIc && IEEE80211_ADDR_EQ(mac.octet, mainIc->ic_myaddr))
+            mac.octet[5] ^= 0x3c;
+        if (sapPresent && IEEE80211_ADDR_EQ(mac.octet, sapMac.octet))
+            mac.octet[5] ^= 0x1e;
+        memcpy(data->mac, mac.octet, sizeof(data->mac));
+    }
     AirportItlwmAWDLInterface *awdl = AirportItlwmAWDLInterface::withController(this, &mac);
     if (!awdl)
         return kIOReturnNoMemory;

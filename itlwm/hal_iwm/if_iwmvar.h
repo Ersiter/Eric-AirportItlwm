@@ -120,6 +120,7 @@
 #include <net80211/ieee80211_amrr.h>
 #include <net80211/ieee80211_ra.h>
 #include <net80211/ieee80211_radiotap.h>
+#include <HAL/ItlSap.hpp>
 
 #include <IOKit/network/IOMbufMemoryCursor.h>
 #include <IOKit/IODMACommand.h>
@@ -293,6 +294,8 @@ struct iwm_tx_data {
     bus_addr_t    scratch_paddr;
     mbuf_t m;
     struct iwm_node *in;
+    struct ieee80211com *ic;
+    uint8_t sta_id;
     int txmcs;
     int txrate;
     int totlen;
@@ -519,6 +522,41 @@ struct iwm_awdl_key {
     uint8_t valid;
 };
 
+#define IWM_SAP_BCAST_STA_ID 10
+#define IWM_SAP_MCAST_STA_ID 11
+#define IWM_SAP_CLIENT_STA_BASE 4
+#define IWM_SAP_CLIENT_MAX 4
+#define IWM_SAP_KEY_CACHE 8
+
+struct iwm_sap_client {
+    bool used;
+    uint8_t address[ETHER_ADDR_LEN];
+    uint16_t aid;
+    uint8_t sta_id;
+    int qid;
+    struct ieee80211_node *node;
+};
+
+struct iwm_sap_state {
+    bool active;
+    bool mcast_ready;
+    uint8_t channel;
+    uint8_t mac_id;
+    uint8_t mac_color;
+    uint8_t phy_color;
+    uint8_t tsf_id;
+    uint32_t tsf_bitmap;
+    int mgmt_qid;
+    int mcast_qid;
+    uint16_t client_count;
+    struct iwm_phy_ctxt phy;
+    struct ieee80211com *stack;
+    ItlSapConfig config;
+    struct iwm_sap_client clients[IWM_SAP_CLIENT_MAX];
+    ItlSapKey early_keys[IWM_SAP_KEY_CACHE];
+    IONetworkStats stats;
+};
+
 /*
  * One entry per event that restarts or stops the device, or brackets a scan. Written from any context (interrupt
  * included) with plain stores; published by iwm_publish_diagnostics() on a task. The sequence word is zero while an
@@ -705,6 +743,7 @@ struct iwm_softc {
 
 	/* phy contexts.  we only use the first one */
 	struct iwm_phy_ctxt sc_phyctxt[IWM_NUM_PHY_CTX];
+    struct iwm_sap_state sc_sap;
     ItlFtm::Session sc_ftm;
     CTimeout *sc_ftm_timer;
     struct iwm_node *sc_awdl_node;

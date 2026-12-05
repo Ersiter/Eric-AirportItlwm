@@ -30,9 +30,13 @@
 #include "ItlFtm.hpp"
 #include "ItlDriverInfo.hpp"
 #include "ItlDriverController.hpp"
+#include "ItlSap.hpp"
+#include "ItlWow.hpp"
 
 #include <net80211/ieee80211_var.h>
 #include <sys/_task.h>
+
+struct ether_addr;
 
 class ItlHalService : public OSObject {
     OSDeclareAbstractStructors(ItlHalService)
@@ -64,6 +68,51 @@ public:
     virtual int startFtm(const ItlFtm::Request &, ItlFtm::Completion, void *) { return ENOTSUP; }
     virtual int cancelFtm(uint64_t) { return ENOTSUP; }
 
+    // SoftAP resources are owned by the HAL because AP contexts, station IDs,
+    // TSF timers, and TX queues are hardware-global.
+    virtual IOReturn startSoftAP(const ItlSapConfig &) { return kIOReturnNotReady; }
+    virtual IOReturn stopSoftAP() { return kIOReturnNotReady; }
+    virtual IOReturn configureSoftAP(ItlSapAction, const void *) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t,
+                                               bool) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn installSoftAPKey(const ItlSapKey &, bool) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn addSoftAPStation(const uint8_t *, uint16_t) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn removeSoftAPStation(const uint8_t *, uint16_t) {
+        return kIOReturnNotReady;
+    }
+    // The HAL consumes packet regardless of the returned status.
+    virtual IOReturn transmitSoftAP(mbuf_t packet) {
+        if (packet)
+            mbuf_freem(packet);
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn kickSoftAPStation(const uint8_t *, uint16_t) {
+        return kIOReturnNotReady;
+    }
+    virtual struct ieee80211com *getSoftAPController() { return nullptr; }
+
+    virtual bool supportsWowlan() const { return false; }
+    virtual IOReturn configureWow(const ItlWowConfig &) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn setWowEnabled(bool) { return kIOReturnNotReady; }
+    virtual bool getWowEnabled() const { return false; }
+    virtual IOReturn setMagicPacketEnabled(bool) { return kIOReturnNotReady; }
+    virtual IOReturn setWowRekeyMaterial(const ItlWowRekeyMaterial &) {
+        return kIOReturnNotReady;
+    }
+    virtual IOReturn enterD3Wowlan() { return kIOReturnNotReady; }
+    virtual IOReturn exitD3Wowlan() { return kIOReturnNotReady; }
+    virtual bool wowlanEntered() const { return false; }
+
     virtual void free() override;
 
 public:
@@ -72,6 +121,7 @@ public:
 protected:
     
     void enableEapolWorker(struct taskq *queue);
+    void enableEapolWorker(struct ieee80211com *ic, struct taskq *queue);
     int tsleep_nsec(void *ident, int priority, const char *wmesg, int timo);
     
     void wakeupOn(void* ident);
@@ -97,6 +147,7 @@ private:
     void queueEapolWork(struct ieee80211com *, mbuf_t, struct ieee80211_node *);
     struct taskq *eapolQueue;
     struct task authorizationTask;
+    struct task sapAuthorizationTask;
     IOEthernetController *controller;
     IOCommandGate *mainCommandGate;
     IOWorkLoop *mainWorkLoop;

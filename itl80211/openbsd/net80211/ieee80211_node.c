@@ -80,7 +80,7 @@ int ieee80211_node_checkrssi(struct ieee80211com *,
                              const struct ieee80211_node *);
 int ieee80211_ess_is_better(struct ieee80211com *ic, struct ieee80211_node *,
                             struct ieee80211_node *);
-void ieee80211_node_set_timeouts(struct ieee80211_node *);
+void ieee80211_node_set_timeouts(struct ieee80211com *, struct ieee80211_node *);
 void ieee80211_setup_node(struct ieee80211com *, struct ieee80211_node *,
                           const u_int8_t *);
 struct ieee80211_node *ieee80211_alloc_node_helper(struct ieee80211com *);
@@ -757,12 +757,13 @@ ieee80211_node_attach(struct _ifnet *ifp)
     else if (ic->ic_max_aid > IEEE80211_AID_MAX)
         ic->ic_max_aid = IEEE80211_AID_MAX;
 #ifndef IEEE80211_STA_ONLY
-    size = howmany(ic->ic_max_aid, 32) * sizeof(u_int32_t);
-    ic->ic_aid_bitmap = (u_int32_t *)malloc(size, 0, 0);
-    if (ic->ic_aid_bitmap == NULL) {
-        /* XXX no way to recover */
-        XYLog("%s: no memory for AID bitmap!\n", __FUNCTION__);
-        ic->ic_max_aid = 0;
+    if (ic->ic_caps & IEEE80211_C_HOSTAP) {
+        size = howmany(ic->ic_max_aid, 32) * sizeof(u_int32_t);
+        ic->ic_aid_bitmap = (u_int32_t *)malloc(size, 0, 0);
+        if (ic->ic_aid_bitmap == NULL) {
+            XYLog("%s: no memory for AID bitmap!\n", __FUNCTION__);
+            ic->ic_max_aid = 0;
+        }
     }
     if (ic->ic_caps & (IEEE80211_C_HOSTAP | IEEE80211_C_IBSS)) {
         ic->ic_tim_len = howmany(ic->ic_max_aid, 8);
@@ -808,7 +809,8 @@ ieee80211_node_lateattach(struct _ifnet *ifp)
     ic->ic_bss = ieee80211_ref_node(ni);
     ic->ic_txpower = IEEE80211_TXPOWER_MAX;
 #ifndef IEEE80211_STA_ONLY
-    mq_init(&ni->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
+    if (ic->ic_opmode == IEEE80211_M_HOSTAP)
+        mq_init(&ni->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
 #endif
 }
 
@@ -985,7 +987,8 @@ ieee80211_create_ibss(struct ieee80211com* ic, struct ieee80211_channel *chan)
     ni->ni_rstamp = 0;
     memset(ni->ni_tstamp, 0, sizeof(ni->ni_tstamp));
     ni->ni_intval = ic->ic_lintval;
-    ni->ni_capinfo = IEEE80211_CAPINFO_IBSS;
+    ni->ni_capinfo = ic->ic_opmode == IEEE80211_M_HOSTAP ?
+        IEEE80211_CAPINFO_ESS : IEEE80211_CAPINFO_IBSS;
     if (ic->ic_flags & IEEE80211_F_WEPON)
         ni->ni_capinfo |= IEEE80211_CAPINFO_PRIVACY;
     if (ic->ic_flags & IEEE80211_F_HTON) {
@@ -1897,6 +1900,10 @@ ieee80211_node_cleanup(struct ieee80211com *ic, struct ieee80211_node *ni)
     }
     
 #ifndef IEEE80211_STA_ONLY
+    if (ni->ni_eapol_to != NULL)
+        timeout_free(&ni->ni_eapol_to);
+    if (ni->ni_sa_query_to != NULL)
+        timeout_free(&ni->ni_sa_query_to);
     mq_purge(&ni->ni_savedq);
 #endif
 }
@@ -1905,6 +1912,10 @@ void
 ieee80211_node_free(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
     ieee80211_node_cleanup(ic, ni);
+#ifndef IEEE80211_STA_ONLY
+    if (ni->ni_savedq.mq_mtx != NULL)
+        IORecursiveLockFree(ni->ni_savedq.mq_mtx);
+#endif
     free(ni);
 }
 
@@ -1913,6 +1924,9 @@ ieee80211_node_copy(struct ieee80211com *ic,
                     struct ieee80211_node *dst, const struct ieee80211_node *src)
 {
     ieee80211_node_cleanup(ic, dst);
+#ifndef IEEE80211_STA_ONLY
+    const struct mbuf_queue savedq = dst->ni_savedq;
+#endif
     *dst = *src;
     dst->ni_rsnie = NULL;
     if (src->ni_rsnie != NULL)
@@ -1922,10 +1936,14 @@ ieee80211_node_copy(struct ieee80211com *ic,
     if (src->ni_rsnie_tlv != NULL) {
         ieee80211_save_ie_tlv(src->ni_rsnie_tlv, &dst->ni_rsnie_tlv, &dst->ni_rsnie_tlv_len, src->ni_rsnie_tlv_len);
     }
-    ieee80211_node_set_timeouts(dst);
 #ifndef IEEE80211_STA_ONLY
-    mq_init(&dst->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
+    dst->ni_eapol_to = NULL;
+    dst->ni_sa_query_to = NULL;
+    dst->ni_savedq = savedq;
+    if (ic->ic_opmode == IEEE80211_M_HOSTAP && dst->ni_savedq.mq_mtx == NULL)
+        mq_init(&dst->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
 #endif
+    ieee80211_node_set_timeouts(ic, dst);
 }
 
 u_int8_t
@@ -1958,14 +1976,17 @@ ieee80211_node_checkrssi(struct ieee80211com *ic,
 }
 
 void
-ieee80211_node_set_timeouts(struct ieee80211_node *ni)
+ieee80211_node_set_timeouts(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
     int i;
     
     memset(ni->ni_addba_req_to, 0, sizeof(ni->ni_addba_req_to) * nitems(ni->ni_addba_req_to));
 #ifndef IEEE80211_STA_ONLY
-    timeout_set(&ni->ni_eapol_to, ieee80211_eapol_timeout, ni);
-    timeout_set(&ni->ni_sa_query_to, ieee80211_sa_query_timeout, ni);
+    if (ic->ic_opmode == IEEE80211_M_HOSTAP ||
+        ic->ic_opmode == IEEE80211_M_IBSS) {
+        timeout_set(&ni->ni_eapol_to, ieee80211_eapol_timeout, ni);
+        timeout_set(&ni->ni_sa_query_to, ieee80211_sa_query_timeout, ni);
+    }
 #endif
     timeout_set(&ni->ni_addba_req_to[EDCA_AC_BE],
                 ieee80211_node_addba_request_ac_be_to, ni);
@@ -1995,9 +2016,10 @@ ieee80211_setup_node(struct ieee80211com *ic,
     for (i=0; i < IEEE80211_NUM_TID; ++i)
         ni->ni_qos_rxseqs[i] = 0xffffU;
 #ifndef IEEE80211_STA_ONLY
-    mq_init(&ni->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
+    if (ic->ic_opmode == IEEE80211_M_HOSTAP)
+        mq_init(&ni->ni_savedq, IEEE80211_PS_MAX_QUEUE, IPL_NET);
 #endif
-    ieee80211_node_set_timeouts(ni);
+    ieee80211_node_set_timeouts(ic, ni);
     
     s = splnet();
     RB_INSERT(ieee80211_tree, &ic->ic_tree, ni);
@@ -2322,11 +2344,8 @@ ieee80211_free_node(struct ieee80211com *ic, struct ieee80211_node *ni)
     
     DPRINTF(("%s, %s\n", __FUNCTION__, ether_sprintf(ni->ni_macaddr)));
 #ifndef IEEE80211_STA_ONLY
-    timeout_del(&ni->ni_eapol_to);
-    timeout_free(&ni->ni_eapol_to);
-    timeout_del(&ni->ni_sa_query_to);
-    timeout_free(&ni->ni_sa_query_to);
-    IEEE80211_AID_CLR(ni->ni_associd, ic->ic_aid_bitmap);
+    if (ic->ic_opmode == IEEE80211_M_HOSTAP && ni->ni_associd != 0)
+        IEEE80211_AID_CLR(ni->ni_associd, ic->ic_aid_bitmap);
 #endif
     ieee80211_ba_del(ni);
     ieee80211_ba_free(ni);
@@ -2431,8 +2450,8 @@ ieee80211_clean_sta_bss_node(struct ieee80211com *ic)
  * Timeout inactive nodes.
  *
  * If called because of a cache timeout, which happens only in hostap and ibss
- * modes, clean all inactive cached or authenticated nodes but don't de-auth
- * any associated nodes. Also update HT protection settings.
+ * modes, clean inactive cached and authenticated nodes, and deauthenticate
+ * inactive HostAP clients. Also update HT protection settings.
  *
  * Else, this function is called because a new node must be allocated but the
  * node cache is full. In this case, return as soon as a free slot was made
@@ -2487,8 +2506,9 @@ ieee80211_clean_nodes(struct ieee80211com *ic, int cache_timeout)
             ic->ic_state == IEEE80211_S_RUN) {
             if (cache_timeout) {
                 if (ni->ni_state != IEEE80211_STA_COLLECT &&
-                    (ni->ni_state == IEEE80211_STA_ASSOC ||
-                     ni->ni_inact < IEEE80211_INACT_MAX))
+                    (ni->ni_inact < IEEE80211_INACT_MAX ||
+                     (ic->ic_opmode == IEEE80211_M_IBSS &&
+                      ni->ni_state == IEEE80211_STA_ASSOC)))
                     continue;
             } else {
                 if (ic->ic_opmode == IEEE80211_M_HOSTAP &&

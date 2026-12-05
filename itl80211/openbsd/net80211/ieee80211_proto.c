@@ -1646,11 +1646,235 @@ ieee80211_auth_sae_timeout(struct ieee80211com *ic, struct ieee80211_node *ni,
 	return 1;
 }
 
+
+extern mbuf_t ieee80211_getmgmt(int, int, u_int);
+extern int ieee80211_mgmt_output(struct _ifnet *, struct ieee80211_node *,
+    mbuf_t, int);
+
+static int
+ieee80211_send_sap_sae(struct ieee80211com *ic, struct ieee80211_node *ni,
+    uint16_t status, uint16_t seq, bool confirm)
+{
+	size_t payload_len = 0;
+	if (confirm)
+		payload_len = IEEE80211_SAE_CONFIRM_MIN_LEN;
+	else if (status == IEEE80211_STATUS_SUCCESS ||
+	    status == IEEE80211_STATUS_H2E)
+		payload_len = IEEE80211_SAE_COMMIT_MIN_LEN;
+
+	mbuf_t m = ieee80211_getmgmt(MBUF_DONTWAIT, MT_DATA,
+	    2 * 3 + payload_len);
+	if (m == NULL)
+		return ENOMEM;
+	mbuf_pkthdr_setlen(m, 2 * 3 + payload_len);
+	mbuf_setlen(m, 2 * 3 + payload_len);
+	u_int8_t *frm = mtod(m, u_int8_t *);
+	LE_WRITE_2(frm, IEEE80211_AUTH_ALG_SAE); frm += 2;
+	LE_WRITE_2(frm, seq); frm += 2;
+	LE_WRITE_2(frm, status); frm += 2;
+	if (confirm)
+		ieee80211_add_sae_confirm(frm, ni);
+	else if (status == IEEE80211_STATUS_SUCCESS ||
+	    status == IEEE80211_STATUS_H2E)
+		ieee80211_add_sae_commit(frm, ni);
+	return ieee80211_mgmt_output(&ic->ic_if, ni, m,
+	    IEEE80211_FC0_SUBTYPE_AUTH);
+}
+
+static void
+ieee80211_auth_sae_hostap_clear(struct ieee80211_node *ni)
+{
+	explicit_bzero(&ni->ni_sae, sizeof(ni->ni_sae));
+	ni->ni_sae.sae_state = SAE_STATE_NOTHING;
+	ni->ni_flags &= ~(IEEE80211_NODE_PMKID | IEEE80211_NODE_PMK |
+	    IEEE80211_NODE_RXMGMTPROT | IEEE80211_NODE_TXMGMTPROT);
+	explicit_bzero(ni->ni_pmk, sizeof(ni->ni_pmk));
+	explicit_bzero(ni->ni_pmkid, sizeof(ni->ni_pmkid));
+}
+
+static void
+ieee80211_auth_sae_hostap(struct ieee80211com *ic,
+    const struct ieee80211_frame *wh,
+    const uint8_t *sae_data, size_t sae_len, struct ieee80211_node *ni,
+    struct ieee80211_rxinfo *rxi, u_int16_t seq, u_int16_t status)
+{
+	uint8_t pwe[IEEE80211_SAE_MAX_ECC_PRIME_LEN * 2] = {0};
+	uint8_t scalar[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t element_x[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t element_y[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t sae_rand[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t k[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t kck[IEEE80211_SAE_MAX_ECC_PRIME_LEN] = {0};
+	uint8_t pmk[IEEE80211_PMK_LEN] = {0};
+	uint8_t pmkid[IEEE80211_PMKID_LEN] = {0};
+	const uint8_t *peer_scalar = NULL;
+	const uint8_t *peer_x = NULL;
+	const uint8_t *peer_y = NULL;
+	uint16_t failure = IEEE80211_STATUS_UNSPECIFIED;
+
+	if (ic->ic_state != IEEE80211_S_RUN)
+		goto out;
+	if (ni == ic->ic_bss) {
+		if (seq != IEEE80211_AUTH_OPEN_REQUEST)
+			goto out;
+		ni = ieee80211_find_node(ic, wh->i_addr2);
+		if (ni == NULL)
+			ni = ieee80211_alloc_node(ic, wh->i_addr2);
+		if (ni == NULL)
+			goto out;
+		IEEE80211_ADDR_COPY(ni->ni_bssid, ic->ic_bss->ni_bssid);
+		ni->ni_rssi = rxi->rxi_rssi;
+		ni->ni_rstamp = rxi->rxi_tstamp;
+		ni->ni_chan = ic->ic_bss->ni_chan;
+	}
+	if (ic->ic_sap_sae_mode == 0 || !ic->ic_sae_pt_valid ||
+	    ni == ic->ic_bss)
+		goto reject;
+
+	if (seq == IEEE80211_AUTH_OPEN_REQUEST) {
+		if (status != IEEE80211_STATUS_H2E)
+			goto reject;
+		if (ni->ni_sae.sae_state == SAE_STATE_ACCEPTED)
+			ieee80211_auth_sae_hostap_clear(ni);
+		if (ni->ni_sae.sae_state == SAE_STATE_NOTHING) {
+			if (ieee80211_sae_derive_password_elem(pwe, ic->ic_sae_pt,
+			    ic->ic_myaddr, ni->ni_macaddr) != 0 ||
+			    ieee80211_sae_derive_commit_elem(scalar, element_x,
+			    element_y, sae_rand, pwe) != 0)
+				goto reject;
+
+			failure = ieee80211_sae_verify_commit_elem(&peer_scalar,
+			    &peer_x, &peer_y, sae_data, sae_len, scalar,
+			    element_x, element_y);
+			if (failure != IEEE80211_STATUS_SUCCESS)
+				goto reject;
+			memcpy(ni->ni_sae.sae_scalar, scalar, sizeof(scalar));
+			memcpy(ni->ni_sae.sae_element_x, element_x,
+			    sizeof(element_x));
+			memcpy(ni->ni_sae.sae_element_y, element_y,
+			    sizeof(element_y));
+			memcpy(ni->ni_sae.sae_rand, sae_rand, sizeof(sae_rand));
+			memcpy(ni->ni_sae.sae_peer_scalar, peer_scalar,
+			    sizeof(ni->ni_sae.sae_peer_scalar));
+			memcpy(ni->ni_sae.sae_peer_element_x, peer_x,
+			    sizeof(ni->ni_sae.sae_peer_element_x));
+			memcpy(ni->ni_sae.sae_peer_element_y, peer_y,
+			    sizeof(ni->ni_sae.sae_peer_element_y));
+			IEEE80211_ADDR_COPY(ni->ni_sae.sae_ownaddr, ic->ic_myaddr);
+			IEEE80211_ADDR_COPY(ni->ni_sae.sae_auth.ownaddr,
+			    ic->ic_myaddr);
+			IEEE80211_ADDR_COPY(ni->ni_sae.sae_auth.peeraddr,
+			    ni->ni_macaddr);
+			ni->ni_sae.sae_h2e = 1;
+			ni->ni_sae.sae_state = SAE_EVENT_COMMIT_SENT |
+			    SAE_EVENT_PEER_COMMIT_RECEIVED;
+			if (ieee80211_sae_derive_shared_secret(k,
+			    ni->ni_sae.sae_peer_scalar,
+			    ni->ni_sae.sae_peer_element_x,
+			    ni->ni_sae.sae_peer_element_y, pwe,
+			    ni->ni_sae.sae_rand) != IEEE80211_STATUS_SUCCESS ||
+			    ieee80211_sae_derive_secret_keys(kck, pmk, pmkid, k,
+			    ni->ni_sae.sae_scalar,
+			    ni->ni_sae.sae_peer_scalar) != 0)
+				goto reject;
+			memcpy(ni->ni_sae.sae_kck, kck, sizeof(kck));
+			memcpy(ni->ni_sae.sae_pmk, pmk, sizeof(pmk));
+			memcpy(ni->ni_sae.sae_pmkid, pmkid, sizeof(pmkid));
+			ni->ni_sae.sae_state |= SAE_EVENT_CONFIRM_SENT;
+		} else if (ni->ni_sae.sae_state == SAE_STATE_COMMITTED ||
+		    ni->ni_sae.sae_state == SAE_STATE_CONFIRMED) {
+			failure = ieee80211_sae_verify_commit_elem(&peer_scalar,
+			    &peer_x, &peer_y, sae_data, sae_len,
+			    ni->ni_sae.sae_scalar, ni->ni_sae.sae_element_x,
+			    ni->ni_sae.sae_element_y);
+			if (failure != IEEE80211_STATUS_SUCCESS ||
+			    timingsafe_bcmp(peer_scalar,
+			    ni->ni_sae.sae_peer_scalar,
+			    sizeof(ni->ni_sae.sae_peer_scalar)) != 0 ||
+			    timingsafe_bcmp(peer_x,
+			    ni->ni_sae.sae_peer_element_x,
+			    sizeof(ni->ni_sae.sae_peer_element_x)) != 0 ||
+			    timingsafe_bcmp(peer_y,
+			    ni->ni_sae.sae_peer_element_y,
+			    sizeof(ni->ni_sae.sae_peer_element_y)) != 0)
+				goto reject;
+		} else {
+			goto reject;
+		}
+
+		if (ieee80211_send_sap_sae(ic, ni, IEEE80211_STATUS_H2E,
+		    IEEE80211_AUTH_OPEN_REQUEST, false) != 0)
+			goto reject;
+		if (ni->ni_sae.sae_state == SAE_STATE_CONFIRMED &&
+		    ieee80211_send_sap_sae(ic, ni, IEEE80211_STATUS_SUCCESS,
+		    IEEE80211_AUTH_OPEN_RESPONSE, true) != 0)
+			goto reject;
+		goto out;
+	}
+
+	if (seq == IEEE80211_AUTH_OPEN_RESPONSE) {
+		if (status != IEEE80211_STATUS_SUCCESS ||
+		    sae_len < IEEE80211_SAE_CONFIRM_MIN_LEN ||
+		    ni->ni_sae.sae_state != SAE_STATE_CONFIRMED)
+			goto reject;
+		const uint16_t peer_confirm = LE_READ_2(sae_data);
+		if (ieee80211_sae_verify_confirm(sae_data, sae_len,
+		    ni->ni_sae.sae_kck, ni->ni_sae.sae_scalar,
+		    ni->ni_sae.sae_element_x, ni->ni_sae.sae_element_y,
+		    ni->ni_sae.sae_peer_scalar, ni->ni_sae.sae_peer_element_x,
+		    ni->ni_sae.sae_peer_element_y) != 0)
+			goto reject;
+		ni->ni_sae.sae_peer_send_confirm = peer_confirm;
+		ni->ni_sae.sae_state |= SAE_EVENT_PEER_CONFIRM_RECEIVED;
+		if (ni->ni_sae.sae_state != SAE_STATE_ACCEPTED)
+			goto reject;
+		memcpy(ni->ni_pmk, ni->ni_sae.sae_pmk, sizeof(ni->ni_pmk));
+		ni->ni_pmk_len = sizeof(ni->ni_pmk);
+		memcpy(ni->ni_pmkid, ni->ni_sae.sae_pmkid, sizeof(ni->ni_pmkid));
+		ni->ni_flags |= IEEE80211_NODE_PMK | IEEE80211_NODE_PMKID |
+		    IEEE80211_NODE_MFP | IEEE80211_NODE_RXMGMTPROT |
+		    IEEE80211_NODE_TXMGMTPROT;
+		ni->ni_rsnprotos = IEEE80211_PROTO_RSN;
+		ni->ni_rsnakms = IEEE80211_AKM_SAE;
+		ni->ni_rsnciphers = IEEE80211_CIPHER_CCMP;
+		ni->ni_rsngroupcipher = IEEE80211_CIPHER_CCMP;
+		ni->ni_rsngroupmgmtcipher = IEEE80211_CIPHER_BIP;
+		ni->ni_rsncaps = IEEE80211_RSNCAP_MFPC |
+		    IEEE80211_RSNCAP_MFPR;
+		ieee80211_node_newstate(ni, IEEE80211_STA_AUTH);
+		ni->ni_inact = 0;
+		goto out;
+	}
+
+reject:
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ni != NULL &&
+	    ni != ic->ic_bss) {
+		ic->ic_stats.is_rx_auth_fail++;
+		ieee80211_auth_sae_hostap_clear(ni);
+		ieee80211_send_sap_sae(ic, ni, failure, seq, false);
+	}
+out:
+	explicit_bzero(pwe, sizeof(pwe));
+	explicit_bzero(scalar, sizeof(scalar));
+	explicit_bzero(element_x, sizeof(element_x));
+	explicit_bzero(element_y, sizeof(element_y));
+	explicit_bzero(sae_rand, sizeof(sae_rand));
+	explicit_bzero(k, sizeof(k));
+	explicit_bzero(kck, sizeof(kck));
+	explicit_bzero(pmk, sizeof(pmk));
+	explicit_bzero(pmkid, sizeof(pmkid));
+}
+
 void
 ieee80211_auth_sae(struct ieee80211com *ic, const struct ieee80211_frame *wh,
 	const uint8_t *sae_data, size_t sae_len, struct ieee80211_node *ni,
 	struct ieee80211_rxinfo *rxi, u_int16_t seq, u_int16_t status)
 {
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+		ieee80211_auth_sae_hostap(ic, wh, sae_data, sae_len, ni, rxi,
+		    seq, status);
+		return;
+	}
 	const uint8_t *scalar, *element_x, *element_y;
 	uint16_t peer_send_confirm;
 
@@ -2026,6 +2250,11 @@ justcleanup:
 #ifndef IEEE80211_STA_ONLY
 			if (ic->ic_opmode == IEEE80211_M_HOSTAP)
 				timeout_del(&ic->ic_rsn_timeout);
+			if (ic->ic_opmode == IEEE80211_M_HOSTAP ||
+			    ic->ic_opmode == IEEE80211_M_IBSS) {
+				timeout_del(&ic->ic_inact_timeout);
+				timeout_del(&ic->ic_node_cache_timeout);
+			}
 #endif
 			ieee80211_ba_del(ni);
 			timeout_del(&ic->ic_bgscan_timeout);
@@ -2256,6 +2485,11 @@ ieee80211_set_link_state(struct ieee80211com *ic, int nstate)
 {
 	struct _ifnet *ifp = &ic->ic_if;
     int link_state;
+
+    if (ic->ic_link_state_handler) {
+        ic->ic_link_state_handler(ic, nstate == LINK_STATE_UP);
+        return;
+    }
 
 #ifdef AIRPORT_WCL
     if (ic->ic_opmode == IEEE80211_M_STA &&

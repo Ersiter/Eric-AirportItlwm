@@ -59,6 +59,17 @@ public:
     IOReturn enable(IONetworkInterface *netif) override;
     IOReturn disable(IONetworkInterface *netif) override;
     virtual struct ieee80211com *get80211Controller() override;
+    IOReturn startSoftAP(const ItlSapConfig &) override;
+    IOReturn stopSoftAP() override;
+    IOReturn configureSoftAP(ItlSapAction, const void *) override;
+    IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t,
+                                      bool) override;
+    IOReturn installSoftAPKey(const ItlSapKey &, bool) override;
+    IOReturn addSoftAPStation(const uint8_t *, uint16_t) override;
+    IOReturn removeSoftAPStation(const uint8_t *, uint16_t) override;
+    IOReturn transmitSoftAP(mbuf_t) override;
+    IOReturn kickSoftAPStation(const uint8_t *, uint16_t) override;
+    struct ieee80211com *getSoftAPController() override;
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
@@ -280,12 +291,14 @@ public:
                               struct iwm_rx_data *);
     int    iwm_get_noise(const struct iwm_statistics_rx_non_phy *);
     int    iwm_rx_hwdecrypt(struct iwm_softc *, mbuf_t, uint32_t,
-               struct ieee80211_rxinfo *);
+               struct ieee80211_rxinfo *, struct ieee80211com * = nullptr);
     bool    iwm_awdl_is_frame(struct iwm_softc *, mbuf_t);
     int    iwm_ccmp_decap(struct iwm_softc *, mbuf_t,
-                          struct ieee80211_node *, struct ieee80211_rxinfo *);
+                          struct ieee80211_node *, struct ieee80211_rxinfo *,
+                          struct ieee80211com * = nullptr);
     void    iwm_rx_frame(struct iwm_softc *, mbuf_t, int, uint32_t, int, int,
-                         uint32_t, struct ieee80211_rxinfo *, struct mbuf_list *);
+                         uint32_t, struct ieee80211_rxinfo *, struct mbuf_list *,
+                         struct ieee80211com * = nullptr);
     void    iwm_rx_tx_cmd_single(struct iwm_softc *, struct iwm_tx_resp *,
                                  int, int);
     void    iwm_ampdu_tx_done(struct iwm_softc *, struct iwm_cmd_header *,
@@ -324,7 +337,8 @@ public:
     void iwm_txd_done(struct iwm_softc *, struct iwm_tx_data *);
     void iwm_ampdu_txq_advance(struct iwm_softc *, struct iwm_tx_ring *, int);
     void iwm_clear_oactive(struct iwm_softc *, struct iwm_tx_ring *);
-    int    iwm_tx(struct iwm_softc *, mbuf_t, struct ieee80211_node *, int);
+    int    iwm_tx(struct iwm_softc *, mbuf_t, struct ieee80211_node *, int,
+                  struct ieee80211com * = nullptr);
     static int    iwm_awdl_listen(struct ieee80211com *, uint8_t, uint16_t);
     static int    iwm_awdl_tx(struct ieee80211com *, uint8_t, const uint8_t *, size_t);
     static void    iwm_awdl_ba_task(void *);
@@ -342,6 +356,28 @@ public:
     int    iwm_awdl_phy_context_set(struct iwm_softc *, struct ieee80211_channel *);
     int    iwm_awdl_listener_setup(struct iwm_softc *, uint8_t);
     int    iwm_awdl_mac_context_cmd(struct iwm_softc *, uint32_t);
+    int    iwm_sap_setup(struct iwm_softc *);
+    int    iwm_sap_teardown(struct iwm_softc *);
+    int    iwm_sap_beacon(struct iwm_softc *);
+    int    iwm_sap_update_ies(struct iwm_softc *);
+    int    iwm_sap_update_quota(struct iwm_softc *);
+    int    iwm_sap_add_client(struct iwm_softc *, const uint8_t *, uint16_t);
+    int    iwm_sap_remove_client(struct iwm_softc *, const uint8_t *, uint16_t);
+    int    iwm_sap_install_key(struct iwm_softc *, const ItlSapKey &, bool);
+    int    iwm_sap_change_channel(struct iwm_softc *, uint8_t);
+    uint8_t iwm_sap_channel(struct iwm_softc *, uint8_t);
+    uint8_t iwm_sap_alloc_tsf(struct iwm_softc *);
+    void   iwm_sap_free_tsf(struct iwm_softc *, uint8_t);
+    int    iwm_sap_queue(struct iwm_softc *, const struct ieee80211_frame *);
+    struct ieee80211com *iwm_rx_ic(struct iwm_softc *,
+                                   const struct ieee80211_frame *);
+    static void iwm_sap_start(struct _ifnet *);
+    static void iwm_sap_newassoc(struct ieee80211com *, struct ieee80211_node *, int);
+    static void iwm_sap_node_leave(struct ieee80211com *, struct ieee80211_node *);
+    static int iwm_sap_set_key(struct ieee80211com *, struct ieee80211_node *,
+                               struct ieee80211_key *);
+    static void iwm_sap_delete_key(struct ieee80211com *, struct ieee80211_node *,
+                                   struct ieee80211_key *);
     int    iwm_awdl_binding_cmd(struct iwm_softc *, uint32_t);
     int    iwm_awdl_add_sta(struct iwm_softc *);
     int    iwm_awdl_remove_sta(struct iwm_softc *);

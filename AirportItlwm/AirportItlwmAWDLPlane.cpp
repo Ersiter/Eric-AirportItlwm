@@ -65,6 +65,14 @@ bool AirportItlwmAWDLPlane::
 start(OSObject *owner, IOSkywalkEthernetInterface *interface,
       IOWorkLoop *loop, const uint8_t *mac, TxNotifyFn txNotify)
 {
+    return startAs(owner, interface, loop, mac, "awdl", nullptr, nullptr, txNotify);
+}
+
+bool AirportItlwmAWDLPlane::
+startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
+        IOWorkLoop *loop, const uint8_t *mac, const char *prefix,
+        TxHandler txHandler, OSObject *txContext, TxNotifyFn txNotify)
+{
     if (fActive)
         return true;
     if (!owner || !interface || !loop || !mac) {
@@ -73,9 +81,12 @@ start(OSObject *owner, IOSkywalkEthernetInterface *interface,
     }
     fOwner = owner;
     fTxNotify = txNotify;
+    fTxContext = txContext;
+    fTxHandler = txHandler;
     fInterface = interface;
     fLoop = loop;
     memcpy(fMac, mac, sizeof(fMac));
+    strlcpy(fPrefix, prefix ?: "awdl", sizeof(fPrefix));
 
     fPoolType = preferredPoolType();
     int result = attach(fPoolType);
@@ -104,8 +115,11 @@ attach(UInt32 poolType)
 {
     IOSkywalkPacketBufferPool::PoolOptions txOptions = { 2048, 2048, 2048, 1, 4096, 0, 0 };
     IOSkywalkPacketBufferPool::PoolOptions rxOptions = { 128, 128, 2048, 1, 4096, 0, 0 };
-    fTxPool = itlSkywalkPoolWithName("itlwm-awdl-tx", fOwner, poolType, &txOptions);
-    fRxPool = itlSkywalkPoolWithName("itlwm-awdl-rx", fOwner, poolType, &rxOptions);
+    char poolName[32];
+    snprintf(poolName, sizeof(poolName), "itlwm-%s-tx", fPrefix);
+    fTxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &txOptions);
+    snprintf(poolName, sizeof(poolName), "itlwm-%s-rx", fPrefix);
+    fRxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &rxOptions);
     if (!fTxPool || !fRxPool) {
         snprintf(fReason, sizeof(fReason), "pool create");
         return 2;
@@ -171,7 +185,7 @@ attach(UInt32 poolType)
     put32(bytes, 0x14, 2);
     put32(bytes, 0x24, 0x80);
     put32(bytes, 0x28, 0x80);
-    const char *prefix = "awdl";
+    const char *prefix = fPrefix;
     memcpy(bytes + 0x30, &prefix, sizeof(prefix));
     put32(bytes, 0x38, 0);
     const uint16_t headroom = 0x40;
@@ -262,8 +276,11 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         const UInt32 length = packet ? itlSkywalkPacketGetDataLength(packet) : 0;
         const UInt32 offset = packet ? itlSkywalkPacketGetDataOffset(packet) : 0;
         const uint8_t *bytes = packet ? (const uint8_t *)itlSkywalkPacketGetDataAddress(packet) : nullptr;
-        if (!bytes || length < 14 || length > kTxFrameMax ||
-            !self->pushTx(bytes + offset, length, now))
+        const bool acceptedFrame = bytes && length >= 14 && length <= kTxFrameMax &&
+            (self->fTxHandler ?
+                self->fTxHandler(self->fTxContext, bytes + offset, length) :
+                self->pushTx(bytes + offset, length, now));
+        if (!acceptedFrame)
             break;
         if (!hasFirstDst) {
             memcpy(firstDst, bytes + offset, sizeof(firstDst));

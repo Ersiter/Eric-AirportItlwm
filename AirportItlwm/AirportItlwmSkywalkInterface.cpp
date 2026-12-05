@@ -377,6 +377,25 @@ setAUTH_TYPE(struct apple80211_authtype_data *ad)
 IOReturn AirportItlwmSkywalkInterface::
 setCIPHER_KEY(struct apple80211_key *key)
 {
+    if (!key)
+        return kIOReturnBadArgument;
+    if (fHalService && (key->wowl_kck_len || key->wowl_kek_len)) {
+        ItlWowRekeyMaterial material = {};
+        material.kckLength = (uint8_t)MIN(key->wowl_kck_len,
+            MIN(sizeof(material.kck), sizeof(key->wowl_kck_key)));
+        material.kekLength = (uint8_t)MIN(key->wowl_kek_len,
+            MIN(sizeof(material.kek), sizeof(key->wowl_kek_key)));
+        memcpy(material.kck, key->wowl_kck_key, material.kckLength);
+        memcpy(material.kek, key->wowl_kek_key, material.kekLength);
+        material.akm = (current_authtype_upper &
+            APPLE80211_AUTHTYPE_WPA2_PSK) ? 0x000fac02 : 0x000fac01;
+        material.gtkCipher = key->key_cipher_type ==
+            APPLE80211_CIPHER_AES_CCM ? 0x000fac04 : 0x000fac02;
+        material.valid = material.kckLength && material.kekLength;
+        if (fHalService->setWowRekeyMaterial(material) ==
+            kIOReturnSuccess)
+            fWowConfig.rekey = material;
+    }
 #ifdef AIRPORT_WCL
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(8), key);
 #else
@@ -1264,7 +1283,102 @@ getSCAN_RESULT(struct apple80211_scan_result *sr)
     return kIOReturnSuccess;
 }
 
+IOReturn AirportItlwmSkywalkInterface::getWOW_PARAMETERS(
+    apple80211_wow_parameter_data *data)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    data->version = APPLE80211_VERSION;
+    data->wake_cond_map[0] = fWowConfig.wakeConditions;
+    data->beacon_loss_time = fWowConfig.beaconLossTime;
+    data->pattern_count = fWowConfig.patternCount;
+    for (uint32_t i = 0; i < fWowConfig.patternCount &&
+            i < APPLE80211_MAX_WOW_PATTERNS; i++) {
+        if (!data->patterns[i].pattern ||
+            data->patterns[i].len < fWowConfig.patternLengths[i])
+            return kIOReturnNoSpace;
+        if (fWowConfig.patternLengths[i] &&
+            copyout(fWowConfig.patterns[i], (user_addr_t)data->patterns[i].pattern,
+                fWowConfig.patternLengths[i]) != 0)
+            return kIOReturnBadArgument;
+        data->patterns[i].len = fWowConfig.patternLengths[i];
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmSkywalkInterface::setWOW_PARAMETERS(
+    apple80211_wow_parameter_data *data)
+{
+    if (!data || data->pattern_count > APPLE80211_MAX_WOW_PATTERNS ||
+        !fHalService)
+        return kIOReturnBadArgument;
+
+    ItlWowConfig config = fWowConfig;
+    config.wakeConditions = data->wake_cond_map[0];
+    config.beaconLossTime = data->beacon_loss_time;
+    config.patternCount = 0;
+    config.magicPacket = (config.wakeConditions &
+        (1U << ItlWowWakeConditionMagicPacket)) != 0;
+    memset(config.patternLengths, 0, sizeof(config.patternLengths));
+    memset(config.patterns, 0, sizeof(config.patterns));
+    for (uint32_t i = 0; i < data->pattern_count; i++) {
+        const size_t length = MIN(data->patterns[i].len,
+            (size_t)ItlWowMaxPatternLength);
+        if (!length)
+            continue;
+        if (!data->patterns[i].pattern)
+            return kIOReturnBadArgument;
+        if (copyin((user_addr_t)data->patterns[i].pattern,
+                config.patterns[config.patternCount], length) != 0)
+            return kIOReturnBadArgument;
+        config.patternLengths[config.patternCount] = (uint8_t)length;
+        config.patternCount++;
+    }
+    const IOReturn result = fHalService->configureWow(config);
+    if (result == kIOReturnSuccess) {
+        fWowConfig = config;
+        setProperty("ItlwmWowPatternCount", fWowConfig.patternCount, 32);
+        setProperty("ItlwmWowWakeConditions", fWowConfig.wakeConditions, 32);
+    }
+    return result;
+}
+
+IOReturn AirportItlwmSkywalkInterface::getWOW_ENABLED(
+    apple80211_state_data *data)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    data->version = APPLE80211_VERSION;
+    data->state = fWowEnabled ? 1 : 0;
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmSkywalkInterface::setWOW_ENABLED(
+    apple80211_state_data *data)
+{
+    if (!data || !fHalService)
+        return kIOReturnBadArgument;
+    const bool enabled = data->state != 0;
+    const IOReturn result = fHalService->setWowEnabled(enabled);
+    if (result == kIOReturnSuccess) {
+        fWowEnabled = enabled;
+        fWowConfig.enabled = enabled;
+        setProperty("ItlwmWowEnabled", enabled);
+    }
+    return result;
+}
+
+void AirportItlwmSkywalkInterface::setWoWEnabled(bool enabled)
+{
+    fWowEnabled = enabled;
+    fWowConfig.enabled = enabled;
+    if (fHalService)
+        fHalService->setWowEnabled(enabled);
+    setProperty("ItlwmWowEnabled", enabled);
+}
+
 #ifdef AIRPORT_WCL
+
 IOReturn AirportItlwmSkywalkInterface::getHW_ADDR(apple80211_hw_mac_address *data)
 {
     if (!data) return kIOReturnBadArgument;
