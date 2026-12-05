@@ -3496,16 +3496,6 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             publishCoexGateState();
 
-            /* 100us micro-coalescing for lone bulk data frames (>= 1200B) to pair into
-             * a 2-subframe 3839B A-MSDU. Small control/ACK frames always transmit immediately. */
-            if (sky && qos && !group && !lowLatency && ic->ic_awdl_tx_amsdu_limit &&
-                length >= 1200 && i + 1 == count && fTxEndUs > txUs + 3000 &&
-                txUs >= queuedUs && (txUs - queuedUs) < 100 &&
-                ic->ic_awdl_tx_amsdu_limit(ic, eh) >= 3000) {
-                frameRetryAt = queuedUs + 100;
-                return EAGAIN;
-            }
-
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
             if (!result && qos && sky && length >= 600 && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {

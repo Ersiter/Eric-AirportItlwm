@@ -4283,11 +4283,6 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     }
 
     iwx_tx_ring_init(sc, ring, size);
-    /* Cap BE200 AWDL peer data queue in-flight depth to 192 (~570KB / <10ms)
-     * to prevent 30ms+ bufferbloat and QUIC PTO bursts across ch6 AW switches. */
-    if (sc->sc_use_mld_api && sta_id == IWX_AWDL_PEER_STA_ID && tid == 0 &&
-        ring->hi_mark > 192)
-        ring->hi_mark = 192;
     if (borrowedSlot >= 0) {
         auto &slot = sc->sc_tx_pool[borrowedSlot];
         ring->pool_slot = (uint8_t)(borrowedSlot + 1);
@@ -19185,6 +19180,28 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             (le32toh(notif->amsdu_enabled) & 1) && size <= kAwdlAmsduMaxMpdu ? size : 0;
         return;
     }
+    if (sc->sc_use_mld_api && notif->sta_id == IWX_AWDL_PEER_STA_ID) {
+        sc->sc_awdl_tlc_notif_count++;
+        if (flags & IWX_TLC_NOTIF_FLAG_AMSDU) {
+            sc->sc_awdl_tlc_amsdu_size = le32toh(notif->amsdu_size);
+            sc->sc_awdl_tlc_amsdu_enabled = le32toh(notif->amsdu_enabled);
+        }
+        if (flags & IWX_TLC_NOTIF_FLAG_RATE)
+            sc->sc_awdl_tlc_rate = le32toh(notif->rate);
+        if (sc->sc_pcitag) {
+            char rateStr[96] = {};
+            if (sc->sc_awdl_tlc_rate)
+                iwx_rs_pretty_print_rate(rateStr, sizeof(rateStr), sc->sc_awdl_tlc_rate);
+            char info[192];
+            snprintf(info, sizeof(info),
+                "cnt=%u flags=0x%x amsdu_en=0x%x amsdu_sz=%u rate=0x%x (%s)",
+                sc->sc_awdl_tlc_notif_count, flags,
+                sc->sc_awdl_tlc_amsdu_enabled, sc->sc_awdl_tlc_amsdu_size,
+                sc->sc_awdl_tlc_rate, rateStr[0] ? rateStr : "-");
+            sc->sc_pcitag->setProperty("AWDLTlcNotif", info);
+        }
+        return;
+    }
     ni = iwx_mld_rate_node(sc, notif->sta_id);
     if (ni == NULL)
         return;
@@ -21805,6 +21822,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_ibss = false;
     sc->sc_listener_ibss_linked_failed = false;
     sc->sc_awdl_he_active = false;
+    sc->sc_awdl_tlc_notif_count = 0;
+    sc->sc_awdl_tlc_amsdu_size = 0;
+    sc->sc_awdl_tlc_amsdu_enabled = 0;
+    sc->sc_awdl_tlc_rate = 0;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;
