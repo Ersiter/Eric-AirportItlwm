@@ -13779,7 +13779,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         bool allowListen = sc->sc_listener_up && !ic->ic_wcl_join_requested &&
             iwx_awdl_transfer_active(sc, gateNow);
         if (!allowListen && sc->sc_listener_up && !ic->ic_wcl_join_requested &&
-            ic->ic_awdl_tx_pending) {
+            ic->ic_state == IEEE80211_S_RUN && ic->ic_awdl_tx_pending) {
             /*
              * Grant a bounded 2.5s window (with 4s cooldown) so Bonjour/mDNS
              * and AirDrop Ask handshakes are not starved by background scans,
@@ -21370,8 +21370,39 @@ iwx_newstate_task(void *psc)
                     return;
                 }
                 __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+                if (ic->ic_wcl_join_requested) {
+                    sc->sc_awdl_ask_hold_until_us = 0;
+                    sc->sc_awdl_ask_hold_cooldown_us = 0;
+                }
             }
 #endif
+            {
+                const bool wclJoin =
+#ifdef AIRPORT_WCL
+                    ic->ic_wcl_join_requested;
+#else
+                    false;
+#endif
+                if (sc->sc_use_mld_api && sc->sc_listener_up && sc->sc_listener_go &&
+                    ic->ic_state != IEEE80211_S_RUN &&
+                    (wclJoin || !iwx_awdl_transfer_active(sc, iwx_uptime_us()))) {
+                    // Disconnected full-band UMAC scans return 0 beacons on BE200 FW92 while a
+                    // standalone IBSS GO holds the radio; tear down the idle/yielding GO first.
+                    err = that->iwx_awdl_mld_standing_stop(sc, false);
+                    if (generation != sc->sc_generation || (sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+                        splx(s);
+                        return;
+                    }
+                    if (err == EBUSY) {
+                        sc->sc_listener_stop_pending = true;
+                        IC2IFP(ic)->if_timer = 1;
+                        splx(s);
+                        return;
+                    }
+                    if (err)
+                        break;
+                }
+            }
             err = that->iwx_scan(sc);
             if (err)
                 break;
@@ -21834,7 +21865,8 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     }
 #ifdef AIRPORT_WCL
     if (iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
-        ic->ic_awdl_want_data && !ic->ic_wcl_join_requested) {
+        ic->ic_awdl_want_data && !ic->ic_wcl_join_requested &&
+        !ic->ic_wcl_scan_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
             iwx_uptime_us() + kIWXAWDLScanGapUs, __ATOMIC_RELAXED);
         iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);

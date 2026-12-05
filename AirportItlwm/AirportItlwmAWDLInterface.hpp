@@ -230,7 +230,8 @@ private:
     const PeerSchedule *findPeerSchedule(const uint8_t *address, uint64_t us) const;
     uint8_t observedPeerChannel(uint64_t now, const uint8_t *address = nullptr) const;
     uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
-        bool shortFrame = false, ItlAWDL::SendGateReason *reasonOut = nullptr) const;
+        bool shortFrame = false, ItlAWDL::SendGateReason *reasonOut = nullptr,
+        uint64_t marginOverrideUs = 0) const;
     void kickDataTx(uint64_t now, const uint8_t *destination);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
@@ -448,7 +449,7 @@ public:
 private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
-    uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs;
+    uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs, fTxBackoffUntilUs;
     uint8_t fTxPending;              // Pending PSF, data and MI events
     uint32_t fTxMIOffsetUs;
     uint64_t fTxMIRetryUs = 0;
