@@ -534,7 +534,13 @@ uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
     const uint8_t primary = ieee80211_chan2ieee(&ic, ni->ni_chan);
     if (IEEE80211_IS_CHAN_2GHZ(ni->ni_chan))
         return primary == 6 ? primary : 0;
-    return IEEE80211_IS_CHAN_5GHZ(ni->ni_chan) && (primary == 44 || primary == 149) ? primary : 0;
+    /*
+     * Any active 5 GHz primary is a valid AWDL home. The home channel, not
+     * the country/MCC, decides the data window; the width still comes from
+     * that channel's PHY context in iwx_awdl_go_width(). DFS/passive/NO_HE
+     * channels are filtered by iwx_awdl_go_channel_usable().
+     */
+    return IEEE80211_IS_CHAN_5GHZ(ni->ni_chan) ? primary : 0;
 }
 
 /* A GO can use the home primary or a contiguous block inside the station PHY. */
@@ -747,8 +753,14 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if ((preferred == 149 || preferred == 44) &&
         iwx_awdl_go_channel_usable(sc, preferred))
         discovery = preferred;
-    if (sc->sc_use_mld_api && !best && home &&
-        iwx_awdl_go_channel_usable(sc, home) && !iwx_awdl_mld_allow_offhome_go(sc))
+    /*
+     * Data windows stay on the station's 5 GHz home; ch6 is discovery/sync
+     * only. Keep the GO on home when the peer does not schedule another
+     * 5 GHz social channel (best == 0 or 6) and off-home is not allowed.
+     */
+    if (sc->sc_use_mld_api && home && home != 6 &&
+        iwx_awdl_go_channel_usable(sc, home) && !iwx_awdl_mld_allow_offhome_go(sc) &&
+        (!best || best == 6))
         return home;
     return best ? best : local ? local : discovery;
 }
