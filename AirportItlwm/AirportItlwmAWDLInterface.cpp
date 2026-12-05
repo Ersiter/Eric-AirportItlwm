@@ -3991,9 +3991,12 @@ createAWDLInterface(apple80211_virt_if_create_data *data)
     ether_addr mac;
     memcpy(mac.octet, data->mac, sizeof(mac.octet));
     ether_addr sapMac = {};
-    const bool sapPresent = fSapIf != nullptr;
+    bool sapPresent = false;
+#if __IO80211_TARGET >= __MAC_26_0
+    sapPresent = fSapIf != nullptr;
     if (sapPresent)
         fSapIf->copyAddress(sapMac);
+#endif
     const auto *mainIc = fHalService ? fHalService->get80211Controller() : nullptr;
     if (!mac.octet[0] || (mac.octet[0] & 1) ||
         (mainIc && IEEE80211_ADDR_EQ(mac.octet, mainIc->ic_myaddr)) ||

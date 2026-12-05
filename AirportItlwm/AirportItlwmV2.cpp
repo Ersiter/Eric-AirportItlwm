@@ -638,6 +638,7 @@ createVirtualInterface(ether_addr *address, UInt role)
         fAWDLIf = awdl;
         return awdl;
     }
+#if __IO80211_TARGET >= __MAC_26_0
     if (role == APPLE80211_VIF_SOFT_AP && address) {
         apple80211_virt_if_create_data data = {};
         memcpy(data.mac, address->octet, sizeof(data.mac));
@@ -646,6 +647,7 @@ createVirtualInterface(ether_addr *address, UInt role)
             return nullptr;
         return fSapIf;
     }
+#endif
     return IO80211Controller::createVirtualInterface(address, role);
 }
 #endif
@@ -663,8 +665,10 @@ AirportItlwm::attachVirtualInterface(IO80211VirtualInterface **interface,
 bool
 AirportItlwm::detachVirtualInterface(IO80211VirtualInterface *interface, bool forced)
 {
-    if (interface && interface == fSapIf)
+#if __IO80211_TARGET >= __MAC_26_0
+    if (interface && interface == reinterpret_cast<IO80211VirtualInterface *>(fSapIf))
         stopSoftAP();
+#endif
     const bool detached = super::detachVirtualInterface(interface, forced);
     XYLog("%s forced=%d detached=%d interface=%p\n", __FUNCTION__, forced,
         detached, interface);
@@ -741,6 +745,7 @@ IOReturn
 AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
                           apple80211_network_data *data)
 {
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
     if (!fHalService || !interface || !data)
         return kIOReturnBadArgument;
     ItlSapConfig config = {};
@@ -818,13 +823,18 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
         interface->setProperty("SoftAPChannel", config.channel, 32);
     }
     return result;
+#else
+    return kIOReturnUnsupported;
+#endif
 }
 
 IOReturn
 AirportItlwm::stopSoftAP()
 {
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
     if (fSapIf)
         fSapIf->setProperty("SoftAPState", "STOPPED");
+#endif
     return fHalService ? fHalService->stopSoftAP() : kIOReturnNotReady;
 }
 
@@ -2018,8 +2028,10 @@ bool AirportItlwm::prepareWowlan()
         watchdogTimer->disable();
     }
 #ifdef ITL_AWDL_TARGET
+#if __IO80211_TARGET >= __MAC_26_0
     if (fSapIf)
         fSapIf->suspendForPowerOff();
+#endif
     if (fAWDLIf)
         fAWDLIf->stopForPowerOff();
 #endif
@@ -2030,8 +2042,10 @@ bool AirportItlwm::prepareWowlan()
 void AirportItlwm::restoreWowlanInterfaces()
 {
 #ifdef ITL_AWDL_TARGET
+#if __IO80211_TARGET >= __MAC_26_0
     if (fSapIf)
         fSapIf->resumeAfterPowerOff();
+#endif
     if (fAWDLIf)
         fAWDLIf->resumeAfterPowerOff();
 #endif
