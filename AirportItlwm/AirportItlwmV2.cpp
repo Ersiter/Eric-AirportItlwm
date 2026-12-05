@@ -418,6 +418,11 @@ bool AirportItlwm::start(IOService *provider)
 #endif
 #ifdef ITL_AWDL_TARGET
     fAWDLEnabled = itlAWDLEnabled();
+    if (fAWDLEnabled && !fHalService->supportsAwdl()) {
+        XYLogF("AWDL off: HAL has no AWDL data path\n");
+        setProperty("AWDLBuildCheck", "blocked: HAL has no AWDL data path");
+        fAWDLEnabled = false;
+    }
     if (fAWDLEnabled) {
         // A macOS update that moves Apple's AWDL table would make awdl0 panic: plain Wi-Fi instead.
         const char *blocked = AirportItlwmAWDLInterface::nativeTableMismatch();
@@ -1488,12 +1493,34 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
 #ifdef AIRPORT_WCL
     // if_setlladdr only refreshes ac_enaddr; applyMacAddress() updates ic_myaddr
     // and any legacy scan config without restarting the firmware while disconnected.
-    if ((ic->ic_if.if_flags & IFF_RUNNING) && fHalService->applyMacAddress() != kIOReturnSuccess) {
-        IEEE80211_ADDR_COPY(ic->ic_myaddr, address);
-        ic->ic_wcl_mac_reconfig = true;
+    bool restartForMac = false;
+    if (ic->ic_if.if_flags & IFF_RUNNING) {
+        const IOReturn applied = fHalService->applyMacAddress();
+        if (applied != kIOReturnSuccess) {
+            IEEE80211_ADDR_COPY(ic->ic_myaddr, address);
+            ic->ic_wcl_mac_reconfig = true;
+            if (applied != kIOReturnUnsupported) {
+                restartForMac = true;
+            } else {
+                /*
+                 * The HAL cannot reprogram the MAC live (iwm). Restarting the
+                 * card for every WCL replay aborts the scan in flight and
+                 * changes the MAC again, so the replay repeats: defer the
+                 * address to the next init instead. WCL consumes
+                 * ic_wcl_mac_reconfig at the next scan boundary.
+                 */
+                static bool deferredLogged = false;
+                if (!deferredLogged) {
+                    deferredLogged = true;
+                    XYLog("%s: MAC update deferred to the next init\n", __FUNCTION__);
+                }
+            }
+        }
+    }
 #else
-    if (fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT) {
+    const bool restartForMac = fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT;
 #endif
+    if (restartForMac) {
         fHalService->disable(bsdInterface);
         fHalService->enable(bsdInterface);
     }

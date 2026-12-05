@@ -59,6 +59,7 @@ public:
     IOReturn enable(IONetworkInterface *netif) override;
     IOReturn disable(IONetworkInterface *netif) override;
     virtual struct ieee80211com *get80211Controller() override;
+    bool supportsAwdl() const override { return false; }
     bool supportsSoftAP() const override { return true; }
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;

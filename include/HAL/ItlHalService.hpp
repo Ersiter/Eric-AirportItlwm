@@ -70,6 +70,9 @@ public:
 
     // SoftAP resources are owned by the HAL because AP contexts, station IDs,
     // TSF timers, and TX queues are hardware-global.
+    // HALs without an AWDL data path must not advertise one: macOS would build
+    // an awdl0 that shares the driver's activation and power paths.
+    virtual bool supportsAwdl() const { return true; }
     virtual bool supportsSoftAP() const { return false; }
     virtual IOReturn startSoftAP(const ItlSapConfig &) { return kIOReturnNotReady; }
     virtual IOReturn stopSoftAP() { return kIOReturnNotReady; }
