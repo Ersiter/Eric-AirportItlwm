@@ -966,6 +966,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         memset(ic->ic_awdl_listener_why, standing ? 0 : 0x40, sizeof(ic->ic_awdl_listener_why));
         ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
+        const uint8_t announce = iwx_awdl_go_home_channel(sc);
+        ic->ic_awdl_announce_home_chan = announce && announce != 6 ? announce : 0;
+    } else {
+        ic->ic_awdl_announce_home_chan = 0;
     }
     bool allowBoundedRoc = false;
     if (standing) {
@@ -1144,13 +1148,17 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     }
 roc:
     // MLD ROC cannot receive the group data needed for discovery; allow it only when off-home GO is suppressed.
-    if (standing && sc->sc_use_mld_api && !allowBoundedRoc)
+    if (standing && sc->sc_use_mld_api && !allowBoundedRoc) {
+        failStage(15, EAGAIN);
         return EAGAIN;
+    }
     if (ic->ic_state == IEEE80211_S_RUN &&
         chan != iwx_awdl_go_home_channel(sc)) {
         const uint64_t rocNow = iwx_uptime_us();
-        if (rocNow < sc->sc_listener_retry_us && !iwx_awdl_transfer_active(sc, rocNow))
+        if (rocNow < sc->sc_listener_retry_us && !iwx_awdl_transfer_active(sc, rocNow)) {
+            failStage(16, EBUSY);
             return EBUSY;
+        }
     }
     if (iwx_p2p_listen_enabled()) {
         err = that->iwx_p2p_roc(sc, chan, dwell_tu);
@@ -1161,8 +1169,10 @@ roc:
     }
     if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_HOTSPOT_SUPPORT)) {
         /* Scan dwells only pass beacons (A/B tested), so remain on channel. */
-        if (iwx_awdl_roc_busy(sc))
+        if (iwx_awdl_roc_busy(sc)) {
+            failStage(17, EBUSY);
             return EBUSY;
+        }
         err = that->iwx_aux_roc(sc, chan, dwell_tu);
         if (err)
             sc->sc_awdl_listen_fail++;
@@ -1373,15 +1383,61 @@ iwx_awdl_listen_kick(struct iwx_softc *sc)
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return;
     const uint64_t now = iwx_uptime_us();
-    if (sc->sc_listener_retry_us && now < sc->sc_listener_retry_us)
-        return;
     /*
-     * A refused listen window leaves the peer with TX pending and no standing
-     * listener (AWDLQueues up=0). Rebuild it once per 250 ms; the retry is
-     * rate-limited by sc_listener_retry_us and never bypasses the hard gates.
+     * Rebuild the standing listener at most once per 250 ms and at most eight
+     * times per 2 s epoch. A dedicated task actually calls ic_awdl_listen();
+     * sc_listener_retry_us stays owned by the ROC path.
      */
-    sc->sc_listener_retry_us = now + 250000ULL;
-    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    if (!sc->sc_awdl_rebuild_epoch_us ||
+        now - sc->sc_awdl_rebuild_epoch_us >= 2000000ULL) {
+        sc->sc_awdl_rebuild_epoch_us = now;
+        sc->sc_awdl_rebuild_tries = 0;
+    }
+    if (sc->sc_awdl_rebuild_tries >= 8)
+        return;
+    if (sc->sc_awdl_rebuild_retry_us && now < sc->sc_awdl_rebuild_retry_us)
+        return;
+    sc->sc_awdl_rebuild_retry_us = now + 250000ULL;
+    sc->sc_awdl_rebuild_tries++;
+    task_add(sc->sc_nswq, &sc->sc_awdl_listen_task);
+}
+
+void ItlIwx::
+iwx_awdl_listen_rebuild_task(void *arg)
+{
+    auto *sc = static_cast<struct iwx_softc *>(arg);
+    auto *that = container_of(sc, ItlIwx, com);
+    IOWorkLoop *loop = that->getMainWorkLoop();
+    if (!loop)
+        return;
+    if (!loop->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                ItlIwx::iwx_awdl_listen_rebuild_task(arg1);
+                return kIOReturnSuccess;
+            }, that, sc);
+        return;
+    }
+
+    struct ieee80211com *ic = &sc->sc_ic;
+    if (!sc->sc_awdl_peer_added || iwx_awdl_listener_is_up(sc) || !ic->ic_awdl_listen ||
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
+            IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        return;
+    uint8_t target = that->iwx_awdl_standing_channel(sc, ic->ic_awdl_listen_chan);
+    if (!target)
+        target = sc->sc_listener_chan;
+    if (!target)
+        target = iwx_awdl_go_home_channel(sc);
+    if (!target) {
+        iwx_awdl_record_listen(ic, 0, 4, EAGAIN, 15);
+        return;
+    }
+    const uint16_t dwell = ic->ic_awdl_listener_dwell_limit_tu ?
+        ic->ic_awdl_listener_dwell_limit_tu : 100;
+    const int err = ic->ic_awdl_listen(ic, target, dwell);
+    if (err)
+        iwx_awdl_record_listen(ic, target, 4, err, 15);
 }
 
 int

@@ -1192,6 +1192,10 @@ struct iwx_softc {
 	ItlFtm::Session sc_ftm;
 	CTimeout *sc_ftm_timer;
 	struct task sc_awdl_peer_task;
+	struct task sc_awdl_listen_task;
+	uint64_t sc_awdl_rebuild_retry_us;
+	uint64_t sc_awdl_rebuild_epoch_us;
+	uint8_t sc_awdl_rebuild_tries;
 	struct iwx_awdl_key sc_awdl_keys[IWX_AWDL_KEY_SLOTS];
 	uint32_t sc_awdl_encryption_type;
 	uint8_t sc_awdl_low_latency;

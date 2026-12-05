@@ -20448,6 +20448,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
     task_set(&sc->init_task, iwx_init_task, sc, "iwx_init_task");
     task_set(&sc->sc_awdl_peer_task, iwx_awdl_peer_task, sc, "iwx_awdl_peer_task");
+    task_set(&sc->sc_awdl_listen_task, iwx_awdl_listen_rebuild_task, sc, "iwx_awdl_listen_task");
     sc->sc_awdl_peer_qid = -1;
     sc->sc_awdl_peer_llw_qid = -1;
     sc->sc_awdl_peer_mgmt_qid = -1;

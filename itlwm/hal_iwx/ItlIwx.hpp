@@ -479,6 +479,7 @@ public:
                const struct ieee80211_ie_htcap *, const struct ieee80211_ie_vhtcap *, uint16_t maxMpduLen = 0,
                bool peerHe = false);
     static void iwx_awdl_peer_task(void *);
+    static void iwx_awdl_listen_rebuild_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);
