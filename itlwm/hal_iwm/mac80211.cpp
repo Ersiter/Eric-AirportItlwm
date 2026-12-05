@@ -4132,6 +4132,8 @@ iwm_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     that->iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC, sizeof(cmd), &cmd);
 }
 
+static void iwm_restart_timeout(void *);
+
 void ItlIwm::
 iwm_calib_timeout(void *arg)
 {
@@ -5117,6 +5119,9 @@ iwm_stop(struct _ifnet *ifp)
 
     /* Cancel scheduled tasks and let any stale tasks finish up. */
     task_del(systq, &sc->init_task);
+    if (sc->sc_restart_to)
+        timeout_del(&sc->sc_restart_to);
+    sc->sc_restart_deferred = false;
     iwm_del_task(sc, sc->sc_nswq, &sc->newstate_task);
     iwm_del_task(sc, systq, &sc->ba_task);
     iwm_del_task(sc, systq, &sc->sc_awdl_ba_task);
@@ -6374,6 +6379,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     timeout_set(&sc->sc_ftm_timer, iwm_ftm_timeout, sc);
     timeout_set(&sc->sc_calib_to, iwm_calib_timeout, sc);
     timeout_set(&sc->sc_led_blink_to, iwm_led_blink_timeout, sc);
+    timeout_set(&sc->sc_restart_to, iwm_restart_timeout, sc);
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwm_rxba_data *rxba = &sc->sc_rxba_data[i];
         rxba->baid = IWM_RX_REORDER_DATA_INVALID_BAID;
@@ -6506,7 +6512,18 @@ iwm_record_diagnostic(struct iwm_softc *sc, const char *event, const char *funct
     __atomic_store_n(&record->sequence, sequence, __ATOMIC_RELEASE);
 }
 
-void
+static void
+iwm_restart_timeout(void *arg)
+{
+    struct iwm_softc *sc = static_cast<struct iwm_softc *>(arg);
+    if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
+        return;
+    sc->sc_restart_deferred = false;
+    /* sc_restart_reason still holds the last event that was rate-limited. */
+    task_add(systq, &sc->init_task);
+}
+
+bool
 iwm_schedule_restart(struct iwm_softc *sc, const char *event, const char *function, int line, int error,
     uint32_t detail)
 {
@@ -6520,16 +6537,38 @@ iwm_schedule_restart(struct iwm_softc *sc, const char *event, const char *functi
     uint64_t now_ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
     if (!fatal && sc->sc_last_restart_ns && now_ns - sc->sc_last_restart_ns < 1000000000ULL) {
+        /*
+         * Never drop the recovery: remember the newest request and run it at
+         * the first allowed moment. WAKEUP keeps its pending flags until it
+         * actually reaches the task.
+         */
         sc->sc_restart_suppressed++;
+        sc->sc_restart_deferred = true;
+        sc->sc_restart_reason = event;
+        if (sc->sc_restart_to) {
+            uint64_t remain = (1000000000ULL - (now_ns - sc->sc_last_restart_ns)) / 1000000ULL;
+            if (!remain)
+                remain = 1;
+            timeout_del(&sc->sc_restart_to);
+            timeout_add_msec(&sc->sc_restart_to, (int)remain);
+        } else {
+            task_add(systq, &sc->init_task);
+            iwm_publish_diagnostics(sc);
+            return true;
+        }
         iwm_publish_diagnostics(sc);
-        return;
+        return false;
     }
+    if (sc->sc_restart_to)
+        timeout_del(&sc->sc_restart_to);
+    sc->sc_restart_deferred = false;
     sc->sc_last_restart_ns = now_ns;
     iwm_record_diagnostic(sc, event, function, line, error, detail);
     sc->sc_restart_reason = event;
     // kprintf never reaches the unified log; IOLog does, and restarts are rare.
     IOLog("itlwm: %s: restart requested: %s (%s:%d) error=%d detail=0x%x\n", DEVNAME(sc), event, function, line, error, detail);
     task_add(systq, &sc->init_task);
+    return true;
 }
 
 // Properties are set from a task, never from the interrupt that produced the entries.
@@ -6562,6 +6601,7 @@ iwm_publish_diagnostics(struct iwm_softc *sc)
         __atomic_load_n(&sc->sc_diagnostic_sequence, __ATOMIC_ACQUIRE), 32);
     sc->sc_pcitag->setProperty("AirportItlwm-RestartCount", sc->sc_restart_count, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-RestartSuppressed", sc->sc_restart_suppressed, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-RestartDeferred", sc->sc_restart_deferred ? 1 : 0, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-EnableCalls", sc->sc_enable_calls, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-DisableCalls", sc->sc_disable_calls, 32);
     if (sc->sc_last_ifup_clear)
@@ -6640,6 +6680,11 @@ iwm_init_task(void *arg1)
     }
 
     iwm_publish_diagnostics(sc);
+    if (ifp->if_flags & IFF_RUNNING) {
+        /* The deferred or immediate recovery reached a running interface. */
+        sc->sc_suspended = false;
+        sc->sc_wake_restart_pending = false;
+    }
     //    rw_exit(&sc->ioctl_rwl);
     splx(s);
 }
@@ -6895,12 +6940,19 @@ iwm_activate(struct iwm_softc *sc, int act)
              * wanted up and a previous quiesce left firmware unloaded. A plain
              * enable of an already running controller keeps its firmware.
              */
-            if (sc->sc_wake_restart_pending && (ifp->if_flags & IFF_UP) &&
-                !(ifp->if_flags & IFF_RUNNING) &&
-                !(sc->sc_flags & IWM_FLAG_SHUTDOWN) && iwm_set_hw_ready(sc))
-                IWM_RESTART(sc, "wakeup", 0, 0);
-            sc->sc_wake_restart_pending = false;
-            sc->sc_suspended = false;
+            if (sc->sc_wake_restart_pending) {
+                if ((ifp->if_flags & IFF_UP) && !(ifp->if_flags & IFF_RUNNING) &&
+                    !(sc->sc_flags & IWM_FLAG_SHUTDOWN) && iwm_set_hw_ready(sc)) {
+                    /* A rate-limited restart keeps the pending flags for its timeout. */
+                    if (IWM_RESTART(sc, "wakeup", 0, 0)) {
+                        sc->sc_wake_restart_pending = false;
+                        sc->sc_suspended = false;
+                    }
+                } else {
+                    sc->sc_wake_restart_pending = false;
+                    sc->sc_suspended = false;
+                }
+            }
             break;
     }
     
