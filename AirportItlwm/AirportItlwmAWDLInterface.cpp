@@ -1378,6 +1378,10 @@ extern "C" void itlPeerSetLastRxUnicast(void *peer, unsigned long long when)
     __asm__("__ZN11IO80211Peer28setLastRxUnicastLinkActivityEy");
 extern "C" void itlPeerSetLastQueuePacket(void *peer, unsigned long long when)
     __asm__("__ZN11IO80211Peer18setLastQueuePacketEy");
+extern "C" void itlPeerManagerSetLastUnicastRx(void *peerManager, unsigned long long when)
+    __asm__("__ZN18IO80211PeerManager28setLastUnicastRxLinkActivityEy");
+extern "C" void itlPeerManagerSetLastUnicastTx(void *peerManager, unsigned long long when)
+    __asm__("__ZN18IO80211PeerManager28setLastUnicastTxLinkActivityEy");
 #endif
 #ifdef ITL_MACOS27
 extern "C" const uint8_t itlUnicastInputCount[] __asm__("__ZN18IO80211PeerManager27getUnicastPacketsInputCountEv");
@@ -1445,6 +1449,16 @@ syncPeerManagerCounts()
         __atomic_fetch_add(reinterpret_cast<uint32_t *>(state + fPmRxOff), rxDelta, __ATOMIC_RELAXED);
     if (txDelta)
         __atomic_fetch_add(reinterpret_cast<uint32_t *>(state + fPmTxOff), txDelta, __ATOMIC_RELAXED);
+#if __IO80211_TARGET == __MAC_26_0 && !defined(ITL_MACOS27)
+    if (rxDelta || txDelta) {
+        uint64_t nowAbs = 0;
+        nanoseconds_to_absolutetime(hostUs() * 1000, &nowAbs);
+        if (rxDelta)
+            itlPeerManagerSetLastUnicastRx(pm, nowAbs);
+        if (txDelta)
+            itlPeerManagerSetLastUnicastTx(pm, nowAbs);
+    }
+#endif
     fPmRxSent = rx;
     fPmTxSent = tx;
     fPmRxAdded += rxDelta;
@@ -3246,6 +3260,9 @@ kickDataTx(uint64_t now, const uint8_t *destination)
 {
     if (!fAWRunning || !fTxTimer || now < fTxSlotUs || now >= fTxEndUs)
         return;
+    const ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (ic && ic->ic_awdl_listener_tx_chan && fTxChan == ic->ic_awdl_listener_tx_chan)
+        return;
     const uint64_t start = MAX(fTxSlotUs + kTxDataAtUs, now);
     const uint64_t scheduled = (fTxPending & kTxPendingData) ? fTxSlotUs + fTxDataUs : fTxEndUs;
     if (scheduled <= start)
@@ -3513,18 +3530,6 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             publishCoexGateState();
 
-            // Micro-coalesce bulk unicast data frames (>= 1200B) for up to 180us when
-            // the queue is shallow (<= 3 frames) and > 3ms remains in the AW so back-to-back
-            // QUIC packets aggregate into A-MSDUs; small (< 1200B) ACKs/handshakes bypass
-            // with zero delay. New arrivals wake flushData() immediately via kickDataTx().
-            if (!group && qos && sky && length >= 1200 && (count - i) <= 3 &&
-                txUs >= queuedUs && (txUs - queuedUs) < 180 &&
-                fTxEndUs > txUs + 3000 && ic->ic_awdl_tx_amsdu_limit &&
-                ic->ic_awdl_tx_amsdu_limit(ic, eh) >= 2000) {
-                frameRetryAt = queuedUs + 180;
-                return EAGAIN;
-            }
-
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
             if (!result && qos && sky && length >= 600 && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
@@ -3540,7 +3545,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (!result && sent == 1)
                 result = transmit(ic, fTxChan, frame, frameLength);
-            frameRetryAt = txUs + 1024;
+            frameRetryAt = (result == EINPROGRESS && ic->ic_awdl_listener_tx_chan &&
+                fTxChan == ic->ic_awdl_listener_tx_chan) ? fTxEndUs : txUs + 1024;
             backpressure = awdlDataTransient(result) && result != EINPROGRESS;
             if (result == EINPROGRESS && waitingCount < nitems(waiting))
                 IEEE80211_ADDR_COPY(waiting[waitingCount++], eh);

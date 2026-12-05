@@ -6116,18 +6116,10 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
     rxba->baid = IWX_RX_REORDER_DATA_INVALID_BAID;
     rxba->sta_mask = 0;
     rxba->start_sn = 0;
-    rxba->is_awdl = false;
     reorder_buf->buf_size = 0;
 }
 
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
-#define RX_REORDER_BUF_TIMEOUT_AWDL_USEC (10000ULL)
-
-static inline uint64_t
-iwx_reorder_timeout_usec(const struct iwx_rxba_data *rxba)
-{
-    return (rxba && rxba->is_awdl) ? RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
-}
 
 void ItlIwx::
 iwx_rx_ba_session_expired(void *arg)
@@ -6181,7 +6173,7 @@ iwx_reorder_timer_expired(void *arg)
     
     s = splnet();
     getmicrouptime(&now);
-    USEC_TO_TIMEVAL(iwx_reorder_timeout_usec(rxba), &timeout);
+    USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
     
     for (i = 0; i < buf->buf_size ; i++) {
         index = (buf->head_sn + i) % buf->buf_size;
@@ -8009,7 +8001,7 @@ set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
         // New frames must not postpone a gap that is already being timed.
         if (!timeout_pending(&reorder_buf->reorder_timer))
-            timeout_add_usec(&reorder_buf->reorder_timer, iwx_reorder_timeout_usec(rxba));
+            timeout_add_usec(&reorder_buf->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
     } else
         timeout_del(&reorder_buf->reorder_timer);
 }
@@ -8267,7 +8259,7 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     if (!is_amsdu || last_subframe)
         iwx_release_frames(sc, ni, rxba, buffer, nssn, ml);
     else if (!timeout_pending(&buffer->reorder_timer))
-        timeout_add_usec(&buffer->reorder_timer, iwx_reorder_timeout_usec(rxba));
+        timeout_add_usec(&buffer->reorder_timer, RX_REORDER_BUF_TIMEOUT_MQ_USEC);
 
     ieee80211_release_node(ic, ni);
     return 1;
@@ -13549,7 +13541,6 @@ static void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &ce
 }
 
 static constexpr uint16_t kIWXAWDLDiscoveryMaxTU = 128;
-static constexpr uint16_t kIWXAWDLDiscoveryLightMaxTU = 64;
 #ifdef AIRPORT_WCL
 // Leave enough airtime for a full 16-slot discovery sequence between automatic scans.
 static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
@@ -14164,7 +14155,6 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
     rxba->baid = baid;
     rxba->start_sn = ssn;
     rxba->awdl_dialog = dialog;
-    rxba->is_awdl = true;
     rxba->timeout = 0;
     getmicrouptime(&rxba->last_rx);
     timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired, rxba);
@@ -16011,8 +16001,6 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
             return 0;
         size_t limit = kAwdlAmsduMaxMpdu;
-        if (sc->sc_awdl_tlc_rate_kbps > 0 && sc->sc_awdl_tlc_rate_kbps < 400000)
-            return 0;
         if (sc->sc_awdl_tlc_amsdu_valid) {
             if (!(sc->sc_awdl_tlc_amsdu_enabled & 1) || sc->sc_awdl_tlc_amsdu_size < 2000)
                 return 0;
@@ -17172,13 +17160,6 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             cmd.ac[txf].aifsn = ac->ac_aifsn;
             cmd.ac[txf].fifos_mask = (1 << txf);
             cmd.ac[txf].edca_txop = htole16(ac->ac_txoplimit * 32);
-            if (go && !g24 && i == EDCA_AC_BE) {
-                /* Match RTLAirLink v0.5.0 5 GHz AWDL AC_BE TXOP burst for SIFS-spaced A-MPDU chains. */
-                cmd.ac[txf].cw_min = htole16(7);
-                cmd.ac[txf].cw_max = htole16(63);
-                cmd.ac[txf].aifsn = 2;
-                cmd.ac[txf].edca_txop = htole16(4096);
-            }
             if ((go) && i == EDCA_AC_VO)
                 cmd.ac[txf].fifos_mask |= 1 << IWX_TX_FIFO_MCAST;
         }
@@ -17311,9 +17292,7 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
     const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
     if (remainingTU < minTU)
         return EAGAIN;
-    const uint16_t maxTU = (offHome && itlAWDLCoexMode() == kItlAWDLCoexHybrid &&
-        !iwx_awdl_transfer_active(sc, now)) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
-    const uint16_t budgetTU = MIN(remainingTU, maxTU);
+    const uint16_t budgetTU = MIN(remainingTU, kIWXAWDLDiscoveryMaxTU);
     // Firmware counts duration from START. Reserve the measured command-to-START delay.
     const uint16_t reserveTU = offHome ?
         MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU) : 0;
@@ -20139,8 +20118,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     if (awdlPeer) {
         if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
             if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
-                const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ?
-                    ((le16toh(peer->ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935) ? kAwdlAmsduMaxMpdu : 3895) : 0;
+                const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
                 return iwx_awdl_configure_tlc(sc, 1U << awdlStation, awdlStation,
                     sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1].id, &peer->ht,
                     peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
@@ -20417,7 +20395,8 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         const uint32_t size = le32toh(notif->amsdu_size);
         if (flags & IWX_TLC_NOTIF_FLAG_AMSDU)
             peer->legacy_tx_amsdu_limit =
-            (le32toh(notif->amsdu_enabled) & 1) && size <= kAwdlAmsduMaxMpdu ? size : 0;
+                ((le32toh(notif->amsdu_enabled) & 1) && size >= 2000) ?
+                    static_cast<uint16_t>(MIN(size, static_cast<uint32_t>(kAwdlAmsduMaxMpdu))) : 0;
         return;
     }
     if (sc->sc_use_mld_api && notif->sta_id == IWX_AWDL_PEER_STA_ID) {
@@ -22897,7 +22876,7 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
             (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY))
             break;
 
-        // -itlawdlcoex=2: pause STA data TX during active AWDL transfer; management frames still flow.
+        // -itlawdlcoex: pause STA data TX during active AWDL transfer; management frames still flow.
         iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
         if (sc->sc_awdl_sta_data_paused)
             break;

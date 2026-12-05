@@ -642,7 +642,6 @@ struct iwx_rxba_data {
     uint16_t timeout;
     uint16_t entries_per_queue;
     uint8_t awdl_dialog;
-    bool is_awdl;
     struct timeval last_rx;
     CTimeout *session_timer;
     struct iwx_softc *sc;
