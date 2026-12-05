@@ -575,7 +575,7 @@ struct iwm_diagnostic {
 struct iwm_softc;
 void iwm_record_diagnostic(struct iwm_softc *, const char *event, const char *function, int line, int error,
     uint32_t detail, uint32_t detail2 = 0, uint32_t detail3 = 0);
-void iwm_schedule_restart(struct iwm_softc *, const char *event, const char *function, int line, int error,
+bool iwm_schedule_restart(struct iwm_softc *, const char *event, const char *function, int line, int error,
     uint32_t detail);
 void iwm_publish_diagnostics(struct iwm_softc *);
 #define IWM_DIAG(sc, event, error, detail) \
@@ -593,6 +593,8 @@ struct iwm_softc {
 	struct ieee80211_amrr sc_amrr;
 	CTimeout *sc_calib_to;
 	CTimeout *sc_led_blink_to;
+	CTimeout *sc_restart_to;	/* deferred restart after the 1 s guard */
+	bool sc_restart_deferred;
     pci_intr_handle_t ih;
 
 	struct task		init_task; /* NB: not reference-counted */
@@ -697,6 +699,15 @@ struct iwm_softc {
 	struct iwm_diagnostic sc_diagnostics[IWM_DIAG_SLOTS];
 	const char *sc_restart_reason;
 	uint32_t sc_restart_count;
+
+	/* Activation diagnostics and restart-storm guard (interface enable/disable path). */
+	bool sc_suspended;
+	bool sc_wake_restart_pending;
+	uint32_t sc_enable_calls;
+	uint32_t sc_disable_calls;
+	uint32_t sc_restart_suppressed;
+	uint64_t sc_last_restart_ns;
+	const char *sc_last_ifup_clear;
 
 //	struct rwlock ioctl_rwl;
 

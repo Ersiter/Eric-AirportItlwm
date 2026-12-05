@@ -17,6 +17,16 @@
 #define super ItlHalService
 OSDefineMetaClassAndStructors(ItlIwm, ItlHalService)
 
+bool ItlIwm::init()
+{
+    if (!ItlHalService::init())
+        return false;
+    /* iwm_softc is held by value; zero it once before any start() path. */
+    bzero(&com, sizeof(com));
+    com.sc_msix = 0;
+    return true;
+}
+
 void ItlIwm::
 detach(IOPCIDevice *device)
 {
@@ -125,6 +135,10 @@ releaseAll()
         timeout_del(&com.sc_led_blink_to);
         timeout_free(&com.sc_led_blink_to);
     }
+    if (com.sc_restart_to) {
+        timeout_del(&com.sc_restart_to);
+        timeout_free(&com.sc_restart_to);
+    }
     if (intrHandler) {
         if (intrHandler->intr && intrHandler->workloop) {
 //            intrHandler->intr->disable();
@@ -148,13 +162,36 @@ enable(IONetworkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
+    com.sc_enable_calls++;
+    if (com.sc_pcitag) {
+        com.sc_pcitag->setProperty("AirportItlwm-EnableCalls", com.sc_enable_calls, 32);
+        com.sc_pcitag->setProperty("AirportItlwm-LastIfUpClear",
+            com.sc_last_ifup_clear ? com.sc_last_ifup_clear : "none");
+    }
     if (ifp->if_flags & IFF_UP) {
         XYLog("%s already in activating state\n", __FUNCTION__);
         return kIOReturnSuccess;
     }
+    if (ifp->if_flags & IFF_RUNNING) {
+        /*
+         * The controller is already initialised; a normal enable must not
+         * power-cycle it (that would abort whatever scan is in flight).
+         */
+        ifp->if_flags |= IFF_UP;
+        return kIOReturnSuccess;
+    }
+    const bool resuming = com.sc_suspended;
     ifp->if_flags |= IFF_UP;
     iwm_activate(&com, DVACT_RESUME);
     iwm_activate(&com, DVACT_WAKEUP);
+    /*
+     * A cold enable never quiesced the controller, so WAKEUP had nothing to
+     * resume; load firmware exactly once here. A resumed controller has
+     * already rebuilt in WAKEUP.
+     */
+    if (!resuming && !(ifp->if_flags & IFF_RUNNING) &&
+        !(com.sc_flags & IWM_FLAG_SHUTDOWN))
+        IWM_RESTART(&com, "enable", 0, 0);
     return kIOReturnSuccess;
 }
 
@@ -162,12 +199,50 @@ IOReturn ItlIwm::
 disable(IONetworkInterface *netif)
 {
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
+    com.sc_disable_calls++;
+    com.sc_last_ifup_clear = "ItlIwm::disable";
+    if (com.sc_pcitag) {
+        com.sc_pcitag->setProperty("AirportItlwm-DisableCalls", com.sc_disable_calls, 32);
+        com.sc_pcitag->setProperty("AirportItlwm-LastIfUpClear", com.sc_last_ifup_clear);
+    }
     if (!(ifp->if_flags & IFF_UP)) {
         XYLog("%s already in diactivating state\n", __FUNCTION__);
         return kIOReturnSuccess;
     }
     ifp->if_flags &= ~IFF_UP;
     iwm_activate(&com, DVACT_QUIESCE);
+    return kIOReturnSuccess;
+}
+
+IOReturn ItlIwm::
+applyMacAddress()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return kIOReturnUnsupported;
+    if (!loop->inGate())
+        return gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwm *>(arg0)->applyMacAddress();
+            }, this);
+
+    struct iwm_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct _ifnet *ifp = IC2IFP(ic);
+    /*
+     * Sync ic_myaddr here: iwm_mac_ctxt_cmd_common() programs node_addr
+     * from it on the next MAC context, and iwm_resume() copies ac_enaddr.
+     * A live context must not be rewritten underneath the firmware, so the
+     * restart decision stays with V2.
+     */
+    if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWM_FLAG_MAC_ACTIVE | IWM_FLAG_STA_ACTIVE |
+            IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_HW_ERR |
+            IWM_FLAG_SHUTDOWN | IWM_FLAG_RFKILL)))
+        return kIOReturnUnsupported;
+
+    IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
     return kIOReturnSuccess;
 }
 
