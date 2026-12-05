@@ -9891,8 +9891,14 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.rxchain_info |= htole32(active_cnt <<
                                 IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
     /* v4 reserves this word; v5 reuses it for optional SBB parameters. */
-    if (phy_ver >= 4)
+    if (phy_ver >= 4) {
+        /*
+         * v5 reserves this word; v6 reinterprets it as sbb_bandwidth,
+         * sbb_ctrl_channel_loc and puncture_mask. Zero disables SBB and
+         * puncturing, which is the accepted core-102 default.
+         */
         cmd.rxchain_info = 0;
+    }
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, 0x08) != 2)

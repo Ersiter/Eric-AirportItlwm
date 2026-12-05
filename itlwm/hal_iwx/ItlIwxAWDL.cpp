@@ -2541,9 +2541,10 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         }
         struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
         const int version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        if (version != 1 && version != 2 && version != IWX_FW_CMD_VER_UNKNOWN)
+        if (version != 1 && version != 2 && version != 3 && version != IWX_FW_CMD_VER_UNKNOWN)
             return ENOTSUP;
-        const size_t size = version == 2 ? sizeof(cmd) : sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
+        const size_t size = version == 3 ? sizeof(struct iwx_mld_sta_cfg_cmd_v3) :
+            version == 2 ? sizeof(cmd) : sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
         cmd.sta_id = htole32(sta);
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_LINK);
@@ -2555,8 +2556,17 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         IEEE80211_ADDR_COPY(cmd.peer_mld_address, peer.addr);
         IEEE80211_ADDR_COPY(cmd.peer_link_address, peer.addr);
         iwx_record_sta_config(sc, "awdl-sec", &cmd);
-        const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_CONFIG_CMD), 0, size, &cmd);
+        int err;
+        if (version == 3) {
+            struct iwx_mld_sta_cfg_cmd_v3 v3;
+            memset(&v3, 0, sizeof(v3));
+            memcpy(&v3, &cmd, sizeof(cmd));
+            err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+                IWX_MLD_STA_CONFIG_CMD), 0, sizeof(v3), &v3);
+        } else {
+            err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+                IWX_MLD_STA_CONFIG_CMD), 0, size, &cmd);
+        }
         if (err || generation != sc->sc_generation)
             return err ? err : ENXIO;
         peer.added = true;
