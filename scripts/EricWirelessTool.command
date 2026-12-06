@@ -54,6 +54,39 @@ ui_pause() {
     IFS= read -r _ || exit 0
 }
 
+# Read a line while allowing ESC to cancel immediately (returns 2 on ESC, 0 on Enter).
+read_line_or_esc() {
+    REPLY_LINE=""
+    if [ ! -t 0 ]; then
+        IFS= read -r REPLY_LINE || return 1
+        [ "$REPLY_LINE" = $'\x1b' ] && return 2
+        return 0
+    fi
+    local ch seq
+    while true; do
+        IFS= read -rsn1 ch || return 1
+        if [ "$ch" = $'\x1b' ]; then
+            IFS= read -rsn2 -t 0.05 seq || true
+            if [ -z "$seq" ]; then
+                printf '\n'
+                return 2
+            fi
+            continue
+        elif [ -z "$ch" ] || [ "$ch" = $'\r' ] || [ "$ch" = $'\n' ]; then
+            printf '\n'
+            return 0
+        elif [ "$ch" = $'\x7f' ] || [ "$ch" = $'\x08' ]; then
+            if [ -n "$REPLY_LINE" ]; then
+                REPLY_LINE="${REPLY_LINE%?}"
+                printf '\b \b'
+            fi
+        else
+            REPLY_LINE="${REPLY_LINE}${ch}"
+            printf '%s' "$ch"
+        fi
+    done
+}
+
 detect_airportitlwm_fix() {
     local cls out
     for cls in AirportItlwmSkywalkInterface IO80211Interface AirportItlwm; do
@@ -78,6 +111,7 @@ recommended_wifi_target() {
 run_health_check() {
     local kexts boot_args bt_info wifi_info root_props drv_fix
     local ok="${C_PRI}[OK]${C_RST}" warn="${C_WRN}[WARN]${C_RST}" bad="${C_ERR}[CONFLICT]${C_RST}" info="${C_INF}[INFO]${C_RST}"
+    health_issues=0
 
     ui_header "Quick Pulse Check" "macOS $os_version ($boot_build) | $arch_name | read-only"
     printf '  %s System: macOS %s (%s) | %s\n' "$info" "$os_version" "$boot_build" "$arch_name"
@@ -140,6 +174,7 @@ run_health_check() {
             printf '  %s %-24s v%s%s\n' "$ok" "$label" "$ver" "$extra"
         else
             printf '  %s %-24s %snot loaded%s\n' "$warn" "$label" "$C_DIM" "$C_RST"
+            health_issues=$((health_issues + 1))
         fi
     done
     for conflict in "com.zxystd.IntelBTPatcher:IntelBTPatcher (conflicts with Eric-BlueToolFixup)" \
@@ -148,6 +183,7 @@ run_health_check() {
         local cid="${conflict%%:*}" cmsg="${conflict##*:}"
         if printf '%s\n' "$kexts" | /usr/bin/grep -q "$cid"; then
             printf '  %s %s is loaded — disable it in config.plist!\n' "$bad" "$cmsg"
+            health_issues=$((health_issues + 1))
         fi
     done
 
@@ -168,13 +204,13 @@ run_health_check() {
     fi
 }
 
-run_release_downloader() {
-    ui_header "Fetch Fresh Kexts" "macOS $os_version ($boot_build) | version-aware | no EFI write"
+run_efi_installer() {
+    ui_header "Install / Update Kexts" "macOS $os_version ($boot_build) | version-aware | smart EFI"
     if [ ! -w "$base" ]; then
         printf '  %s[ERR]%s %s is not writable. Move this command to a writable folder first.\n' "$C_ERR" "$C_RST" "$base"
         return 1
     fi
-    local kexts wifi_ver wifi_fix bt_ver outdir
+    local kexts wifi_ver wifi_fix bt_ver outdir py_rc=0
     kexts="$(/usr/sbin/kextstat 2>/dev/null)"
     wifi_ver="$(printf '%s\n' "$kexts" | /usr/bin/awk '$6 == "com.zxystd.AirportItlwm" { gsub(/[()]/, "", $7); print $7; exit }')"
     wifi_fix="$(detect_airportitlwm_fix)"
@@ -183,10 +219,10 @@ run_release_downloader() {
 
     printf '  %sChecking installed kexts against GitHub Releases ...%s\n\n' "$C_DIM" "$C_RST"
     C_RST="$C_RST" C_BOLD="$C_BOLD" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" C_ERR="$C_ERR" \
-    /usr/bin/python3 - "$os_major" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" 3<&0 <<'PY'
-import json, os, re, subprocess, sys, urllib.request
+    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" 3<&0 <<'PY'
+import datetime, glob, json, os, plistlib, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
-os_major, outdir, wifi_ver, wifi_fix, bt_ver = sys.argv[1:6]
+os_major, os_ver, boot_build, base_dir, outdir, wifi_ver, wifi_fix, bt_ver = sys.argv[1:9]
 C_RST  = os.environ.get("C_RST", "")
 C_BOLD = os.environ.get("C_BOLD", "")
 C_DIM  = os.environ.get("C_DIM", "")
@@ -196,9 +232,16 @@ C_WRN  = os.environ.get("C_WRN", "")
 C_ERR  = os.environ.get("C_ERR", "")
 
 headers = {"Accept": "application/vnd.github+json", "User-Agent": "EricWirelessTool"}
+tty_in = os.fdopen(3, "r")
 
-def fetch_latest(repo):
-    req = urllib.request.Request(f"https://api.github.com/repos/Ersiter/{repo}/releases/latest", headers=headers)
+def prompt_line(msg):
+    sys.stdout.write(msg)
+    sys.stdout.flush()
+    line = tty_in.readline()
+    return line.strip() if line else ""
+
+def fetch_latest(owner_repo):
+    req = urllib.request.Request(f"https://api.github.com/repos/{owner_repo}/releases/latest", headers=headers)
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode())
 
@@ -223,17 +266,43 @@ def compare_versions(local_ver, local_fix, remote_tag):
         if ls == rs:
             return "UP TO DATE", False
         return ("LOCAL NEWER", False) if ls > rs else ("UPDATE", True)
-    # Local has generic semver (e.g. 2.4.0) without FIX tag while remote is FIXnn
     if local_ver and rf and not lf:
         return "UPDATE", True
     return "INSTALL", True
 
+def download_file(url, dst, label):
+    print(f"  {C_INF}[GET]{C_RST}  {label} ...")
+    rc = subprocess.run(["/usr/bin/curl", "-fL", "--progress-bar", "-o", dst, url]).returncode
+    if rc == 0 and zipfile.is_zipfile(dst):
+        return True
+    print(f"  {C_ERR}[ERR]{C_RST}  Download or ZIP check failed for {label}")
+    return False
+
+def extract_kext_from_zip(zip_path, kext_name, tmp_root):
+    stage = tempfile.mkdtemp(dir=tmp_root)
+    subprocess.run(["/usr/bin/ditto", "-xk", zip_path, stage], check=True)
+    for root, dirs, _files in os.walk(stage):
+        for d in dirs:
+            if d == kext_name and os.path.isfile(os.path.join(root, d, "Contents", "Info.plist")):
+                return os.path.join(root, d)
+    return None
+
+def find_local_kext(kext_name):
+    cand = os.path.join(base_dir, kext_name)
+    if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "Contents", "Info.plist")):
+        return cand
+    return None
+
+# 1. Check versions against GitHub Releases
 items = [
-    ("AirportItlwm",  "Eric-AirportItlwm",  wifi_ver, wifi_fix, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
-    ("BlueToolFixup", "Eric-BlueToolFixup", bt_ver,   "",       rf"^BlueToolFixup-.*-{{flavor}}\.zip$"),
+    ("AirportItlwm",  "Ersiter/Eric-AirportItlwm",  wifi_ver, wifi_fix, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
+    ("BlueToolFixup", "Ersiter/Eric-BlueToolFixup", bt_ver,   "",       rf"^BlueToolFixup-.*-{{flavor}}\.zip$"),
 ]
 
-results = []
+releases = {}
+need_map = {}
+wifi_os_unsupported = False
+
 print(f"  {C_BOLD}{'Kext':<15} {'Local':<21}    {'Latest':<16} {'Status'}{C_RST}")
 print(f"  {C_INF}{'-' * 68}{C_RST}")
 
@@ -244,68 +313,368 @@ for label, repo, lver, lfix, pat in items:
     except Exception as e:
         print(f"  {label:<15} {local_disp:<21} -> {'?':<16} {C_ERR}[ERR]{C_RST} {C_DIM}{e}{C_RST}")
         continue
+    releases[label] = (rel, pat)
     tag = rel.get("tag_name", "?")
     status, need = compare_versions(lver, lfix, tag)
+    if label == "AirportItlwm":
+        assets = rel.get("assets", [])
+        if not any(re.search(rf"macOS{os_major}\b", a["name"], re.I) for a in assets):
+            wifi_os_unsupported = True
+            status = "NEW MACOS"
+            need = False
+    need_map[label] = need
     if status in ("UP TO DATE", "LOCAL NEWER"):
         badge = f"{C_PRI}[{status}]{C_RST} {C_DIM}skip{C_RST}"
+    elif status == "NEW MACOS":
+        badge = f"{C_WRN}[NO BUILD YET]{C_RST} {C_DIM}macOS {os_major}{C_RST}"
     else:
-        badge = f"{C_WRN}[{status}]{C_RST} {C_INF}will download{C_RST}"
+        badge = f"{C_WRN}[{status}]{C_RST} {C_INF}ready{C_RST}"
     print(f"  {label:<15} {local_disp:<21} {C_INF}->{C_RST} {tag:<16} {badge}")
-    results.append((label, repo, tag, rel, pat, need))
 
-tty_in = os.fdopen(3, "r")
-def prompt_line(msg):
-    sys.stdout.write(msg)
-    sys.stdout.flush()
-    line = tty_in.readline()
-    return line.strip() if line else ""
+if wifi_os_unsupported:
+    print(f"\n  {C_WRN}[WARN]{C_RST} macOS {os_ver} ({boot_build}) has no matching AirportItlwm Release yet.")
+    ans = prompt_line(f"  {C_INF}Dump local IO80211 ABI snapshot now for a GitHub Issue? [Y/n]:{C_RST} ").lower()
+    if ans in ("", "y", "yes"):
+        sys.exit(42)
 
-if not results:
-    sys.exit(1)
+# 2. Choose action: Smart EFI install/repair vs Download ZIPs only
+print(f"\n  {C_PRI}1){C_RST} Smart install / repair to EFI  {C_DIM}(backup + order + conflicts + boot-args){C_RST}")
+print(f"  {C_PRI}2){C_RST} Download ZIPs only             {C_DIM}(no EFI write){C_RST}")
+print(f"  {C_DIM}0) Cancel{C_RST}")
+mode = prompt_line(f"  {C_INF}Choose action [0-2, default 1]:{C_RST} ")
+if mode == "0":
+    print(f"  {C_DIM}Cancelled.{C_RST}")
+    sys.exit(0)
+if mode not in ("", "1", "2"):
+    print(f"  {C_DIM}Cancelled.{C_RST}")
+    sys.exit(0)
+install_to_efi = (mode in ("", "1"))
 
-to_dl = [r for r in results if r[5]]
-if not to_dl:
-    print(f"\n  {C_PRI}[OK]{C_RST} Installed kexts are already up to date — nothing to download.")
-    ans = prompt_line(f"  {C_INF}Force download anyway? [y/N]:{C_RST} ").lower()
-    if ans not in ("y", "yes"):
+# 3. If Download ZIPs only
+if not install_to_efi:
+    to_dl = [k for k in ("AirportItlwm", "BlueToolFixup") if need_map.get(k)]
+    if not to_dl:
+        print(f"\n  {C_PRI}[OK]{C_RST} Installed kexts are already up to date — nothing to download.")
+        ans = prompt_line(f"  {C_INF}Force download anyway? [y/N]:{C_RST} ").lower()
+        if ans not in ("y", "yes"):
+            sys.exit(0)
+        to_dl = [k for k in ("AirportItlwm", "BlueToolFixup") if k in releases]
+    print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
+    fc = prompt_line(f"  {C_INF}Choose build flavor [0-2, default 1]:{C_RST} ")
+    if fc not in ("", "1", "2"):
+        print(f"  {C_DIM}Cancelled.{C_RST}")
         sys.exit(0)
-    to_dl = results
-else:
-    names = ", ".join(r[0] for r in to_dl)
-    print(f"\n  {C_INF}[INFO]{C_RST} Ready to download: {C_BOLD}{names}{C_RST}")
+    flavor = "Debug" if fc == "2" else "Release"
+    os.makedirs(outdir, exist_ok=True)
+    print()
+    for label in to_dl:
+        rel, pat_tmpl = releases[label]
+        pat = pat_tmpl.format(flavor=flavor)
+        chosen = [a for a in rel.get("assets", []) if re.search(pat, a["name"], re.I)]
+        if not chosen:
+            print(f"  {C_WRN}[WARN]{C_RST} {label}: no matching {flavor} ZIP for macOS {os_major}")
+            continue
+        a = chosen[0]
+        dst = os.path.join(outdir, a["name"])
+        if download_file(a["browser_download_url"], dst, a["name"]):
+            print(f"  {C_PRI}[OK]{C_RST}   Saved & verified: {C_DIM}{dst}{C_RST}")
+    sys.exit(0)
 
-print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
-choice = prompt_line(f"  {C_INF}Choose build flavor [0-2, default 1]:{C_RST} ")
-if choice in ("", "1"):
-    flavor = "Release"
-elif choice == "2":
-    flavor = "Debug"
+# 4. Smart EFI install / repair: pick target OpenCore EFI
+print(f"\n  {C_INF}[Select Target OpenCore EFI]{C_RST}")
+efi_candidates = sorted(glob.glob("/Volumes/*/EFI/OC/config.plist"))
+for i, cfg in enumerate(efi_candidates, 1):
+    vol = cfg.split("/")[2]
+    print(f"  {C_PRI}{i}){C_RST} /Volumes/{vol}/EFI/OC/config.plist")
+print(f"  {C_PRI}m){C_RST} Mount an unmounted EFI partition (diskutil)")
+print(f"  {C_PRI}p){C_RST} Enter custom path to EFI/OC/config.plist")
+print(f"  {C_DIM}0) Cancel{C_RST}")
+pick = prompt_line(f"  {C_INF}Select target EFI:{C_RST} ")
+cfg_path = ""
+if pick == "0" or not pick:
+    print(f"  {C_DIM}Cancelled.{C_RST}")
+    sys.exit(0)
+elif pick.isdigit() and 1 <= int(pick) <= len(efi_candidates):
+    cfg_path = efi_candidates[int(pick) - 1]
+elif pick.lower() == "m":
+    out = subprocess.run(["/usr/sbin/diskutil", "list"], capture_output=True, text=True).stdout
+    esps = re.findall(r"EFI\s+.*?(\bdisk\d+s\d+)\b", out)
+    if not esps:
+        print(f"  {C_WRN}[WARN]{C_RST} No EFI partitions found via diskutil.")
+        sys.exit(1)
+    for i, dev in enumerate(esps, 1):
+        print(f"  {C_PRI}{i}){C_RST} /dev/{dev}")
+    dp = prompt_line(f"  {C_INF}Mount which EFI partition [1-{len(esps)}, 0=Cancel]:{C_RST} ")
+    if not dp.isdigit() or not (1 <= int(dp) <= len(esps)):
+        sys.exit(0)
+    dev = esps[int(dp) - 1]
+    rc = subprocess.run(["/usr/bin/sudo", "/usr/sbin/diskutil", "mount", dev]).returncode
+    if rc != 0:
+        print(f"  {C_ERR}[ERR]{C_RST} Failed to mount /dev/{dev}")
+        sys.exit(1)
+    info = subprocess.run(["/usr/sbin/diskutil", "info", dev], capture_output=True, text=True).stdout
+    m = re.search(r"Mount Point:\s+(.+)", info)
+    if not m:
+        print(f"  {C_ERR}[ERR]{C_RST} Could not determine mount point for /dev/{dev}")
+        sys.exit(1)
+    cfg_path = os.path.join(m.group(1).strip(), "EFI", "OC", "config.plist")
+elif pick.lower() == "p":
+    raw_p = prompt_line(f"  {C_INF}Path to config.plist (or EFI folder):{C_RST} ").strip().strip("'\"")
+    if os.path.isdir(raw_p):
+        for cand in (os.path.join(raw_p, "OC", "config.plist"), os.path.join(raw_p, "EFI", "OC", "config.plist"), os.path.join(raw_p, "config.plist")):
+            if os.path.isfile(cand):
+                cfg_path = cand
+                break
+    else:
+        cfg_path = raw_p
 else:
     print(f"  {C_DIM}Cancelled.{C_RST}")
     sys.exit(0)
 
-os.makedirs(outdir, exist_ok=True)
-print()
-for label, repo, tag, rel, pat_tmpl, _need in to_dl:
-    pat = pat_tmpl.format(flavor=flavor)
-    chosen = [a for a in rel.get("assets", []) if re.search(pat, a["name"], re.I)]
-    if not chosen:
-        print(f"  {C_WRN}[WARN]{C_RST} {label} {tag}: no matching {flavor} ZIP for macOS {os_major}")
-        print(f"         {C_DIM}{rel.get('html_url')}{C_RST}")
-        continue
-    a = chosen[0]
-    dst = os.path.join(outdir, a["name"])
-    print(f"  {C_INF}[GET]{C_RST}  {a['name']} ...")
-    rc = subprocess.run(["/usr/bin/curl", "-fL", "--progress-bar", "-o", dst, a["browser_download_url"]]).returncode
-    if rc == 0 and subprocess.run(["/usr/bin/unzip", "-tq", dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        print(f"  {C_PRI}[OK]{C_RST}   Saved & verified: {C_DIM}{dst}{C_RST}")
-    else:
-        print(f"  {C_ERR}[ERR]{C_RST}  Download or ZIP integrity check failed for {a['name']}")
+if not cfg_path or not os.path.isfile(cfg_path):
+    print(f"  {C_ERR}[ERR]{C_RST} config.plist not found: {cfg_path}")
+    sys.exit(1)
+
+oc_dir = os.path.dirname(cfg_path)
+kexts_dir = os.path.join(oc_dir, "Kexts")
+os.makedirs(kexts_dir, exist_ok=True)
+
+try:
+    with open(cfg_path, "rb") as f:
+        plist = plistlib.load(f)
+except Exception as e:
+    print(f"  {C_ERR}[ERR]{C_RST} Failed to parse config.plist: {e}")
+    sys.exit(1)
+
+kernel_add = plist.setdefault("Kernel", {}).setdefault("Add", [])
+by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
+
+REQUIRED = ["Lilu.kext", "IntelBluetoothFirmware.kext", "BlueToolFixup.kext", "AirportItlwm.kext"]
+CONFLICTS = {"IntelBTPatcher.kext", "IntelBluetoothInjector.kext", "itlwm.kext"}
+
+present_on_disk = {k: os.path.isdir(os.path.join(kexts_dir, k)) for k in REQUIRED}
+in_place_mode = all(present_on_disk.values()) and all(k in by_name for k in REQUIRED)
+
+print(f"\n  {C_INF}[EFI Inspection]{C_RST}")
+if in_place_mode:
+    print(f"  {C_PRI}[OK]{C_RST} Mode: {C_BOLD}In-place update{C_RST} {C_DIM}(all 4 core kexts already present — safest){C_RST}")
+else:
+    missing = [k for k in REQUIRED if not present_on_disk[k] or k not in by_name]
+    print(f"  {C_WRN}[INFO]{C_RST} Mode: {C_BOLD}Fresh / dependency completion{C_RST} {C_DIM}(missing: {', '.join(missing)}){C_RST}")
+
+# Check conflicts & order
+active_conflicts = [e.get("BundlePath", "") for e in kernel_add if os.path.basename(e.get("BundlePath", "")) in CONFLICTS and e.get("Enabled", False)]
+if active_conflicts:
+    print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable: {', '.join(active_conflicts)}")
+
+cur_idx = [i for k in REQUIRED for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) == k]
+order_ok = (len(cur_idx) == len(REQUIRED) and cur_idx == sorted(cur_idx))
+if not order_ok:
+    print(f"  {C_WRN}[ORDER]{C_RST} Will enforce Kernel -> Add order: {' -> '.join(REQUIRED)}")
+
+# Decide which kexts to fetch/install
+to_install = []
+for k in ("Lilu.kext", "IntelBluetoothFirmware.kext"):
+    if not present_on_disk[k]:
+        to_install.append(k)
+for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", "AirportItlwm")):
+    if not present_on_disk[k] or need_map.get(label, False) or find_local_kext(k):
+        if k == "AirportItlwm.kext" and wifi_os_unsupported and not find_local_kext(k):
+            continue
+        to_install.append(k)
+
+if not to_install and not active_conflicts and order_ok:
+    print(f"  {C_PRI}[OK]{C_RST} Core kexts, order, and conflict checks all look good.")
+    ans = prompt_line(f"  {C_INF}Re-download & replace AirportItlwm / BlueToolFixup anyway? [y/N]:{C_RST} ").lower()
+    if ans in ("y", "yes"):
+        if not wifi_os_unsupported:
+            to_install.append("AirportItlwm.kext")
+        to_install.append("BlueToolFixup.kext")
+
+flavor = "Release"
+if any(k in to_install for k in ("AirportItlwm.kext", "BlueToolFixup.kext")) and not all(find_local_kext(k) for k in to_install if k in ("AirportItlwm.kext", "BlueToolFixup.kext")):
+    print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}")
+    fc = prompt_line(f"  {C_INF}Build flavor for wireless kexts [1-2, default 1]:{C_RST} ")
+    flavor = "Debug" if fc == "2" else "Release"
+
+# 5. boot-args prompt (3 options + 255-byte safety guard)
+nvram_uuid = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+nvram_add = plist.setdefault("NVRAM", {}).setdefault("Add", {}).setdefault(nvram_uuid, {})
+cur_args = nvram_add.get("boot-args", "")
+if not isinstance(cur_args, str):
+    cur_args = ""
+print(f"\n  {C_INF}[Boot Arguments]{C_RST}")
+print(f"  {C_DIM}Current ({len(cur_args.encode('utf-8'))}/255 bytes): {cur_args or '<empty>'}{C_RST}")
+print(f"  {C_PRI}1){C_RST} Enable AWDL / AirDrop / Instant Hotspot  {C_DIM}(add -itlawdl){C_RST}")
+print(f"  {C_PRI}2){C_RST} Disable AWDL                             {C_DIM}(remove -itlawdl){C_RST}")
+print(f"  {C_PRI}3){C_RST} Keep current boot-args                   {C_DIM}(no change){C_RST}")
+ba_choice = prompt_line(f"  {C_INF}Choose boot-args option [1-3, default 3]:{C_RST} ")
+
+new_args = cur_args
+ba_action = "keep"
+if ba_choice == "1":
+    toks = cur_args.split()
+    if "-itlawdl" not in toks:
+        toks.append("-itlawdl")
+    new_args = " ".join(toks)
+    ba_action = "add -itlawdl"
+elif ba_choice == "2":
+    toks = [t for t in cur_args.split() if t != "-itlawdl"]
+    new_args = " ".join(toks)
+    ba_action = "remove -itlawdl"
+
+ba_overflow = False
+if ba_action != "keep" and len(new_args.encode("utf-8")) > 255:
+    ba_overflow = True
+    print(f"  {C_ERR}[ERR]{C_RST} Resulting boot-args is {len(new_args.encode('utf-8'))} bytes (> 255-byte macOS/OC limit) — will NOT modify boot-args!")
+    print(f"        {C_DIM}Trim unused boot-args manually, then re-run.{C_RST}")
+    new_args = cur_args
+    ba_action = "skipped (length > 255)"
+
+# 6. Summary & explicit confirmation
+print(f"\n  {C_INF}[Apply Plan]{C_RST}")
+print(f"  Target config : {C_DIM}{cfg_path}{C_RST}")
+print(f"  Kexts to write: {C_BOLD}{', '.join(to_install) if to_install else 'none (config repair only)'}{C_RST}")
+print(f"  Disable       : {C_WRN if active_conflicts else C_DIM}{', '.join(active_conflicts) if active_conflicts else 'none'}{C_RST}")
+print(f"  Order fix     : {'yes' if not order_ok else 'already valid'}")
+print(f"  boot-args     : {ba_action}")
+confirm = prompt_line(f"\n  {C_WRN}Apply these changes to EFI? (auto-backup created first) [y/N]:{C_RST} ").lower()
+if confirm not in ("y", "yes"):
+    print(f"  {C_DIM}Cancelled — EFI untouched.{C_RST}")
+    sys.exit(0)
+
+# 7. Stage kext bundles (local first, otherwise fetch latest Release)
+tmp_root = tempfile.mkdtemp(prefix="EricWirelessInstall.")
+staged = {}
+try:
+    for k in to_install:
+        loc = find_local_kext(k)
+        if loc:
+            print(f"  {C_PRI}[LOCAL]{C_RST} Using adjacent {k}")
+            staged[k] = loc
+            continue
+        if k == "Lilu.kext":
+            rel = fetch_latest("acidanthera/Lilu")
+            chosen = [a for a in rel.get("assets", []) if re.search(r"RELEASE\.zip$", a["name"], re.I)]
+        elif k == "IntelBluetoothFirmware.kext":
+            rel = fetch_latest("OpenIntelWireless/IntelBluetoothFirmware")
+            chosen = [a for a in rel.get("assets", []) if re.search(r"\.zip$", a["name"], re.I)]
+        elif k == "BlueToolFixup.kext":
+            rel, pat = releases["BlueToolFixup"]
+            chosen = [a for a in rel.get("assets", []) if re.search(pat.format(flavor=flavor), a["name"], re.I)]
+        elif k == "AirportItlwm.kext":
+            rel, pat = releases["AirportItlwm"]
+            chosen = [a for a in rel.get("assets", []) if re.search(pat.format(flavor=flavor), a["name"], re.I)]
+        else:
+            chosen = []
+        if not chosen:
+            print(f"  {C_ERR}[ERR]{C_RST} No downloadable asset found for {k}")
+            sys.exit(1)
+        zpath = os.path.join(tmp_root, chosen[0]["name"])
+        if not download_file(chosen[0]["browser_download_url"], zpath, chosen[0]["name"]):
+            sys.exit(1)
+        extracted = extract_kext_from_zip(zpath, k, tmp_root)
+        if not extracted:
+            print(f"  {C_ERR}[ERR]{C_RST} {k} not found inside {chosen[0]['name']}")
+            sys.exit(1)
+        staged[k] = extracted
+
+    # 8. Backup config.plist first
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    bak_path = f"{cfg_path}.bak-{stamp}"
+    shutil.copy2(cfg_path, bak_path)
+    print(f"  {C_PRI}[OK]{C_RST}   Backed up config.plist -> {C_DIM}{os.path.basename(bak_path)}{C_RST}")
+
+    # 9. Copy staged kexts into EFI/OC/Kexts atomically
+    for k, src in staged.items():
+        dst = os.path.join(kexts_dir, k)
+        dst_new = dst + ".new"
+        if os.path.exists(dst_new):
+            shutil.rmtree(dst_new)
+        shutil.copytree(src, dst_new, symlinks=True)
+        if os.path.exists(dst):
+            shutil.rmtree(dst)
+        os.rename(dst_new, dst)
+        print(f"  {C_PRI}[OK]{C_RST}   Installed {k}")
+
+    # 10. Update Kernel -> Add (enable required, add missing, disable conflicts, enforce order)
+    def make_entry(kname):
+        kdir = os.path.join(kexts_dir, kname)
+        exe = ""
+        ip = os.path.join(kdir, "Contents", "Info.plist")
+        if os.path.isfile(ip):
+            try:
+                with open(ip, "rb") as f:
+                    ipd = plistlib.load(f)
+                ce = ipd.get("CFBundleExecutable", "")
+                if ce:
+                    exe = f"Contents/MacOS/{ce}"
+            except Exception:
+                pass
+        return {
+            "Arch": "x86_64",
+            "BundlePath": kname,
+            "Comment": "",
+            "Enabled": True,
+            "ExecutablePath": exe,
+            "MaxKernel": "",
+            "MinKernel": "",
+            "PlistPath": "Contents/Info.plist",
+        }
+
+    for e in kernel_add:
+        bn = os.path.basename(e.get("BundlePath", ""))
+        if bn in CONFLICTS and e.get("Enabled", False):
+            e["Enabled"] = False
+            print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting kext: {bn}")
+
+    by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
+    for k in REQUIRED:
+        if os.path.isdir(os.path.join(kexts_dir, k)):
+            if k in by_name:
+                by_name[k]["Enabled"] = True
+            else:
+                ent = make_entry(k)
+                kernel_add.append(ent)
+                by_name[k] = ent
+                print(f"  {C_PRI}[OK]{C_RST}   Added {k} to Kernel -> Add")
+
+    # Enforce strict relative order of REQUIRED kexts without disturbing unrelated entries
+    present_req = [k for k in REQUIRED if k in by_name]
+    req_positions = [i for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) in present_req]
+    if req_positions:
+        current_seq = [os.path.basename(kernel_add[i].get("BundlePath", "")) for i in req_positions]
+        if current_seq != present_req:
+            ordered_entries = [by_name[k] for k in present_req]
+            for pos, ent in zip(req_positions, ordered_entries):
+                kernel_add[pos] = ent
+            print(f"  {C_PRI}[OK]{C_RST}   Reordered Kernel -> Add: {' -> '.join(present_req)}")
+
+    # 11. Update boot-args (if requested and within 255 bytes)
+    if ba_action not in ("keep", "skipped (length > 255)") and not ba_overflow:
+        nvram_add["boot-args"] = new_args
+        print(f"  {C_PRI}[OK]{C_RST}   Updated boot-args ({ba_action})")
+
+    # 12. Write config.plist atomically and verify with plutil -lint
+    tmp_cfg = cfg_path + ".tmp"
+    with open(tmp_cfg, "wb") as f:
+        plistlib.dump(plist, f, fmt=plistlib.FMT_XML, sort_keys=True)
+    lint = subprocess.run(["/usr/bin/plutil", "-lint", tmp_cfg], capture_output=True, text=True)
+    if lint.returncode != 0:
+        os.remove(tmp_cfg)
+        shutil.copy2(bak_path, cfg_path)
+        print(f"  {C_ERR}[ERR]{C_RST} plutil -lint failed — rolled back to backup! ({lint.stdout.strip()})")
+        sys.exit(1)
+    os.replace(tmp_cfg, cfg_path)
+    print(f"\n  {C_PRI}[DONE]{C_RST} EFI updated & verified with plutil -lint. Reboot to apply!")
+finally:
+    shutil.rmtree(tmp_root, ignore_errors=True)
 PY
-    ui_section "OpenCore Kernel -> Add Order"
-    printf '  %s1.%s Lilu.kext  %s2.%s IntelBluetoothFirmware.kext  %s3.%s BlueToolFixup.kext  %s4.%s AirportItlwm.kext\n' \
-        "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST"
-    printf '  %s(Disable IntelBTPatcher.kext and IntelBluetoothInjector.kext.)%s\n' "$C_DIM" "$C_RST"
+    py_rc=$?
+    if [ "$py_rc" -eq 42 ]; then
+        clear_screen
+        run_abi_snapshot
+    fi
 }
 
 run_abi_snapshot() {
@@ -502,16 +871,42 @@ show_tui_menu() {
         printf '  %s   %s%s%s\n' "$a2" "$C_DIM" "$subline" "$C_RST"
         printf '  %s   %s--------------------------------------------------%s\n' "$a3" "$C_INF" "$C_RST"
         printf '  %s   %s1)%s Grab bug logs      %s(Wi-Fi, AirDrop, Hotspot & BT)%s\n' "$a4" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s   %s2)%s Quick pulse check  %s(read-only)%s\n' "$a5" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s   %s3)%s Fetch fresh kexts  %s(no EFI write)%s\n' "$a6" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s2)%s Quick pulse check  %s(diagnose & 1-key EFI fix)%s\n' "$a5" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s3)%s Install / update   %s(smart EFI, backup & order)%s\n' "$a6" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
         printf '  %s   %s4)%s Dump IO80211 ABI   %s(no KDK, for new macOS)%s\n' "$a7" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
         printf '  %s   %s0)%s %sBye%s\n\n\n' "$a8" "$C_DIM" "$C_RST" "$C_DIM" "$C_RST"
         printf '  %sChoose [0-4]:%s ' "$C_INF" "$C_RST"
         IFS= read -r answer || exit 0
         case "$answer" in
-            1) focus=all; break ;;
-            2) clear_screen; run_health_check; ui_pause ;;
-            3) clear_screen; run_release_downloader; ui_pause ;;
+            1)
+                clear_screen
+                ui_header "Grab Bug Logs" "macOS $os_version ($boot_build) | $wireless_log_level | auto-anonymized for GitHub Issues"
+                printf '  %sDescribe the problem%s %s(Enter to start, ESC to return):%s ' "$C_INF" "$C_RST" "$C_DIM" "$C_RST"
+                if read_line_or_esc; then
+                    prefilled_problem="$REPLY_LINE"
+                    prefilled_set=1
+                    focus=all
+                    break
+                else
+                    continue
+                fi
+                ;;
+            2)
+                clear_screen
+                run_health_check
+                if [ "${health_issues:-0}" -gt 0 ]; then
+                    printf '\n  %s[TIP]%s Press %sF%s to install/repair/reorder in EFI, %sA%s to dump ABI, or %sEnter%s to return: ' \
+                        "$C_WRN" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_INF" "$C_RST"
+                else
+                    printf '\n  %sPress F to open EFI installer/updater, A to dump ABI, or Enter to return:%s ' "$C_INF" "$C_RST"
+                fi
+                IFS= read -r next_act || exit 0
+                case "$next_act" in
+                    F|f) clear_screen; run_efi_installer; ui_pause ;;
+                    A|a) clear_screen; run_abi_snapshot; ui_pause ;;
+                esac
+                ;;
+            3) clear_screen; run_efi_installer; ui_pause ;;
             4) clear_screen; run_abi_snapshot; ui_pause ;;
             0) clear_screen; exit 0 ;;
             *) printf '  %sPick 0, 1, 2, 3 or 4.%s\n' "$C_WRN" "$C_RST"; /bin/sleep 1 ;;
@@ -520,18 +915,28 @@ show_tui_menu() {
 }
 
 focus=
-case "${1:-}" in
-    --all)       focus=all ;;
-    --wireless)  focus=all ;;
-    --bluetooth) focus=bluetooth ;;
-    --check)     run_health_check; exit 0 ;;
-    --abi)       run_abi_snapshot; exit 0 ;;
-    "")          show_tui_menu ;;
-    *)           echo "Usage: $0 [--all | --wireless | --bluetooth | --check | --abi]"; exit 1 ;;
-esac
+prefilled_problem=
+prefilled_set=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --all|--wireless) focus=all; shift ;;
+        --bluetooth)      focus=bluetooth; shift ;;
+        --problem)        prefilled_problem="${2:-}"; prefilled_set=1; shift 2 ;;
+        --check)          run_health_check; exit 0 ;;
+        --install)        run_efi_installer; exit 0 ;;
+        --abi)            run_abi_snapshot; exit 0 ;;
+        *)                echo "Usage: $0 [--all | --wireless | --bluetooth | --check | --install | --abi]"; exit 1 ;;
+    esac
+done
+if [ -z "$focus" ]; then
+    show_tui_menu
+fi
 
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
-    echo "Administrator access is used to collect wireless diagnostics."
+    printf '\n  %s[INFO]%s Administrator access is used to collect wireless diagnostics.\n' "$C_INF" "$C_RST"
+    if [ "$prefilled_set" -eq 1 ]; then
+        exec /usr/bin/sudo /bin/bash "$0" "--$focus" --problem "$prefilled_problem"
+    fi
     exec /usr/bin/sudo /bin/bash "$0" "--$focus"
 fi
 
@@ -695,8 +1100,17 @@ kernel_lines() {
 
 clear_screen
 ui_header "Grab Bug Logs" "macOS $os_version ($boot_build) | $wireless_log_level | auto-anonymized for GitHub Issues"
-printf '  %sDescribe the problem%s %s(and sending device for AirDrop/Hotspot):%s ' "$C_INF" "$C_RST" "$C_DIM" "$C_RST"
-IFS= read -r problem
+if [ "$prefilled_set" -eq 1 ]; then
+    problem="$prefilled_problem"
+    [ -n "$problem" ] && printf '  %s[INFO]%s Problem: %s%s%s\n' "$C_INF" "$C_RST" "$C_DIM" "$problem" "$C_RST"
+else
+    printf '  %sDescribe the problem%s %s(Enter to start, ESC to cancel):%s ' "$C_INF" "$C_RST" "$C_DIM" "$C_RST"
+    if ! read_line_or_esc; then
+        printf '  %sCancelled.%s\n' "$C_DIM" "$C_RST"
+        exit 0
+    fi
+    problem="$REPLY_LINE"
+fi
 printf '%s\n' "$problem" > "$work/attempt.txt"
 C_RST='' C_BOLD='' C_DIM='' C_PRI='' C_INF='' C_WRN='' C_ERR='' run_health_check > "$work/health-check.txt" 2>&1
 printf '  %s[INFO]%s Saving initial interface state ...\n' "$C_INF" "$C_RST"
