@@ -35,6 +35,36 @@ clear_screen() {
     fi
 }
 
+ui_header() {
+    local title="$1" sub="$2"
+    printf '\n'
+    printf '  %sEric Wireless Tool%s  %s/%s  %s%s%s\n' "$C_PRI" "$C_RST" "$C_DIM" "$C_RST" "$C_BOLD" "$title" "$C_RST"
+    if [ -n "$sub" ]; then
+        printf '  %s%s%s\n' "$C_DIM" "$sub" "$C_RST"
+    fi
+    printf '  %s--------------------------------------------------------------------%s\n\n' "$C_INF" "$C_RST"
+}
+
+ui_section() {
+    printf '\n  %s[%s]%s\n' "$C_INF" "$1" "$C_RST"
+}
+
+ui_pause() {
+    printf '\n  %sPress Enter to return to menu...%s' "$C_INF" "$C_RST"
+    IFS= read -r _ || exit 0
+}
+
+detect_airportitlwm_fix() {
+    local cls out
+    for cls in AirportItlwmSkywalkInterface IO80211Interface AirportItlwm; do
+        out="$(/usr/sbin/ioreg -rc "$cls" -d 1 -w 0 2>/dev/null | /usr/bin/sed -n 's/.*"IO80211DriverVersion" = "[^"]*\(FIX[0-9][0-9]*_[0-9][0-9]*\).*/\1/p' | /usr/bin/head -n 1)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+    done
+}
+
 recommended_wifi_target() {
     case "$os_major" in
         14) echo "macOS 14.4+ (Sonoma)" ;;
@@ -46,14 +76,15 @@ recommended_wifi_target() {
 }
 
 run_health_check() {
-    local kexts boot_args bt_info wifi_info root_props
+    local kexts boot_args bt_info wifi_info root_props drv_fix
     local ok="${C_PRI}[OK]${C_RST}" warn="${C_WRN}[WARN]${C_RST}" bad="${C_ERR}[CONFLICT]${C_RST}" info="${C_INF}[INFO]${C_RST}"
 
-    printf '%s=== Health Check (read-only) ===%s\n' "$C_PRI" "$C_RST"
+    ui_header "Quick Pulse Check" "macOS $os_version ($boot_build) | $arch_name | read-only"
     printf '  %s System: macOS %s (%s) | %s\n' "$info" "$os_version" "$boot_build" "$arch_name"
     printf '  %s Recommended Wi-Fi build: %s\n' "$info" "$(recommended_wifi_target)"
     printf '  %s Recommended Bluetooth:   Eric-BlueToolFixup (latest)\n' "$info"
 
+    ui_section "Hardware"
     wifi_info="$(/usr/sbin/ioreg -r -c IOPCIDevice -d 2 2>/dev/null | /usr/bin/awk '
         /\+\-o / { intel=0; wireless=0; dev="" }
         /"vendor-id" = <86800000>/ { intel=1 }
@@ -96,15 +127,19 @@ run_health_check() {
         printf '  %s No Intel Bluetooth USB controller (0x8087) detected\n' "$warn"
     fi
 
-    printf '\n%s--- Loaded Kexts & Conflicts ---%s\n' "$C_BOLD" "$C_RST"
+    ui_section "Loaded Kexts & Conflicts"
     kexts="$(/usr/sbin/kextstat 2>/dev/null)"
+    drv_fix="$(detect_airportitlwm_fix)"
     for entry in "as.vit9696.Lilu:Lilu" "com.zxystd.AirportItlwm:AirportItlwm" "com.zxystd.IntelBluetoothFirmware:IntelBluetoothFirmware" "as.acidanthera.BlueToolFixup:BlueToolFixup"; do
-        local bid="${entry%%:*}" label="${entry##*:}" ver
+        local bid="${entry%%:*}" label="${entry##*:}" ver extra=""
         ver="$(printf '%s\n' "$kexts" | /usr/bin/awk -v id="$bid" '$6 == id { gsub(/[()]/, "", $7); print $7; exit }')"
+        if [ "$label" = "AirportItlwm" ] && [ -n "$drv_fix" ]; then
+            extra=" ${C_DIM}(${drv_fix})${C_RST}"
+        fi
         if [ -n "$ver" ]; then
-            printf '  %s %-24s v%s\n' "$ok" "$label" "$ver"
+            printf '  %s %-24s v%s%s\n' "$ok" "$label" "$ver" "$extra"
         else
-            printf '  %s %-24s not loaded\n' "$warn" "$label"
+            printf '  %s %-24s %snot loaded%s\n' "$warn" "$label" "$C_DIM" "$C_RST"
         fi
     done
     for conflict in "com.zxystd.IntelBTPatcher:IntelBTPatcher (conflicts with Eric-BlueToolFixup)" \
@@ -116,9 +151,9 @@ run_health_check() {
         fi
     done
 
-    printf '\n%s--- Boot Arguments & Runtime Status ---%s\n' "$C_BOLD" "$C_RST"
+    ui_section "Boot Arguments & Runtime Status"
     boot_args="$(/usr/sbin/nvram boot-args 2>/dev/null | /usr/bin/sed 's/^boot-args[[:space:]]*//')"
-    printf '  %s boot-args: %s\n' "$info" "${boot_args:-<empty>}"
+    printf '  %s boot-args: %s%s%s\n' "$info" "$C_DIM" "${boot_args:-<empty>}" "$C_RST"
     case " $boot_args " in
         *" -itlawdl "*) printf '  %s -itlawdl is active (AirDrop / Continuity Wi-Fi enabled)\n' "$ok" ;;
         *) printf '  %s -itlawdl not set (add -itlawdl if you use AirDrop / Instant Hotspot)\n' "$warn" ;;
@@ -129,82 +164,167 @@ run_health_check() {
 
     root_props="$(/usr/sbin/ioreg -rd1 -c IORegistryEntry 2>/dev/null | /usr/bin/grep -E '"BlueTool(AdvAddressHook|LocalKeys|IrkPatches|IrkPipeHooks|IrkAdds)"' | /usr/bin/sed 's/^[[:space:]]*/    /')"
     if [ -n "$root_props" ]; then
-        printf '  %s BlueToolFixup runtime counters:\n%s\n' "$ok" "$root_props"
+        printf '  %s BlueToolFixup runtime counters:\n%s%s%s\n' "$ok" "$C_DIM" "$root_props" "$C_RST"
     fi
 }
 
 run_release_downloader() {
+    ui_header "Fetch Fresh Kexts" "macOS $os_version ($boot_build) | version-aware | no EFI write"
     if [ ! -w "$base" ]; then
-        printf '%sError: %s is not writable. Move this command to a writable folder first.%s\n' "$C_ERR" "$base" "$C_RST"
+        printf '  %s[ERR]%s %s is not writable. Move this command to a writable folder first.\n' "$C_ERR" "$C_RST" "$base"
         return 1
     fi
-    local flavor outdir
-    printf '%s=== Download Latest Releases (no EFI write) ===%s\n' "$C_PRI" "$C_RST"
-    printf '  1) Release (daily use)\n  2) Debug (diagnostic logs)\n  Choose [1-2, default 1]: '
-    IFS= read -r flavor || return 0
-    case "${flavor:-1}" in
-        1) flavor="Release" ;;
-        2) flavor="Debug" ;;
-        *) echo "Cancelled."; return 0 ;;
-    esac
+    local kexts wifi_ver wifi_fix bt_ver outdir
+    kexts="$(/usr/sbin/kextstat 2>/dev/null)"
+    wifi_ver="$(printf '%s\n' "$kexts" | /usr/bin/awk '$6 == "com.zxystd.AirportItlwm" { gsub(/[()]/, "", $7); print $7; exit }')"
+    wifi_fix="$(detect_airportitlwm_fix)"
+    bt_ver="$(printf '%s\n' "$kexts" | /usr/bin/awk '$6 == "as.acidanthera.BlueToolFixup" { gsub(/[()]/, "", $7); print $7; exit }')"
     outdir="$base/EricWireless-Downloads"
-    /bin/mkdir -p "$outdir"
-    /usr/bin/python3 - "$os_major" "$flavor" "$outdir" <<'PY'
+
+    printf '  %sChecking installed kexts against GitHub Releases ...%s\n\n' "$C_DIM" "$C_RST"
+    C_RST="$C_RST" C_BOLD="$C_BOLD" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" C_ERR="$C_ERR" \
+    /usr/bin/python3 - "$os_major" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" 3<&0 <<'PY'
 import json, os, re, subprocess, sys, urllib.request
 
-os_major, flavor, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
-headers = {"Accept": "application/vnd.github+json", "User-Agent": "EricWirelessTool/R21"}
+os_major, outdir, wifi_ver, wifi_fix, bt_ver = sys.argv[1:6]
+C_RST  = os.environ.get("C_RST", "")
+C_BOLD = os.environ.get("C_BOLD", "")
+C_DIM  = os.environ.get("C_DIM", "")
+C_PRI  = os.environ.get("C_PRI", "")
+C_INF  = os.environ.get("C_INF", "")
+C_WRN  = os.environ.get("C_WRN", "")
+C_ERR  = os.environ.get("C_ERR", "")
 
-def fetch_json(url):
-    req = urllib.request.Request(url, headers=headers)
+headers = {"Accept": "application/vnd.github+json", "User-Agent": "EricWirelessTool"}
+
+def fetch_latest(repo):
+    req = urllib.request.Request(f"https://api.github.com/repos/Ersiter/{repo}/releases/latest", headers=headers)
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode())
 
-def pick_and_download(repo, pattern):
+def parse_fix(s):
+    m = re.search(r"FIX(\d+)(?:[-_](\d{8}))?", s or "", re.I)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else None
+
+def parse_semver(s):
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", s or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
+
+def compare_versions(local_ver, local_fix, remote_tag):
+    if not local_ver and not local_fix:
+        return "INSTALL", True
+    lf, rf = parse_fix(local_fix), parse_fix(remote_tag)
+    if lf and rf:
+        if lf == rf:
+            return "UP TO DATE", False
+        return ("LOCAL NEWER", False) if lf > rf else ("UPDATE", True)
+    ls, rs = parse_semver(local_ver), parse_semver(remote_tag)
+    if ls and rs:
+        if ls == rs:
+            return "UP TO DATE", False
+        return ("LOCAL NEWER", False) if ls > rs else ("UPDATE", True)
+    # Local has generic semver (e.g. 2.4.0) without FIX tag while remote is FIXnn
+    if local_ver and rf and not lf:
+        return "UPDATE", True
+    return "INSTALL", True
+
+items = [
+    ("AirportItlwm",  "Eric-AirportItlwm",  wifi_ver, wifi_fix, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
+    ("BlueToolFixup", "Eric-BlueToolFixup", bt_ver,   "",       rf"^BlueToolFixup-.*-{{flavor}}\.zip$"),
+]
+
+results = []
+print(f"  {C_BOLD}{'Kext':<15} {'Local':<21}    {'Latest':<16} {'Status'}{C_RST}")
+print(f"  {C_INF}{'-' * 68}{C_RST}")
+
+for label, repo, lver, lfix, pat in items:
+    local_disp = (f"{lver} ({lfix.split('_')[0]})" if lfix else lver) if (lver or lfix) else "not loaded"
     try:
-        rel = fetch_json(f"https://api.github.com/repos/Ersiter/{repo}/releases/latest")
+        rel = fetch_latest(repo)
     except Exception as e:
-        print(f"  [WARN] Could not query {repo}: {e}")
-        return
+        print(f"  {label:<15} {local_disp:<21} -> {'?':<16} {C_ERR}[ERR]{C_RST} {C_DIM}{e}{C_RST}")
+        continue
     tag = rel.get("tag_name", "?")
-    assets = rel.get("assets", [])
-    chosen = [a for a in assets if re.search(pattern, a["name"], re.I)]
+    status, need = compare_versions(lver, lfix, tag)
+    if status in ("UP TO DATE", "LOCAL NEWER"):
+        badge = f"{C_PRI}[{status}]{C_RST} {C_DIM}skip{C_RST}"
+    else:
+        badge = f"{C_WRN}[{status}]{C_RST} {C_INF}will download{C_RST}"
+    print(f"  {label:<15} {local_disp:<21} {C_INF}->{C_RST} {tag:<16} {badge}")
+    results.append((label, repo, tag, rel, pat, need))
+
+tty_in = os.fdopen(3, "r")
+def prompt_line(msg):
+    sys.stdout.write(msg)
+    sys.stdout.flush()
+    line = tty_in.readline()
+    return line.strip() if line else ""
+
+if not results:
+    sys.exit(1)
+
+to_dl = [r for r in results if r[5]]
+if not to_dl:
+    print(f"\n  {C_PRI}[OK]{C_RST} Installed kexts are already up to date — nothing to download.")
+    ans = prompt_line(f"  {C_INF}Force download anyway? [y/N]:{C_RST} ").lower()
+    if ans not in ("y", "yes"):
+        sys.exit(0)
+    to_dl = results
+else:
+    names = ", ".join(r[0] for r in to_dl)
+    print(f"\n  {C_INF}[INFO]{C_RST} Ready to download: {C_BOLD}{names}{C_RST}")
+
+print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
+choice = prompt_line(f"  {C_INF}Choose build flavor [0-2, default 1]:{C_RST} ")
+if choice in ("", "1"):
+    flavor = "Release"
+elif choice == "2":
+    flavor = "Debug"
+else:
+    print(f"  {C_DIM}Cancelled.{C_RST}")
+    sys.exit(0)
+
+os.makedirs(outdir, exist_ok=True)
+print()
+for label, repo, tag, rel, pat_tmpl, _need in to_dl:
+    pat = pat_tmpl.format(flavor=flavor)
+    chosen = [a for a in rel.get("assets", []) if re.search(pat, a["name"], re.I)]
     if not chosen:
-        print(f"  [INFO] {repo} {tag}: no matching {flavor} asset for macOS {os_major}; open {rel.get('html_url')}")
-        return
+        print(f"  {C_WRN}[WARN]{C_RST} {label} {tag}: no matching {flavor} ZIP for macOS {os_major}")
+        print(f"         {C_DIM}{rel.get('html_url')}{C_RST}")
+        continue
     a = chosen[0]
     dst = os.path.join(outdir, a["name"])
-    print(f"  Downloading {repo} {tag} -> {a['name']} ...")
+    print(f"  {C_INF}[GET]{C_RST}  {a['name']} ...")
     rc = subprocess.run(["/usr/bin/curl", "-fL", "--progress-bar", "-o", dst, a["browser_download_url"]]).returncode
     if rc == 0 and subprocess.run(["/usr/bin/unzip", "-tq", dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        print(f"  [OK] Saved & verified: {dst}")
+        print(f"  {C_PRI}[OK]{C_RST}   Saved & verified: {C_DIM}{dst}{C_RST}")
     else:
-        print(f"  [ERR] Download or ZIP check failed for {a['name']}")
-
-pick_and_download("Eric-BlueToolFixup", rf"^BlueToolFixup-.*-{flavor}\.zip$")
-pick_and_download("Eric-AirportItlwm", rf"macOS{os_major}.*-{flavor}\.zip$")
+        print(f"  {C_ERR}[ERR]{C_RST}  Download or ZIP integrity check failed for {a['name']}")
 PY
-    printf '\n%sInstall order in OpenCore Kernel -> Add:%s\n' "$C_BOLD" "$C_RST"
-    printf '  1. Lilu.kext  2. IntelBluetoothFirmware.kext  3. BlueToolFixup.kext  4. AirportItlwm.kext\n'
-    printf '  (Disable IntelBTPatcher.kext and IntelBluetoothInjector.kext.)\n'
+    ui_section "OpenCore Kernel -> Add Order"
+    printf '  %s1.%s Lilu.kext  %s2.%s IntelBluetoothFirmware.kext  %s3.%s BlueToolFixup.kext  %s4.%s AirportItlwm.kext\n' \
+        "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST"
+    printf '  %s(Disable IntelBTPatcher.kext and IntelBluetoothInjector.kext.)%s\n' "$C_DIM" "$C_RST"
 }
 
 run_abi_snapshot() {
+    ui_header "Dump IO80211 ABI" "macOS $os_version ($boot_build) | no KDK | no sudo"
     if [ ! -w "$base" ]; then
-        printf '%sError: %s is not writable. Move this command to a writable folder first.%s\n' "$C_ERR" "$base" "$C_RST"
+        printf '  %s[ERR]%s %s is not writable. Move this command to a writable folder first.\n' "$C_ERR" "$C_RST" "$base"
         return 1
     fi
     local kc="/System/Library/KernelCollections/BootKernelExtensions.kc"
     if [ ! -r "$kc" ]; then
-        printf '%sError: %s not readable on this system.%s\n' "$C_ERR" "$kc" "$C_RST"
+        printf '  %s[ERR]%s %s not readable on this system.\n' "$C_ERR" "$C_RST" "$kc"
         return 1
     fi
     local outzip="$base/EricWireless-ABI-${os_version}-${boot_build}.zip"
     local tmpdir
     tmpdir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/EricWirelessABI.XXXXXX")" || return 1
-    printf '%s=== IO80211 ABI Snapshot (no KDK, no sudo) ===%s\n' "$C_PRI" "$C_RST"
-    printf '  Reading %s ...\n' "$kc"
-    if /usr/bin/python3 - "$kc" "$tmpdir" "$os_version" "$boot_build" "$arch_name" <<'PY'
+    printf '  %sReading %s ...%s\n\n' "$C_DIM" "$kc" "$C_RST"
+    if C_RST="$C_RST" C_DIM="$C_DIM" C_PRI="$C_PRI" C_WRN="$C_WRN" \
+       /usr/bin/python3 - "$kc" "$tmpdir" "$os_version" "$boot_build" "$arch_name" <<'PY'
 import bisect, os, re, struct, sys
 
 kc_path, outdir, os_ver, build, arch = sys.argv[1:6]
@@ -324,7 +444,12 @@ for a, nm in io_syms:
         f.write(f"# {cname}: {len(rows)} slots (0x{8 * len(rows):x} bytes)\n")
         for k, s in enumerate(rows):
             f.write(f"{k}\t0x{8 * k:x}\t{s}\n")
-    print(f"  [OK] {cname}: {len(rows) - 2} slots (unresolved={unresolved})")
+    c_pri = os.environ.get("C_PRI", "")
+    c_dim = os.environ.get("C_DIM", "")
+    c_wrn = os.environ.get("C_WRN", "")
+    c_rst = os.environ.get("C_RST", "")
+    unres_tag = f"{c_wrn}unresolved={unresolved}{c_rst}" if unresolved else f"{c_dim}unresolved=0{c_rst}"
+    print(f"  {c_pri}[OK]{c_rst} {cname:<24} {len(rows) - 2:>4} slots  {unres_tag}")
     dumped += 1
 
 with open(os.path.join(outdir, "system.txt"), "w") as f:
@@ -338,8 +463,8 @@ PY
         /bin/rm -f "$outzip"
         (cd "$tmpdir" && /usr/bin/zip -qr "$outzip" .)
         /bin/rm -rf "$tmpdir"
-        printf '\n  %s[OK]%s Saved: %s\n' "$C_PRI" "$C_RST" "$outzip"
-        printf '  Safe to attach directly to a GitHub Issue (contains only Apple IO80211 vtable symbols).\n'
+        printf '\n  %s[OK]%s Saved: %s%s%s\n' "$C_PRI" "$C_RST" "$C_DIM" "$outzip" "$C_RST"
+        printf '  %sSafe to attach directly to a GitHub Issue (contains only Apple IO80211 vtable symbols).%s\n' "$C_DIM" "$C_RST"
     else
         /bin/rm -rf "$tmpdir"
         printf '  %s[ERR]%s Failed to dump IO80211 ABI snapshot.\n' "$C_ERR" "$C_RST"
@@ -385,9 +510,9 @@ show_tui_menu() {
         IFS= read -r answer || exit 0
         case "$answer" in
             1) focus=all; break ;;
-            2) clear_screen; run_health_check; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
-            3) clear_screen; run_release_downloader; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
-            4) clear_screen; run_abi_snapshot; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
+            2) clear_screen; run_health_check; ui_pause ;;
+            3) clear_screen; run_release_downloader; ui_pause ;;
+            4) clear_screen; run_abi_snapshot; ui_pause ;;
             0) clear_screen; exit 0 ;;
             *) printf '  %sPick 0, 1, 2, 3 or 4.%s\n' "$C_WRN" "$C_RST"; /bin/sleep 1 ;;
         esac
@@ -569,12 +694,12 @@ kernel_lines() {
 }
 
 clear_screen
-echo "Eric Wireless Diagnostics (R21) — outputs are automatically anonymized for GitHub Issues."
-printf 'Describe the problem (and sending device for AirDrop/Hotspot): '
+ui_header "Grab Bug Logs" "macOS $os_version ($boot_build) | $wireless_log_level | auto-anonymized for GitHub Issues"
+printf '  %sDescribe the problem%s %s(and sending device for AirDrop/Hotspot):%s ' "$C_INF" "$C_RST" "$C_DIM" "$C_RST"
 IFS= read -r problem
 printf '%s\n' "$problem" > "$work/attempt.txt"
 C_RST='' C_BOLD='' C_DIM='' C_PRI='' C_INF='' C_WRN='' C_ERR='' run_health_check > "$work/health-check.txt" 2>&1
-echo "Saving initial interface state..."
+printf '  %s[INFO]%s Saving initial interface state ...\n' "$C_INF" "$C_RST"
 save_snapshot before 5
 bounded kernel_lines > "$work/kernel-before.txt" 2>&1
 
@@ -646,20 +771,21 @@ if [ "$focus" != bluetooth ]; then
     fi
 fi
 
-echo "Recording now."
+printf '\n  %s[REC]%s  %sRecording now.%s\n' "$C_WRN" "$C_RST" "$C_BOLD" "$C_RST"
 case "$focus" in
-    bluetooth) echo "Open System Settings > Bluetooth. Put a nearby device in pairing mode and wait about 30 seconds." ;;
-    *)         echo "Reproduce the problem once (Wi-Fi / AirDrop / Hotspot / Bluetooth) and wait for the result." ;;
+    bluetooth) printf '  %sOpen System Settings > Bluetooth. Put a nearby device in pairing mode and wait ~30s.%s\n' "$C_DIM" "$C_RST" ;;
+    *)         printf '  %sReproduce the problem once (Wi-Fi / AirDrop / Hotspot / Bluetooth) and wait for the result.%s\n' "$C_DIM" "$C_RST" ;;
 esac
-echo "Type a short event label and press Enter to timestamp it. Empty Enter finishes."
-echo "Optional event labels include hotspot-selected, bluetooth-off, hotspot-gone and watch-sleep-focus-on/off."
+printf '  %sType a short event label + Enter to timestamp it, or press empty Enter to finish.%s\n' "$C_INF" "$C_RST"
+printf '  %sExamples: hotspot-selected, bluetooth-off, hotspot-gone, watch-sleep-focus-on/off%s\n\n' "$C_DIM" "$C_RST"
 record_end=$((SECONDS + 120))
 while [ "$SECONDS" -lt "$record_end" ]; do
     IFS= read -r -t "$((record_end - SECONDS))" marker || break
     [ -n "$marker" ] || break
     printf 'Event: %s %s\n' "$(stamp)" "$marker" >> "$work/attempt.txt"
+    printf '  %s[MARK]%s %s\n' "$C_PRI" "$C_RST" "$marker"
 done
-echo "Recording finished. Saving the final snapshot and ZIP..."
+printf '  %s[INFO]%s Recording finished. Saving final snapshot, anonymizing & zipping ...\n' "$C_INF" "$C_RST"
 if /bin/kill -0 "$stream_pid" 2>/dev/null; then
     printf 'Unified log stream (%s) remained active through the recording window.\n' "$stream_level" >> "$work/attempt.txt"
 else
@@ -800,13 +926,13 @@ split_for_upload() {
     done
     for part in "$work/${name%.zip}"-part-*.zip; do
         /bin/mv -- "$part" "$base/" || return 1
-        printf 'Ready to attach to GitHub Issues: %s\n' "$base/${part##*/}"
+        printf '  %s[OK]%s Ready for GitHub Issues: %s%s%s\n' "$C_PRI" "$C_RST" "$C_DIM" "$base/${part##*/}" "$C_RST"
     done
 }
 
 archive="$base/EricWirelessDiagnostics-$boot_build-$(/bin/date +%Y%m%d-%H%M%S)-${work##*.}.zip"
 if ! /usr/bin/zip -q -9 -X -j "$archive" "$work"/*; then
-    echo "Archive could not be written."
+    printf '  %s[ERR]%s Archive could not be written.\n' "$C_ERR" "$C_RST"
     exit 1
 fi
 bytes="$(/usr/bin/stat -f %z "$archive")"
@@ -817,9 +943,9 @@ fi
 if [ "$bytes" -ge 24000000 ]; then
     if split_for_upload "$archive"; then
         /bin/rm -f -- "$archive"
-        echo "Attach every ZIP part together in your GitHub Issue."
+        printf '  %s[INFO]%s Attach every ZIP part together in your GitHub Issue.\n' "$C_INF" "$C_RST"
         exit 0
     fi
-    echo "Could not create all upload parts. The complete ZIP is saved below."
+    printf '  %s[WARN]%s Could not create all upload parts. Complete ZIP is saved below.\n' "$C_WRN" "$C_RST"
 fi
-printf 'Ready to attach to GitHub Issues: %s (%s bytes)\n' "$archive" "$bytes"
+printf '\n  %s[OK]%s Ready for GitHub Issues: %s%s%s %s(%s bytes)%s\n' "$C_PRI" "$C_RST" "$C_BOLD" "$archive" "$C_RST" "$C_DIM" "$bytes" "$C_RST"
