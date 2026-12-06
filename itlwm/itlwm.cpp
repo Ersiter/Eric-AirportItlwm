@@ -75,15 +75,24 @@ IOService* itlwm::probe(IOService *provider, SInt32 *score)
     }
     if (ItlIwx::iwx_match(device)) {
         isMatch = true;
-        fHalService = new ItlIwx;
+        ItlIwx *iwx = new ItlIwx;
+        if (iwx)
+            iwx->init();
+        fHalService = iwx;
     }
     if (!isMatch && ItlIwm::iwm_match(device)) {
         isMatch = true;
-        fHalService = new ItlIwm;
+        ItlIwm *iwm = new ItlIwm;
+        if (iwm)
+            iwm->init();
+        fHalService = iwm;
     }
     if (!isMatch && ItlIwn::iwn_match(device)) {
         isMatch = true;
-        fHalService = new ItlIwn;
+        ItlIwn *iwn = new ItlIwn;
+        if (iwn)
+            iwn->init();
+        fHalService = iwn;
     }
     if (isMatch) {
         device->findPCICapability(PCI_CAP_ID_MSIX, &msixCap);

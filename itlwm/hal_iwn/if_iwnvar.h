@@ -234,6 +234,8 @@ struct iwn_softc {
     uint8_t            fixed_ridx;
 
     bus_dma_tag_t        sc_dmat;
+    bool                 sc_ifattach_done;
+    bool                 sc_taskq_inited;
 
 //    struct rwlock        sc_rwlock;
     u_int            sc_flags;

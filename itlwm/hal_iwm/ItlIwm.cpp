@@ -55,8 +55,12 @@ detach(IOPCIDevice *device)
     struct iwm_softc *sc = &com;
 #ifdef AIRPORT_VTD
     releaseAll();
-    taskq_destroy(systq);
-    taskq_destroy(com.sc_nswq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+        taskq_destroy(com.sc_nswq);
+        com.sc_nswq = NULL;
+    }
 #endif
     
     for (int txq_i = 0; txq_i < nitems(sc->txq); txq_i++)
@@ -70,10 +74,17 @@ detach(IOPCIDevice *device)
 #ifdef AIRPORT_VTD
     iwm_free_fw_paging(sc);
 #endif
-    ieee80211_ifdetach(ifp);
+    if (sc->sc_ifattach_done) {
+        sc->sc_ifattach_done = false;
+        ieee80211_ifdetach(ifp);
+    }
 #ifndef AIRPORT_VTD
-    taskq_destroy(systq);
-    taskq_destroy(com.sc_nswq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+        taskq_destroy(com.sc_nswq);
+        com.sc_nswq = NULL;
+    }
 #endif
     releaseAll();
 }
@@ -91,8 +102,18 @@ attach(IOPCIDevice *device)
     pci.pa_dmat = dmaArena;
 #endif
     if (!iwm_attach(&com, &pci)) {
-        detach(device);
-        releaseAll();
+        if (com.sc_ifattach_done) {
+            detach(device);
+        } else {
+            XYLogE("iwm attach unwind (ifattach=0)\n");
+            if (com.sc_taskq_inited) {
+                com.sc_taskq_inited = false;
+                taskq_destroy(systq);
+                taskq_destroy(com.sc_nswq);
+                com.sc_nswq = NULL;
+            }
+            releaseAll();
+        }
         return false;
     }
     return true;

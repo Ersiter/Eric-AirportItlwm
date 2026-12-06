@@ -88,7 +88,10 @@ IOService* AirportItlwm::probe(IOService *provider, SInt32 *score)
     }
     if (!isMatch && ItlIwn::iwn_match(device)) {
         isMatch = true;
-        fHalService = new ItlIwn;
+        ItlIwn *iwn = new ItlIwn;
+        if (iwn)
+            iwn->init();
+        fHalService = iwn;
     }
     if (isMatch) {
         device->findPCICapability(PCI_CAP_ID_MSIX, &msixCap);

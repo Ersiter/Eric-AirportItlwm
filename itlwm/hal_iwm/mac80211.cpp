@@ -6309,6 +6309,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     }
     
     taskq_init();
+    sc->sc_taskq_inited = true;
     sc->sc_nswq = taskq_create("iwmns", 1, IPL_NET, 0);
     if (sc->sc_nswq == NULL)
         goto fail4;
@@ -6371,6 +6372,7 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     
     if_attach(ifp);
     ieee80211_ifattach(ifp, getController());
+    sc->sc_ifattach_done = true;
     ieee80211_media_init(ifp);
     
 #if NBPFILTER > 0

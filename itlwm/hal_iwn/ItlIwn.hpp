@@ -76,6 +76,7 @@ class ItlIwn : public ItlHalService, ItlDriverInfo, ItlDriverController {
 public:
     
     //kext
+    bool init() override;
     void free() override;
     virtual bool attach(IOPCIDevice *device) override;
     virtual void detach(IOPCIDevice *device) override;

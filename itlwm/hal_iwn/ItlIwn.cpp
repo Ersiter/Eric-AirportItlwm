@@ -79,6 +79,15 @@ int iwn_debug = 1;
 #define DELAY IODelay
 #endif
 
+bool ItlIwn::init()
+{
+    if (!ItlHalService::init())
+        return false;
+    /* iwn_softc is held by value; zero it once before any start() path. */
+    bzero(&com, sizeof(com));
+    return true;
+}
+
 bool ItlIwn::attach(IOPCIDevice *device)
 {
     pci.pa_tag = device;
@@ -89,8 +98,16 @@ bool ItlIwn::attach(IOPCIDevice *device)
     pci.pa_dmat = dmaArena;
 #endif
     if (!iwn_attach(&com, &pci)) {
-        detach(device);
-        releaseAll();
+        if (com.sc_ifattach_done) {
+            detach(device);
+        } else {
+            XYLogE("iwn attach unwind (ifattach=0)\n");
+            if (com.sc_taskq_inited) {
+                com.sc_taskq_inited = false;
+                taskq_destroy(systq);
+            }
+            releaseAll();
+        }
         return false;
     }
     char overrideMcc[3];
@@ -136,7 +153,10 @@ detach(IOPCIDevice *device)
     struct iwn_softc *sc = &com;
 #ifdef AIRPORT_VTD
     releaseAll();
-    taskq_destroy(systq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+    }
 #endif
     
     for (int txq_i = 0; txq_i < nitems(sc->txq); txq_i++)
@@ -146,9 +166,15 @@ detach(IOPCIDevice *device)
     iwn_free_ict(sc);
     iwn_free_kw(sc);
     iwn_free_fwmem(sc);
-    ieee80211_ifdetach(ifp);
+    if (sc->sc_ifattach_done) {
+        sc->sc_ifattach_done = false;
+        ieee80211_ifdetach(ifp);
+    }
 #ifndef AIRPORT_VTD
-    taskq_destroy(systq);
+    if (sc->sc_taskq_inited) {
+        sc->sc_taskq_inited = false;
+        taskq_destroy(systq);
+    }
 #endif
     releaseAll();
 }
@@ -548,6 +574,7 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
         sc->nrxchains, sc->eeprom_domain, ether_sprintf(ic->ic_myaddr));
 
     taskq_init();
+    sc->sc_taskq_inited = true;
     
     ic->ic_phytype = IEEE80211_T_OFDM;    /* not only, but not used */
     ic->ic_opmode = IEEE80211_M_STA;    /* default to BSS mode */
@@ -634,6 +661,7 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
 
     if_attach(ifp);
     ieee80211_ifattach(ifp, getController());
+    sc->sc_ifattach_done = true;
     ic->ic_node_alloc = iwn_node_alloc;
     ic->ic_bgscan_start = iwn_bgscan;
     ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
