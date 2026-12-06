@@ -23,6 +23,16 @@ if [ "${1:-}" = "--max" ]; then
     fi
     max=$2
     shift 2
+    case "$max" in
+        ''|*[!0-9]*)
+            echo "impact_check: --max needs a positive integer, got '$max'" >&2
+            exit 2
+            ;;
+    esac
+    if [ "$max" -le 0 ]; then
+        echo "impact_check: --max needs a positive integer, got '$max'" >&2
+        exit 2
+    fi
 fi
 if [ $# -ne 1 ]; then
     usage
@@ -91,6 +101,30 @@ import sys
 
 objects = json.load(open(sys.argv[1]))["objects"]
 
+parents = {}
+for key, value in objects.items():
+    if value.get("isa") in ("PBXGroup", "PBXVariantGroup"):
+        for child in value.get("children", []):
+            parents[child] = key
+
+def ref_path(ref_id):
+    parts = []
+    seen = set()
+    current = ref_id
+    while current and current not in seen:
+        seen.add(current)
+        entry = objects.get(current, {})
+        part = entry.get("path")
+        if not part and entry.get("isa") in ("PBXFileReference", "PBXVariantGroup"):
+            part = entry.get("name")
+        if part:
+            parts.insert(0, part)
+        current = parents.get(current)
+    path = "/".join(parts)
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
 phase_targets = {}
 for key, value in objects.items():
     if value.get("isa") != "PBXNativeTarget":
@@ -101,27 +135,39 @@ for key, value in objects.items():
         if target.get("isa") == "PBXSourcesBuildPhase":
             phase_targets.setdefault(phase, []).append(name)
 
-ref_targets = {}
+path_targets = {}
 for phase, names in phase_targets.items():
     for build_file in objects[phase].get("files", []):
         entry = objects.get(build_file, {})
         ref = entry.get("fileRef")
         if not ref:
             continue
-        file_ref = objects.get(ref, {})
-        path = file_ref.get("path") or file_ref.get("name") or ""
-        base = os.path.basename(path)
-        if base:
-            ref_targets.setdefault(base, set()).update(names)
+        path = ref_path(ref)
+        if path:
+            path_targets.setdefault(path, set()).update(names)
+
+def targets_for(hit):
+    if hit in path_targets:
+        return [(hit, sorted(path_targets[hit]))]
+    parts = hit.split("/")
+    candidates = []
+    for path, names in path_targets.items():
+        pieces = path.split("/")
+        if len(pieces) <= len(parts) and parts[-len(pieces):] == pieces:
+            candidates.append((path, sorted(names)))
+    return candidates
 
 for path in open(sys.argv[2]):
     path = path.strip()
     if not path:
         continue
-    base = os.path.basename(path)
-    targets = sorted(ref_targets.get(base, ()))
-    if targets:
-        print("%s -> %s" % (path, ", ".join(targets)))
+    matches = targets_for(path)
+    if len(matches) == 1:
+        print("%s -> %s" % (path, ", ".join(matches[0][1])))
+    elif len(matches) > 1:
+        detail = "; ".join("%s [%s]" % (m[0], ", ".join(m[1])) for m in matches)
+        print("%s -> (ambiguous basename: %d candidates: %s)" %
+              (path, len(matches), detail))
     else:
         print("%s -> (not in any Sources phase)" % path)
 PY
@@ -244,6 +290,11 @@ if not writers:
 if not readers and not calls:
     print("impact_check: warning: no readers or calls found")
 PY
+classifier_rc=$?
+if [ "$classifier_rc" -ne 0 ]; then
+    echo "impact_check: classifier failed (exit $classifier_rc); refusing to pass" >&2
+    exit 2
+fi
 
 echo "TARGET MEMBERSHIP:"
 head -n "$max" "$tmp/targets" | sed 's/^/  /'
