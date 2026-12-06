@@ -459,6 +459,10 @@ struct iwx_mld_sec_key_cmd {
 } __packed; /* SEC_KEY_CMD_API_S_VER_1 */
 
 static_assert(sizeof(iwx_mld_mac_config_cmd) == 52, "MLD MAC command ABI");
+static_assert(offsetof(iwx_mld_mac_config_cmd, he_support) == 24,
+    "MLD MAC v2 he_support offset");
+static_assert(offsetof(iwx_mld_mac_config_cmd, nic_not_ack_enabled) == 32,
+    "MLD MAC v2 nic_not_ack offset");
 
 /* MAC_CONFIG v3/v4 (core 102+): the gen fields become single bytes. */
 struct iwx_mld_mac_config_cmd_v3 {
@@ -526,6 +530,8 @@ static_assert(offsetof(iwx_mld_mac_config_cmd, client.data_policy) == 44,
 static_assert(sizeof(iwx_mld_link_config_cmd) == 208, "MLD LINK command ABI");
 static_assert(sizeof(iwx_mld_mvm_sta_cfg_cmd) == 96, "MLD STA v1 command ABI");
 static_assert(sizeof(iwx_mld_sta_cfg_cmd_v2) == 104, "MLD STA v2 command ABI");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw) == 96,
+    "MLD STA v2 tail offset");
 
 /* STA_CONFIG v3 (core 102+): 104 -> 112 bytes. cip/epp are v4-only, so 0. */
 struct iwx_mld_sta_cfg_cmd_v3 {
@@ -570,6 +576,8 @@ static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, cip_defer) == 52,
     "MLD STA v3 cip_defer offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, htc_flags) == 92,
     "MLD STA v3 htc_flags offset");
+static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, use_ldpc_x2_cw) == 96,
+    "MLD STA v3 tail offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, dps_enabled) == 100,
     "MLD STA v3 dps_enabled offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, nmi_sta_id) == 103,

@@ -2977,7 +2977,7 @@ iwx_read_firmware(struct iwx_softc *sc)
             else if (sc->sc_be.family == IwxBE::SC)
                 sc->sc_pcitag->setProperty("AirportItlwm-FWCoreLoaded", sc->sc_fw_api, 32);
             if (sc->sc_fw_api >= 102)
-                sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-only");
+                sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-awdl-sap");
             sc->sc_pcitag->setProperty("AirportItlwm-PNVMName",
                 sc->sc_be.pnvm[0] ? sc->sc_be.pnvm : "none");
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareCandidateIndex", index, 32);
@@ -6720,9 +6720,7 @@ iwx_mac_ctxt_task(void *arg)
         memset(&cmd, 0, sizeof(cmd));
         that->iwx_mld_modify_link_fill(sc, in, &cmd, changes,
             !!(sc->sc_mld_active_links & 1));
-        err = that->iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
+        err = that->iwx_mld_send_link_cfg(sc, &cmd);
     } else
         err = that->iwx_config_he_sta(sc, &in->in_ni);
     if (err) {
@@ -16727,6 +16725,7 @@ iwx_stop(struct _ifnet *ifp)
     /* Cancel scheduled tasks and let any stale tasks finish up. */
     task_del(systq, &sc->init_task);
     task_del(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    task_del(sc->sc_nswq, &sc->sc_awdl_listen_task);
     iwx_awdl_clear_keys(sc);
     iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
     iwx_del_task(sc, sc->sc_nswq, &sc->start_task);

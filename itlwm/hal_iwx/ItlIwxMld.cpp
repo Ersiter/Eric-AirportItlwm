@@ -265,6 +265,107 @@ iwx_mld_modify_rx_baid_sta_mask(struct iwx_softc *sc, uint32_t old_mask,
     return 0;
 }
 
+int ItlIwx::
+iwx_mld_send_mac_cfg(struct iwx_softc *sc, const struct iwx_mld_mac_config_cmd *cmd)
+{
+    const uint8_t mac_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+        IWX_MLD_MAC_CONFIG_CMD);
+    if (mac_ver != 2 && mac_ver != 3 && mac_ver != 4)
+        return ENOTSUP;
+    if (le32toh(cmd->action) == IWX_FW_CTXT_ACTION_REMOVE) {
+        if (mac_ver == 4) {
+            struct iwx_mld_mac_config_cmd_v4 v4 = {};
+            v4.id_and_color = cmd->id_and_color;
+            v4.action = cmd->action;
+            return iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(v4), &v4);
+        }
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+            0, sizeof(*cmd), cmd);
+    }
+    if (mac_ver == 2) {
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+            0, sizeof(*cmd), cmd);
+    }
+    struct iwx_mld_mac_config_cmd_v3 v3 = {};
+    memcpy(&v3, cmd, offsetof(struct iwx_mld_mac_config_cmd_v3, he_support));
+    v3.he_support = cmd->he_support ? 1 : 0;
+    v3.he_ap_support = cmd->he_ap_support ? 1 : 0;
+    v3.eht_support = cmd->eht_support ? 1 : 0;
+    v3.uhr_support = 0;
+    v3.reserved = 0;
+    memcpy(reinterpret_cast<uint8_t *>(&v3) + 32,
+        reinterpret_cast<const uint8_t *>(cmd) + 32, sizeof(*cmd) - 32);
+    if (mac_ver == 3) {
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+            0, sizeof(v3), &v3);
+    }
+    struct iwx_mld_mac_config_cmd_v4 v4 = {};
+    memcpy(&v4, &v3, sizeof(v3));
+    return iwx_send_cmd_pdu(sc,
+        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+        0, sizeof(v4), &v4);
+}
+
+int ItlIwx::
+iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *cmd)
+{
+    const uint8_t cmd_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+        IWX_MLD_STA_CONFIG_CMD);
+    if (cmd_ver == 1 || cmd_ver == IWX_FW_CMD_VER_UNKNOWN) {
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
+            0, sizeof(struct iwx_mld_mvm_sta_cfg_cmd), cmd);
+    }
+    if (cmd_ver == 2) {
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
+            0, sizeof(*cmd), cmd);
+    }
+    if (cmd_ver == 3) {
+        const uint32_t link_id = le32toh(cmd->link_id);
+        if (link_id >= 32)
+            return EINVAL;
+        struct iwx_mld_sta_cfg_cmd_v3 v3 = {};
+        /* v2 and v3 share the 96-byte prefix; v3 inserts dps_enabled at byte 100. */
+        memcpy(&v3, cmd, offsetof(struct iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw));
+        v3.link_mask = htole32(1U << link_id);
+        v3.use_ldpc_x2_cw = cmd->use_ldpc_x2_cw;
+        v3.use_icf = cmd->use_icf;
+        v3.dps_pad_time = cmd->dps_pad_time;
+        v3.dps_trans_delay = cmd->dps_trans_delay;
+        v3.mic_prep_pad_delay = cmd->mic_prep_pad_delay;
+        v3.mic_compute_pad_delay = cmd->mic_compute_pad_delay;
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
+            0, sizeof(v3), &v3);
+    }
+    printf("%s: unsupported STA_CONFIG_CMD version %u\n",
+        sc->sc_dev.dv_xname, cmd_ver);
+    return ENOTSUP;
+}
+
+int ItlIwx::
+iwx_mld_send_link_cfg(struct iwx_softc *sc, const struct iwx_mld_link_config_cmd *cmd)
+{
+    const uint8_t link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+        IWX_MLD_LINK_CONFIG_CMD);
+    struct iwx_mld_link_config_cmd wire = *cmd;
+    if (link_ver != IWX_FW_CMD_VER_UNKNOWN && link_ver >= 3) {
+        wire.modify_mask &= ~htole32(IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS);
+        wire.puncture_mask = 0;
+    }
+    if (link_ver != IWX_FW_CMD_VER_UNKNOWN && link_ver >= 6)
+        wire.flags_mask = 0;
+    return iwx_send_cmd_pdu(sc,
+        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
+        0, sizeof(wire), &wire);
+}
+
 static int
 iwx_mld_set_fw_link_active(ItlIwx *that, struct iwx_softc *sc, int link_slot,
     int active)
@@ -278,9 +379,7 @@ iwx_mld_set_fw_link_active(ItlIwx *that, struct iwx_softc *sc, int link_slot,
         return EINVAL;
     that->iwx_mld_modify_link_fill(sc, (struct iwx_node *)ni, &cmd,
         IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, active);
-    return that->iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(cmd), &cmd);
+    return that->iwx_mld_send_link_cfg(sc, &cmd);
 }
 
 int ItlIwx::
@@ -1580,9 +1679,7 @@ iwx_mld_add_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     link_cmd.listen_lmac = 0;
     link_cmd.action = IWX_FW_CTXT_ACTION_ADD;
 
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(link_cmd), &link_cmd);
+    err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (!err) {
         sc->sc_mld_link_active |= 1U << link_slot;
 #if defined(AIRPORT_WCL) && defined(DEBUG)
@@ -1599,29 +1696,7 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_mld_sta_cfg_cmd_v2 sta_cmd;
-    int cmd_ver;
-    size_t cmd_size;
     uint32_t aggsize, mpdu_dens;
-
-    cmd_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-        IWX_MLD_STA_CONFIG_CMD);
-    switch (cmd_ver) {
-    case 2:
-        cmd_size = sizeof(sta_cmd);
-        break;
-    case 3:
-        cmd_size = sizeof(struct iwx_mld_sta_cfg_cmd_v3);
-        break;
-    case 1:
-    case IWX_FW_CMD_VER_UNKNOWN:
-        /* v1 is a shorter variant of v2 */
-        cmd_size = sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
-        break;
-    default:
-        printf("%s: unsupported STA_CONFIG_CMD version %d\n",
-            sc->sc_dev.dv_xname, cmd_ver);
-        return ENOTSUP;
-    }
 
     memset(&sta_cmd, 0, sizeof(sta_cmd));
     sta_cmd.sta_id = htole32(sta_id);
@@ -1652,22 +1727,8 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
         iwx_mld_fill_pkt_ext(&in->in_ni, &sta_cmd.pkt_ext);
     }
 
-
     iwx_record_sta_config(sc, "mld-link-sta", &sta_cmd);
-    if (cmd_ver == 3) {
-        struct iwx_mld_sta_cfg_cmd_v3 sta_v3;
-        memset(&sta_v3, 0, sizeof(sta_v3));
-        // v2 and v3 share the layout through 96; only the tail moved.
-        memcpy(&sta_v3, &sta_cmd, sizeof(sta_cmd));
-        // v3 carries a bitmask, not a link id (upstream requires one bit).
-        sta_v3.link_mask = htole32(1U << link_slot);
-        return iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-            0, sizeof(sta_v3), &sta_v3);
-    }
-    return iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-        0, cmd_size, &sta_cmd);
+    return iwx_mld_send_sta_cfg(sc, &sta_cmd);
 }
 
 int ItlIwx::
@@ -1761,9 +1822,7 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
     memset(&link_cmd, 0, sizeof(link_cmd));
     iwx_mld_modify_link_fill(sc, in, &link_cmd, changes,
         !!(sc->sc_mld_active_links & (1U << link_slot)));
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(link_cmd), &link_cmd);
+    err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (err)
         return err;
 
@@ -1802,28 +1861,12 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
 
     if (ic->ic_opmode != IEEE80211_M_STA)
         return ENOTSUP;
-    const int mac_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-        IWX_MLD_MAC_CONFIG_CMD);
-    if (mac_ver != 2 && mac_ver != 3 && mac_ver != 4)
-        return ENOTSUP;
     memset(&cmd, 0, sizeof(cmd));
     cmd.id_and_color = htole32(in->in_id);
     cmd.action = htole32(action);
 
     if (action == IWX_FW_CTXT_ACTION_REMOVE) {
-        if (mac_ver == 4) {
-            struct iwx_mld_mac_config_cmd_v4 v4;
-            memset(&v4, 0, sizeof(v4));
-            v4.id_and_color = cmd.id_and_color;
-            v4.action = cmd.action;
-            err = iwx_send_cmd_pdu(sc,
-                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-                0, sizeof(v4), &v4);
-        } else {
-            err = iwx_send_cmd_pdu(sc,
-                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-                0, sizeof(cmd), &cmd);
-        }
+        err = iwx_mld_send_mac_cfg(sc, &cmd);
         if (!err)
             sc->sc_mld_mac_associated = 0;
         return err;
@@ -1884,36 +1927,7 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
         le32toh(cmd.eht_support), cmd.client.esr_transition_timeout,
         le16toh(cmd.client.medium_sync_delay), le32toh(cmd.filter_flags),
         ni->ni_mld_valid);
-    if (mac_ver == 2) {
-        err = iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
-    } else {
-        struct iwx_mld_mac_config_cmd_v3 v3;
-        memset(&v3, 0, sizeof(v3));
-        memcpy(&v3, &cmd, 32);
-        // v3 makes the gen support flags single bytes; a u32 here would land in reserved.
-        v3.he_support = cmd.he_support ? 1 : 0;
-        v3.he_ap_support = cmd.he_ap_support ? 1 : 0;
-        v3.eht_support = cmd.eht_support ? 1 : 0;
-        v3.uhr_support = 0;
-        v3.reserved = 0;
-        memcpy(reinterpret_cast<uint8_t *>(&v3) + 32,
-            reinterpret_cast<const uint8_t *>(&cmd) + 32, sizeof(cmd) - 32);
-        if (mac_ver == 3) {
-            err = iwx_send_cmd_pdu(sc,
-                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-                0, sizeof(v3), &v3);
-        } else {
-            struct iwx_mld_mac_config_cmd_v4 v4;
-            memset(&v4, 0, sizeof(v4));
-            memcpy(&v4, &v3, sizeof(v3));
-            // NAN is unused; the 20-byte union member stays zero.
-            err = iwx_send_cmd_pdu(sc,
-                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-                0, sizeof(v4), &v4);
-        }
-    }
+    err = iwx_mld_send_mac_cfg(sc, &cmd);
     if (!err) {
         sc->sc_mld_mac_associated = cmd.client.is_assoc;
 #if defined(AIRPORT_WCL) && defined(DEBUG)
@@ -2342,9 +2356,7 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     memset(&link_cmd, 0, sizeof(link_cmd));
     iwx_mld_modify_link_fill(sc, in, &link_cmd,
         IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(link_cmd), &link_cmd);
+    err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (err)
         return err;
     memset(&link_cmd, 0, sizeof(link_cmd));
@@ -2352,9 +2364,7 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     link_cmd.link_id = htole32(link_slot);
     link_cmd.spec_link_id = in->in_ni.ni_mld_valid ? in->in_ni.ni_mld_link_id : 0;
     link_cmd.phy_id = htole32(IWX_FW_CTXT_INVALID);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(link_cmd), &link_cmd);
+    err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (!err)
         sc->sc_mld_link_active &= ~(1U << link_slot);
     return err;

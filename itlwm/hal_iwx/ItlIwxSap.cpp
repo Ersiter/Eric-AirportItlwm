@@ -233,9 +233,7 @@ sapSendLink(struct ItlIwx *that, struct iwx_softc *sc, uint32_t action,
         }
         cmd.modify_mask = htole32(changes);
     }
-    return that->iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
-        0, sizeof(cmd), &cmd);
+    return that->iwx_mld_send_link_cfg(sc, &cmd);
 }
 
 int
@@ -607,12 +605,6 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     client = sapFreeClient(sc);
     if (!client)
         return ENOSPC;
-    const size_t version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-        IWX_MLD_STA_CONFIG_CMD);
-    const size_t size = version == 2 ? sizeof(struct iwx_mld_sta_cfg_cmd_v2) :
-        sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
-    if (version != 1 && version != 2 && version != IWX_FW_CMD_VER_UNKNOWN)
-        return EINVAL;
     struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
     cmd.sta_id = htole32(IWX_SAP_CLIENT_STA_BASE +
         (unsigned)(client - sc->sc_sap.clients));
@@ -622,9 +614,7 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     IEEE80211_ADDR_COPY(cmd.peer_mld_address, address);
     IEEE80211_ADDR_COPY(cmd.peer_link_address, address);
     iwx_record_sta_config(sc, "sap-client", &cmd);
-    int err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-        0, size, &cmd);
+    int err = iwx_mld_send_sta_cfg(sc, &cmd);
     if (err)
         return err;
     if (!iwx_nic_lock(sc))
@@ -1088,11 +1078,6 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     struct iwx_mld_mac_config_cmd removeMac = {};
     struct iwx_mld_sta_cfg_cmd_v2 bcast = {};
     struct iwx_mld_sta_cfg_cmd_v2 mcast = {};
-    const size_t staVersion = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-        IWX_MLD_STA_CONFIG_CMD);
-    const size_t staSize = staVersion == 2 ?
-        sizeof(struct iwx_mld_sta_cfg_cmd_v2) :
-        sizeof(struct iwx_mld_mvm_sta_cfg_cmd);
     if (sap.active)
         return 0;
     if (!sc->sc_use_mld_api)
@@ -1183,9 +1168,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_BCAST_PROBE_RESP |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-        0, sizeof(mac), &mac);
+    err = iwx_mld_send_mac_cfg(sc, &mac);
     if (err)
         goto fail_phy;
 
@@ -1207,9 +1190,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     memset(bcast.peer_mld_address, 0xff, IEEE80211_ADDR_LEN);
     memset(bcast.peer_link_address, 0xff, IEEE80211_ADDR_LEN);
     iwx_record_sta_config(sc, "sap-bcast", &bcast);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-        0, staSize, &bcast);
+    err = iwx_mld_send_sta_cfg(sc, &bcast);
     if (err)
         goto fail_link;
 
@@ -1221,9 +1202,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     IEEE80211_ADDR_COPY(mcast.peer_mld_address, multicastAddress);
     IEEE80211_ADDR_COPY(mcast.peer_link_address, multicastAddress);
     iwx_record_sta_config(sc, "sap-mcast", &mcast);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
-        0, staSize, &mcast);
+    err = iwx_mld_send_sta_cfg(sc, &mcast);
     if (err)
         goto fail_bcast;
 
@@ -1292,9 +1271,7 @@ fail_mac:
     removeMac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(sap.mac_id,
         sap.mac_color));
     removeMac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-    iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-        0, sizeof(removeMac), &removeMac);
+    iwx_mld_send_mac_cfg(sc, &removeMac);
 fail_phy:
     if (sap.phy_owned)
         iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
@@ -1329,9 +1306,7 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
     mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(sap.mac_id,
         sap.mac_color));
     mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-    iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-        0, sizeof(mac), &mac);
+    iwx_mld_send_mac_cfg(sc, &mac);
     if (sap.phy_owned)
         iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
 

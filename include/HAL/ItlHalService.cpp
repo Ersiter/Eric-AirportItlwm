@@ -255,10 +255,12 @@ bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits)
         return false;
     }
     const uint16_t deviceId = device->configRead16(kIOPCIConfigDeviceID);
-    const bool bzFamily = device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
-        (deviceId == 0x272b || deviceId == 0x7740);
+    const bool wifi7Family = device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
+        (deviceId == 0x272b || deviceId == 0xa840 || deviceId == 0x7740 || deviceId == 0x4d40 ||
+         deviceId == 0xe440 || deviceId == 0xe340 || deviceId == 0xd340 || deviceId == 0x6e70 ||
+         deviceId == 0xd240 || deviceId == 0x9327);
     dmaArena = ItlDmaArena::create(device, controller, addressBits,
-        bzFamily ? 64 : 32);
+        wifi7Family ? 64 : 32);
     if (!dmaArena)
         IOLog("AirportItlwm: DMA arena create failed (stage=arena bits=%u)\n", addressBits);
     return dmaArena != nullptr;
