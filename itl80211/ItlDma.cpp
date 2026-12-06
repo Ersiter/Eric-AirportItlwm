@@ -9,8 +9,49 @@
 #include "ItlDma.hpp"
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
 #include <pexpert/pexpert.h>
+#include <i386/cpuid.h>
+
+static bool
+itlDmaCpuIsAMD()
+{
+#if defined(__x86_64__) || defined(__i386__)
+    uint32_t regs[4] = {};
+    do_cpuid(0, regs);
+    /* Vendor string is EBX, EDX, ECX: "Auth" "enti" "cAMD". */
+    return regs[1] == 0x68747541 && regs[3] == 0x69746e65 && regs[2] == 0x444d4163;
+#else
+    return false;
+#endif
+}
+
+static bool
+itlDmaIommuParentPresent(OSObject *parent)
+{
+    if (!parent)
+        return false;
+    if (OSNumber *number = OSDynamicCast(OSNumber, parent))
+        return number->unsigned64BitValue() != 0;
+    if (OSData *data = OSDynamicCast(OSData, parent)) {
+        const unsigned length = data->getLength();
+        const uint8_t *bytes = (const uint8_t *)data->getBytesNoCopy();
+        if (bytes && (length == 4 || length == 8)) {
+            bool zero = true;
+            for (unsigned i = 0; i < length; i++) {
+                if (bytes[i]) {
+                    zero = false;
+                    break;
+                }
+            }
+            return !zero;
+        }
+        /* Other OSData forms stay conservative. */
+        return true;
+    }
+    return true;
+}
 
 ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
                                  uint32_t blockCount)
@@ -47,20 +88,16 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
 
     /*
      * "iommu-parent" is an OSNumber on the affected AMD hosts; only a
-     * non-zero value means an IOMMU is reachable. A non-numeric parent
+     * non-zero value means an IOMMU is reachable. Zero-valued OSData of
+     * 4 or 8 bytes is the phandle-less form seen on AMD hosts. Any other
      * object stays conservative (treated as present) so Intel VT-d never
      * silently falls back to physical segments.
      */
-    bool hasIommu = false;
-    if (OSObject *parent = device->getProperty("iommu-parent")) {
-        if (OSNumber *number = OSDynamicCast(OSNumber, parent))
-            hasIommu = number->unsigned64BitValue() != 0;
-        else
-            hasIommu = true;
-    }
+    const bool hasIommu = itlDmaIommuParentPresent(device->getProperty("iommu-parent"));
 
     mapper = IOMapper::copyMapperForDevice(device);
     const char *mode = "device";
+    const char *reason = "device-mapper";
     if (forceDirect && !forceVtd) {
         // -itlwmamd: physical segments, even if a mapper happens to exist.
         if (mapper) {
@@ -68,22 +105,35 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
             mapper = nullptr;
         }
         mode = "direct";
+        reason = "forced-direct";
     } else if (!mapper) {
         IOMapper::checkForSystemMapper();
         mapper = IOMapper::gSystem;
         if (mapper) {
             mapper->retain();
             mode = "system";
-        } else if (!hasIommu && !forceVtd) {
+            reason = "system-mapper";
+        } else if (!forceVtd && !hasIommu) {
             // No reachable IOMMU: IODMACommand with a null mapper returns physical segments.
             mode = "direct";
+            reason = "no-iommu";
+        } else if (!forceVtd && itlDmaCpuIsAMD()) {
+            /*
+             * AMD hosts may expose a non-zero or opaque iommu-parent while
+             * no mapper is reachable. CPU vendor is the last resort and is
+             * only consulted after both mapper lookups failed.
+             */
+            mode = "direct";
+            reason = "amd-no-mapper";
         } else {
-            IOLog("AirportItlwm: DMA mapper unavailable (stage=mapper iommu=%d forcedVtd=%d)\n",
-                hasIommu ? 1 : 0, forceVtd ? 1 : 0);
+            IOLog("AirportItlwm: DMA mapper unavailable (stage=mapper iommu=%d forcedVtd=%d amd=%d)\n",
+                hasIommu ? 1 : 0, forceVtd ? 1 : 0, itlDmaCpuIsAMD() ? 1 : 0);
             return false;
         }
     }
     const char *modeName = forceVtd && mapper ? "vtd-forced" : mode;
+    if (forceVtd && mapper)
+        reason = "forced-vtd";
     if (mapper) {
         // Only advertise the device mapper once one was actually found.
         owner->setProperty("IOPCIUseDeviceMapper", kOSBooleanTrue);
@@ -145,18 +195,20 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
 #endif
     owner->setProperty("ItlwmDMAMapper", mode);
     owner->setProperty("ItlwmDMAMode", modeName);
+    owner->setProperty("ItlwmDMAReason", reason);
     owner->setProperty("ItlwmDMAAddressBits", bits, 32);
     owner->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
     if (!mapper)
         owner->setProperty("ItlwmDMADirect", kOSBooleanTrue);
     device->setProperty("ItlwmDMAMapper", mode);
     device->setProperty("ItlwmDMAMode", modeName);
+    device->setProperty("ItlwmDMAReason", reason);
     device->setProperty("ItlwmDMAAddressBits", bits, 32);
     device->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
     if (!mapper)
         device->setProperty("ItlwmDMADirect", kOSBooleanTrue);
-    IOLog("AirportItlwm: DMA mode=%s mapper=%s bits=%u pool=%u MiB\n",
-        modeName, mode, bits, blockCount);
+    IOLog("AirportItlwm: DMA mode=%s mapper=%s reason=%s bits=%u pool=%u MiB\n",
+        modeName, mode, reason, bits, blockCount);
     return true;
 }
 
