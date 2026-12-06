@@ -153,7 +153,8 @@ def targets_for(hit):
     candidates = []
     for path, names in path_targets.items():
         pieces = path.split("/")
-        if len(pieces) <= len(parts) and parts[-len(pieces):] == pieces:
+        if (len(pieces) <= len(parts) and parts[-len(pieces):] == pieces) or \
+                (len(parts) == 1 and pieces[-1] == parts[0]):
             candidates.append((path, sorted(names)))
     return candidates
 
