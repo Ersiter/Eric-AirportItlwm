@@ -729,6 +729,7 @@ struct ieee80211com {
     volatile uint32_t ic_awdl_tx_submit_count;
     volatile uint32_t ic_awdl_tx_completion_count;
     volatile uint32_t ic_awdl_tx_completion_fail_count;
+    volatile uint32_t ic_awdl_tx_completion_fail_last;
     volatile uint32_t ic_awdl_tx_completion_mismatch_count;
     volatile uint32_t ic_awdl_tx_completion_unattributed_count;
     struct ieee80211_awdl_listen_record ic_awdl_listen_records[IEEE80211_AWDL_LISTEN_RECORDS];
@@ -772,6 +773,7 @@ struct ieee80211com {
     uint8_t         ic_awdl_listener_rx_chan; /* separate AWDL discovery channel */
     uint8_t         ic_awdl_listener_tx_chan; /* management TX on the separate channel */
     uint8_t         ic_awdl_home_chan;      /* required infrastructure channel, 0 = unrestricted */
+    uint8_t         ic_awdl_announce_home_chan; /* MLD 5 GHz data home for slot announcements, 0 = none */
     uint8_t         ic_awdl_listen_home;    /* backend can schedule a window on the infrastructure channel */
     void            (*ic_awdl_stop)(struct ieee80211com *);
     /* Why each of the listener's candidates (149, 44, 6) was left out, as bits: 1 no channel entry, 2 not in the

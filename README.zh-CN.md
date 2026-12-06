@@ -49,7 +49,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
-所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。暂不支持：Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`），它需要本项目尚未提供的固件。
+所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。AX221 不宣告 EHT；BE213/Killer 1735x 保留 EHT 但不宣告 UHB320；BE211/1775 保持两者。
 
 <a id="install"></a>
 

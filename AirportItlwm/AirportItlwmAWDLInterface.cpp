@@ -2433,6 +2433,19 @@ ownChannelAt(uint16_t seq) const
     }
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
+    /*
+     * With an MLD 5 GHz data home, announce every macOS slot except entry 0
+     * as unavailable. Peers then keep data on the home channel instead of
+     * following us into a ch6 discovery window; entry 0 keeps macOS's own
+     * channel. ic_awdl_home_chan stays the infrastructure/homeOnly field, so
+     * iwn (home=6) keeps its previous announcement.
+     */
+    if (c->channel && ic && ic->ic_awdl_announce_home_chan) {
+        if (c->channel != ic->ic_awdl_announce_home_chan && channelSequenceIndex(seq) != 0)
+            return 0;
+        return c->channel == ic->ic_awdl_announce_home_chan ?
+            ic->ic_awdl_announce_home_chan : (uint8_t)c->channel;
+    }
     // A standing link cannot follow the rest of the system's hopping sequence. Keep idle slots.
     if (c->channel && ic && ic->ic_awdl_listener_chan)
         return ic->ic_awdl_listener_chan;
@@ -3532,7 +3545,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         const size_t firstBody = frameLength - outer;
         const size_t firstRaw = sizeof(eh) + firstBody;
         const size_t firstPadded = (firstRaw + 3) & ~size_t(3);
-        if (maxLen <= outer + firstPadded + sizeof(eh) + 16 || hostUs() >= fTxEndUs)
+        if (maxLen <= outer + firstPadded + sizeof(eh) + 16 || hostUs() >= fTxEndUs ||
+            fTxEndUs - hostUs() < 2048)
             return ENOTSUP;
 
         // Probe the second frame before touching the aggregate buffer.
@@ -3673,7 +3687,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
                         continue;
                     const uint64_t gateLimitUs = ItlAWDL::sendGateHoldLimitUs(
-                        toScheduleView(peer), fTxChan);
+                        toScheduleView(peer), fTxChan, ic->ic_awdl_announce_home_chan, txUs);
                     if (frameRetryAt == txUs) {
                         peer.gateHoldState.step(false, txUs, gateLimitUs);
                     } else {
@@ -3708,7 +3722,18 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
 
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
-            if (!result && qos && sky && length >= 600 && i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
+            bool peerHere = false;
+            for (auto &peer : fPeers) {
+                if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
+                    continue;
+                peerHere = ItlAWDL::peerChannelAt(toScheduleView(peer), txUs) == fTxChan;
+                break;
+            }
+            // Aggregate only while the peer is on our slot and the frame is not
+            // a short control/ACK-sized packet; long A-MSDUs must not straddle
+            // the end of the window.
+            if (!result && qos && sky && peerHere && !shortFrame && length >= 600 &&
+                i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
                 unsigned aggregated = 1;
                 const int aggregateError = tryAggregate(i + 1, count, eh, frameLength, aggregated);
                 if (!aggregateError && aggregated > 1) {
@@ -3989,6 +4014,8 @@ publishTxState()
     setProperty("AWDLTxCompletions", __atomic_load_n(&ic->ic_awdl_tx_completion_count, __ATOMIC_ACQUIRE), 32);
     setProperty("AWDLTxCompletionFails",
         __atomic_load_n(&ic->ic_awdl_tx_completion_fail_count, __ATOMIC_ACQUIRE), 32);
+    setProperty("AWDLTxCompletionFailLast",
+        __atomic_load_n(&ic->ic_awdl_tx_completion_fail_last, __ATOMIC_RELAXED), 32);
     setProperty("AWDLTxCompletionMismatches",
         __atomic_load_n(&ic->ic_awdl_tx_completion_mismatch_count, __ATOMIC_ACQUIRE), 32);
     setProperty("AWDLTxCompletionUnattributed",
@@ -4093,6 +4120,9 @@ publishTxState()
     setProperty("AWDLBaReq", ic->ic_awdl_ba_req, 32);
     setProperty("AWDLBaRespSent", ic->ic_awdl_ba_resp_sent, 32);
     setProperty("AWDLBaRespErr", ic->ic_awdl_ba_resp_err, 32);
+    setProperty("AWDLBaReqPending",
+        ic->ic_awdl_ba_req > ic->ic_awdl_ba_resp_sent + ic->ic_awdl_ba_resp_err ?
+            ic->ic_awdl_ba_req - ic->ic_awdl_ba_resp_sent - ic->ic_awdl_ba_resp_err : 0, 32);
     setProperty("AWDLFwUcMgmt", ic->ic_awdl_fw_uc_mgmt, 32);
     setProperty("AWDLFwUcData", ic->ic_awdl_fw_uc_data, 32);
     setProperty("AWDLFwUcBadCrc", ic->ic_awdl_fw_uc_badcrc, 32);

@@ -162,13 +162,37 @@ inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uin
 
 // Idle/low-duty peers (1-2 slots per 16-entry ~1.05s cycle) are away > 450 ms between visits.
 // Allow send-gate holds up to one full peer cycle before forced resume (clamped at 1.5s).
-inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan) {
+inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
+    uint8_t homeChan = 0, uint64_t nowUs = 0) {
     if (!validSchedule(peer) || !chan || countChannelEntries(peer, chan) == 0)
         return kPeerPauseCeilingUs;
     const uint64_t cycleUs = static_cast<uint64_t>(peer.slotUs) * kPeerSeqEntries + kPeerResumeLateUs + 2000;
+    const uint64_t limit = cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
     if (cycleUs < kPeerPauseCeilingUs)
         return kPeerPauseCeilingUs;
-    return cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
+    /*
+     * A 5 GHz home link is the data channel. When the peer's 16-slot plan also
+     * visits the 2.4 GHz discovery channel, shorten the hold only if the peer
+     * reaches home again within the pause ceiling. Otherwise keep the normal
+     * hold: releasing early would transmit to a peer that is not there.
+     */
+    if (homeChan && homeChan != 6 &&
+        countChannelEntries(peer, 6) && countChannelEntries(peer, homeChan)) {
+        int64_t slot = slotIndexAt(peer, nowUs);
+        for (unsigned step = 0; step < kPeerSeqEntries; ++step, ++slot) {
+            if (peerChannelForSlot(peer, slot) != homeChan)
+                continue;
+            const int64_t start = peer.refUs + slot * static_cast<int64_t>(peer.slotUs);
+            if (start <= static_cast<int64_t>(nowUs))
+                continue;
+            const uint64_t waitUs = static_cast<uint64_t>(start) - nowUs +
+                kPeerResumeLateUs + 2000;
+            if (waitUs > kPeerPauseMaxUs)
+                break;
+            return waitUs < limit ? waitUs : limit;
+        }
+    }
+    return limit;
 }
 
 // Evaluate whether sending to peer should pause at nowUs (including 3ms early / 1ms late margins),

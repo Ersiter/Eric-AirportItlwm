@@ -127,6 +127,9 @@
 #define IWL_CFG_MAC_TYPE_MA        0x44
 #define IWL_CFG_MAC_TYPE_BZ        0x46
 #define IWL_CFG_MAC_TYPE_GL        0x47
+#define IWL_CFG_MAC_TYPE_SC        0x48
+#define IWL_CFG_MAC_TYPE_SC2       0x49
+#define IWL_CFG_MAC_TYPE_SC2F      0x4A
 #define IWL_CFG_MAC_TYPE_BZ_W      0x4B
 
 #define IWL_CFG_RF_TYPE_TH        0x105
@@ -138,6 +141,7 @@
 #define IWL_CFG_RF_TYPE_GF        0x10D
 #define IWL_CFG_RF_TYPE_MR        0x110
 #define IWL_CFG_RF_TYPE_FM        0x112
+#define IWL_CFG_RF_TYPE_WH        0x113
 
 #define IWL_CFG_RF_ID_TH        0x1
 #define IWL_CFG_RF_ID_TH1        0x1
@@ -914,6 +918,7 @@ struct iwx_softc {
 #define IWX_DEVICE_FAMILY_22000	1
 #define IWX_DEVICE_FAMILY_AX210	2
 #define IWX_DEVICE_FAMILY_BZ	3
+#define IWX_DEVICE_FAMILY_SC	4
 
 	struct iwx_dma_info ctxt_info_dma;
 	struct iwx_self_init_dram init_dram;
@@ -1192,6 +1197,10 @@ struct iwx_softc {
 	ItlFtm::Session sc_ftm;
 	CTimeout *sc_ftm_timer;
 	struct task sc_awdl_peer_task;
+	struct task sc_awdl_listen_task;
+	uint64_t sc_awdl_rebuild_retry_us;
+	uint64_t sc_awdl_rebuild_epoch_us;
+	uint8_t sc_awdl_rebuild_tries;
 	struct iwx_awdl_key sc_awdl_keys[IWX_AWDL_KEY_SLOTS];
 	uint32_t sc_awdl_encryption_type;
 	uint8_t sc_awdl_low_latency;
@@ -1268,6 +1277,8 @@ struct iwx_softc {
     int sc_low_latency_xtal;
     
     int sc_uhb_supported;
+    int sc_eht_supported;
+    int sc_uhb_320_supported;
 
 #if NBPFILTER > 0
 	caddr_t			sc_drvbpf;

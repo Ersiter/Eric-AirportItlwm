@@ -249,13 +249,18 @@ free()
 #ifdef AIRPORT_VTD
 bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits)
 {
-    if (dmaArena || !mainWorkLoop || mainWorkLoop->inGate())
+    if (dmaArena || !mainWorkLoop || mainWorkLoop->inGate()) {
+        IOLog("AirportItlwm: DMA prepare refused (stage=%s)\n",
+            dmaArena ? "already-created" : !mainWorkLoop ? "no-workloop" : "in-gate");
         return false;
+    }
     const uint16_t deviceId = device->configRead16(kIOPCIConfigDeviceID);
     const bool bzFamily = device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
         (deviceId == 0x272b || deviceId == 0x7740);
     dmaArena = ItlDmaArena::create(device, controller, addressBits,
         bzFamily ? 64 : 32);
+    if (!dmaArena)
+        IOLog("AirportItlwm: DMA arena create failed (stage=arena bits=%u)\n", addressBits);
     return dmaArena != nullptr;
 }
 #endif

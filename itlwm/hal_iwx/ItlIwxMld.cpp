@@ -1446,7 +1446,10 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
             }
         }
     }
-    if (changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS)
+    const int link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+        IWX_MLD_LINK_CONFIG_CMD);
+    // EHT puncture moved out of LINK in v3; PHY v6 owns it from core 102 on.
+    if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) && link_ver < 3)
         cmd->puncture_mask = htole16(ni->ni_eht_puncture);
 
     cmd->bi = htole32(ni->ni_intval);
@@ -1454,7 +1457,8 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
 
     cmd->modify_mask = htole32(changes);
     cmd->flags = htole32(flags);
-    cmd->flags_mask = htole32(flags);
+    // flags_mask was removed in LINK v6; keep it zero on core 102+.
+    cmd->flags_mask = htole32(link_ver >= 6 ? 0 : flags);
     cmd->spec_link_id = ni->ni_mld_valid ? ni->ni_mld_link_id : 0;
     cmd->listen_lmac = 0;
     cmd->action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
@@ -1605,6 +1609,9 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
     case 2:
         cmd_size = sizeof(sta_cmd);
         break;
+    case 3:
+        cmd_size = sizeof(struct iwx_mld_sta_cfg_cmd_v3);
+        break;
     case 1:
     case IWX_FW_CMD_VER_UNKNOWN:
         /* v1 is a shorter variant of v2 */
@@ -1647,6 +1654,17 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
 
 
     iwx_record_sta_config(sc, "mld-link-sta", &sta_cmd);
+    if (cmd_ver == 3) {
+        struct iwx_mld_sta_cfg_cmd_v3 sta_v3;
+        memset(&sta_v3, 0, sizeof(sta_v3));
+        // v2 and v3 share the layout through 96; only the tail moved.
+        memcpy(&sta_v3, &sta_cmd, sizeof(sta_cmd));
+        // v3 carries a bitmask, not a link id (upstream requires one bit).
+        sta_v3.link_mask = htole32(1U << link_slot);
+        return iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
+            0, sizeof(sta_v3), &sta_v3);
+    }
     return iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
         0, cmd_size, &sta_cmd);
@@ -1736,6 +1754,9 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
     }
     if (in->in_ni.ni_flags & IEEE80211_NODE_EHTOP)
         changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
+    // LINK v3 removed puncture from this command; do not ask for a dead field.
+    if (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) >= 3)
+        changes &= ~IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
 
     memset(&link_cmd, 0, sizeof(link_cmd));
     iwx_mld_modify_link_fill(sc, in, &link_cmd, changes,
@@ -1781,17 +1802,28 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
 
     if (ic->ic_opmode != IEEE80211_M_STA)
         return ENOTSUP;
-    if (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-        IWX_MLD_MAC_CONFIG_CMD) != 2)
+    const int mac_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
+        IWX_MLD_MAC_CONFIG_CMD);
+    if (mac_ver != 2 && mac_ver != 3 && mac_ver != 4)
         return ENOTSUP;
     memset(&cmd, 0, sizeof(cmd));
     cmd.id_and_color = htole32(in->in_id);
     cmd.action = htole32(action);
 
     if (action == IWX_FW_CTXT_ACTION_REMOVE) {
-        err = iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
+        if (mac_ver == 4) {
+            struct iwx_mld_mac_config_cmd_v4 v4;
+            memset(&v4, 0, sizeof(v4));
+            v4.id_and_color = cmd.id_and_color;
+            v4.action = cmd.action;
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(v4), &v4);
+        } else {
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(cmd), &cmd);
+        }
         if (!err)
             sc->sc_mld_mac_associated = 0;
         return err;
@@ -1852,9 +1884,36 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
         le32toh(cmd.eht_support), cmd.client.esr_transition_timeout,
         le16toh(cmd.client.medium_sync_delay), le32toh(cmd.filter_flags),
         ni->ni_mld_valid);
-    err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
-        0, sizeof(cmd), &cmd);
+    if (mac_ver == 2) {
+        err = iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+            0, sizeof(cmd), &cmd);
+    } else {
+        struct iwx_mld_mac_config_cmd_v3 v3;
+        memset(&v3, 0, sizeof(v3));
+        memcpy(&v3, &cmd, 32);
+        // v3 makes the gen support flags single bytes; a u32 here would land in reserved.
+        v3.he_support = cmd.he_support ? 1 : 0;
+        v3.he_ap_support = cmd.he_ap_support ? 1 : 0;
+        v3.eht_support = cmd.eht_support ? 1 : 0;
+        v3.uhr_support = 0;
+        v3.reserved = 0;
+        memcpy(reinterpret_cast<uint8_t *>(&v3) + 32,
+            reinterpret_cast<const uint8_t *>(&cmd) + 32, sizeof(cmd) - 32);
+        if (mac_ver == 3) {
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(v3), &v3);
+        } else {
+            struct iwx_mld_mac_config_cmd_v4 v4;
+            memset(&v4, 0, sizeof(v4));
+            memcpy(&v4, &v3, sizeof(v3));
+            // NAN is unused; the 20-byte union member stays zero.
+            err = iwx_send_cmd_pdu(sc,
+                IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD),
+                0, sizeof(v4), &v4);
+        }
+    }
     if (!err) {
         sc->sc_mld_mac_associated = cmd.client.is_assoc;
 #if defined(AIRPORT_WCL) && defined(DEBUG)
@@ -2405,7 +2464,7 @@ iwx_mld_auth(struct iwx_softc *sc)
     int link_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
 
     if (ic->ic_opmode != IEEE80211_M_STA ||
-        (link_version != 1 && link_version != 2 &&
+        (link_version != 1 && link_version != 2 && link_version != 8 &&
             link_version != IWX_FW_CMD_VER_UNKNOWN) ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
         return ENOTSUP;

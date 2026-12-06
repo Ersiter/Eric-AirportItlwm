@@ -254,9 +254,9 @@ public:
         const uint8_t mac = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
         const uint8_t link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
         const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        return mac == 2 &&
-            (link == IWX_FW_CMD_VER_UNKNOWN || (link >= 1 && link <= 2)) &&
-            (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 2));
+        return (mac >= 2 && mac <= 4) &&
+            (link == IWX_FW_CMD_VER_UNKNOWN || link == 1 || link == 2 || link == 8) &&
+            (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 3));
     }
     inline bool iwx_fw_supports_mld_emlsr(struct iwx_softc *sc) {
         if (!iwx_fw_supports_mld_core_abi(sc))
@@ -276,10 +276,11 @@ public:
     inline bool iwx_fw_supports_eht(struct iwx_softc *sc) {
         if (!sc->sc_use_mld_api ||
             sc->sc_device_family < IWX_DEVICE_FAMILY_BZ ||
+            !sc->sc_eht_supported ||
             CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) < IWL_CFG_RF_TYPE_FM)
             return false;
         const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        return (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 2)) &&
+        return (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 3)) &&
             iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 4);
     }
     inline bool iwx_fw_supports_mld_sec_key(struct iwx_softc *sc) {
@@ -537,6 +538,7 @@ public:
                const struct ieee80211_ie_htcap *, const struct ieee80211_ie_vhtcap *, uint16_t maxMpduLen = 0,
                bool peerHe = false);
     static void iwx_awdl_peer_task(void *);
+    static void iwx_awdl_listen_rebuild_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_txq(struct iwx_softc *, const uint8_t *, bool, bool);

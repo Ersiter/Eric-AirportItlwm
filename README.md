@@ -49,7 +49,7 @@ Measured on a BE200 with a TP-Link Archer BE550 Pro and this project’s [Fix31 
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | see [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | see [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
-The firmware for every card is built into the kext. For the BE family the hardware revision picks the firmware and the highest adapted API is tried first. Not supported yet: the Wi-Fi 7 "SC" generation (BE211/BE213, `6E70` `D240` `D340` `E340` `E440` `9327`), which needs firmware this project does not ship.
+The firmware for every card is built into the kext. For the BE family the hardware revision picks the firmware and the highest adapted API is tried first. Wi-Fi 7 "SC" (BE211/BE213, `6E70` `D240` `D340` `E340` `E440` `9327`) now identifies SC FM/WH and SC2 WH and selects their c107 firmware; the package ships no c102/c103/c106 fallback assets, SC2 FM, c108/c109 (LINK v9) and on-hardware validation remain future work. SC and SC2 publish no PNVM. AX221 declares no EHT; BE213/Killer 1735x keeps EHT but no UHB320; BE211/1775 keep both.
 
 <a id="install"></a>
 

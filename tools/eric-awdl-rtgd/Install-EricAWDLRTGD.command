@@ -36,7 +36,21 @@ uninstall_daemon() {
     echo "==> Removed."
 }
 
-case "${1:-install}" in
+usage() {
+    cat <<EOF
+Usage: sudo $0 <command>
+
+  install    Compile eric-awdl-rtgd and install/start the root LaunchDaemon
+             (${LABEL}). Requires sudo; nothing is installed otherwise.
+  uninstall  Stop the daemon and remove ${BIN_DST} and ${PLIST_DST}.
+  status     Print daemon status; exits non-zero when not installed.
+
+Running this script with no argument or an unknown argument only prints this
+usage. It never touches /Library/LaunchDaemons or launchctl in that case.
+EOF
+}
+
+case "${1:-}" in
     install)   install_daemon ;;
     uninstall) uninstall_daemon ;;
     status)
@@ -48,7 +62,7 @@ case "${1:-install}" in
         fi
         ;;
     *)
-        echo "Usage: $0 [install|uninstall|status]"
+        usage
         exit 2
         ;;
 esac
