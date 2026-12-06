@@ -2896,12 +2896,13 @@ iwx_read_firmware(struct iwx_softc *sc)
         return iwx_read_firmware_file(sc);
     if (sc->sc_be.family == IwxBE::BZ)
         sc->sc_pcitag->removeProperty("AirportItlwm-BZCoreLoaded");
-    else if (sc->sc_be.family == IwxBE::SC)
-        sc->sc_pcitag->removeProperty("AirportItlwm-FWCoreLoaded");
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_DONE)
         return 0;
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_INPROGRESS)
         return EBUSY;
+    /* Clear only when a new load actually starts, not on DONE/INPROGRESS reentry. */
+    if (sc->sc_be.family == IwxBE::SC)
+        sc->sc_pcitag->removeProperty("AirportItlwm-FWCoreLoaded");
 
     unsigned mac = CSR_HW_REV_TYPE(sc->sc_hw_rev);
     unsigned step = IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);
@@ -3785,6 +3786,7 @@ iwx_load_pnvm(struct iwx_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     int err;
     sc->sc_pnvm_status = UINT32_MAX;
+    sc->sc_pnvm_payload_len = UINT32_MAX;
     /* SC/SC2 publish no PNVM; report it and treat the stage as done. */
     if (sc->sc_be.family == IwxBE::SC && sc->sc_be.pnvm[0] == '\0') {
         sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", "none");
@@ -18908,8 +18910,8 @@ const struct iwl_cfg iwl_be_bz_cfg = {
 };
 
 const struct iwl_cfg_trans_params iwl_sc_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_SC,
     .integrated = 1,
+    .device_family = IWX_DEVICE_FAMILY_SC,
     .low_latency_xtal = true,
     .ltr_delay = 2,
     .xtal_latency = 12000,
