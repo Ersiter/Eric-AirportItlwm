@@ -493,7 +493,32 @@ CONFLICT_BLOCKS = {
     "com.apple.iokit.IOSkywalkFamily",
 }
 
+cur_darwin = tuple(int(x) for x in re.findall(r"\d+", os.uname().release)[:3])
+while len(cur_darwin) < 3:
+    cur_darwin += (0,)
+
+def parse_kver(s):
+    if not s or not isinstance(s, str) or not s.strip():
+        return None
+    nums = [int(x) for x in re.findall(r"\d+", s)[:3]]
+    if not nums:
+        return None
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+def kernel_bounds_match(entry, kver=cur_darwin):
+    min_k = parse_kver(entry.get("MinKernel", ""))
+    max_k = parse_kver(entry.get("MaxKernel", ""))
+    if min_k and kver < min_k:
+        return False
+    if max_k and kver > max_k:
+        return False
+    return True
+
 def is_conflicting_add(entry):
+    if not kernel_bounds_match(entry):
+        return False
     bp = entry.get("BundlePath", "")
     bn = os.path.basename(bp)
     bn_low = bn.lower()
@@ -517,10 +542,20 @@ else:
     missing = [k for k in REQUIRED if not present_on_disk[k] or k not in by_name]
     print(f"  {C_WRN}[INFO]{C_RST} Mode: {C_BOLD}Fresh / dependency completion{C_RST} {C_DIM}(missing: {', '.join(missing)}){C_RST}")
 
-# Check conflicts in Kernel -> Add and Kernel -> Block (e.g. OCLP IOSkywalkFamily block)
+# Check MinKernel/MaxKernel mismatches on the 4 core kexts against current Darwin kernel
+kbound_mismatches = []
+for k in REQUIRED:
+    if k in by_name and not kernel_bounds_match(by_name[k]):
+        mk = by_name[k].get("MinKernel", "") or "*"
+        xk = by_name[k].get("MaxKernel", "") or "*"
+        kbound_mismatches.append(f"{k} ({mk}..{xk})")
+if kbound_mismatches:
+    print(f"  {C_WRN}[KERNEL]{C_RST} MinKernel/MaxKernel blocks Darwin {'.'.join(map(str, cur_darwin))}: {', '.join(kbound_mismatches)} (will clear mismatched bound)")
+
+# Check conflicts in Kernel -> Add and Kernel -> Block (active on current Darwin kernel only)
 active_conflicts = [e.get("BundlePath", "") for e in kernel_add if is_conflicting_add(e) and e.get("Enabled", False)]
 kernel_block = plist.get("Kernel", {}).get("Block", [])
-active_blocks = [e.get("Identifier", "") for e in kernel_block if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False)]
+active_blocks = [e.get("Identifier", "") for e in kernel_block if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False) and kernel_bounds_match(e)]
 if active_conflicts:
     print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable Kernel->Add: {', '.join(active_conflicts)}")
 if active_blocks:
@@ -529,7 +564,7 @@ if active_blocks:
 cur_idx = [i for k in REQUIRED for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) == k]
 order_ok = (len(cur_idx) == len(REQUIRED) and cur_idx == sorted(cur_idx))
 if not order_ok:
-    print(f"  {C_WRN}[ORDER]{C_RST} Will enforce Kernel -> Add order: {' -> '.join(REQUIRED)}")
+    print(f"  {C_WRN}[ORDER]{C_RST} Will enforce relative Kernel -> Add order: {' -> '.join(REQUIRED)}")
 
 # Decide which kexts to fetch/install
 to_install = []
@@ -542,7 +577,7 @@ for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", 
             continue
         to_install.append(k)
 
-if not to_install and not active_conflicts and not active_blocks and order_ok:
+if not to_install and not active_conflicts and not active_blocks and not kbound_mismatches and order_ok:
     print(f"  {C_PRI}[OK]{C_RST} Core kexts, order, and conflict checks all look good.")
     ans = prompt_line(f"  {C_INF}Re-download & replace AirportItlwm / BlueToolFixup anyway? [y/N]:{C_RST} ").lower()
     if ans in ("y", "yes"):
@@ -597,6 +632,7 @@ print(f"  Kexts to write: {C_BOLD}{', '.join(to_install) if to_install else 'non
 disable_summary = active_conflicts + [f"Block:{b}" for b in active_blocks]
 print(f"  Disable       : {C_WRN if disable_summary else C_DIM}{', '.join(disable_summary) if disable_summary else 'none'}{C_RST}")
 print(f"  Order fix     : {'yes' if not order_ok else 'already valid'}")
+print(f"  Kernel bounds : {C_WRN if kbound_mismatches else C_DIM}{', '.join(kbound_mismatches) if kbound_mismatches else 'ok'}{C_RST}")
 print(f"  boot-args     : {ba_action}")
 confirm = prompt_line(f"\n  {C_WRN}Apply these changes to EFI? (auto-backup created first) [y/N]:{C_RST} ").lower()
 if confirm not in ("y", "yes"):
@@ -688,22 +724,47 @@ try:
             print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting kext: {e.get('BundlePath', '')}")
 
     for e in kernel_block:
-        if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False):
+        if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False) and kernel_bounds_match(e):
             e["Enabled"] = False
             print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting Kernel->Block: {e.get('Identifier', '')}")
 
+    # Insert missing core kexts surgically without disturbing unrelated kexts:
+    # - Lilu.kext goes at index 0 (must load before all Lilu plugins)
+    # - Each subsequent missing kext is inserted right after its predecessor in REQUIRED
     by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
-    for k in REQUIRED:
-        if os.path.isdir(os.path.join(kexts_dir, k)):
-            if k in by_name:
-                by_name[k]["Enabled"] = True
+    for idx_req, k in enumerate(REQUIRED):
+        if not os.path.isdir(os.path.join(kexts_dir, k)):
+            continue
+        if k in by_name:
+            ent = by_name[k]
+            ent["Enabled"] = True
+            min_k = parse_kver(ent.get("MinKernel", ""))
+            max_k = parse_kver(ent.get("MaxKernel", ""))
+            if min_k and cur_darwin < min_k:
+                ent["MinKernel"] = ""
+                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MinKernel on {k}")
+            if max_k and cur_darwin > max_k:
+                ent["MaxKernel"] = ""
+                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MaxKernel on {k}")
+        else:
+            ent = make_entry(k)
+            if k == "Lilu.kext":
+                kernel_add.insert(0, ent)
+                print(f"  {C_PRI}[OK]{C_RST}   Inserted {k} at Kernel -> Add[0]")
             else:
-                ent = make_entry(k)
-                kernel_add.append(ent)
-                by_name[k] = ent
-                print(f"  {C_PRI}[OK]{C_RST}   Added {k} to Kernel -> Add")
+                insert_at = len(kernel_add)
+                for prev_k in reversed(REQUIRED[:idx_req]):
+                    for i, e in enumerate(kernel_add):
+                        if os.path.basename(e.get("BundlePath", "")) == prev_k:
+                            insert_at = i + 1
+                            break
+                    if insert_at != len(kernel_add):
+                        break
+                kernel_add.insert(insert_at, ent)
+                print(f"  {C_PRI}[OK]{C_RST}   Inserted {k} at Kernel -> Add[{insert_at}]")
+            by_name[k] = ent
 
-    # Enforce strict relative order of REQUIRED kexts without disturbing unrelated entries
+    # Enforce strict relative order of REQUIRED kexts only if actually inverted
     present_req = [k for k in REQUIRED if k in by_name]
     req_positions = [i for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) in present_req]
     if req_positions:
