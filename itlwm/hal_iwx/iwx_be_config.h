@@ -1,7 +1,7 @@
 #pragma once
 
 namespace IwxBE {
-enum Family { None, GL, BZ };
+enum Family { None, GL, BZ, SC };
 
 inline Family pciFamily(unsigned device)
 {
@@ -10,6 +10,12 @@ inline Family pciFamily(unsigned device)
     case 0xa840:
     case 0x7740:
     case 0x4d40: return BZ;
+    case 0xe440:
+    case 0xe340:
+    case 0xd340:
+    case 0x6e70:
+    case 0xd240:
+    case 0x9327: return SC;
     default: return None;
     }
 }
@@ -17,7 +23,9 @@ inline Family pciFamily(unsigned device)
 inline bool macMatches(Family family, unsigned mac)
 {
     return family == GL ? mac == IWL_CFG_MAC_TYPE_GL :
-        family == BZ && (mac == IWL_CFG_MAC_TYPE_BZ || mac == IWL_CFG_MAC_TYPE_BZ_W);
+        family == BZ ? (mac == IWL_CFG_MAC_TYPE_BZ || mac == IWL_CFG_MAC_TYPE_BZ_W) :
+        family == SC && (mac == IWL_CFG_MAC_TYPE_SC ||
+            mac == IWL_CFG_MAC_TYPE_SC2 || mac == IWL_CFG_MAC_TYPE_SC2F);
 }
 
 inline unsigned bzStep(unsigned mac, unsigned cnvi)
@@ -63,25 +71,62 @@ struct Selection {
 inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32_t rfid)
 {
     const char *rf;
+    const char *family;
+    const unsigned rf_type = CSR_HW_RFID_TYPE(rfid);
     unsigned rfstep = CSR_HW_RFID_STEP(rfid);
     bool cdb = CSR_HW_RFID_IS_CDB(rfid);
     if (!macMatches(selection.family, mac) || step > 3 || rfstep > 3)
         return false;
-    switch (CSR_HW_RFID_TYPE(rfid)) {
+    if (selection.family == SC)
+        family = mac == IWL_CFG_MAC_TYPE_SC ? "sc" : "sc2";
+    else
+        family = selection.family == GL ? "gl" : "bz";
+    switch (rf_type) {
     case IWL_CFG_RF_TYPE_FM: rf = "fm"; break;
-    case IWL_CFG_RF_TYPE_GF: rf = "gf"; break;
+    case IWL_CFG_RF_TYPE_WH:
+        /* Phase 1 ships WH only for SC/SC2; BZ keeps its FM/GF table. */
+        if (selection.family != SC)
+            return false;
+        rf = "wh";
+        break;
+    case IWL_CFG_RF_TYPE_GF:
+        /* SC c10x GF assets are not bundled in Phase 1. */
+        if (selection.family == SC)
+            return false;
+        rf = "gf";
+        break;
     default: return false;
     }
-    if (selection.family == GL && (CSR_HW_RFID_TYPE(rfid) != IWL_CFG_RF_TYPE_FM || cdb))
+    if (rf_type == IWL_CFG_RF_TYPE_WH && rfstep == 0)
+        return false;
+    if (selection.family == GL &&
+            (rf_type != IWL_CFG_RF_TYPE_FM || cdb))
+        return false;
+    if (selection.family == SC && cdb)
         return false;
     int length = snprintf(selection.prefix, sizeof(selection.prefix), "iwlwifi-%s-%c0-%s%s-%c0",
-        selection.family == GL ? "gl" : "bz", 'a' + step, rf, cdb ? "4" : "", 'a' + rfstep);
+        family, 'a' + step, rf, cdb ? "4" : "", 'a' + rfstep);
     return length > 0 && (unsigned)length < sizeof(selection.prefix);
 }
 
 inline unsigned apiAt(const Selection &selection, unsigned index)
 {
     unsigned limit = selection.max_api;
+    if (selection.family == SC) {
+        /* SC/SC2 have no 92 (or 86) assets: core API only, no shipped fallback. */
+        if (!limit)
+            limit = 107;
+        if (limit < 102)
+            return 0;
+        const unsigned cores[] = {107, 106, 103, 102};
+        for (unsigned api : cores) {
+            if (api > limit)
+                continue;
+            if (index-- == 0)
+                return api;
+        }
+        return 0;
+    }
     if (!limit)
         limit = 92;
     if (selection.family == BZ && limit >= 102) {
@@ -116,6 +161,11 @@ inline bool candidate(Selection &selection, unsigned index)
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
     else
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", prefix, api);
+    if (selection.family == SC) {
+        /* SC/SC2 publish no external PNVM; the ucode carries no TLV 62. */
+        selection.pnvm[0] = '\0';
+        return true;
+    }
     // GL86 retains its shipped calibration; GL92 uses the independently pinned resource.
     if (api == 92 && strcmp(prefix, "iwlwifi-gl-c0-fm-c0") == 0)
         snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-92.pnvm", prefix);
@@ -129,10 +179,27 @@ inline bool candidate(Selection &selection, unsigned index)
 }
 
 template <typename Lookup>
-inline bool compatible(unsigned api, bool mld, Lookup version)
+inline bool compatible(unsigned api, bool mld, Lookup version, Family family = None)
 {
     if (!mld)
         return false;
+    if (family == SC) {
+        /*
+         * Phase 1: c102/103/106/107 only. LINK v7 (c101/GF-100) and
+         * LINK v9 (c108/c109) have no matching command layout yet.
+         */
+        const unsigned phy = version(1, 8), mac = version(3, 8);
+        const unsigned link = version(3, 9), sta = version(3, 0x0a);
+        const unsigned rlc = version(5, 8);
+        return api >= 102 && api <= 107 &&
+            phy >= 3 && phy <= 6 &&
+            mac >= 2 && mac <= 4 &&
+            link == 8 &&
+            sta >= 1 && sta <= 3 &&
+            (rlc == 2 || rlc == 3) &&
+            version(5, 0x18) == 1 && version(5, 0x17) == 3 &&
+            version(5, 0x16) == 2;
+    }
     if (api == 86 || api == 92) {
         /* The shipped set: unchanged, command versions included. */
         unsigned phy = version(1, 8), link = version(3, 9), sta = version(3, 0x0a);
