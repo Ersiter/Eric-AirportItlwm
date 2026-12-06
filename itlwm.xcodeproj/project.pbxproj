@@ -2537,6 +2537,7 @@
 				F8D94CA52B9ABFE20081A3C4 /* Sources */,
 				F8D94CEF2B9ABFE20081A3C4 /* Frameworks */,
 				F8D94CF12B9ABFE20081A3C4 /* Resources */,
+				E2A1B10000000000000023A6 /* Verify ABI Vtables (AirportItlwm-Sonoma14.4) */,
 			);
 			buildRules = (
 			);
@@ -2556,6 +2557,7 @@
 				F8D94CA52B9ABFE20081A3C4 /* Sources */,
 				F8D94CEF2B9ABFE20081A3C4 /* Frameworks */,
 				F8D94CF12B9ABFE20081A3C4 /* Resources */,
+				E2A1B10000000000000025E2 /* Verify ABI Vtables (AirportItlwm-Tahoe) */,
 			);
 			buildRules = (
 			);
@@ -2575,6 +2577,7 @@
 				F8D94CA52B9ABFE20081A3C4 /* Sources */,
 				F8D94CEF2B9ABFE20081A3C4 /* Frameworks */,
 				F8D94CF12B9ABFE20081A3C4 /* Resources */,
+				E2A1B10000000000000026B1 /* Verify ABI Vtables (AirportItlwm-GoldenGate) */,
 			);
 			buildRules = (
 			);
@@ -2771,6 +2774,63 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "scripts/fw_gen.sh -P \"${PROJECT_DIR}/itlwm/firmware/\"\n";
+		};
+		E2A1B10000000000000025E2 /* Verify ABI Vtables (AirportItlwm-Tahoe) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify ABI Vtables";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/scripts/verify_abi_vtable.py\" --target \"$TARGET_NAME\" --kext \"$BUILT_PRODUCTS_DIR/$EXECUTABLE_PATH\"\n";
+		};
+		E2A1B10000000000000026B1 /* Verify ABI Vtables (AirportItlwm-GoldenGate) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify ABI Vtables";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/scripts/verify_abi_vtable.py\" --target \"$TARGET_NAME\" --kext \"$BUILT_PRODUCTS_DIR/$EXECUTABLE_PATH\"\n";
+		};
+		E2A1B10000000000000023A6 /* Verify ABI Vtables (AirportItlwm-Sonoma14.4) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify ABI Vtables";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/scripts/verify_abi_vtable.py\" --target \"$TARGET_NAME\" --kext \"$BUILT_PRODUCTS_DIR/$EXECUTABLE_PATH\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
