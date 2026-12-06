@@ -394,17 +394,20 @@ efi_candidates = sorted(glob.glob("/Volumes/*/EFI/OC/config.plist"))
 for i, cfg in enumerate(efi_candidates, 1):
     vol = cfg.split("/")[2]
     print(f"  {C_PRI}{i}){C_RST} /Volumes/{vol}/EFI/OC/config.plist")
-print(f"  {C_PRI}m){C_RST} Mount an unmounted EFI partition (diskutil)")
-print(f"  {C_PRI}p){C_RST} Enter custom path to EFI/OC/config.plist")
+mount_opt = len(efi_candidates) + 1
+path_opt = len(efi_candidates) + 2
+print(f"  {C_PRI}{mount_opt}){C_RST} Mount an unmounted EFI partition {C_DIM}(diskutil){C_RST}")
+print(f"  {C_PRI}{path_opt}){C_RST} Enter custom path to EFI/OC/config.plist")
 print(f"  {C_DIM}0) Cancel{C_RST}")
-pick = prompt_line(f"  {C_INF}Select target EFI:{C_RST} ")
+pick = prompt_line(f"  {C_INF}Choose [0-{path_opt}]:{C_RST} ")
 cfg_path = ""
-if pick == "0" or not pick:
+if pick == "0" or not pick or not pick.isdigit():
     print(f"  {C_DIM}Cancelled.{C_RST}")
     sys.exit(0)
-elif pick.isdigit() and 1 <= int(pick) <= len(efi_candidates):
-    cfg_path = efi_candidates[int(pick) - 1]
-elif pick.lower() == "m":
+pick_n = int(pick)
+if 1 <= pick_n <= len(efi_candidates):
+    cfg_path = efi_candidates[pick_n - 1]
+elif pick_n == mount_opt:
     out = subprocess.run(["/usr/sbin/diskutil", "list"], capture_output=True, text=True).stdout
     esps = re.findall(r"EFI\s+.*?(\bdisk\d+s\d+)\b", out)
     if not esps:
@@ -412,7 +415,7 @@ elif pick.lower() == "m":
         sys.exit(1)
     for i, dev in enumerate(esps, 1):
         print(f"  {C_PRI}{i}){C_RST} /dev/{dev}")
-    dp = prompt_line(f"  {C_INF}Mount which EFI partition [1-{len(esps)}, 0=Cancel]:{C_RST} ")
+    dp = prompt_line(f"  {C_INF}Mount which EFI partition [0-{len(esps)}, 0=Cancel]:{C_RST} ")
     if not dp.isdigit() or not (1 <= int(dp) <= len(esps)):
         sys.exit(0)
     dev = esps[int(dp) - 1]
@@ -426,7 +429,7 @@ elif pick.lower() == "m":
         print(f"  {C_ERR}[ERR]{C_RST} Could not determine mount point for /dev/{dev}")
         sys.exit(1)
     cfg_path = os.path.join(m.group(1).strip(), "EFI", "OC", "config.plist")
-elif pick.lower() == "p":
+elif pick_n == path_opt:
     raw_p = prompt_line(f"  {C_INF}Path to config.plist (or EFI folder):{C_RST} ").strip().strip("'\"")
     if os.path.isdir(raw_p):
         for cand in (os.path.join(raw_p, "OC", "config.plist"), os.path.join(raw_p, "EFI", "OC", "config.plist"), os.path.join(raw_p, "config.plist")):
@@ -955,16 +958,17 @@ show_tui_menu() {
             2)
                 clear_screen
                 run_health_check
+                printf '\n  %s1)%s Install / repair in EFI   %s2)%s Dump IO80211 ABI   %s0) Back%s\n' \
+                    "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
                 if [ "${health_issues:-0}" -gt 0 ]; then
-                    printf '\n  %s[TIP]%s Press %sF%s to install/repair/reorder in EFI, %sA%s to dump ABI, or %sEnter%s to return: ' \
-                        "$C_WRN" "$C_RST" "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_INF" "$C_RST"
+                    printf '  %s[TIP]%s Issues found — choose %s[0-2, default 0]%s: ' "$C_WRN" "$C_RST" "$C_INF" "$C_RST"
                 else
-                    printf '\n  %sPress F to open EFI installer/updater, A to dump ABI, or Enter to return:%s ' "$C_INF" "$C_RST"
+                    printf '  %sChoose [0-2, default 0]:%s ' "$C_INF" "$C_RST"
                 fi
                 IFS= read -r next_act || exit 0
                 case "$next_act" in
-                    F|f) clear_screen; run_efi_installer; ui_pause ;;
-                    A|a) clear_screen; run_abi_snapshot; ui_pause ;;
+                    1) clear_screen; run_efi_installer; ui_pause ;;
+                    2) clear_screen; run_abi_snapshot; ui_pause ;;
                 esac
                 ;;
             3) clear_screen; run_efi_installer; ui_pause ;;
