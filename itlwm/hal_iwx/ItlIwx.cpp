@@ -20339,13 +20339,25 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     } else if (sc->sc_be.family == IwxBE::BZ) {
         int bz_core = 0;
         const bool forced = PE_parse_boot_argn("itlbzcore", &bz_core, sizeof(bz_core)) != 0;
-        if (forced && (bz_core < 102 || bz_core > 109)) {
-            XYLogE("Invalid itlbzcore=%d; BZ core firmware needs 102..109, staying on 92\n", bz_core);
-            bz_core = 0;
+        unsigned core = 107;
+        const char *source = "auto";
+        if (forced && bz_core == 92) {
+            core = 92;
+            source = "boot-arg";
+            XYLogE("BZ core firmware pinned to c92 by -itlbzcore=92 (shipped ABI)\n");
+        } else if (forced && bz_core >= 102 && bz_core <= 109) {
+            core = (unsigned)bz_core;
+            source = "boot-arg";
+            XYLogE("BZ core firmware pinned to c%u by -itlbzcore\n", core);
+        } else {
+            if (forced)
+                XYLogE("Invalid itlbzcore=%d (valid 102..109, or 92); using automatic default c107\n",
+                    bz_core);
+            XYLogE("BZ core firmware defaults to c107; -itlbzcore=92 restores the shipped 92 ABI\n");
         }
-        // Default stays 92 so removing the boot-arg returns to the shipped ABI.
-        sc->sc_be.max_api = forced && bz_core ? (unsigned)bz_core : 92;
-        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", forced && bz_core ? bz_core : 92, 32);
+        sc->sc_be.max_api = core;
+        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", core, 32);
+        sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", source);
     }
     XYLogE("Found PCI dev %04x/%04x, rev=0x%x, rfid=0x%x fw: %s\n",
           device, subsystem_device,
