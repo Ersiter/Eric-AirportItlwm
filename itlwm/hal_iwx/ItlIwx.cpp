@@ -2894,12 +2894,12 @@ iwx_read_firmware(struct iwx_softc *sc)
 {
     if (sc->sc_be.family == IwxBE::None)
         return iwx_read_firmware_file(sc);
-    if (sc->sc_be.family == IwxBE::BZ)
-        sc->sc_pcitag->removeProperty("AirportItlwm-BZCoreLoaded");
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_DONE)
         return 0;
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_INPROGRESS)
         return EBUSY;
+    if (sc->sc_be.family == IwxBE::BZ)
+        sc->sc_pcitag->removeProperty("AirportItlwm-BZCoreLoaded");
 
     unsigned mac = CSR_HW_REV_TYPE(sc->sc_hw_rev);
     unsigned step = IWX_CSR_HW_REV_STEP(sc->sc_hw_rev);

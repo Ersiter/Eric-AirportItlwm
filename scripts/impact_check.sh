@@ -153,7 +153,8 @@ def targets_for(hit):
     candidates = []
     for path, names in path_targets.items():
         pieces = path.split("/")
-        if len(pieces) <= len(parts) and parts[-len(pieces):] == pieces:
+        if (len(pieces) <= len(parts) and parts[-len(pieces):] == pieces) or \
+                (len(parts) == 1 and pieces[-1] == parts[0]):
             candidates.append((path, sorted(names)))
     return candidates
 
@@ -206,6 +207,7 @@ quoted = re.compile(r'"[^"]*' + sym + r'[^"]*"')
 setprop = re.compile(r'setProperty\s*\(\s*"' + sym + r'"')
 writeop = re.compile(r"(\b" + sym + r"\s*(\+\+|--|[+\-*/%&|^]?=(?!=)))|((\+\+|--)\s*" + sym + r"\b)")
 member_access = re.compile(r"(->|\.)\s*" + sym)
+control_prefix = re.compile(r"^\s*(return|if|for|while|switch|case|else)\b")
 init_decl = re.compile(
     r"^\s*(?:static|const|constexpr|inline|extern|volatile|signed|unsigned|long|short|"
     r"auto|mutable|register|struct|class|enum|union|typedef)\b[^=;{}()]*\b" +
@@ -233,7 +235,7 @@ for raw in open(hits_path, errors="replace"):
     is_definition = False
     has_member_access = bool(member_access.search(text))
     if ((init_decl.match(text) or init_decl_plain.match(text)) and
-            not has_member_access):
+            not has_member_access and not control_prefix.match(stripped)):
         is_definition = True
     elif enum_member.match(text) or define_line.match(text):
         is_definition = True

@@ -53,6 +53,16 @@ itlDmaIommuParentPresent(OSObject *parent)
     return true;
 }
 
+static bool
+itlDmaParseFlag(const char *name, const char *legacy, int *value)
+{
+    *value = 0;
+    if (PE_parse_boot_argn(name, value, sizeof(*value)) != 0)
+        return true;
+    *value = 0;
+    return PE_parse_boot_argn(legacy, value, sizeof(*value)) != 0;
+}
+
 ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
                                  uint32_t blockCount)
 {
@@ -76,15 +86,10 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     device = pci;
     device->retain();
     owner = controller;
-    if (!device->open(owner)) {
-        IOLog("AirportItlwm: DMA could not open PCI device\n");
-        return false;
-    }
-    opened = true;
     /*
      * Drop observation properties from a previous arena on the same
-     * device/controller so a failed re-initialisation cannot be read as
-     * the last successful mode.
+     * device/controller before any failure path, so even an open failure
+     * cannot be read as the last successful mode.
      */
     static const char *const staleProps[] = {
         "ItlwmDMAMapper", "ItlwmDMAMode", "ItlwmDMAReason", "ItlwmDMADirect",
@@ -94,10 +99,14 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         owner->removeProperty(prop);
         device->removeProperty(prop);
     }
+    if (!device->open(owner)) {
+        IOLog("AirportItlwm: DMA could not open PCI device\n");
+        return false;
+    }
+    opened = true;
     int bootArg = 0;
-    const bool forceDirect = PE_parse_boot_argn("-itlwmamd", &bootArg, sizeof(bootArg)) != 0;
-    bootArg = 0;
-    const bool forceVtd = PE_parse_boot_argn("-itlwmvtd", &bootArg, sizeof(bootArg)) != 0;
+    const bool forceDirect = itlDmaParseFlag("itlwmamd", "-itlwmamd", &bootArg);
+    const bool forceVtd = itlDmaParseFlag("itlwmvtd", "-itlwmvtd", &bootArg);
 
     /*
      * "iommu-parent" is an OSNumber on the affected AMD hosts; only a
