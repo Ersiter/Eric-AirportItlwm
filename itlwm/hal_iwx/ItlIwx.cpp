@@ -6377,17 +6377,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
     bool mld_he_api = false;
     ic->ic_mld_emlsr_supported = false;
     if (sc->sc_use_mld_api) {
-        uint8_t mac_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_MAC_CONFIG_CMD);
-        uint8_t link_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_LINK_CONFIG_CMD);
-        uint8_t sta_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_CONFIG_CMD);
-        mld_he_api = mac_version == 2 &&
-            (link_version == 1 || link_version == 2 ||
-                link_version == IWX_FW_CMD_VER_UNKNOWN) &&
-            (sta_version == 1 || sta_version == 2 ||
-                sta_version == IWX_FW_CMD_VER_UNKNOWN);
+        mld_he_api = iwx_fw_supports_mld_core_abi(sc);
     } else {
         version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
             IWX_STA_HE_CTXT_CMD);
@@ -6461,25 +6451,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
             ic->ic_eht_mcs_nss_supp.bw._160.rx_tx_mcs13_max_nss = 0;
         }
         ic->ic_eht_cap_valid = 1;
-        uint8_t mac_cfg_version = iwx_lookup_cmd_ver(sc,
-            IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
-        uint8_t link_cfg_version = iwx_lookup_cmd_ver(sc,
-            IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
-        uint8_t queue_cfg_version = iwx_lookup_cmd_ver(sc,
-            IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD);
-        uint8_t baid_cfg_version = iwx_lookup_cmd_ver(sc,
-            IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD);
-        uint8_t mode_notif_version = iwx_lookup_notif_ver(sc,
-            IWX_DATA_PATH_GROUP, IWX_EMLSR_MODE_NOTIF);
-        uint8_t trans_fail_version = iwx_lookup_notif_ver(sc,
-            IWX_MAC_CONF_GROUP, IWX_EMLSR_TRANS_FAIL_NOTIF);
-        ic->ic_mld_emlsr_supported =
-            mac_cfg_version == 2 &&
-            (link_cfg_version == 1 || link_cfg_version == 2 ||
-                link_cfg_version == IWX_FW_CMD_VER_UNKNOWN) &&
-            queue_cfg_version == 3 && baid_cfg_version == 2 &&
-            (mode_notif_version == 1 || mode_notif_version == 2) &&
-            trans_fail_version == 1;
+        ic->ic_mld_emlsr_supported = iwx_fw_supports_mld_emlsr(sc);
     }
     XYLog("Experimental HE enabled: api=%s version=%u rx80=%04x tx80=%04x width-bits=%02x\n",
         sc->sc_use_mld_api ? "MLD" : "legacy", version,
@@ -7350,7 +7322,6 @@ iwx_send_phy_cfg_cmd(struct iwx_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_phy_cfg_cmd_v3 phy_cfg_cmd = {};
-    uint8_t cmdver;
     
     phy_cfg_cmd.phy_cfg = htole32(sc->sc_fw_phy_config);
     phy_cfg_cmd.calib_control.event_trigger =
@@ -7358,10 +7329,10 @@ iwx_send_phy_cfg_cmd(struct iwx_softc *sc)
     phy_cfg_cmd.calib_control.flow_trigger =
     sc->sc_default_calib[IWX_UCODE_TYPE_REGULAR].flow_trigger;
     
-    cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONFIGURATION_CMD);
-    
     return iwx_send_cmd_pdu(sc, IWX_PHY_CONFIGURATION_CMD, 0,
-                            (cmdver == 3) ? sizeof(struct iwx_phy_cfg_cmd_v3) :
+                            iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP,
+                                IWX_PHY_CONFIGURATION_CMD, 3) ?
+                            sizeof(struct iwx_phy_cfg_cmd_v3) :
                             sizeof(struct iwx_phy_cfg_cmd_v1), &phy_cfg_cmd);
 }
 
@@ -9611,8 +9582,8 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         (ic->ic_state != IEEE80211_S_RUN))
         return;
     
-    if (sc->sc_use_mld_api && iwx_lookup_notif_ver(sc, IWX_LEGACY_GROUP,
-            IWX_MISSED_BEACONS_NOTIFICATION) == 4) {
+    if (sc->sc_use_mld_api && iwx_fw_notif_ver_at_least(sc, IWX_LEGACY_GROUP,
+            IWX_MISSED_BEACONS_NOTIFICATION, 4)) {
         const uint32_t linkId = le32toh(mbn->id);
         // The standing AWDL link has its own firmware ID outside the STA slots.
         if (linkId >= IWX_NUM_PHY_CTX || !(sc->sc_mld_active_links & (1U << linkId)))
@@ -9824,14 +9795,7 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.ci.channel = htole32(ieee80211_chan2number(ic, chan));
     cmd.ci.width = iwx_phy_context_width(ic, ctxt);
     cmd.ci.ctrl_pos = iwx_phy_context_ctrl_pos(ic, ctxt);
-    const uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
-        IWX_PHY_CONTEXT_CMD);
-    /*
-     * iwl_mld_phy_fw_action() sets this even without NPCA. PHY command v5
-     * uses it when more than one PHY context is active, including the
-     * infrastructure and AWDL links; keep it zero on the older layouts.
-     */
-    if (phy_ver >= 5 && phy_ver != IWX_FW_CMD_VER_UNKNOWN)
+    if (iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 5))
         cmd.secondary_ctrl_chnl_loc = cmd.ci.ctrl_pos ^
             IWX_PHY_VHT_CTRL_POS_1_ABOVE;
 
@@ -9868,11 +9832,11 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.rxchain_info |= htole32(active_cnt <<
                                 IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
     /* v4 reserves this word; v5 reuses it for optional SBB parameters. */
-    if (phy_ver >= 4)
+    if (iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 4))
         cmd.rxchain_info = 0;
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||
-        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, 0x08) != 2)
+        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) != 2)
         return err;
     struct {
         uint32_t phy_id;
@@ -9886,7 +9850,7 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     rlc.rx_chain_info = htole32((iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS) |
         (idle_cnt << IWX_PHY_RX_CHAIN_CNT_POS) |
         (active_cnt << IWX_PHY_RX_CHAIN_MIMO_CNT_POS));
-    return iwx_send_cmd_pdu(sc, iwx_cmd_id(0x08, IWX_DATA_PATH_GROUP, 2),
+    return iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_MLD_RLC_CONFIG_CMD, IWX_DATA_PATH_GROUP, 2),
                           0, sizeof(rlc), &rlc);
 }
 
@@ -9948,8 +9912,7 @@ iwx_phy_ctxt_cmd(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     uint8_t active_cnt, idle_cnt;
     struct ieee80211_channel *chan = ctxt->channel;
     
-    uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
-    if (phy_ver == 3 || phy_ver == 4 || phy_ver == 5)
+    if (iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 3))
         return iwx_phy_ctxt_cmd_v3(sc, ctxt, chains_static,
                                    chains_dynamic, action, apply_time);
     
@@ -13820,7 +13783,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     cmd_id = iwx_cmd_id(IWX_TLC_MNG_CONFIG_CMD, IWX_DATA_PATH_GROUP, 0);
     cmdver = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
     XYLog("%s cmdver %d\n", __FUNCTION__, cmdver);
-    if (!awdlPeer && (ni->ni_flags & IEEE80211_NODE_EHT) && cmdver != 6 && cmdver != 4)
+    if (!awdlPeer && (ni->ni_flags & IEEE80211_NODE_EHT) && !iwx_fw_supports_eht(sc))
         return ENOTSUP;
     if (!awdlPeer && (ni->ni_flags & IEEE80211_NODE_EHT) && cmdver == 4) {
         struct iwx_tlc_config_cmd_v6 rates = {};
@@ -13835,7 +13798,8 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
             for (unsigned int bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
                 cfg_cmd.ht_rates[ss][bw] = htole16(le32toh(rates.ht_rates[ss][bw]));
     }
-    if (sc->sc_use_mld_api && cmdver == 6) {
+    if (sc->sc_use_mld_api &&
+        iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 6)) {
         struct iwx_tlc_config_cmd_v6 cfg_cmd_v6 = {};
 
         cfg_cmd_v6.sta_mask = htole32(1U << sta_id);
@@ -20721,11 +20685,11 @@ ItlFtm::Capabilities ItlIwx::ftmCapabilities()
 {
     auto *sc = &com;
     ItlFtm::Capabilities caps = {};
-    caps.initiator = isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_TOF_SUPPORT);
+    caps.initiator = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TOF_SUPPORT);
     caps.requestVersion = iwx_lookup_cmd_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeRequest);
     caps.responseVersion = iwx_lookup_notif_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeResponse);
-    caps.rttAccuracy = isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FTM_RTT_ACCURACY);
-    caps.secureLtf = isset(sc->sc_enabled_capa, 121); // IWL_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT
+    caps.rttAccuracy = iwx_fw_has_api(sc, IWX_UCODE_TLV_API_FTM_RTT_ACCURACY);
+    caps.secureLtf = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT);
     return caps;
 }
 

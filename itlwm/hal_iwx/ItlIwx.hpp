@@ -238,15 +238,49 @@ public:
         const uint8_t ver = iwx_lookup_cmd_ver(sc, grp, cmd);
         return ver != IWX_FW_CMD_VER_UNKNOWN && ver >= 1;
     }
+    inline bool iwx_fw_cmd_ver_at_least(struct iwx_softc *sc, uint8_t grp, uint8_t cmd,
+                                        uint8_t min_ver) {
+        const uint8_t ver = iwx_lookup_cmd_ver(sc, grp, cmd);
+        return ver != IWX_FW_CMD_VER_UNKNOWN && ver >= min_ver;
+    }
+    inline bool iwx_fw_notif_ver_at_least(struct iwx_softc *sc, uint8_t grp, uint8_t cmd,
+                                          uint8_t min_ver) {
+        const uint8_t ver = iwx_lookup_notif_ver(sc, grp, cmd);
+        return ver != IWX_FW_CMD_VER_UNKNOWN && ver >= min_ver;
+    }
+    inline bool iwx_fw_supports_mld_core_abi(struct iwx_softc *sc) {
+        if (!sc->sc_use_mld_api)
+            return false;
+        const uint8_t mac = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
+        const uint8_t link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
+        const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
+        return mac == 2 &&
+            (link == IWX_FW_CMD_VER_UNKNOWN || (link >= 1 && link <= 2)) &&
+            (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 2));
+    }
+    inline bool iwx_fw_supports_mld_emlsr(struct iwx_softc *sc) {
+        if (!iwx_fw_supports_mld_core_abi(sc))
+            return false;
+        const uint8_t queue = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_MLD_SCD_QUEUE_CONFIG_CMD);
+        const uint8_t baid = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_MLD_RX_BAID_CONFIG_CMD);
+        const uint8_t mode_notif = iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_EMLSR_MODE_NOTIF);
+        const uint8_t trans_fail = iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP,
+            IWX_EMLSR_TRANS_FAIL_NOTIF);
+        return queue == 3 && baid == 2 &&
+            (mode_notif == 1 || mode_notif == 2) &&
+            trans_fail == 1;
+    }
     inline bool iwx_fw_supports_eht(struct iwx_softc *sc) {
         if (!sc->sc_use_mld_api ||
             sc->sc_device_family < IWX_DEVICE_FAMILY_BZ ||
             CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) < IWL_CFG_RF_TYPE_FM)
             return false;
         const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        const uint8_t tlc = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
         return (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 2)) &&
-            tlc != IWX_FW_CMD_VER_UNKNOWN && tlc >= 4;
+            iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 4);
     }
     inline bool iwx_fw_supports_mld_sec_key(struct iwx_softc *sc) {
         return sc->sc_use_mld_api &&
