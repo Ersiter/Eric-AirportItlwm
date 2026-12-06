@@ -81,6 +81,19 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         return false;
     }
     opened = true;
+    /*
+     * Drop observation properties from a previous arena on the same
+     * device/controller so a failed re-initialisation cannot be read as
+     * the last successful mode.
+     */
+    static const char *const staleProps[] = {
+        "ItlwmDMAMapper", "ItlwmDMAMode", "ItlwmDMAReason", "ItlwmDMADirect",
+        "ItlwmDMAAddressBits", "ItlwmDMAPoolBytes", "ItlwmDMARevision",
+    };
+    for (const char *prop : staleProps) {
+        owner->removeProperty(prop);
+        device->removeProperty(prop);
+    }
     int bootArg = 0;
     const bool forceDirect = PE_parse_boot_argn("-itlwmamd", &bootArg, sizeof(bootArg)) != 0;
     bootArg = 0;
