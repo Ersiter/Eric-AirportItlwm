@@ -2894,6 +2894,8 @@ iwx_read_firmware(struct iwx_softc *sc)
 {
     if (sc->sc_be.family == IwxBE::None)
         return iwx_read_firmware_file(sc);
+    if (sc->sc_be.family == IwxBE::BZ)
+        sc->sc_pcitag->removeProperty("AirportItlwm-BZCoreLoaded");
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_DONE)
         return 0;
     if (sc->sc_fw.fw_status == IWX_FW_STATUS_INPROGRESS)
@@ -2956,6 +2958,8 @@ iwx_read_firmware(struct iwx_softc *sc)
         }
         if (!err) {
             sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
+            if (sc->sc_be.family == IwxBE::BZ)
+                sc->sc_pcitag->setProperty("AirportItlwm-BZCoreLoaded", sc->sc_fw_api, 32);
             if (sc->sc_fw_api >= 102)
                 sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-only");
             sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", sc->sc_be.pnvm);
