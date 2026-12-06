@@ -76,15 +76,10 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     device = pci;
     device->retain();
     owner = controller;
-    if (!device->open(owner)) {
-        IOLog("AirportItlwm: DMA could not open PCI device\n");
-        return false;
-    }
-    opened = true;
     /*
      * Drop observation properties from a previous arena on the same
-     * device/controller so a failed re-initialisation cannot be read as
-     * the last successful mode.
+     * device/controller before any failure path, so even an open failure
+     * cannot be read as the last successful mode.
      */
     static const char *const staleProps[] = {
         "ItlwmDMAMapper", "ItlwmDMAMode", "ItlwmDMAReason", "ItlwmDMADirect",
@@ -94,6 +89,11 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         owner->removeProperty(prop);
         device->removeProperty(prop);
     }
+    if (!device->open(owner)) {
+        IOLog("AirportItlwm: DMA could not open PCI device\n");
+        return false;
+    }
+    opened = true;
     int bootArg = 0;
     const bool forceDirect = PE_parse_boot_argn("-itlwmamd", &bootArg, sizeof(bootArg)) != 0;
     bootArg = 0;
