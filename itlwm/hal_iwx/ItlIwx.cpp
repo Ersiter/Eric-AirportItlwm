@@ -2940,10 +2940,9 @@ iwx_read_firmware(struct iwx_softc *sc)
         err = iwx_read_firmware_file(sc);
         if (err == ENOMEM || err == EBUSY)
             return err;
-        if (!err && (sc->sc_fw_api != sc->sc_be.selected_api ||
-            !IwxBE::compatible(sc->sc_fw_api,
-                isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
-                [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); }))) {
+        if (!err && !IwxBE::compatible(sc->sc_fw_api,
+                iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
+                [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); })) {
             XYLog("BE firmware API/command ABI rejected: %s\n", sc->sc_fwname);
             iwx_fw_info_free(&sc->sc_fw);
             sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
@@ -6433,19 +6432,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
         ic->ic_he_mcs_nss_supp.tx_mcs_160 = ic->ic_he_mcs_nss_supp.tx_mcs_80;
     }
     ic->ic_flags |= IEEE80211_F_HEON;
-    if (sc->sc_use_mld_api &&
-        sc->sc_device_family == IWX_DEVICE_FAMILY_BZ &&
-        CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) >= IWL_CFG_RF_TYPE_FM &&
-        (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_CONFIG_CMD) == 2 ||
-         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_CONFIG_CMD) == 1 ||
-         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_CONFIG_CMD) == IWX_FW_CMD_VER_UNKNOWN) &&
-        (iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
-            IWX_TLC_MNG_CONFIG_CMD) == 6 ||
-         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
-            IWX_TLC_MNG_CONFIG_CMD) == 4)) {
+    if (iwx_fw_supports_eht(sc)) {
         ic->ic_eht_cap_elem.mac_cap_info[0] =
             IEEE80211_EHT_MAC_CAP0_OM_CONTROL;
         ic->ic_eht_cap_elem.phy_cap_info[0] =
@@ -6457,8 +6444,8 @@ iwx_setup_he_rates(struct iwx_softc *sc)
         if (sc->sc_uhb_supported &&
             IwxBE::supports320(sc->sc_hw_rf_id, sc->sku_id[0],
                 sc->sc_integrated, linkSpeed) &&
-            isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
-            isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER))
+            iwx_fw_has_api(sc, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
+            iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER))
             ic->ic_eht_cap_elem.phy_cap_info[0] |=
                 IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
         ic->ic_eht_cap_elem.phy_cap_info[5] =
@@ -7446,7 +7433,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
         init_cfg.init_flags |= htole32(IWX_INIT_PHY);
 
     sc->sc_use_mld_api = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
-        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
+        iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
     if (sc->sc_use_mld_api)
         sc->first_data_qid = IWX_INVALID_QUEUE;
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
@@ -7454,7 +7441,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_ic.ic_awdl_listen_home = 1;
     sc->sc_ic.ic_awdl_stop = iwx_awdl_stop;
     const bool canPausePeer = sc->sc_use_mld_api ?
-        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) == 1 :
+        iwx_fw_cmd_ver_known(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) :
         iwx_awdl_legacy_ba_enabled();
     sc->sc_ic.ic_awdl_peer_pause = canPausePeer ? iwx_awdl_peer_pause : nullptr;
     sc->sc_ic.ic_awdl_service_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ?
@@ -7469,14 +7456,12 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
         return ENOTSUP;
     }
 
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+    if (sc->sc_use_mld_api) {
         struct ieee80211com *ic = &sc->sc_ic;
-        int sec_key_ver = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
-            IWX_MLD_SEC_KEY_CMD);
         // Firmware command versions are available only after the ALIVE load.
-        ic->ic_mld_gmac = sc->sc_use_mld_api && sec_key_ver == 1;
+        ic->ic_mld_gmac = iwx_fw_supports_mld_sec_key(sc);
         ic->ic_beacon_prot = ic->ic_mld_gmac &&
-            isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_BIGTK_SUPPORT);
+            iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIGTK_SUPPORT);
         if (ic->ic_mld_gmac) {
             ic->ic_caps |= IEEE80211_C_MFP | IEEE80211_C_GCMP_256;
         } else {

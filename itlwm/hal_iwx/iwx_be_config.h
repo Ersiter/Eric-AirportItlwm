@@ -1,5 +1,7 @@
 #pragma once
 
+#include "if_iwxmld.h"
+
 namespace IwxBE {
 enum Family { None, GL, BZ };
 
@@ -112,13 +114,22 @@ inline bool candidate(Selection &selection, unsigned index)
 template <typename Lookup>
 inline bool compatible(unsigned api, bool mld, Lookup version)
 {
-    if ((api != 86 && api != 92) || !mld)
+    // Derive MLD firmware compatibility from advertised TLV capability and
+    // command-version ABI rather than pinning exact API numbers.
+    if (api < 86 || !mld)
         return false;
-    unsigned phy = version(1, 8), link = version(3, 9), sta = version(3, 0x0a);
+    const unsigned phy = version(IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
+    const unsigned mac = version(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
+    const unsigned link = version(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
+    const unsigned sta = version(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
+    const unsigned sec = version(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD);
+    const unsigned baid = version(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD);
+    const unsigned rlc = version(IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD);
+    const unsigned scd = version(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD);
     return phy >= 3 && phy <= 5 &&
+        mac == 2 &&
         (link == 1 || link == 2 || (api == 86 && link == IWX_FW_CMD_VER_UNKNOWN)) &&
-        version(3, 8) == 2 && (sta == 1 || sta == 2 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
-        version(5, 0x18) == 1 && version(5, 0x17) == 3 &&
-        version(5, 0x16) == 2 && version(5, 8) == 2;
+        (sta == 1 || sta == 2 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
+        sec == 1 && baid == 2 && rlc == 2 && scd == 3;
 }
 }
