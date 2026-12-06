@@ -64,10 +64,10 @@ read_line_or_esc() {
         return 0
     fi
     local out rc=0
-    out="$(/usr/bin/python3 - <<'PY' 3>&1 1>/dev/tty
+    out="$(/usr/bin/python3 - <<'PY' 3>&1
 import os, select, sys, termios, tty
 
-fd = sys.stdin.fileno()
+fd = os.open("/dev/tty", os.O_RDWR)
 old = termios.tcgetattr(fd)
 buf = []
 try:
@@ -81,22 +81,18 @@ try:
             if select.select([fd], [], [], 0.05)[0]:
                 os.read(fd, 8)
                 continue
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
+            os.write(fd, b"\r\n")
             sys.exit(2)
         if b in (b"\r", b"\n"):
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
+            os.write(fd, b"\r\n")
             break
         if b == b"\x03":
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
+            os.write(fd, b"\r\n")
             sys.exit(2)
         if b in (b"\x7f", b"\x08"):
             if buf:
                 buf.pop()
-                sys.stdout.write("\b \b")
-                sys.stdout.flush()
+                os.write(fd, b"\b \b")
             continue
         # Decode UTF-8 multi-byte characters cleanly
         first = b[0]
@@ -106,10 +102,10 @@ try:
         ch = b.decode("utf-8", "ignore")
         if ch and ch >= " ":
             buf.append(ch)
-            sys.stdout.write(ch)
-            sys.stdout.flush()
+            os.write(fd, ch.encode("utf-8"))
 finally:
     termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    os.close(fd)
 
 os.write(3, "".join(buf).encode("utf-8"))
 PY
@@ -1390,7 +1386,7 @@ C_PRI = os.environ.get("C_PRI", "")
 C_INF = os.environ.get("C_INF", "")
 C_WRN = os.environ.get("C_WRN", "")
 
-fd = sys.stdin.fileno()
+fd = os.open("/dev/tty", os.O_RDWR)
 old = termios.tcgetattr(fd)
 end_t = time.monotonic() + duration
 buf = []
@@ -1400,16 +1396,14 @@ def draw(rem):
     col = C_WRN if rem <= 15 else C_INF
     mm, ss = divmod(rem, 60)
     text = "".join(buf)
-    sys.stdout.write(f"\r\033[2K  {col}[{mm:02d}:{ss:02d} left]{C_RST} {C_DIM}Event note (Enter to finish):{C_RST} {text}")
-    sys.stdout.flush()
+    os.write(fd, f"\r\033[2K  {col}[{mm:02d}:{ss:02d} left]{C_RST} {C_DIM}Event note (Enter to finish):{C_RST} {text}".encode("utf-8"))
 
 try:
     tty.setraw(fd)
     while True:
         rem = int(end_t - time.monotonic() + 0.999)
         if rem <= 0:
-            sys.stdout.write(f"\r\033[2K  {C_WRN}[TIME]{C_RST} 3-minute recording window completed.\r\n")
-            sys.stdout.flush()
+            os.write(fd, f"\r\033[2K  {C_WRN}[TIME]{C_RST} 3-minute recording window completed.\r\n".encode("utf-8"))
             break
         if rem != last_sec:
             draw(rem)
@@ -1418,8 +1412,7 @@ try:
             continue
         b = os.read(fd, 1)
         if not b or b == b"\x03":
-            sys.stdout.write("\r\n")
-            sys.stdout.flush()
+            os.write(fd, b"\r\n")
             break
         if b == b"\x1b":
             if select.select([fd], [], [], 0.05)[0]:
@@ -1429,14 +1422,12 @@ try:
             marker = "".join(buf).strip()
             buf.clear()
             if not marker:
-                sys.stdout.write("\r\033[2K")
-                sys.stdout.flush()
+                os.write(fd, b"\r\033[2K")
                 break
             now = datetime.datetime.now().astimezone()
             with open(attempt_path, "a") as f:
                 f.write(f"Event: {now.strftime('%Y-%m-%d %H:%M:%S %z')} {marker}\n")
-            sys.stdout.write(f"\r\033[2K  {C_PRI}[MARK]{C_RST} {C_DIM}{now.strftime('%H:%M:%S')}{C_RST}  {marker}\r\n")
-            sys.stdout.flush()
+            os.write(fd, f"\r\033[2K  {C_PRI}[MARK]{C_RST} {C_DIM}{now.strftime('%H:%M:%S')}{C_RST}  {marker}\r\n".encode("utf-8"))
             last_sec = -1
             continue
         if b in (b"\x7f", b"\x08"):
@@ -1454,6 +1445,7 @@ try:
             draw(rem)
 finally:
     termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    os.close(fd)
 PY
 else
     record_end=$((SECONDS + 180))
