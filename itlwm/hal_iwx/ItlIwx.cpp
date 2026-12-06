@@ -6481,6 +6481,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
     ic->ic_flags |= IEEE80211_F_HEON;
     if (sc->sc_use_mld_api &&
         sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+        sc->sc_eht_supported &&
         CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) >= IWL_CFG_RF_TYPE_FM &&
         (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_CONFIG_CMD) == 2 ||
@@ -6503,6 +6504,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
             sc->sc_cap_off + PCI_PCIE_LCSR) >> 16) & 0x0f;
         bool reduced = IwxBE::reducedCapability(sc->sc_hw_rf_id, sc->sku_id[0]);
         if (sc->sc_uhb_supported &&
+            sc->sc_uhb_320_supported &&
             IwxBE::supports320(sc->sc_hw_rf_id, sc->sku_id[0],
                 sc->sc_integrated, linkSpeed) &&
             isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
@@ -20325,6 +20327,29 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         }
     }
 #endif
+    sc->sc_eht_supported = 1;
+    sc->sc_uhb_320_supported = 1;
+#ifdef AIRPORT_WCL
+    /*
+     * Upstream rf-wh.c: AX221 (0x0514/0x4514) is WH without EHT; BE213 and
+     * the 160 MHz Killer 1735x keep EHT but not UHB320. Only SC WH is
+     * affected; BZ/GL keep their existing capability rules.
+     */
+    if (sc->sc_be.family == IwxBE::SC &&
+            CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) == IWL_CFG_RF_TYPE_WH) {
+        if (subsystem_device == 0x0514 || subsystem_device == 0x4514) {
+            sc->sc_eht_supported = 0;
+            sc->sc_uhb_320_supported = 0;
+        } else if (IWL_SUBDEVICE_NO_160(subsystem_device) ||
+                subsystem_device == 0x1735 || subsystem_device == 0x1736) {
+            sc->sc_uhb_320_supported = 0;
+        }
+    }
+#endif
+    sc->sc_pcitag->setProperty("AirportItlwm-EHTSupported",
+        sc->sc_eht_supported, 32);
+    sc->sc_pcitag->setProperty("AirportItlwm-UHB320Supported",
+        sc->sc_uhb_320_supported, 32);
     for (i = 0; i < ARRAY_SIZE(iwl_dev_info_table); i++) {
         const struct iwl_dev_info *dev_info = &iwl_dev_info_table[i];
         if ((dev_info->device == (u16)IWL_CFG_ANY ||

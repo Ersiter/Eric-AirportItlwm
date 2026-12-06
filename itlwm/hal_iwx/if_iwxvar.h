@@ -1277,6 +1277,8 @@ struct iwx_softc {
     int sc_low_latency_xtal;
     
     int sc_uhb_supported;
+    int sc_eht_supported;
+    int sc_uhb_320_supported;
 
 #if NBPFILTER > 0
 	caddr_t			sc_drvbpf;
