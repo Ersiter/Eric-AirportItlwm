@@ -6521,6 +6521,9 @@ iwm_restart_timeout(void *arg)
     if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
         return;
     sc->sc_restart_deferred = false;
+    uint64_t now_ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+    sc->sc_last_restart_ns = now_ns;
     /* sc_restart_reason still holds the last event that was rate-limited. */
     task_add(systq, &sc->init_task);
 }
@@ -6552,8 +6555,16 @@ iwm_schedule_restart(struct iwm_softc *sc, const char *event, const char *functi
             if (!remain)
                 remain = 1;
             timeout_del(&sc->sc_restart_to);
-            timeout_add_msec(&sc->sc_restart_to, (int)remain);
+            if (!timeout_add_msec(&sc->sc_restart_to, (int)remain)) {
+                sc->sc_restart_deferred = false;
+                sc->sc_last_restart_ns = now_ns;
+                task_add(systq, &sc->init_task);
+                iwm_publish_diagnostics(sc);
+                return true;
+            }
         } else {
+            sc->sc_restart_deferred = false;
+            sc->sc_last_restart_ns = now_ns;
             task_add(systq, &sc->init_task);
             iwm_publish_diagnostics(sc);
             return true;
@@ -6684,6 +6695,9 @@ iwm_init_task(void *arg1)
     iwm_publish_diagnostics(sc);
     if (ifp->if_flags & IFF_RUNNING) {
         /* The deferred or immediate recovery reached a running interface. */
+        if (sc->sc_restart_to)
+            timeout_del(&sc->sc_restart_to);
+        sc->sc_restart_deferred = false;
         sc->sc_suspended = false;
         sc->sc_wake_restart_pending = false;
     }
