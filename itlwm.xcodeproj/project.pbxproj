@@ -3876,7 +3876,12 @@
 				MODULE_NAME = com.zxystd.itlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.itlwm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -3903,7 +3908,12 @@
 				MODULE_NAME = com.zxystd.itlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.itlwm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -3934,7 +3944,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -3965,7 +3980,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -3995,7 +4015,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4025,7 +4050,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4055,7 +4085,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4085,7 +4120,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4128,7 +4168,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4159,7 +4204,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4192,7 +4242,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4225,7 +4280,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4256,7 +4316,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4287,7 +4352,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4319,7 +4389,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4351,7 +4426,12 @@
 				MODULE_NAME = com.zxystd.AirportItlwm;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4384,7 +4464,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4417,7 +4502,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4452,7 +4542,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4487,7 +4582,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4522,7 +4622,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4545,7 +4650,13 @@
 					__PRIVATE_SPI__,
 					IO80211FAMILY_V2,
 				);
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(ITL_GOLDENGATE_COMPONENTS_DIR)");
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+					"$(ITL_GOLDENGATE_COMPONENTS_DIR)",
+				);
 				INFOPLIST_FILE = "AirportItlwm/WCL/GoldenGate-Info.plist";
 				MODULE_START = itlGoldenGateStart;
 				MODULE_STOP = itlGoldenGateStop;
@@ -4561,7 +4672,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Debug;
@@ -4584,7 +4694,13 @@
 					"$(inherited)",
 					IO80211FAMILY_V2,
 				);
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(ITL_GOLDENGATE_COMPONENTS_DIR)");
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+					"$(ITL_GOLDENGATE_COMPONENTS_DIR)",
+				);
 				INFOPLIST_FILE = "AirportItlwm/WCL/GoldenGate-Info.plist";
 				MODULE_START = itlGoldenGateStart;
 				MODULE_STOP = itlGoldenGateStop;
@@ -4600,7 +4716,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
@@ -4635,7 +4750,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.zxystd.AirportItlwm;
 				PRODUCT_MODULE_NAME = AirportItlwm;
 				PRODUCT_NAME = AirportItlwm;
-				SYSTEM_HEADER_SEARCH_PATHS = "itl80211/openbsd itl80211 include";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/itl80211/openbsd",
+					"$(PROJECT_DIR)/itl80211",
+					"$(PROJECT_DIR)/include",
+				);
 				WRAPPER_EXTENSION = kext;
 			};
 			name = Release;
