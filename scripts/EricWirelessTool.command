@@ -55,6 +55,7 @@ ui_pause() {
 }
 
 # Read a line while allowing ESC to cancel immediately (returns 2 on ESC, 0 on Enter).
+# Uses Python termios + select so macOS Bash 3.2 never leaves TTY echo disabled or rejects 0.05s timeout.
 read_line_or_esc() {
     REPLY_LINE=""
     if [ ! -t 0 ]; then
@@ -62,29 +63,59 @@ read_line_or_esc() {
         [ "$REPLY_LINE" = $'\x1b' ] && return 2
         return 0
     fi
-    local ch seq
-    while true; do
-        IFS= read -rsn1 ch || return 1
-        if [ "$ch" = $'\x1b' ]; then
-            IFS= read -rsn2 -t 0.05 seq || true
-            if [ -z "$seq" ]; then
-                printf '\n'
-                return 2
-            fi
+    local out rc=0
+    out="$(/usr/bin/python3 - <<'PY' 3>&1 1>/dev/tty
+import os, select, sys, termios, tty
+
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+buf = []
+try:
+    tty.setraw(fd)
+    while True:
+        b = os.read(fd, 1)
+        if not b:
+            sys.exit(1)
+        if b == b"\x1b":
+            # Drain arrow/function key sequences if another byte arrives within 50ms
+            if select.select([fd], [], [], 0.05)[0]:
+                os.read(fd, 8)
+                continue
+            sys.stdout.write("\r\n")
+            sys.stdout.flush()
+            sys.exit(2)
+        if b in (b"\r", b"\n"):
+            sys.stdout.write("\r\n")
+            sys.stdout.flush()
+            break
+        if b == b"\x03":
+            sys.stdout.write("\r\n")
+            sys.stdout.flush()
+            sys.exit(2)
+        if b in (b"\x7f", b"\x08"):
+            if buf:
+                buf.pop()
+                sys.stdout.write("\b \b")
+                sys.stdout.flush()
             continue
-        elif [ -z "$ch" ] || [ "$ch" = $'\r' ] || [ "$ch" = $'\n' ]; then
-            printf '\n'
-            return 0
-        elif [ "$ch" = $'\x7f' ] || [ "$ch" = $'\x08' ]; then
-            if [ -n "$REPLY_LINE" ]; then
-                REPLY_LINE="${REPLY_LINE%?}"
-                printf '\b \b'
-            fi
-        else
-            REPLY_LINE="${REPLY_LINE}${ch}"
-            printf '%s' "$ch"
-        fi
-    done
+        # Decode UTF-8 multi-byte characters cleanly
+        first = b[0]
+        if first >= 0x80:
+            need = 1 if (first & 0xE0) == 0xC0 else (2 if (first & 0xF0) == 0xE0 else 3)
+            b += os.read(fd, need)
+        ch = b.decode("utf-8", "ignore")
+        if ch and ch >= " ":
+            buf.append(ch)
+            sys.stdout.write(ch)
+            sys.stdout.flush()
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+os.write(3, "".join(buf).encode("utf-8"))
+PY
+)" || rc=$?
+    REPLY_LINE="$out"
+    return "$rc"
 }
 
 detect_airportitlwm_fix() {
@@ -248,6 +279,22 @@ def prompt_line(msg):
     line = tty_in.readline()
     return line.strip() if line else ""
 
+def prompt_choice(msg, valid, default=None):
+    valid_set = set(valid)
+    while True:
+        sys.stdout.write(msg)
+        sys.stdout.flush()
+        raw = tty_in.readline()
+        if raw == "":
+            return default if default is not None else "0"
+        val = raw.strip()
+        if val == "" and default is not None:
+            return default
+        if val in valid_set:
+            return val
+        opts = ", ".join(valid)
+        print(f"  {C_WRN}[WARN]{C_RST} Invalid choice — pick one of: {opts}")
+
 def fetch_latest(owner_repo):
     req = urllib.request.Request(f"https://api.github.com/repos/{owner_repo}/releases/latest", headers=headers)
     with urllib.request.urlopen(req, timeout=15) as r:
@@ -349,14 +396,11 @@ if wifi_os_unsupported:
 print(f"\n  {C_PRI}1){C_RST} Smart install / repair to EFI  {C_DIM}(backup + order + conflicts + boot-args){C_RST}")
 print(f"  {C_PRI}2){C_RST} Download ZIPs only             {C_DIM}(no EFI write){C_RST}")
 print(f"  {C_DIM}0) Cancel{C_RST}")
-mode = prompt_line(f"  {C_INF}Choose action [0-2, default 1]:{C_RST} ")
+mode = prompt_choice(f"  {C_INF}Choose action [0-2, default 1]:{C_RST} ", ["0", "1", "2"], default="1")
 if mode == "0":
     print(f"  {C_DIM}Cancelled.{C_RST}")
     sys.exit(0)
-if mode not in ("", "1", "2"):
-    print(f"  {C_DIM}Cancelled.{C_RST}")
-    sys.exit(0)
-install_to_efi = (mode in ("", "1"))
+install_to_efi = (mode == "1")
 
 # 3. If Download ZIPs only
 if not install_to_efi:
@@ -368,8 +412,8 @@ if not install_to_efi:
             sys.exit(0)
         to_dl = [k for k in ("AirportItlwm", "BlueToolFixup") if k in releases]
     print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
-    fc = prompt_line(f"  {C_INF}Choose build flavor [0-2, default 1]:{C_RST} ")
-    if fc not in ("", "1", "2"):
+    fc = prompt_choice(f"  {C_INF}Choose build flavor [0-2, default 1]:{C_RST} ", ["0", "1", "2"], default="1")
+    if fc == "0":
         print(f"  {C_DIM}Cancelled.{C_RST}")
         sys.exit(0)
     flavor = "Debug" if fc == "2" else "Release"
@@ -399,9 +443,9 @@ path_opt = len(efi_candidates) + 2
 print(f"  {C_PRI}{mount_opt}){C_RST} Mount an unmounted EFI partition {C_DIM}(diskutil){C_RST}")
 print(f"  {C_PRI}{path_opt}){C_RST} Enter custom path to EFI/OC/config.plist")
 print(f"  {C_DIM}0) Cancel{C_RST}")
-pick = prompt_line(f"  {C_INF}Choose [0-{path_opt}]:{C_RST} ")
+pick = prompt_choice(f"  {C_INF}Choose [0-{path_opt}]:{C_RST} ", [str(i) for i in range(0, path_opt + 1)], default="0")
 cfg_path = ""
-if pick == "0" or not pick or not pick.isdigit():
+if pick == "0":
     print(f"  {C_DIM}Cancelled.{C_RST}")
     sys.exit(0)
 pick_n = int(pick)
@@ -415,8 +459,9 @@ elif pick_n == mount_opt:
         sys.exit(1)
     for i, dev in enumerate(esps, 1):
         print(f"  {C_PRI}{i}){C_RST} /dev/{dev}")
-    dp = prompt_line(f"  {C_INF}Mount which EFI partition [0-{len(esps)}, 0=Cancel]:{C_RST} ")
-    if not dp.isdigit() or not (1 <= int(dp) <= len(esps)):
+    dp = prompt_choice(f"  {C_INF}Mount which EFI partition [0-{len(esps)}, 0=Cancel]:{C_RST} ", [str(i) for i in range(0, len(esps) + 1)], default="0")
+    if dp == "0":
+        print(f"  {C_DIM}Cancelled.{C_RST}")
         sys.exit(0)
     dev = esps[int(dp) - 1]
     rc = subprocess.run(["/usr/bin/sudo", "/usr/sbin/diskutil", "mount", dev]).returncode
@@ -587,8 +632,11 @@ if not to_install and not active_conflicts and not active_blocks and not kbound_
 
 flavor = "Release"
 if any(k in to_install for k in ("AirportItlwm.kext", "BlueToolFixup.kext")) and not all(find_local_kext(k) for k in to_install if k in ("AirportItlwm.kext", "BlueToolFixup.kext")):
-    print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}")
-    fc = prompt_line(f"  {C_INF}Build flavor for wireless kexts [1-2, default 1]:{C_RST} ")
+    print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
+    fc = prompt_choice(f"  {C_INF}Build flavor for wireless kexts [0-2, default 1]:{C_RST} ", ["0", "1", "2"], default="1")
+    if fc == "0":
+        print(f"  {C_DIM}Cancelled.{C_RST}")
+        sys.exit(0)
     flavor = "Debug" if fc == "2" else "Release"
 
 # 5. boot-args prompt (3 options + 255-byte safety guard)
@@ -602,7 +650,7 @@ print(f"  {C_DIM}Current ({len(cur_args.encode('utf-8'))}/255 bytes): {cur_args 
 print(f"  {C_PRI}1){C_RST} Enable AWDL / AirDrop / Instant Hotspot  {C_DIM}(add -itlawdl){C_RST}")
 print(f"  {C_PRI}2){C_RST} Disable AWDL                             {C_DIM}(remove -itlawdl){C_RST}")
 print(f"  {C_PRI}3){C_RST} Keep current boot-args                   {C_DIM}(no change){C_RST}")
-ba_choice = prompt_line(f"  {C_INF}Choose boot-args option [1-3, default 3]:{C_RST} ")
+ba_choice = prompt_choice(f"  {C_INF}Choose boot-args option [1-3, default 3]:{C_RST} ", ["1", "2", "3"], default="3")
 
 new_args = cur_args
 ba_action = "keep"
@@ -989,6 +1037,7 @@ show_tui_menu() {
         a7='    =%##*=------++*%%*=:  '
         a8='     =*#####%%%#*+=:.     '
     fi
+    local menu_err=""
     while true; do
         clear_screen
         printf '\n'
@@ -999,7 +1048,13 @@ show_tui_menu() {
         printf '  %s   %s2)%s Quick pulse check  %s(diagnose & 1-key EFI fix)%s\n' "$a5" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
         printf '  %s   %s3)%s Install / update   %s(smart EFI, backup & order)%s\n' "$a6" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
         printf '  %s   %s4)%s Dump IO80211 ABI   %s(no KDK, for new macOS)%s\n' "$a7" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s   %s0)%s %sBye%s\n\n\n' "$a8" "$C_DIM" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s0)%s %sBye%s\n\n' "$a8" "$C_DIM" "$C_RST" "$C_DIM" "$C_RST"
+        if [ -n "$menu_err" ]; then
+            printf '  %s[WARN]%s %s\n' "$C_WRN" "$C_RST" "$menu_err"
+            menu_err=""
+        else
+            printf '\n'
+        fi
         printf '  %sChoose [0-4]:%s ' "$C_INF" "$C_RST"
         IFS= read -r answer || exit 0
         case "$answer" in
@@ -1021,21 +1076,25 @@ show_tui_menu() {
                 run_health_check
                 printf '\n  %s1)%s Install / repair in EFI   %s2)%s Dump IO80211 ABI   %s0) Back%s\n' \
                     "$C_PRI" "$C_RST" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
-                if [ "${health_issues:-0}" -gt 0 ]; then
-                    printf '  %s[TIP]%s Issues found — choose %s[0-2, default 0]%s: ' "$C_WRN" "$C_RST" "$C_INF" "$C_RST"
-                else
-                    printf '  %sChoose [0-2, default 0]:%s ' "$C_INF" "$C_RST"
-                fi
-                IFS= read -r next_act || exit 0
-                case "$next_act" in
-                    1) clear_screen; run_efi_installer; ui_pause ;;
-                    2) clear_screen; run_abi_snapshot; ui_pause ;;
-                esac
+                while true; do
+                    if [ "${health_issues:-0}" -gt 0 ]; then
+                        printf '  %s[TIP]%s Issues found — choose %s[0-2, default 0]%s: ' "$C_WRN" "$C_RST" "$C_INF" "$C_RST"
+                    else
+                        printf '  %sChoose [0-2, default 0]:%s ' "$C_INF" "$C_RST"
+                    fi
+                    IFS= read -r next_act || exit 0
+                    case "${next_act:-0}" in
+                        0) break ;;
+                        1) clear_screen; run_efi_installer; ui_pause; break ;;
+                        2) clear_screen; run_abi_snapshot; ui_pause; break ;;
+                        *) printf '  %s[WARN]%s Invalid choice — pick 0, 1 or 2.\n' "$C_WRN" "$C_RST" ;;
+                    esac
+                done
                 ;;
             3) clear_screen; run_efi_installer; ui_pause ;;
             4) clear_screen; run_abi_snapshot; ui_pause ;;
             0) clear_screen; exit 0 ;;
-            *) printf '  %sPick 0, 1, 2, 3 or 4.%s\n' "$C_WRN" "$C_RST"; /bin/sleep 1 ;;
+            *) menu_err="Invalid choice — pick 0, 1, 2, 3 or 4." ;;
         esac
     done
 }
@@ -1318,13 +1377,93 @@ case "$focus" in
 esac
 printf '  %sType a short event label + Enter to timestamp it, or press empty Enter to finish.%s\n' "$C_INF" "$C_RST"
 printf '  %sExamples: hotspot-selected, bluetooth-off, hotspot-gone, watch-sleep-focus-on/off%s\n\n' "$C_DIM" "$C_RST"
-record_end=$((SECONDS + 120))
-while [ "$SECONDS" -lt "$record_end" ]; do
-    IFS= read -r -t "$((record_end - SECONDS))" marker || break
-    [ -n "$marker" ] || break
-    printf 'Event: %s %s\n' "$(stamp)" "$marker" >> "$work/attempt.txt"
-    printf '  %s[MARK]%s %s\n' "$C_PRI" "$C_RST" "$marker"
-done
+if [ -t 0 ] && [ -t 1 ]; then
+    C_RST="$C_RST" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" \
+    /usr/bin/python3 - "$work/attempt.txt" 180 <<'PY'
+import datetime, os, select, sys, termios, time, tty
+
+attempt_path = sys.argv[1]
+duration = int(sys.argv[2])
+C_RST = os.environ.get("C_RST", "")
+C_DIM = os.environ.get("C_DIM", "")
+C_PRI = os.environ.get("C_PRI", "")
+C_INF = os.environ.get("C_INF", "")
+C_WRN = os.environ.get("C_WRN", "")
+
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+end_t = time.monotonic() + duration
+buf = []
+last_sec = -1
+
+def draw(rem):
+    col = C_WRN if rem <= 15 else C_INF
+    mm, ss = divmod(rem, 60)
+    text = "".join(buf)
+    sys.stdout.write(f"\r\033[2K  {col}[{mm:02d}:{ss:02d} left]{C_RST} {C_DIM}Event note (Enter to finish):{C_RST} {text}")
+    sys.stdout.flush()
+
+try:
+    tty.setraw(fd)
+    while True:
+        rem = int(end_t - time.monotonic() + 0.999)
+        if rem <= 0:
+            sys.stdout.write(f"\r\033[2K  {C_WRN}[TIME]{C_RST} 3-minute recording window completed.\r\n")
+            sys.stdout.flush()
+            break
+        if rem != last_sec:
+            draw(rem)
+            last_sec = rem
+        if not select.select([fd], [], [], 0.2)[0]:
+            continue
+        b = os.read(fd, 1)
+        if not b or b == b"\x03":
+            sys.stdout.write("\r\n")
+            sys.stdout.flush()
+            break
+        if b == b"\x1b":
+            if select.select([fd], [], [], 0.05)[0]:
+                os.read(fd, 8)
+            continue
+        if b in (b"\r", b"\n"):
+            marker = "".join(buf).strip()
+            buf.clear()
+            if not marker:
+                sys.stdout.write("\r\033[2K")
+                sys.stdout.flush()
+                break
+            now = datetime.datetime.now().astimezone()
+            with open(attempt_path, "a") as f:
+                f.write(f"Event: {now.strftime('%Y-%m-%d %H:%M:%S %z')} {marker}\n")
+            sys.stdout.write(f"\r\033[2K  {C_PRI}[MARK]{C_RST} {C_DIM}{now.strftime('%H:%M:%S')}{C_RST}  {marker}\r\n")
+            sys.stdout.flush()
+            last_sec = -1
+            continue
+        if b in (b"\x7f", b"\x08"):
+            if buf:
+                buf.pop()
+                draw(rem)
+            continue
+        first = b[0]
+        if first >= 0x80:
+            need = 1 if (first & 0xE0) == 0xC0 else (2 if (first & 0xF0) == 0xE0 else 3)
+            b += os.read(fd, need)
+        ch = b.decode("utf-8", "ignore")
+        if ch and ch >= " ":
+            buf.append(ch)
+            draw(rem)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+PY
+else
+    record_end=$((SECONDS + 180))
+    while [ "$SECONDS" -lt "$record_end" ]; do
+        IFS= read -r -t "$((record_end - SECONDS))" marker || break
+        [ -n "$marker" ] || break
+        printf 'Event: %s %s\n' "$(stamp)" "$marker" >> "$work/attempt.txt"
+        printf '  %s[MARK]%s %s\n' "$C_PRI" "$C_RST" "$marker"
+    done
+fi
 printf '  %s[INFO]%s Recording finished. Saving final snapshot, anonymizing & zipping ...\n' "$C_INF" "$C_RST"
 if /bin/kill -0 "$stream_pid" 2>/dev/null; then
     printf 'Unified log stream (%s) remained active through the recording window.\n' "$stream_level" >> "$work/attempt.txt"
