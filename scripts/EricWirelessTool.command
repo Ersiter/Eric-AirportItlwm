@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# R21 - Eric Wireless Tool: TUI health check, release helper, and anonymized diagnostics collector.
+# Eric Wireless Tool: TUI health check, release helper, IO80211 ABI dumper, and anonymized diagnostics collector.
 export LC_ALL=C COPYFILE_DISABLE=1
 umask 077
 wireless_log_level=debug
@@ -16,16 +16,17 @@ os_major="${os_version%%.*}"
 arch_name="$(/usr/bin/uname -m)"
 base="$(cd -- "$(dirname "$0")" && pwd)" || exit 1
 
-if [ -t 1 ]; then
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     C_RST=$'\033[0m'
     C_BOLD=$'\033[1m'
     C_DIM=$'\033[2m'
-    C_RED=$'\033[31m'
-    C_GRN=$'\033[32m'
-    C_YLW=$'\033[33m'
-    C_CYN=$'\033[36m'
+    # Project theme blue & colorblind-safe (Okabe-Ito inspired: blue / amber / vermilion)
+    C_PRI=$'\033[1;38;5;39m'   # bold theme azure (title, action keys, [OK])
+    C_INF=$'\033[38;5;38m'     # teal-blue ([INFO], subtle accents)
+    C_WRN=$'\033[1;38;5;214m'  # amber-orange ([WARN], high contrast vs blue)
+    C_ERR=$'\033[1;38;5;203m'  # vermilion ([CONFLICT], [ERR])
 else
-    C_RST='' C_BOLD='' C_DIM='' C_RED='' C_GRN='' C_YLW='' C_CYN=''
+    C_RST='' C_BOLD='' C_DIM='' C_PRI='' C_INF='' C_WRN='' C_ERR=''
 fi
 
 clear_screen() {
@@ -46,9 +47,9 @@ recommended_wifi_target() {
 
 run_health_check() {
     local kexts boot_args bt_info wifi_info root_props
-    local ok="${C_GRN}[OK]${C_RST}" warn="${C_YLW}[WARN]${C_RST}" bad="${C_RED}[CONFLICT]${C_RST}" info="${C_CYN}[INFO]${C_RST}"
+    local ok="${C_PRI}[OK]${C_RST}" warn="${C_WRN}[WARN]${C_RST}" bad="${C_ERR}[CONFLICT]${C_RST}" info="${C_INF}[INFO]${C_RST}"
 
-    printf '%s=== Health Check (read-only) ===%s\n' "$C_BOLD" "$C_RST"
+    printf '%s=== Health Check (read-only) ===%s\n' "$C_PRI" "$C_RST"
     printf '  %s System: macOS %s (%s) | %s\n' "$info" "$os_version" "$boot_build" "$arch_name"
     printf '  %s Recommended Wi-Fi build: %s\n' "$info" "$(recommended_wifi_target)"
     printf '  %s Recommended Bluetooth:   Eric-BlueToolFixup (latest)\n' "$info"
@@ -134,11 +135,11 @@ run_health_check() {
 
 run_release_downloader() {
     if [ ! -w "$base" ]; then
-        printf '%sError: %s is not writable. Move this command to a writable folder first.%s\n' "$C_RED" "$base" "$C_RST"
+        printf '%sError: %s is not writable. Move this command to a writable folder first.%s\n' "$C_ERR" "$base" "$C_RST"
         return 1
     fi
     local flavor outdir
-    printf '%s=== Download Latest Releases (no EFI write) ===%s\n' "$C_BOLD" "$C_RST"
+    printf '%s=== Download Latest Releases (no EFI write) ===%s\n' "$C_PRI" "$C_RST"
     printf '  1) Release (daily use)\n  2) Debug (diagnostic logs)\n  Choose [1-2, default 1]: '
     IFS= read -r flavor || return 0
     case "${flavor:-1}" in
@@ -188,28 +189,207 @@ PY
     printf '  (Disable IntelBTPatcher.kext and IntelBluetoothInjector.kext.)\n'
 }
 
+run_abi_snapshot() {
+    if [ ! -w "$base" ]; then
+        printf '%sError: %s is not writable. Move this command to a writable folder first.%s\n' "$C_ERR" "$base" "$C_RST"
+        return 1
+    fi
+    local kc="/System/Library/KernelCollections/BootKernelExtensions.kc"
+    if [ ! -r "$kc" ]; then
+        printf '%sError: %s not readable on this system.%s\n' "$C_ERR" "$kc" "$C_RST"
+        return 1
+    fi
+    local outzip="$base/EricWireless-ABI-${os_version}-${boot_build}.zip"
+    local tmpdir
+    tmpdir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/EricWirelessABI.XXXXXX")" || return 1
+    printf '%s=== IO80211 ABI Snapshot (no KDK, no sudo) ===%s\n' "$C_PRI" "$C_RST"
+    printf '  Reading %s ...\n' "$kc"
+    if /usr/bin/python3 - "$kc" "$tmpdir" "$os_version" "$boot_build" "$arch_name" <<'PY'
+import bisect, os, re, struct, sys
+
+kc_path, outdir, os_ver, build, arch = sys.argv[1:6]
+kc = open(kc_path, "rb").read()
+
+off0 = 0
+if struct.unpack(">I", kc[:4])[0] == 0xcafebabe:
+    n = struct.unpack(">I", kc[4:8])[0]
+    for i in range(n):
+        cpu, _sub, off, _size, _al = struct.unpack(">5I", kc[8 + 20 * i:28 + 20 * i])
+        if cpu == 0x01000007:
+            off0 = off
+            break
+    else:
+        raise SystemExit("No x86_64 slice in BootKernelExtensions.kc")
+
+magic, cpu, _sub, _ftype, ncmds, _sz, _fl, _res = struct.unpack_from("<8I", kc, off0)
+if magic != 0xfeedfacf or cpu != 0x01000007:
+    raise SystemExit("Unsupported BootKernelExtensions.kc Mach-O header")
+
+outer_segs, entries = [], {}
+p = off0 + 32
+for _ in range(ncmds):
+    cmd, cs = struct.unpack_from("<II", kc, p)
+    if cmd == 0x19:
+        name = kc[p + 8:p + 24].split(b"\0")[0].decode("utf-8", "replace")
+        vm, vs, fo, fs = struct.unpack_from("<4Q", kc, p + 24)
+        outer_segs.append((name, vm, vs, off0 + fo, fs))
+    elif cmd == 0x80000035:
+        vm, fo, stroff, _ = struct.unpack_from("<QQII", kc, p + 8)
+        end = kc.index(b"\0", p + stroff)
+        entries[kc[p + stroff:end].decode("utf-8", "replace")] = (vm, off0 + fo)
+    p += cs
+
+targets = {
+    "com.apple.kernel",
+    "com.apple.iokit.IO80211Family",
+    "com.apple.iokit.IO80211FamilyLegacy",
+    "com.apple.iokit.IONetworkingFamily",
+    "com.apple.iokit.IOSkywalkFamily",
+}
+by_addr, io_syms = {}, []
+for ename, (_vm, fo) in entries.items():
+    if ename not in targets:
+        continue
+    m, _c, _s, _ft, nc, _, _, _ = struct.unpack_from("<8I", kc, fo)
+    if m != 0xfeedfacf:
+        continue
+    q, symtab = fo + 32, None
+    for _ in range(nc):
+        cmd, cs = struct.unpack_from("<II", kc, q)
+        if cmd == 0x2:
+            symtab = struct.unpack_from("<4I", kc, q + 8)
+        q += cs
+    if not symtab:
+        continue
+    symoff, nsyms, stroff, _ = symtab
+    symoff += off0
+    stroff += off0
+    for i in range(nsyms):
+        n_strx, n_type, _n_sect, _desc, n_value = struct.unpack_from("<IBBHQ", kc, symoff + 16 * i)
+        if not (n_type & 0xe0) and (n_type & 0x0e) == 0x0e and n_value:
+            end = kc.index(b"\0", stroff + n_strx)
+            nm = kc[stroff + n_strx:end].decode("utf-8", "replace")
+            if nm:
+                by_addr.setdefault(n_value, nm)
+                if "IO80211Family" in ename:
+                    io_syms.append((n_value, nm))
+
+if not io_syms:
+    raise SystemExit("IO80211Family not found in BootKernelExtensions.kc")
+
+io_syms.sort()
+addrs = [a for a, _ in io_syms]
+base_vm = min(vm for _, vm, vs, _, _ in outer_segs if vs > 0)
+
+def va_to_fo(va):
+    for _n, vm, vs, fo, fs in outer_segs:
+        if vm <= va < vm + min(vs, fs or vs):
+            return fo + (va - vm)
+    return None
+
+want = re.compile(r"^IO80211(Controller|InfraProtocol|AWDLProtocol|SapProtocol|Interface|VirtualInterface)$")
+dumped = 0
+for a, nm in io_syms:
+    if not nm.startswith("__ZTV"):
+        continue
+    m = re.match(r"(\d+)(\w+)", nm[5:])
+    if not m:
+        continue
+    cname = m.group(2)[:int(m.group(1))]
+    if not want.match(cname):
+        continue
+    idx = bisect.bisect_right(addrs, a)
+    nxt = addrs[idx] if idx < len(addrs) else a + 16
+    total = (nxt - a) // 8
+    rows = ["-", "-"]
+    unresolved = 0
+    for k in range(2, total):
+        fo = va_to_fo(a + 8 * k)
+        if fo is None:
+            rows.append("-")
+            continue
+        raw = struct.unpack_from("<Q", kc, fo)[0]
+        if raw == 0:
+            rows.append("-")
+            continue
+        tgt = raw if (raw >> 48) == 0xffff else (base_vm + (raw & 0x3fffffff))
+        sym = by_addr.get(tgt)
+        if not sym:
+            unresolved += 1
+            sym = f"@0x{tgt:x}"
+        rows.append(sym)
+    while len(rows) > 2 and rows[-1] == "-":
+        rows.pop()
+    with open(os.path.join(outdir, f"{cname}.vtable.txt"), "w") as f:
+        f.write(f"# {cname}: {len(rows)} slots (0x{8 * len(rows):x} bytes)\n")
+        for k, s in enumerate(rows):
+            f.write(f"{k}\t0x{8 * k:x}\t{s}\n")
+    print(f"  [OK] {cname}: {len(rows) - 2} slots (unresolved={unresolved})")
+    dumped += 1
+
+with open(os.path.join(outdir, "system.txt"), "w") as f:
+    f.write(f"macOS {os_ver} ({build}) {arch}\n")
+    f.write(f"classes={dumped}\n")
+
+if dumped == 0:
+    raise SystemExit("No IO80211 vtables dumped")
+PY
+    then
+        /bin/rm -f "$outzip"
+        (cd "$tmpdir" && /usr/bin/zip -qr "$outzip" .)
+        /bin/rm -rf "$tmpdir"
+        printf '\n  %s[OK]%s Saved: %s\n' "$C_PRI" "$C_RST" "$outzip"
+        printf '  Safe to attach directly to a GitHub Issue (contains only Apple IO80211 vtable symbols).\n'
+    else
+        /bin/rm -rf "$tmpdir"
+        printf '  %s[ERR]%s Failed to dump IO80211 ABI snapshot.\n' "$C_ERR" "$C_RST"
+        return 1
+    fi
+}
+
 show_tui_menu() {
-    local title subline
-    title="Eric Wireless Tool (R21)"
-    subline="macOS $os_version ($boot_build) | $arch_name | log: $wireless_log_level"
+    local subline
+    subline="macOS $os_version ($boot_build) | $arch_name | $wireless_log_level"
+    local a1 a2 a3 a4 a5 a6 a7 a8
+    if [ -n "$C_PRI" ]; then
+        a1=$'         \033[38;5;44m:-\033[38;5;39m+**##\033[38;5;33m###\033[38;5;27m#*\033[38;5;33m+:   \033[0m'
+        a2=$'     \033[38;5;44m:=*%\033[38;5;39m%%#*\033[38;5;33m*+++\033[38;5;27m+**\033[38;5;33m##+   \033[0m'
+        a3=$'  \033[38;5;44m.=#%*\033[38;5;39m+-:.    \033[38;5;44m..-\033[38;5;38m=\033[38;5;39m###\033[38;5;44m-\033[38;5;49m.  \033[0m'
+        a4=$' \033[38;5;44m=%\033[38;5;39m*\033[38;5;44m-.    .-=*#%#\033[38;5;38m#\033[38;5;44m%%\033[38;5;38m##\033[38;5;43m#%\033[38;5;49m*:\033[0m'
+        a5=$'\033[38;5;39m+\033[38;5;33m#\033[38;5;27m*=-:\033[38;5;39m.\033[38;5;44m=*%\033[38;5;39m%####+=:    \033[38;5;43m:#\033[38;5;49m%%\033[0m'
+        a6=$'\033[38;5;33m:\033[38;5;27m=+**\033[38;5;39m#\033[38;5;44m%%\033[38;5;39m#*==-.     \033[38;5;49m.:=*%*:\033[0m'
+        a7=$'    \033[38;5;39m=%##*=----\033[38;5;44m--++*%\033[38;5;49m%*=:  \033[0m'
+        a8=$'     \033[38;5;39m=*#####\033[38;5;44m%%%#*+=:.     \033[0m'
+    else
+        a1='         :-+**######*+:   '
+        a2='     :=*%%%#**++++**##+   '
+        a3='  .=#%*+-:.    ..-=###-.  '
+        a4=' =%*-.    .-=*#%##%%###%*:'
+        a5='+#*=-:.=*%%####+=:    :#%%'
+        a6=':=+**#%%#*==-.     .:=*%*:'
+        a7='    =%##*=------++*%%*=:  '
+        a8='     =*#####%%%#*+=:.     '
+    fi
     while true; do
         clear_screen
-        printf '%s+----------------------------------------------------------+%s\n' "$C_CYN" "$C_RST"
-        printf '%s|%s  %s%-56s%s%s|%s\n' "$C_CYN" "$C_RST" "$C_BOLD" "$title" "$C_RST" "$C_CYN" "$C_RST"
-        printf '%s|%s  %s%-56s%s%s|%s\n' "$C_CYN" "$C_RST" "$C_DIM" "$subline" "$C_RST" "$C_CYN" "$C_RST"
-        printf '%s+----------------------------------------------------------+%s\n' "$C_CYN" "$C_RST"
-        printf '  %s1)%s Collect diagnostics %s(Wi-Fi, AirDrop, Hotspot & BT)%s\n' "$C_BOLD" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s2)%s Health check %s(read-only)%s\n' "$C_BOLD" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s3)%s Download latest Releases %s(no EFI write)%s\n' "$C_BOLD" "$C_RST" "$C_DIM" "$C_RST"
-        printf '  %s0)%s Exit\n\n' "$C_BOLD" "$C_RST"
-        printf 'Choose [0-3]: '
+        printf '\n'
+        printf '  %s   %sEric Wireless Tool%s\n' "$a1" "$C_PRI" "$C_RST"
+        printf '  %s   %s%s%s\n' "$a2" "$C_DIM" "$subline" "$C_RST"
+        printf '  %s   %s--------------------------------------------------%s\n' "$a3" "$C_INF" "$C_RST"
+        printf '  %s   %s1)%s Grab bug logs      %s(Wi-Fi, AirDrop, Hotspot & BT)%s\n' "$a4" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s2)%s Quick pulse check  %s(read-only)%s\n' "$a5" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s3)%s Fetch fresh kexts  %s(no EFI write)%s\n' "$a6" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s4)%s Dump IO80211 ABI   %s(no KDK, for new macOS)%s\n' "$a7" "$C_PRI" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %s   %s0)%s %sBye%s\n\n\n' "$a8" "$C_DIM" "$C_RST" "$C_DIM" "$C_RST"
+        printf '  %sChoose [0-4]:%s ' "$C_INF" "$C_RST"
         IFS= read -r answer || exit 0
         case "$answer" in
             1) focus=all; break ;;
             2) clear_screen; run_health_check; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
             3) clear_screen; run_release_downloader; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
+            4) clear_screen; run_abi_snapshot; printf '\nPress Enter to return to menu...'; IFS= read -r _ || exit 0 ;;
             0) clear_screen; exit 0 ;;
-            *) printf '%sPlease choose 0, 1, 2 or 3.%s\n' "$C_YLW" "$C_RST"; /bin/sleep 1 ;;
+            *) printf '  %sPick 0, 1, 2, 3 or 4.%s\n' "$C_WRN" "$C_RST"; /bin/sleep 1 ;;
         esac
     done
 }
@@ -220,8 +400,9 @@ case "${1:-}" in
     --wireless)  focus=all ;;
     --bluetooth) focus=bluetooth ;;
     --check)     run_health_check; exit 0 ;;
+    --abi)       run_abi_snapshot; exit 0 ;;
     "")          show_tui_menu ;;
-    *)           echo "Usage: $0 [--all | --wireless | --bluetooth | --check]"; exit 1 ;;
+    *)           echo "Usage: $0 [--all | --wireless | --bluetooth | --check | --abi]"; exit 1 ;;
 esac
 
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
@@ -392,7 +573,7 @@ echo "Eric Wireless Diagnostics (R21) — outputs are automatically anonymized f
 printf 'Describe the problem (and sending device for AirDrop/Hotspot): '
 IFS= read -r problem
 printf '%s\n' "$problem" > "$work/attempt.txt"
-C_RST='' C_BOLD='' C_DIM='' C_RED='' C_GRN='' C_YLW='' C_CYN='' run_health_check > "$work/health-check.txt" 2>&1
+C_RST='' C_BOLD='' C_DIM='' C_PRI='' C_INF='' C_WRN='' C_ERR='' run_health_check > "$work/health-check.txt" 2>&1
 echo "Saving initial interface state..."
 save_snapshot before 5
 bounded kernel_lines > "$work/kernel-before.txt" 2>&1
