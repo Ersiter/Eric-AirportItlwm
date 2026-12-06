@@ -159,6 +159,18 @@ pat = re.compile(r"(?<![\w])" + sym + r"(?![\w])") if symbol.replace("_", "").is
 quoted = re.compile(r'"[^"]*' + sym + r'[^"]*"')
 setprop = re.compile(r'setProperty\s*\(\s*"' + sym + r'"')
 writeop = re.compile(r"(\b" + sym + r"\s*(\+\+|--|[+\-*/%&|^]?=(?!=)))|((\+\+|--)\s*" + sym + r"\b)")
+member_access = re.compile(r"(->|\.)\s*" + sym)
+init_decl = re.compile(
+    r"^\s*(?:static|const|constexpr|inline|extern|volatile|signed|unsigned|long|short|"
+    r"auto|mutable|register|struct|class|enum|union|typedef)\b[^=;{}()]*\b" +
+    sym + r"\b\s*(\[[^\]]*\])?\s*=")
+init_decl_plain = re.compile(
+    r"^\s*[A-Za-z_][\w:<>,\s\*&]*\s+\b" + sym + r"\b\s*(\[[^\]]*\])?\s*=")
+enum_member = re.compile(r"^\s*" + sym + r"\s*=\s*[^;]*,\s*(//.*)?$")
+define_line = re.compile(r"^\s*#\s*define\s+" + sym + r"\b")
+tag_decl = re.compile(r"^\s*(?:typedef\s+)?(?:struct|class|enum|union)\s+" +
+                      sym + r"\s*[;{:}]")
+typedef_decl = re.compile(r"^\s*typedef\b[^;]*\b" + sym + r"\b\s*(\[[^\]]*\])?\s*;")
 
 defs, writers, readers, calls = [], [], [], []
 
@@ -173,10 +185,16 @@ for raw in open(hits_path, errors="replace"):
         continue
     stripped = text.strip()
     is_definition = False
-    if re.search(r"\b(struct|class|enum|union|typedef)\b", text):
+    has_member_access = bool(member_access.search(text))
+    if ((init_decl.match(text) or init_decl_plain.match(text)) and
+            not has_member_access):
+        is_definition = True
+    elif enum_member.match(text) or define_line.match(text):
+        is_definition = True
+    elif tag_decl.match(text) or typedef_decl.match(text):
         is_definition = True
     elif (re.match(r"^\s*[^=;{}()]*\b" + sym + r"\b\s*(\[[^\]]*\])?\s*;", text) and
-          not re.search(r"(->|\.)\s*" + sym, text) and
+          not has_member_access and
           not re.match(r"^\s*(return|if|for|while|switch|case|else)\b", stripped)):
         is_definition = True
     elif re.search(r"\b" + sym + r"\s*\(", text):
