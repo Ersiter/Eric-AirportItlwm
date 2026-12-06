@@ -179,9 +179,17 @@ run_health_check() {
     done
     for conflict in "com.zxystd.IntelBTPatcher:IntelBTPatcher (conflicts with Eric-BlueToolFixup)" \
                     "com.zxystd.IntelBluetoothInjector:IntelBluetoothInjector (deprecated on macOS 12+)" \
-                    "com.zxystd.itlwm:itlwm (conflicts with AirportItlwm)"; do
+                    "com.zxystd.itlwm:itlwm (conflicts with AirportItlwm)" \
+                    "BTLEAdvFixup:BTLEAdvFixup (conflicts with Eric-BlueToolFixup)" \
+                    "as.lvs1974.BT4LEContinuityFixup:BT4LEContinuityFixup (conflicts with Eric-BlueToolFixup)" \
+                    "as.acidanthera.BrcmPatchRAM:BrcmPatchRAM (Broadcom BT stack)" \
+                    "as.acidanthera.BrcmFirmwareStore:BrcmFirmwareData/Repo (Broadcom BT stack)" \
+                    "as.acidanthera.BrcmBluetoothInjector:BrcmBluetoothInjector (deprecated Broadcom BT)" \
+                    "as.lvs1974.AirportBrcmFixup:AirportBrcmFixup (Broadcom Wi-Fi stack)" \
+                    "com.apple.iokit.IO80211FamilyLegacy:IO80211FamilyLegacy (OCLP legacy Wi-Fi stack)" \
+                    "ForbiddenItlwm:ForbiddenItlwm (conflicts with Eric-AirportItlwm)"; do
         local cid="${conflict%%:*}" cmsg="${conflict##*:}"
-        if printf '%s\n' "$kexts" | /usr/bin/grep -q "$cid"; then
+        if printf '%s\n' "$kexts" | /usr/bin/grep -qi "$cid"; then
             printf '  %s %s is loaded — disable it in config.plist!\n' "$bad" "$cmsg"
             health_issues=$((health_issues + 1))
         fi
@@ -450,7 +458,51 @@ kernel_add = plist.setdefault("Kernel", {}).setdefault("Add", [])
 by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
 
 REQUIRED = ["Lilu.kext", "IntelBluetoothFirmware.kext", "BlueToolFixup.kext", "AirportItlwm.kext"]
-CONFLICTS = {"IntelBTPatcher.kext", "IntelBluetoothInjector.kext", "itlwm.kext"}
+# Exact-name wireless/Bluetooth kexts that conflict with Eric-AirportItlwm + Eric-BlueToolFixup
+CONFLICT_EXACT = {
+    "IntelBTPatcher.kext",
+    "IntelBluetoothInjector.kext",
+    "itlwm.kext",
+    "BTLEAdvFixup.kext",
+    "BT4LEContinuityFixup.kext",
+    "BrcmPatchRAM.kext",
+    "BrcmPatchRAM2.kext",
+    "BrcmPatchRAM3.kext",
+    "BrcmFirmwareData.kext",
+    "BrcmFirmwareRepo.kext",
+    "BrcmBluetoothInjector.kext",
+    "BrcmBluetoothInjectorLegacy.kext",
+    "BrcmNonPatchRAM.kext",
+    "BrcmNonPatchRAM2.kext",
+    "Ath3kBT.kext",
+    "Ath3kBTInjector.kext",
+    "AirportBrcmFixup.kext",
+    "AirPortBrcm4360_Injector.kext",
+    "AirPortBrcmNIC_Injector.kext",
+    "IO80211FamilyLegacy.kext",
+    "AirPortBrcmNIC.kext",
+    "IOSkywalkFamily.kext",
+    "IO80211ElCap.kext",
+    "HS80211Family.kext",
+    "AirPortAtheros40.kext",
+}
+CONFLICT_BLOCKS = {
+    "com.apple.iokit.IOSkywalkFamily",
+}
+
+def is_conflicting_add(entry):
+    bp = entry.get("BundlePath", "")
+    bn = os.path.basename(bp)
+    bn_low = bn.lower()
+    if bn in CONFLICT_EXACT:
+        return True
+    # Sub-plugins inside legacy/Broadcom Wi-Fi bundles (e.g. IO80211FamilyLegacy.kext/Contents/PlugIns/...)
+    if any(parent in bp for parent in ("IO80211FamilyLegacy.kext/", "AirportBrcmFixup.kext/")):
+        return True
+    # Duplicate/renamed AirportItlwm or ForbiddenItlwm variants (keep only canonical AirportItlwm.kext)
+    if (bn_low.startswith("airportitlwm") and bn != "AirportItlwm.kext") or "forbiddenitlwm" in bn_low:
+        return True
+    return False
 
 present_on_disk = {k: os.path.isdir(os.path.join(kexts_dir, k)) for k in REQUIRED}
 in_place_mode = all(present_on_disk.values()) and all(k in by_name for k in REQUIRED)
@@ -462,10 +514,14 @@ else:
     missing = [k for k in REQUIRED if not present_on_disk[k] or k not in by_name]
     print(f"  {C_WRN}[INFO]{C_RST} Mode: {C_BOLD}Fresh / dependency completion{C_RST} {C_DIM}(missing: {', '.join(missing)}){C_RST}")
 
-# Check conflicts & order
-active_conflicts = [e.get("BundlePath", "") for e in kernel_add if os.path.basename(e.get("BundlePath", "")) in CONFLICTS and e.get("Enabled", False)]
+# Check conflicts in Kernel -> Add and Kernel -> Block (e.g. OCLP IOSkywalkFamily block)
+active_conflicts = [e.get("BundlePath", "") for e in kernel_add if is_conflicting_add(e) and e.get("Enabled", False)]
+kernel_block = plist.get("Kernel", {}).get("Block", [])
+active_blocks = [e.get("Identifier", "") for e in kernel_block if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False)]
 if active_conflicts:
-    print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable: {', '.join(active_conflicts)}")
+    print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable Kernel->Add: {', '.join(active_conflicts)}")
+if active_blocks:
+    print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable Kernel->Block: {', '.join(active_blocks)}")
 
 cur_idx = [i for k in REQUIRED for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) == k]
 order_ok = (len(cur_idx) == len(REQUIRED) and cur_idx == sorted(cur_idx))
@@ -483,7 +539,7 @@ for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", 
             continue
         to_install.append(k)
 
-if not to_install and not active_conflicts and order_ok:
+if not to_install and not active_conflicts and not active_blocks and order_ok:
     print(f"  {C_PRI}[OK]{C_RST} Core kexts, order, and conflict checks all look good.")
     ans = prompt_line(f"  {C_INF}Re-download & replace AirportItlwm / BlueToolFixup anyway? [y/N]:{C_RST} ").lower()
     if ans in ("y", "yes"):
@@ -535,7 +591,8 @@ if ba_action != "keep" and len(new_args.encode("utf-8")) > 255:
 print(f"\n  {C_INF}[Apply Plan]{C_RST}")
 print(f"  Target config : {C_DIM}{cfg_path}{C_RST}")
 print(f"  Kexts to write: {C_BOLD}{', '.join(to_install) if to_install else 'none (config repair only)'}{C_RST}")
-print(f"  Disable       : {C_WRN if active_conflicts else C_DIM}{', '.join(active_conflicts) if active_conflicts else 'none'}{C_RST}")
+disable_summary = active_conflicts + [f"Block:{b}" for b in active_blocks]
+print(f"  Disable       : {C_WRN if disable_summary else C_DIM}{', '.join(disable_summary) if disable_summary else 'none'}{C_RST}")
 print(f"  Order fix     : {'yes' if not order_ok else 'already valid'}")
 print(f"  boot-args     : {ba_action}")
 confirm = prompt_line(f"\n  {C_WRN}Apply these changes to EFI? (auto-backup created first) [y/N]:{C_RST} ").lower()
@@ -623,10 +680,14 @@ try:
         }
 
     for e in kernel_add:
-        bn = os.path.basename(e.get("BundlePath", ""))
-        if bn in CONFLICTS and e.get("Enabled", False):
+        if is_conflicting_add(e) and e.get("Enabled", False):
             e["Enabled"] = False
-            print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting kext: {bn}")
+            print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting kext: {e.get('BundlePath', '')}")
+
+    for e in kernel_block:
+        if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False):
+            e["Enabled"] = False
+            print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting Kernel->Block: {e.get('Identifier', '')}")
 
     by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
     for k in REQUIRED:
