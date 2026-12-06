@@ -49,7 +49,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
-所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。
+所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。AX221 不宣告 EHT；BE213/Killer 1735x 保留 EHT 但不宣告 UHB320；BE211/1775 保持两者。
 
 <a id="install"></a>
 
@@ -65,7 +65,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 参数 | 作用 |
 | --- | --- |
 | **`-itlawdl`** | 启用实验性 AWDL（包括 llw0）及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。 |
-| `itlwm_cc=XX` | 请求所在地的双字母国家码，实际可用信道仍受固件监管权限约束。 |
+| `itlwm_cc=XX` | 请求所在地的双字母国家码。在兼容的 IWX/IWM 固件上会使用 Intel OEM 测试模式 MCC 请求（受固件约 2 小时有效窗口与约 15 分钟冷却期限制，冷却期间会回落 `00` 且收不到信标；日常建议移除该参数，让 LAR 自动从周边 AP 学习国家码）。 |
 | `itlwm_he=0` | 在 WCL 目标上关闭 HE/EHT，固件支持时默认开启。 |
 | `-itlwpa2transition` | 可选地在符合条件的 WPA2/WPA3 过渡网络选择 WPA2 个人级，默认关闭，不适用于 6 GHz 与 MLO。 |
 | `itlwm_log=1` | 开启详细驱动日志，Debug 构建已包含详细日志。 |

@@ -119,7 +119,7 @@ S['en-US'] = dict(
     cards_h2='Supported cards',
     th_cards=['Generation', 'Cards', 'PCI device IDs (`8086:xxxx`)', 'HAL / firmware'],
     see_plist='see [Info.plist](plist)',
-    cards_p='The firmware for every card is built into the kext. For the BE family the hardware revision picks the firmware and the highest adapted API is tried first. Wi-Fi 7 "SC" (BE211/BE213, `6E70` `D240` `D340` `E340` `E440` `9327`) now identifies SC FM/WH and SC2 WH and selects their c107 firmware; the package ships no c102/c103/c106 fallback assets, SC2 FM, c108/c109 (LINK v9) and on-hardware validation remain future work. SC and SC2 publish no PNVM.',
+    cards_p='The firmware for every card is built into the kext. For the BE family the hardware revision picks the firmware and the highest adapted API is tried first. Wi-Fi 7 "SC" (BE211/BE213, `6E70` `D240` `D340` `E340` `E440` `9327`) now identifies SC FM/WH and SC2 WH and selects their c107 firmware; the package ships no c102/c103/c106 fallback assets, SC2 FM, c108/c109 (LINK v9) and on-hardware validation remain future work. SC and SC2 publish no PNVM. AX221 declares no EHT; BE213/Killer 1735x keeps EHT but no UHB320; BE211/1775 keep both.',
     install_h2='Install',
     steps=['Download the package for your macOS from [Releases](releases): `Tahoe-26.0-26.3` / '
      '`Tahoe-26.4-and-later` for macOS 26, `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later` for macOS 15.2 or '
@@ -137,7 +137,9 @@ S['en-US'] = dict(
     th_boot=['Argument', 'Effect'],
     boot=['Enable experimental AWDL, including llw0, and the firmware path selected for the adapter. On MLD cards this includes '
      'the standing GO.',
-     'Request the local two-letter country code. Firmware regulatory permissions still apply.',
+     'Request the local two-letter country code. On compatible IWX/IWM firmware this uses Intel\'s OEM '
+     'test-mode MCC request (firmware-enforced ~2-hour active window followed by a ~15-minute cooldown; '
+     'omit for daily use and let LAR learn the country from nearby APs).',
      'Disable HE/EHT on WCL targets. Enabled by default when firmware supports it.',
      'Opt in to WPA2-Personal selection on eligible WPA2/WPA3 transition networks. Off by default; excludes '
      '6 GHz and MLO.',
@@ -222,7 +224,7 @@ S['zh-Hans'] = dict(
     cards_h2='支持的网卡',
     th_cards=['代际', '型号', 'PCI 设备 ID（`8086:xxxx`）', '驱动层 / 固件'],
     see_plist='见 [Info.plist](plist)',
-    cards_p='所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。',
+    cards_p='所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。AX221 不宣告 EHT；BE213/Killer 1735x 保留 EHT 但不宣告 UHB320；BE211/1775 保持两者。',
     install_h2='安装',
     steps=['在 [Releases](releases) 下载对应系统的包：macOS 26 用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 及以上用 '
      '`Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later`，macOS 27 用 '
@@ -236,7 +238,9 @@ S['zh-Hans'] = dict(
     boot_h3='启动参数',
     th_boot=['参数', '作用'],
     boot=['启用实验性 AWDL（包括 llw0）及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。',
-     '请求所在地的双字母国家码，实际可用信道仍受固件监管权限约束。',
+     '请求所在地的双字母国家码。在兼容的 IWX/IWM 固件上会使用 Intel OEM 测试模式 MCC 请求（受固件约 2 小时'
+     '有效窗口与约 15 分钟冷却期限制，冷却期间会回落 `00` 且收不到信标；日常建议移除该参数，让 LAR 自动从周边 AP '
+     '学习国家码）。',
      '在 WCL 目标上关闭 HE/EHT，固件支持时默认开启。',
      '可选地在符合条件的 WPA2/WPA3 过渡网络选择 WPA2 个人级，默认关闭，不适用于 6 GHz 与 MLO。',
      '开启详细驱动日志，Debug 构建已包含详细日志。'],
