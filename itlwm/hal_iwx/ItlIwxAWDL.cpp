@@ -658,14 +658,26 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
      * ForbiddenItlwm Overlap 1 rule (AWDLListenerWidth.hpp, issue #26):
      * when STA is active on a different primary channel inside the same
      * 80 MHz block (e.g. STA ch 36 vs AWDL ch 44, or STA ch 157 vs AWDL
-     * ch 149) without STA link suspension (-itlawdlcoex), running the
-     * standing listener at 80 MHz starves discovery/airtime. Cap to 20 MHz
-     * for Overlap 1; use full 80 MHz when STA is outside the block, on the
-     * same primary channel, disconnected, or suspended via -itlawdlcoex.
+     * ch 149) without active transfer, keep the standing listener at 20 MHz
+     * so discovery is not starved. Once a transfer is active (either
+     * direction unicast/BA, active peer, LLW, or -itlawdlcoex), dynamically
+     * upgrade to full 80 MHz.
      */
+    const uint64_t nowUs = iwx_uptime_us();
+    const bool recentData =
+        (sc->sc_listener_last_data_us && nowUs >= sc->sc_listener_last_data_us &&
+         (nowUs - sc->sc_listener_last_data_us) < 3000000ULL) ||
+        (sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
+         (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL);
+    const bool transferActive = sc->sc_awdl_sta_link_suspended ||
+        sc->sc_awdl_low_latency != 0 ||
+        sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending ||
+        sc->sc_awdl_peer_added ||
+        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, iwx_awdl_zero_addr) ||
+        recentData;
     if (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
         ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
-        !sc->sc_awdl_sta_link_suspended) {
+        !transferActive) {
         const uint8_t staChan = ieee80211_chan2number(&ic, ic.ic_bss->ni_chan);
         if (staChan && staChan != chan) {
             for (unsigned i = 0; i < 4; i++) {
@@ -1345,6 +1357,8 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
         IEEE80211_ADDR_COPY(sc->sc_awdl_peer_target, peer);
         sc->sc_awdl_peer_error = 0;
     }
+    if (start)
+        sc->sc_listener_last_data_us = iwx_uptime_us();
     IEEE80211_ADDR_COPY(sc->sc_awdl_ba_peer, peer);
     sc->sc_awdl_ba_tid = tid;
     sc->sc_awdl_ba_ssn = ssn;
@@ -5577,7 +5591,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
-    sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_peer_rate_chan = 0;
     sc->sc_awdl_peer_rate_width = 0;
     sc->sc_awdl_peer_rate_ready = false;
@@ -5585,7 +5598,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     for (auto &peer : sc->sc_awdl_secondary)
         peer.rate_ready = peer.llw_rate_ready = 0;
     sc->sc_listener_candidate = 0;
-    sc->sc_listener_last_data_us = 0;
     sc->sc_listener_go = false;
     sc->sc_listener_ibss = false;
     sc->sc_listener_phy_owned = false;
