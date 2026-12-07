@@ -3286,6 +3286,10 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (ic && c && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[c])) return 131;
         if (!c) return 0;
         if (c <= 13) return 81;
+        if (ic && ic->ic_awdl_listener_chan == c &&
+            ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_80 &&
+            (c == 44 || c == 149))
+            return 128;
         if (c <= 48) return 115;
         if (c <= 64) return 118;
         if (c <= 144) return 121;

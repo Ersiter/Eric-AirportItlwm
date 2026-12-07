@@ -771,6 +771,7 @@ struct ieee80211com {
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);
     bool            (*ic_awdl_service_ba)(struct ieee80211com *);
     uint8_t         ic_awdl_listener_chan;  /* standing listener's channel, 0 = none */
+    uint8_t         ic_awdl_listener_width; /* standing listener's IEEE80211_CHAN_WIDTH_* */
     uint16_t        ic_awdl_listener_dwell_limit_tu; /* firmware session limit */
     uint8_t         ic_awdl_listener_rx_chan; /* separate AWDL discovery channel */
     uint8_t         ic_awdl_listener_tx_chan; /* management TX on the separate channel */

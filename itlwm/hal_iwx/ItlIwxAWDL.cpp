@@ -654,6 +654,26 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
             (ic.ic_channels[c].ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
             return;
     }
+    /*
+     * ForbiddenItlwm Overlap 1 rule (AWDLListenerWidth.hpp, issue #26):
+     * when STA is active on a different primary channel inside the same
+     * 80 MHz block (e.g. STA ch 36 vs AWDL ch 44, or STA ch 157 vs AWDL
+     * ch 149) without STA link suspension (-itlawdlcoex), running the
+     * standing listener at 80 MHz starves discovery/airtime. Cap to 20 MHz
+     * for Overlap 1; use full 80 MHz when STA is outside the block, on the
+     * same primary channel, disconnected, or suspended via -itlawdlcoex.
+     */
+    if (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
+        !sc->sc_awdl_sta_link_suspended) {
+        const uint8_t staChan = ieee80211_chan2number(&ic, ic.ic_bss->ni_chan);
+        if (staChan && staChan != chan) {
+            for (unsigned i = 0; i < 4; i++) {
+                if (staChan == block[i])
+                    return;
+            }
+        }
+    }
     width = IEEE80211_CHAN_WIDTH_80;
     center = chan == 149 ? 5775 : 5210;
 }
@@ -3735,8 +3755,27 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
     if (in == NULL && !sc->sc_use_mld_api)
         return EBUSY;
 
-    if (sc->sc_use_mld_api)
-        return kind == IWX_AWDL_ROC_CH6_COEX ? iwx_mld_aux_sta_add(sc, true) : iwx_mld_p2p_setup(sc);
+    if (sc->sc_use_mld_api) {
+        if (kind == IWX_AWDL_ROC_CH6_COEX) {
+            const int generation = sc->sc_generation;
+            if (!sc->sc_p2p_mac || !sc->sc_p2p_promisc || sc->sc_p2p_ext_disc ||
+                (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen)) {
+                err = iwx_mld_p2p_mac_cmd(sc,
+                    sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY : IWX_FW_CTXT_ACTION_ADD,
+                    true, false, true);
+                if (generation != sc->sc_generation)
+                    return ENXIO;
+                if (err)
+                    return err;
+                sc->sc_p2p_mac = 1;
+                sc->sc_p2p_promisc = 1;
+                sc->sc_p2p_ext_disc = 0;
+                sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
+            }
+            return iwx_mld_aux_sta_add(sc, true);
+        }
+        return iwx_mld_p2p_setup(sc);
+    }
     int wantPromisc = iwx_awdl_promisc_enabled() && ic->ic_awdl_want_data;
     if (!sc->sc_p2p_mac ||
         (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen) ||
@@ -3949,7 +3988,7 @@ iwx_awdl_p2p_address(const struct ieee80211com *ic, bool handle, uint8_t *addres
 /* iwl_mld_fill_mac_cmd_p2p_dev(), with the filters AWDL needs on top of the management frames. */
 int ItlIwx::
 iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
-    bool extendedDiscoverability)
+    bool extendedDiscoverability, bool handleAddr)
 {
     static_assert(offsetof(iwx_mld_mac_config_cmd, p2p_dev) == 36,
         "MLD P2P Device data offset");
@@ -3970,7 +4009,7 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
     cmd.mac_type = htole32(IWX_FW_MAC_TYPE_P2P_DEVICE);
     if (extendedDiscoverability)
         cmd.p2p_dev.is_disc_extended = htole32(1);
-    iwx_awdl_p2p_address(ic, extendedDiscoverability, cmd.local_mld_addr);
+    iwx_awdl_p2p_address(ic, extendedDiscoverability || handleAddr, cmd.local_mld_addr);
     if (ic->ic_flags & IEEE80211_F_HEON)
         cmd.nic_not_ack_enabled = htole32(
             (ic->ic_he_cap_elem.mac_cap_info[2] & IEEE80211_HE_MAC_CAP2_ACK_EN) ? 0 : 1);
@@ -5220,6 +5259,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_peer_rate_chan = chan;
     sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
+    ic->ic_awdl_listener_width = iwx_phy_context_width(ic, &sc->sc_listener_phy);
     {
         const uint8_t announce = iwx_awdl_go_home_channel(sc);
         ic->ic_awdl_announce_home_chan = announce && announce != 6 && chan == announce ? announce : 0;
@@ -5370,6 +5410,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_chan = 0;
+    sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_dwell_limit_tu = 0;
 
     const auto removeQueue = [&](int &qid, int sta, int tid) -> int {
@@ -5668,6 +5709,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
                 sc->sc_awdl_peer_rate_chan = want;
                 sc->sc_awdl_peer_rate_width = width;
                 ic->ic_awdl_listener_chan = want;
+                ic->ic_awdl_listener_width = width;
             }
             if (generation != sc->sc_generation)
                 return;
@@ -5777,6 +5819,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     }
     sc->sc_listener_chan = 0;
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_listener_width = 0;
     if (chan) {
         sc->sc_listener_phy.channel = &ic->ic_channels[chan];
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
@@ -5810,6 +5853,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             sc->sc_awdl_peer_rate_width = rateWidth;
         }
         ic->ic_awdl_listener_chan = chan;
+        ic->ic_awdl_listener_width = iwx_phy_context_width(ic, &sc->sc_listener_phy);
     } else {
         sc->sc_awdl_peer_rate_ready = false;
         sc->sc_awdl_peer_llw_rate_ready = false;
@@ -6028,6 +6072,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     ic->ic_awdl_roc_qid = queue;
     sc->sc_listener_chan = chan;
     ic->ic_awdl_listener_chan = chan;
+    ic->ic_awdl_listener_width = width;
     sc->sc_listener_width = width;
     sc->sc_awdl_rate_step = 0;
     sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;

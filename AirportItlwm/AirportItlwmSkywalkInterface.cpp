@@ -1232,6 +1232,45 @@ getHT_CAPABILITY(apple80211_ht_capability *d)
 }
 
 IOReturn AirportItlwmSkywalkInterface::
+getVHT_CAPABILITY(apple80211_vht_capability *d)
+{
+    static int awdl = -1;
+    if (awdl < 0)
+        awdl = itlAWDLEnabled() ? 1 : 0;
+    struct ieee80211com *ic = fHalService ? fHalService->get80211Controller() : NULL;
+    if (awdl != 1 || !d || !ic ||
+        (!(ic->ic_flags & IEEE80211_F_VHTON) && !ic->ic_vhtcaps))
+        return kIOReturnUnsupported;
+    memset(d, 0, sizeof(*d));
+    d->version = APPLE80211_VERSION;
+    /*
+     * Apple IO80211 getVhtCapabilityIE() expects an 18-byte layout:
+     * version(4) + EID 191(1) + len 12(1) + VHT Cap Info(4) + VHT MCS Set(8).
+     * Advertise 80 MHz / SGI80 / LDPC / STBC without 160 MHz or beamforming.
+     */
+    uint8_t *raw = reinterpret_cast<uint8_t *>(d);
+    raw[4] = 191; /* IEEE80211_ELEMID_VHTCAPS */
+    raw[5] = 12;
+    const uint32_t vhtCap = 0x038001b2u;
+    raw[6] = (uint8_t)(vhtCap & 0xff);
+    raw[7] = (uint8_t)((vhtCap >> 8) & 0xff);
+    raw[8] = (uint8_t)((vhtCap >> 16) & 0xff);
+    raw[9] = (uint8_t)((vhtCap >> 24) & 0xff);
+    const bool twoStream = ic->ic_sup_mcs[1] != 0;
+    const uint16_t mcsMap = twoStream ? 0xfffa : 0xfffe;
+    const uint16_t highest = twoStream ? 0x0363 : 0x01b1;
+    raw[10] = (uint8_t)(mcsMap & 0xff);
+    raw[11] = (uint8_t)(mcsMap >> 8);
+    raw[12] = (uint8_t)(highest & 0xff);
+    raw[13] = (uint8_t)(highest >> 8);
+    raw[14] = (uint8_t)(mcsMap & 0xff);
+    raw[15] = (uint8_t)(mcsMap >> 8);
+    raw[16] = (uint8_t)(highest & 0xff);
+    raw[17] = (uint8_t)(highest >> 8);
+    return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmSkywalkInterface::
 getCURRENT_NETWORK(apple80211_scan_result *sr)
 {
     if (fHalService->get80211Controller()->ic_state != IEEE80211_S_RUN || fHalService->get80211Controller()->ic_bss == NULL)
