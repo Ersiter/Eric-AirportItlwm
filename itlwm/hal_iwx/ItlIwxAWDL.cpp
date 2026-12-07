@@ -654,38 +654,6 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
             (ic.ic_channels[c].ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
             return;
     }
-    /*
-     * ForbiddenItlwm Overlap 1 rule (AWDLListenerWidth.hpp, issue #26):
-     * when STA is active on a different primary channel inside the same
-     * 80 MHz block (e.g. STA ch 36 vs AWDL ch 44, or STA ch 157 vs AWDL
-     * ch 149) without active transfer, keep the standing listener at 20 MHz
-     * so discovery is not starved. Once a transfer is active (either
-     * direction unicast/BA, active peer, LLW, or -itlawdlcoex), dynamically
-     * upgrade to full 80 MHz.
-     */
-    const uint64_t nowUs = iwx_uptime_us();
-    const bool recentData =
-        (sc->sc_listener_last_data_us && nowUs >= sc->sc_listener_last_data_us &&
-         (nowUs - sc->sc_listener_last_data_us) < 3000000ULL) ||
-        (sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-         (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL);
-    const bool transferActive = sc->sc_awdl_sta_link_suspended ||
-        sc->sc_awdl_low_latency != 0 ||
-        sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending ||
-        sc->sc_awdl_peer_added ||
-        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, iwx_awdl_zero_addr) ||
-        recentData;
-    if (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
-        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC &&
-        !transferActive) {
-        const uint8_t staChan = ieee80211_chan2number(&ic, ic.ic_bss->ni_chan);
-        if (staChan && staChan != chan) {
-            for (unsigned i = 0; i < 4; i++) {
-                if (staChan == block[i])
-                    return;
-            }
-        }
-    }
     width = IEEE80211_CHAN_WIDTH_80;
     center = chan == 149 ? 5775 : 5210;
 }

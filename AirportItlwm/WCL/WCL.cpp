@@ -679,6 +679,11 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
         return;
     const bool firmwareDone = scanCompleted;
     resetWCLScan();
+    if (!firmwareDone) {
+        auto ic = fHalService->get80211Controller();
+        if (ic && ic->ic_scan_abort)
+            ic->ic_scan_abort(ic);
+    }
     unsigned finalBSS = 0, finalFailures = 0;
     // WCL applies result-age limits when it consumes ScanDone.
     if (status == kIOReturnSuccess) {

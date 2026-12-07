@@ -856,6 +856,7 @@ struct iwx_softc {
 	struct task start_task;
 	struct task mld_link_task;
 	struct task sc_scan_task;
+	struct task sc_scan_abort_task;
 	struct task sc_sae_join_task;
 	uint8_t sc_sae_join_bssid[IEEE80211_ADDR_LEN];
 	uint32_t sc_sae_join_generation;

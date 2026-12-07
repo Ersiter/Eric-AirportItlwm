@@ -639,6 +639,8 @@ public:
     void   iwx_aux_roc_sync_counters(struct iwx_softc *);
     int    iwx_umac_scan_abort(struct iwx_softc *);
     int    iwx_scan_abort(struct iwx_softc *);
+    static void iwx_wcl_scan_abort(struct ieee80211com *);
+    static void iwx_scan_abort_task(void *);
     int    iwx_rs_rval2idx(uint8_t);
     uint16_t iwx_rs_ht_rates(struct iwx_softc *, struct ieee80211_node *, int);
     uint16_t iwx_rs_fw_get_config_flags(struct iwx_softc *sc, struct ieee80211_node *ni);

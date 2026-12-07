@@ -506,6 +506,7 @@ void ItlIwx::
 clearScanningFlags()
 {
     iwx_del_task(&com, com.sc_nswq, &com.sc_scan_task);
+    iwx_del_task(&com, com.sc_nswq, &com.sc_scan_abort_task);
     iwx_scan_state_reset(&com);
     com.sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN |
                       IWX_FLAG_SCAN_ABORTING);
@@ -13242,6 +13243,7 @@ iwx_scan_abort(struct iwx_softc *sc)
     sc->sc_flags |= IWX_FLAG_SCAN_ABORTING;
     if (scan_v17) {
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
+    iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
         iwx_scan_state_reset(sc);
         if (!batch_pending) {
             iwx_endscan(sc, IWX_SCAN_OFFLOAD_COMPLETED, false);
@@ -13291,6 +13293,41 @@ out:
         sc->sc_flags &= ~IWX_FLAG_SCAN_ABORTING;
     }
     return err;
+}
+
+void ItlIwx::
+iwx_wcl_scan_abort(struct ieee80211com *ic)
+{
+    struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
+    if (!sc || (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_SCAN_ABORTING)))
+        return;
+    if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN))
+        container_of(sc, ItlIwx, com)->iwx_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+}
+
+void ItlIwx::
+iwx_scan_abort_task(void *arg)
+{
+    struct iwx_softc *sc = (struct iwx_softc *)arg;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    struct ieee80211com *ic = &sc->sc_ic;
+    int s = splnet();
+    if ((sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_SCAN_ABORTING)) ||
+        !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN))) {
+        splx(s);
+        return;
+    }
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested) {
+        splx(s);
+        return;
+    }
+#endif
+    int err = that->iwx_scan_abort(sc);
+    if (err && !(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        that->iwx_endscan(sc, IWX_SCAN_OFFLOAD_ABORTED, false);
+    splx(s);
 }
 
 int ItlIwx::
@@ -15552,6 +15589,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         scan_aborting = true;
     if (sc->sc_scan_active) {
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
+    iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
         iwx_scan_state_reset(sc);
     }
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
@@ -16768,6 +16806,7 @@ iwx_stop(struct _ifnet *ifp)
     iwx_mld_emlsr_stop(sc);
 #endif
     iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
+    iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
     iwx_del_task(sc, sc->sc_nswq, &sc->sc_sae_join_task);
     sc->sc_sae_join_pending = 0;
     ++sc->sc_sae_join_generation;
@@ -20642,6 +20681,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     timeout_set(&sc->sc_ftm_timer, iwx_ftm_timeout, sc);
     timeout_set(&sc->sc_mld_tpt_timer, iwx_mld_tpt_timer, sc);
     task_set(&sc->sc_scan_task, iwx_scan_task, sc, "iwx_scan_task");
+    task_set(&sc->sc_scan_abort_task, iwx_scan_abort_task, sc, "iwx_scan_abort_task");
     task_set(&sc->sc_sae_join_task, iwx_sae_join_task, sc, "iwx_sae_join");
     task_set(&sc->ba_task, iwx_ba_task, sc, "iwx_ba_task");
     task_set(&sc->mac_ctxt_task, iwx_mac_ctxt_task, sc, "iwx_mac_ctxt_task");
@@ -20656,6 +20696,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
 #endif
     ic->ic_bgscan_start = iwx_bgscan;
+    ic->ic_scan_abort = iwx_wcl_scan_abort;
     ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
         const auto *sc = static_cast<iwx_softc *>(ic->ic_softc);
         return sc->ns_nstate == IEEE80211_S_RUN && !sc->sc_scan_active &&

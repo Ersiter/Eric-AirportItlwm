@@ -263,6 +263,7 @@ public:
     uint16_t    iwn_get_passive_dwell_time(struct iwn_softc *, uint16_t);
     int        iwn_scan(struct iwn_softc *, uint16_t, int);
     void        iwn_scan_abort(struct iwn_softc *);
+    static void iwn_wcl_scan_abort(struct ieee80211com *);
     static int        iwn_bgscan(struct ieee80211com *);
     void       iwn_rxon_configure_ht40(struct ieee80211com *,
                                         struct ieee80211_node *);

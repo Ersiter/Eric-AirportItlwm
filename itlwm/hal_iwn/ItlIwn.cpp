@@ -664,6 +664,7 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
     sc->sc_ifattach_done = true;
     ic->ic_node_alloc = iwn_node_alloc;
     ic->ic_bgscan_start = iwn_bgscan;
+    ic->ic_scan_abort = iwn_wcl_scan_abort;
     ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
         const auto *sc = static_cast<iwn_softc *>(ic->ic_softc);
         return (ic->ic_if.if_flags & IFF_RUNNING) &&
@@ -6303,6 +6304,16 @@ iwn_scan_abort(struct iwn_softc *sc)
 
     sc->sc_flags &= ~IWN_FLAG_SCANNING;
     sc->sc_flags &= ~IWN_FLAG_BGSCAN;
+}
+
+void ItlIwn::
+iwn_wcl_scan_abort(struct ieee80211com *ic)
+{
+    struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
+    if (!sc || !(sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN)))
+        return;
+    ItlIwn *that = container_of(sc, ItlIwn, com);
+    that->iwn_scan_abort(sc);
 }
 
 int ItlIwn::
