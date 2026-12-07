@@ -6674,7 +6674,7 @@ iwm_init_task(void *arg1)
         int error = that->iwm_init(ifp);
         // One bounded retry for the observed cold-boot firmware DMA timeout.
         // Respect a concurrent power-off/RF kill instead of bringing it back up.
-        if ((error == ETIMEDOUT || error == EWOULDBLOCK) && (ifp->if_flags & IFF_UP) &&
+        if ((error == ETIMEDOUT || error == EWOULDBLOCK || error == EIO) && (ifp->if_flags & IFF_UP) &&
             !(sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_RFKILL | IWM_FLAG_HW_ERR))) {
             XYLogE("WCL: retrying firmware initialization after timeout\n");
             error = that->iwm_init(ifp);

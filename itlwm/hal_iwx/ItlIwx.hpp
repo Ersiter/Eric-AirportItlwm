@@ -541,6 +541,7 @@ public:
                const struct ieee80211_ie_htcap *, const struct ieee80211_ie_vhtcap *, uint16_t maxMpduLen = 0,
                bool peerHe = false);
     static void iwx_awdl_peer_task(void *);
+    static void iwx_awdl_sta_coex_task(void *);
     static void iwx_awdl_listen_rebuild_task(void *);
     int iwx_awdl_secondary_update(struct iwx_softc *, unsigned);
     int iwx_awdl_secondary_remove(struct iwx_softc *, unsigned);
@@ -723,6 +724,7 @@ public:
     int    iwx_send_bt_init_conf(struct iwx_softc *);
     int    iwx_send_soc_conf(struct iwx_softc *);
     int    iwx_send_update_mcc_cmd(struct iwx_softc *, const char *, uint8_t, bool manual = false);
+int    iwx_send_lari_config_cmd(struct iwx_softc *);
     int    iwx_process_mcc_request(struct iwx_softc *, const char *, uint8_t);
     int    iwx_send_temp_report_ths_cmd(struct iwx_softc *);
     int    iwx_init_hw(struct iwx_softc *);

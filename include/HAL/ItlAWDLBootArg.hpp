@@ -53,9 +53,10 @@ inline bool itlAWDLLegacyBaFlag()
 }
 
 // -itlawdlcoex (optional, off by default):
-//   off (default): tiered GO time-sharing (protect STA while idle; do not tear down GO mid-transfer)
-//   on  (-itlawdlcoex): pause STA infrastructure data TX during active AWDL transfer
-//       for full-speed AWDL while connected to Wi-Fi, then restore STA+MLO after transfer ends
+//   off (default): normal STA + AWDL concurrent mode (CN/00 uses IBSS-enabled 36/44, US uses 149)
+//   on  (-itlawdlcoex or itlawdlcoex=1): dedicated single-link AWDL during active transfer --
+//       suspend BE MLD STA link in firmware (active=0) and pause STA data TX while keeping WCL
+//       connected, then reactivate STA link (active=1) automatically when transfer ends.
 enum : uint32_t {
     kItlAWDLCoexTimeShare = 0,
     kItlAWDLCoexDedicated = 1,
@@ -63,9 +64,13 @@ enum : uint32_t {
 
 inline uint32_t itlAWDLCoexMode()
 {
-    int value = 0;
-    return PE_parse_boot_argn("-itlawdlcoex", &value, sizeof(value)) ?
-        kItlAWDLCoexDedicated : kItlAWDLCoexTimeShare;
+    int value = 1;
+    if (PE_parse_boot_argn("itlawdlcoex", &value, sizeof(value)))
+        return value != 0 ? kItlAWDLCoexDedicated : kItlAWDLCoexTimeShare;
+    value = 1;
+    if (PE_parse_boot_argn("-itlawdlcoex", &value, sizeof(value)))
+        return value != 0 ? kItlAWDLCoexDedicated : kItlAWDLCoexTimeShare;
+    return kItlAWDLCoexTimeShare;
 }
 
 #endif

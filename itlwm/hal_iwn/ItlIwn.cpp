@@ -938,6 +938,11 @@ iwn_init_task(void *arg1)
 #ifdef AIRPORT_WCL
     {
         int error = that->iwn_init(ifp);
+        if ((error == ETIMEDOUT || error == EWOULDBLOCK || error == EIO) &&
+            (ifp->if_flags & IFF_UP) && !(ifp->if_flags & IFF_RUNNING)) {
+            XYLogE("WCL: retrying iwn firmware initialization after error %d\n", error);
+            error = that->iwn_init(ifp);
+        }
         if (error && !(ifp->if_flags & IFF_RUNNING)) {
             sc->sc_ic.ic_wcl_mac_reconfig = false;
             ifp->if_flags &= ~IFF_UP;

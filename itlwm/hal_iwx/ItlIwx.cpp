@@ -4891,16 +4891,18 @@ out:
 void ItlIwx::
 iwx_apm_stop(struct iwx_softc *sc)
 {
-    IWX_SETBITS(sc, IWX_CSR_DBG_LINK_PWR_MGMT_REG,
-                IWX_CSR_RESET_LINK_PWR_MGMT_DISABLED);
-    IWX_SETBITS(sc, IWX_CSR_HW_IF_CONFIG_REG,
-                IWX_CSR_HW_IF_CONFIG_REG_PREPARE |
-                IWX_CSR_HW_IF_CONFIG_REG_ENABLE_PME);
-    DELAY(1000);
-    IWX_CLRBITS(sc, IWX_CSR_DBG_LINK_PWR_MGMT_REG,
-                IWX_CSR_RESET_LINK_PWR_MGMT_DISABLED);
-    DELAY(5000);
-    
+    if (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ) {
+        IWX_SETBITS(sc, IWX_CSR_DBG_LINK_PWR_MGMT_REG,
+                    IWX_CSR_RESET_LINK_PWR_MGMT_DISABLED);
+        IWX_SETBITS(sc, IWX_CSR_HW_IF_CONFIG_REG,
+                    IWX_CSR_HW_IF_CONFIG_REG_PREPARE |
+                    IWX_CSR_HW_IF_CONFIG_REG_ENABLE_PME);
+        DELAY(1000);
+        IWX_CLRBITS(sc, IWX_CSR_DBG_LINK_PWR_MGMT_REG,
+                    IWX_CSR_RESET_LINK_PWR_MGMT_DISABLED);
+        DELAY(5000);
+    }
+
     /* stop device's busmaster DMA activity */
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
         IWX_SETBITS(sc, IWX_CSR_GP_CNTRL,
@@ -4916,16 +4918,13 @@ iwx_apm_stop(struct iwx_softc *sc)
                          IWX_CSR_RESET_REG_FLAG_MASTER_DISABLED,
                          IWX_CSR_RESET_REG_FLAG_MASTER_DISABLED, 100))
             XYLogE("%s: timeout waiting for master\n", DEVNAME(sc));
+        /*
+         * Clear "initialization complete" bit to move adapter from
+         * D0A* (powered-up Active) --> D0U* (Uninitialized) state.
+         * On BZ/SC, linux-iwlwifi clears MAC_INIT after sw_reset().
+         */
+        IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL, IWX_CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
     }
-    
-    /*
-     * Clear "initialization complete" bit to move adapter from
-     * D0A* (powered-up Active) --> D0U* (Uninitialized) state.
-     */
-    IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL,
-                sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-                IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT :
-                IWX_CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
 }
 
 void ItlIwx::
@@ -5138,6 +5137,8 @@ iwx_start_hw(struct iwx_softc *sc)
     
     /* Reset the entire device */
     iwx_sw_reset(sc);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL, IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT);
     err = iwx_prepare_card_hw(sc);
     if (err)
         return err;
@@ -5226,6 +5227,8 @@ iwx_stop_device(struct iwx_softc *sc)
     } else {
         iwx_sw_reset(sc);
     }
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL, IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT);
 #ifdef AIRPORT_VTD
     sc->sc_pcitag->setBusMasterEnable(false);
     iwx_reset_rx_ring(sc, &sc->rxq);
@@ -6017,9 +6020,8 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
     }
 
     data->vht160_supported = false;
+    const uint8_t prevFailedChan = sc->sc_listener_failed_chan;
     memset(sc->sc_chan_nvm_flags, 0, sizeof(sc->sc_chan_nvm_flags));
-    sc->sc_listener_failed_chan = 0;
-    sc->sc_listener_failed_home = 0;
     for (ch_idx = 0; ch_idx < nchan; ch_idx++) {
         if (ch_idx >= nchan_profile) {
             ch_flags = 0;
@@ -6044,8 +6046,13 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
             channel->ic_reg_flags = 0;
             continue;
         }
-        if (channel_idx > 0 && channel_idx <= IEEE80211_CHAN_MAX)
+        if (channel_idx > 0 && channel_idx <= IEEE80211_CHAN_MAX) {
             sc->sc_chan_nvm_flags[channel_idx] = (uint16_t)ch_flags;
+            if (prevFailedChan == channel_idx && (ch_flags & IWX_NVM_CHANNEL_IBSS)) {
+                sc->sc_listener_failed_chan = 0;
+                sc->sc_listener_failed_home = 0;
+            }
+        }
 
         channel->ic_reg_flags = is_6ghz ? 0 : IEEE80211_CHAN_NO_320MHZ;
         if (!(ch_flags & IWX_NVM_CHANNEL_40MHZ))
@@ -6719,7 +6726,7 @@ iwx_mac_ctxt_task(void *arg)
             changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
         memset(&cmd, 0, sizeof(cmd));
         that->iwx_mld_modify_link_fill(sc, in, &cmd, changes,
-            !!(sc->sc_mld_active_links & 1));
+            !sc->sc_awdl_sta_link_suspended && !!(sc->sc_mld_active_links & 1));
         err = that->iwx_mld_send_link_cfg(sc, &cmd);
     } else
         err = that->iwx_config_he_sta(sc, &in->in_ni);
@@ -7213,9 +7220,13 @@ iwx_wait_notification(struct iwx_softc *sc, int *value, int bits, uint32_t milli
     clock_interval_to_deadline(milliseconds, kMillisecondScale,
         reinterpret_cast<uint64_t *>(&deadline));
     while (generation == sc->sc_generation && (*value & bits) != bits) {
+        if (sc->sc_flags & IWX_FLAG_HW_ERR)
+            return EIO;
         int result = getMainCommandGate()->commandSleep(value, deadline, THREAD_UNINT);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (sc->sc_flags & IWX_FLAG_HW_ERR)
+            return EIO;
         if (result != THREAD_AWAKENED && (*value & bits) != bits)
             return (result == THREAD_TIMED_OUT) ? EWOULDBLOCK : EINTR;
     }
@@ -8974,7 +8985,7 @@ bool ItlIwx::iwx_legacy_ready(const struct iwx_softc *sc)
 {
     return !sc->sc_use_mld_api && !sc->sc_scan_active && iwx_awdl_listener_is_up(sc) && sc->sc_p2p_queue &&
         !iwx_awdl_listener_refitting(sc) &&
-        !sc->sc_listener_stop_pending && !sc->sc_listener_retry_us && sc->sc_listener_chan &&
+        !sc->sc_listener_stop_pending && sc->sc_listener_chan &&
         ((sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN) ||
          iwx_awdl_standalone_roc(sc)) &&
         !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING | IWX_FLAG_SHUTDOWN |
@@ -9625,7 +9636,8 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     if (!IWX_NOTIF_FITS(pkt, struct iwx_missed_beacons_notif))     // audit HL05
         return;
     if ((ic->ic_opmode != IEEE80211_M_STA) ||
-        (ic->ic_state != IEEE80211_S_RUN))
+        (ic->ic_state != IEEE80211_S_RUN) ||
+        sc->sc_awdl_sta_link_suspended)
         return;
     
     if (sc->sc_use_mld_api && iwx_fw_notif_ver_at_least(sc, IWX_LEGACY_GROUP,
@@ -9637,10 +9649,9 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     }
 
     missed = le32toh(mbn->consec_missed_beacons_since_last_rx);
-    // Tiered coexistence: on >=3 missed beacons outside active AWDL data/LLW transfers, back off
-    // off-home P2P operations for 5s and tear down any off-home GO so STA recovers beacons cleanly.
+    // On >=3 missed beacons outside active AWDL transfers, tear down idle off-home GO
+    // immediately by state rather than holding an isolated 5s retry timer.
     if (sc->sc_use_mld_api && missed >= 3 && !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
-        sc->sc_listener_retry_us = iwx_uptime_us() + 5000000ULL;
         if (iwx_awdl_listener_is_up(sc) && sc->sc_listener_go &&
             sc->sc_listener_chan != iwx_awdl_go_home_channel(sc))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -12276,7 +12287,8 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     int err, async = bgscan;
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN), false,
+        ic->ic_wcl_scan_high_traffic);
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -12477,7 +12489,7 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
-        iwx_awdl_scan_p2p_go_concurrent(sc));
+        iwx_awdl_scan_p2p_go_concurrent(sc), ic->ic_wcl_scan_high_traffic);
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -12614,7 +12626,7 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
-        iwx_awdl_scan_p2p_go_concurrent(sc));
+        iwx_awdl_scan_p2p_go_concurrent(sc), ic->ic_wcl_scan_high_traffic);
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else
@@ -15071,10 +15083,7 @@ iwx_newstate_task(void *psc)
                     return;
                 }
                 __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
-                if (ic->ic_wcl_join_requested) {
-                    sc->sc_awdl_ask_hold_until_us = 0;
-                    sc->sc_awdl_ask_hold_cooldown_us = 0;
-                }
+
             }
 #endif
             {
@@ -15545,17 +15554,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
         iwx_scan_state_reset(sc);
     }
-    const bool wasBgscan = (sc->sc_flags & IWX_FLAG_BGSCAN) != 0;
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
-    if (wasBgscan && (sc->sc_use_mld_api || !iwx_awdl_listener_is_up(sc)) &&
-        ic->ic_state == IEEE80211_S_RUN) {
-        const uint64_t now = iwx_uptime_us();
-        if (!iwx_awdl_transfer_active(sc, now)) {
-            const uint64_t deferUntil = now + 1500000ULL;
-            if (deferUntil > sc->sc_listener_retry_us)
-                sc->sc_listener_retry_us = deferUntil;
-        }
-    }
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
     const bool mlo_scan = sc->sc_scan_mlo;
     sc->sc_scan_mlo = 0;
@@ -16127,6 +16126,30 @@ out:
 }
 
 int ItlIwx::
+iwx_send_lari_config_cmd(struct iwx_softc *sc)
+{
+    if (!sc->sc_use_mld_api || !itlAWDLStandingFlag())
+        return 0;
+    const uint8_t lariVer = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
+        IWX_LARI_CONFIG_CHANGE);
+    if (lariVer != 11 && lariVer != 12)
+        return 0;
+
+    struct iwx_lari_config_change_cmd cmd{};
+    cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
+    cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
+    cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
+
+    const int err = iwx_send_cmd_pdu(sc,
+        IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
+        0, sizeof(cmd), &cmd);
+    if (err)
+        XYLogE("%s: LARI_CONFIG_CHANGE (ver=%u) failed (error %d)\n",
+            DEVNAME(sc), lariVer, err);
+    return err;
+}
+
+int ItlIwx::
 iwx_process_mcc_request(struct iwx_softc *sc, const char *alpha2,
                         uint8_t sourceId)
 {
@@ -16239,6 +16262,8 @@ iwx_init_hw(struct iwx_softc *sc)
     
     err = iwx_run_init_mvm_ucode(sc, 0);
     if (err) {
+        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ && err != EPERM && err != ENOTSUP)
+            sc->sc_flr_pending = 1;
         return err;
     }
     
@@ -16345,6 +16370,9 @@ iwx_init_hw(struct iwx_softc *sc)
          * or the boot argument when one was given. Choosing one of the three
          * skipped the first step after every re-init.
          */
+        // Configure LARI before initial MCC query on BE MLD firmware (matches upstream mld/init.c).
+        iwx_send_lari_config_cmd(sc);
+
         sc->sc_mcc_poll_us = iwx_uptime_us();
         err = iwx_send_update_mcc_cmd(sc, "ZZ",
             isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||
@@ -16481,6 +16509,7 @@ iwx_init(struct _ifnet *ifp)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_RESET_BEGIN, NULL);
 #endif
     for (int attempt = 0; ; attempt++) {
+        const uint32_t flrBefore = sc->sc_pcie_flr_count;
         err = iwx_init_hw(sc);
         if (generation != sc->sc_generation) {
             return ENXIO;
@@ -16488,11 +16517,15 @@ iwx_init(struct _ifnet *ifp)
         if (!err)
             break;
         generation = ++sc->sc_generation;
+        // If FLR already ran on this attempt, prefer a clean sw_reset on the next pass.
+        if (sc->sc_pcie_flr_count != flrBefore)
+            sc->sc_flr_pending = 0;
         iwx_stop_device(sc);
         if (attempt != 0 || err == ENXIO || !(ifp->if_flags & IFF_UP) ||
-            (sc->sc_flags & (IWX_FLAG_RFKILL | IWX_FLAG_HW_ERR))) {
+            (sc->sc_flags & IWX_FLAG_RFKILL) || sc->sc_hw_err_final) {
             return err;
         }
+        sc->sc_flags &= ~IWX_FLAG_HW_ERR;
         XYLogE("%s: retrying firmware initialization after error %d\n", DEVNAME(sc), err);
     }
     
@@ -16725,6 +16758,7 @@ iwx_stop(struct _ifnet *ifp)
     /* Cancel scheduled tasks and let any stale tasks finish up. */
     task_del(systq, &sc->init_task);
     task_del(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    task_del(sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     task_del(sc->sc_nswq, &sc->sc_awdl_listen_task);
     iwx_awdl_clear_keys(sc);
     iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
@@ -16798,6 +16832,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_go = 0;
     sc->sc_listener_ibss = false;
     sc->sc_listener_ibss_linked_failed = false;
+    sc->sc_listener_phy_owned = false;
     sc->sc_awdl_he_active = false;
     sc->sc_awdl_tlc_notif_count = 0;
     sc->sc_awdl_tlc_amsdu_size = 0;
@@ -16813,9 +16848,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_legacy_protection = false;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
-    sc->sc_awdl_discovery_go_until_us = 0;
-    sc->sc_awdl_ask_hold_until_us = 0;
-    sc->sc_awdl_ask_hold_cooldown_us = 0;
+
     sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
@@ -16826,8 +16859,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_candidate = 0;
-    sc->sc_listener_retry_us = sc->sc_listener_last_data_us = 0;
+    sc->sc_listener_last_data_us = 0;
     sc->sc_awdl_sta_data_paused = false;
+    sc->sc_awdl_sta_link_suspended = false;
+    sc->sc_awdl_sta_link_want_suspend = false;
     sc->sc_awdl_cdb_separate_lmac = false;
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_busy = 0;
     sc->sc_awdl_peer_paused = false;
@@ -16893,6 +16928,13 @@ iwx_watchdog(struct _ifnet *ifp)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
     ifp->if_timer = 0;
+    if (sc->sc_awdl_sta_data_paused || sc->sc_awdl_sta_link_suspended)
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+                auto *sc = static_cast<struct iwx_softc *>(arg);
+                iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
+                return kIOReturnSuccess;
+            }, sc);
 #ifdef AIRPORT_WCL
     const uint64_t scanResumeUs = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
     if (scanResumeUs && iwx_uptime_us() >= scanResumeUs)
@@ -18702,8 +18744,13 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLogE("%s: fatal firmware error\n", DEVNAME(sc));
-        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0) {
+            sc->sc_flags |= IWX_FLAG_HW_ERR;
+            that->getMainCommandGate()->commandWakeup(&sc->sc_init_complete);
+            that->getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);
+            if (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING))
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        }
         return 1;
     }
     
@@ -18716,7 +18763,10 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         XYLogE("%s: hardware error, stopping device \n", DEVNAME(sc));
         if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            that->getMainCommandGate()->commandWakeup(&sc->sc_init_complete);
+            that->getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);
+            if (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING))
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         }
         return 1;
     }
@@ -20045,23 +20095,60 @@ iwx_preinit(struct iwx_softc *sc)
         return 0;
     }
     
-    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "start-hardware");
-    err = iwx_start_hw(sc);
-    if (err) {
-        sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
+    static constexpr int kPreinitMaxAttempts = 3;
+    for (int attempt = 1; attempt <= kPreinitMaxAttempts; attempt++) {
+        sc->sc_pcitag->setProperty("AirportItlwm-PreinitAttempts", (uint32_t)attempt, 32);
+        sc->sc_flags &= ~IWX_FLAG_HW_ERR;
+        if (attempt > 1) {
+            sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "prepare-card");
+            err = iwx_prepare_card_hw(sc);
+            if (err) {
+                sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
+                XYLogE("%s: preinit retry %d could not prepare hardware (err=%d)\n",
+                       DEVNAME(sc), attempt, err);
+                if (attempt < kPreinitMaxAttempts) {
+                    IOSleep(50);
+                    continue;
+                }
+                return err;
+            }
+        }
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "start-hardware");
+        err = iwx_start_hw(sc);
+        if (err) {
+            sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
+            XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
+            if (attempt < kPreinitMaxAttempts && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+                sc->sc_flr_pending = 1;
+                iwx_stop_device(sc);
+                IOSleep(50);
+                continue;
+            }
+            return err;
+        }
+
+        sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "init-firmware");
+        err = iwx_run_init_mvm_ucode(sc, 1);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP &&
+            sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+            XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                   DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
+            sc->sc_flr_pending = 1;
+            iwx_stop_device(sc);
+            sc->sc_flags &= ~IWX_FLAG_HW_ERR;
+            IOSleep(50);
+            continue;
+        }
+        iwx_stop_device(sc);
+        if (err) {
+            sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
+            return err;
+        }
+        break;
     }
-    
-    sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "init-firmware");
-    err = iwx_run_init_mvm_ucode(sc, 1);
-    if (generation != sc->sc_generation)
-        return ENXIO;
-    iwx_stop_device(sc);
-    if (err) {
-        sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
-        return err;
-    }
+    sc->sc_pcitag->removeProperty("AirportItlwm-StartupError");
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "ready");
     
     /* Print version info and MAC address on first successful fw load. */
@@ -20536,6 +20623,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
     task_set(&sc->init_task, iwx_init_task, sc, "iwx_init_task");
     task_set(&sc->sc_awdl_peer_task, iwx_awdl_peer_task, sc, "iwx_awdl_peer_task");
+    task_set(&sc->sc_awdl_sta_coex_task, iwx_awdl_sta_coex_task, sc, "iwx_awdl_sta_coex_task");
     task_set(&sc->sc_awdl_listen_task, iwx_awdl_listen_rebuild_task, sc, "iwx_awdl_listen_task");
     sc->sc_awdl_peer_qid = -1;
     sc->sc_awdl_peer_llw_qid = -1;

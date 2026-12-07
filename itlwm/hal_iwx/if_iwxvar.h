@@ -1165,25 +1165,27 @@ struct iwx_softc {
 	bool sc_listener_go;
 	bool sc_listener_ibss;
 	bool sc_listener_ibss_linked_failed;
+	bool sc_listener_phy_owned;
 	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
 	uint8_t sc_awdl_discovery_context;
 	bool sc_awdl_legacy_protection;
+	struct task sc_awdl_sta_coex_task;
 	bool sc_awdl_sta_data_paused;
+	bool sc_awdl_sta_link_suspended;
+	bool sc_awdl_sta_link_want_suspend;
+	uint32_t sc_awdl_sta_link_suspend_cnt;
 	bool sc_awdl_go_low_latency;
 	bool sc_awdl_cdb_separate_lmac;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
 	uint32_t sc_listener_addr_gen;	/* ic_awdl_addr_gen the standing listener was programmed with */
 	uint64_t sc_awdl_discovery_deadline_us;
-	uint64_t sc_awdl_discovery_go_until_us;
-	uint64_t sc_awdl_ask_hold_until_us;
-	uint64_t sc_awdl_ask_hold_cooldown_us;
+
 	uint64_t sc_awdl_uc_tx_attempt_us;
 	uint32_t sc_awdl_last_uc_rx;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
 	uint8_t sc_listener_candidate;
 	uint64_t sc_listener_candidate_us;
-	uint64_t sc_listener_retry_us;
 	uint64_t sc_listener_last_data_us;
 	uint16_t sc_chan_nvm_flags[IEEE80211_CHAN_MAX + 1];
 	uint8_t sc_listener_failed_chan;
@@ -1198,9 +1200,7 @@ struct iwx_softc {
 	CTimeout *sc_ftm_timer;
 	struct task sc_awdl_peer_task;
 	struct task sc_awdl_listen_task;
-	uint64_t sc_awdl_rebuild_retry_us;
-	uint64_t sc_awdl_rebuild_epoch_us;
-	uint8_t sc_awdl_rebuild_tries;
+
 	struct iwx_awdl_key sc_awdl_keys[IWX_AWDL_KEY_SLOTS];
 	uint32_t sc_awdl_encryption_type;
 	uint8_t sc_awdl_low_latency;
