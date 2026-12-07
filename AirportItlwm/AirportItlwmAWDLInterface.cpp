@@ -2421,8 +2421,9 @@ ownChannelAt(uint16_t seq) const
 {
     if (!fChanSeqValid)
         return 0;
+    const unsigned idx = channelSequenceIndex(seq);
     const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
-    const auto *c = &channels[channelSequenceIndex(seq)];
+    const auto *c = &channels[idx];
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     if (c->flags & APPLE80211_C_FLAG_6GHZ) {
         const uint32_t wide = APPLE80211_C_FLAG_40MHZ | APPLE80211_C_FLAG_80MHZ |
@@ -2433,6 +2434,13 @@ ownChannelAt(uint16_t seq) const
     }
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
+    if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149)) {
+        // Keep Wi-Fi reserved slots (6, 7, 14, 15) idle and fill all 5 GHz AWDL
+        // slots (0..5 and 9..13, including peer slot 9) with our standing channel.
+        if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
+            return 0;
+        return ic->ic_awdl_listener_chan;
+    }
     /*
      * Local radio schedule: with an MLD 5 GHz standing home, any non-home
      * slot (including entry 0 when macOS puts 149 there while listener=36)
@@ -3269,8 +3277,11 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     const size_t seqLen = 3 + 6 + 32 + 3;
     bool hasElectionV1 = false;
     bool hasElectionV2 = false;
+    bool hasDataPath = false;
     size_t electionV2Off = 0;
     size_t electionV2Len = 0;
+    size_t dataPathOff = 0;
+    size_t dataPathLen = 0;
     uint8_t topMaster[6] = {};
     uint32_t masterCounter = 0;
     uint32_t height = 0;
@@ -3289,7 +3300,11 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
             break;
         if (t == 5)
             hasElectionV1 = true;
-        else if (t == 24 && tlen >= 28) {
+        else if (t == 12 && tlen >= 2) {
+            hasDataPath = true;
+            dataPathOff = off;
+            dataPathLen = tlen;
+        } else if (t == 24 && tlen >= 28) {
             hasElectionV2 = true;
             electionV2Off = off;
             electionV2Len = tlen;
@@ -3487,6 +3502,23 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (hasElectionV2 && isSyncMaster() && masterCounter == 0 &&
             electionV2Len >= 40 && selfCounter != 0)
             put32(p + electionV2Off + 3 + 12, selfCounter);
+        if (hasDataPath && listenerChan) {
+            uint8_t *dv = p + dataPathOff + 3;
+            const uint16_t dpFlags = get16(dv);
+            const size_t mapOff = 2u + ((dpFlags & 0x100u) ? 3u : 0u);
+            if ((dpFlags & 0x200u) && mapOff + 2u <= dataPathLen) {
+                const bool hasCh6 = ic && ic->ic_awdl_listener_rx_chan == 6;
+                uint16_t socialMap = 0;
+                if (listenerChan == 6)
+                    socialMap = 0x0001u;
+                else if (listenerChan == 44)
+                    socialMap = hasCh6 ? 0x0003u : 0x0002u;
+                else if (listenerChan == 149)
+                    socialMap = hasCh6 ? 0x0005u : 0x0004u;
+                if (socialMap)
+                    put16(dv + mapOff, socialMap);
+            }
+        }
     }
     return need;
 }
