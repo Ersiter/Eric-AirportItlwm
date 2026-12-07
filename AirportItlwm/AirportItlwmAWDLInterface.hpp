@@ -242,6 +242,7 @@ private:
     bool scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
     unsigned channelSequenceIndex(uint16_t seq) const;
     uint8_t ownChannelAt(uint16_t seq) const;
+    uint8_t advertisedChannelAt(uint16_t seq, uint64_t nowUs) const;
     uint64_t fListenOwn;            // own-sequence dwells started
     uint64_t fListenHandover;       // shortened firmware windows submitted
     uint64_t fBssidSets;

@@ -2434,24 +2434,64 @@ ownChannelAt(uint16_t seq) const
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
     /*
-     * With an MLD 5 GHz data home, announce every macOS slot except entry 0
-     * as unavailable. Peers then keep data on the home channel instead of
-     * following us into a ch6 discovery window; entry 0 keeps macOS's own
-     * channel. ic_awdl_home_chan stays the infrastructure/homeOnly field, so
-     * iwn (home=6) keeps its previous announcement.
+     * Local radio schedule: with an MLD 5 GHz standing home, any non-home
+     * slot (including entry 0 when macOS puts 149 there while listener=36)
+     * must return 0 so scheduleOwnListen() enters peerWindow() instead of
+     * rejecting chan=149 != listener=36 and dropping slot 0 altogether.
+     * PSF entry-0 non-zero enforcement lives solely in advertisedChannelAt().
      */
-    if (c->channel && ic && ic->ic_awdl_announce_home_chan) {
-        if (c->channel != ic->ic_awdl_announce_home_chan && channelSequenceIndex(seq) != 0)
-            return 0;
+    if (c->channel && ic && ic->ic_awdl_announce_home_chan)
         return c->channel == ic->ic_awdl_announce_home_chan ?
-            ic->ic_awdl_announce_home_chan : (uint8_t)c->channel;
-    }
+            ic->ic_awdl_announce_home_chan : 0;
     // A standing link cannot follow the rest of the system's hopping sequence. Keep idle slots.
     if (c->channel && ic && ic->ic_awdl_listener_chan)
         return ic->ic_awdl_listener_chan;
     if (c->channel && ic && ic->ic_awdl_home_chan)
         return ic->ic_awdl_home_chan;
     return (uint8_t)c->channel;
+}
+
+uint8_t AirportItlwmAWDLInterface::
+advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
+{
+    if (!fChanSeqValid)
+        return 0;
+    const unsigned idx = channelSequenceIndex(seq);
+    const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
+    const auto *c = &channels[idx];
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+
+    uint8_t ch = ownChannelAt(seq);
+    if (ic && c->channel && ic->ic_awdl_announce_home_chan >= 36 &&
+        c->channel >= 36 && c->channel != ic->ic_awdl_announce_home_chan) {
+        bool peerNamesHome = false;
+        for (const auto &peer : fPeers) {
+            if (!peer.hasChannels || !peerScheduleFresh(peer, nowUs))
+                continue;
+            for (unsigned i = 0; i < 16; ++i) {
+                if (peer.channels[i] == ic->ic_awdl_announce_home_chan) {
+                    peerNamesHome = true;
+                    break;
+                }
+            }
+            if (peerNamesHome)
+                break;
+        }
+        if (peerNamesHome)
+            ch = ic->ic_awdl_announce_home_chan;
+    }
+
+    // Apple IO80211 updateAwdlChanSeq drops the entire action frame if entry 0 is 0.
+    // Prefer the standing channel we actually listen on over an unusable macOS channel.
+    if (idx == 0 && !ch) {
+        if (ic && ic->ic_awdl_announce_home_chan)
+            ch = ic->ic_awdl_announce_home_chan;
+        else if (ic && ic->ic_awdl_listener_chan)
+            ch = ic->ic_awdl_listener_chan;
+        else if (c->channel && !(c->flags & APPLE80211_C_FLAG_6GHZ))
+            ch = (uint8_t)c->channel;
+    }
+    return ch;
 }
 
 // Next available slot on our timeline. Channel 0 stays on infrastructure and
@@ -3228,7 +3268,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     auto chanAt = [&](uint16_t s) -> uint8_t {
         if (!count)
             return listenerChan ? listenerChan : 6;
-        return ownChannelAt(s);
+        return advertisedChannelAt(s, nowUs);
     };
     const ether_addr &master = isSyncMaster() ? fMac : fSyncMaster;
     uint8_t masterChan = isSyncMaster() && listenerChan ? listenerChan :
