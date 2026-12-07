@@ -499,37 +499,55 @@ except Exception as e:
     sys.exit(1)
 
 kernel_add = plist.setdefault("Kernel", {}).setdefault("Add", [])
-by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
 
 REQUIRED = ["Lilu.kext", "IntelBluetoothFirmware.kext", "BlueToolFixup.kext", "AirportItlwm.kext"]
-# Exact-name wireless/Bluetooth kexts that conflict with Eric-AirportItlwm + Eric-BlueToolFixup
-CONFLICT_EXACT = {
-    "IntelBTPatcher.kext",
-    "IntelBluetoothInjector.kext",
-    "itlwm.kext",
-    "BTLEAdvFixup.kext",
-    "BT4LEContinuityFixup.kext",
-    "BrcmPatchRAM.kext",
-    "BrcmPatchRAM2.kext",
-    "BrcmPatchRAM3.kext",
-    "BrcmFirmwareData.kext",
-    "BrcmFirmwareRepo.kext",
-    "BrcmBluetoothInjector.kext",
-    "BrcmBluetoothInjectorLegacy.kext",
-    "BrcmNonPatchRAM.kext",
-    "BrcmNonPatchRAM2.kext",
-    "Ath3kBT.kext",
-    "Ath3kBTInjector.kext",
-    "AirportBrcmFixup.kext",
-    "AirPortBrcm4360_Injector.kext",
-    "AirPortBrcmNIC_Injector.kext",
-    "IO80211FamilyLegacy.kext",
-    "AirPortBrcmNIC.kext",
-    "IOSkywalkFamily.kext",
-    "IO80211ElCap.kext",
-    "HS80211Family.kext",
-    "AirPortAtheros40.kext",
+EXPECTED_BUNDLE_IDS = {
+    "Lilu.kext": "as.vit9696.Lilu",
+    "IntelBluetoothFirmware.kext": "com.zxystd.IntelBluetoothFirmware",
+    "BlueToolFixup.kext": "as.acidanthera.BlueToolFixup",
+    "AirportItlwm.kext": "com.zxystd.AirportItlwm",
 }
+# Bundle IDs of wireless/Bluetooth kexts that conflict with Eric-AirportItlwm + Eric-BlueToolFixup
+# (matches even when users rename kext folders, e.g. IntelBTPatcher-BE200-25x.kext)
+CONFLICT_BUNDLE_IDS = {
+    "com.zxystd.IntelBTPatcher",
+    "com.zxystd.IntelBluetoothInjector",
+    "com.zxystd.itlwm",
+    "as.acidanthera.BTLEAdvFixup",
+    "com.ersiter.BTLEAdvFixup",
+    "as.lvs1974.BT4LEContinuityFixup",
+    "as.acidanthera.BrcmPatchRAM",
+    "as.acidanthera.BrcmPatchRAM2",
+    "as.acidanthera.BrcmPatchRAM3",
+    "as.acidanthera.BrcmFirmwareStore",
+    "as.acidanthera.BrcmBluetoothInjector",
+    "as.acidanthera.BrcmNonPatchRAM",
+    "as.acidanthera.BrcmNonPatchRAM2",
+    "as.lvs1974.AirportBrcmFixup",
+    "com.apple.iokit.IOSkywalkFamily",
+    "com.apple.iokit.IO80211FamilyLegacy",
+    "com.apple.driver.AirPort.BrcmNIC",
+    "com.apple.iokit.IO80211ElCap",
+}
+# Name-prefix fallback when on-disk Info.plist is absent
+CONFLICT_NAME_PREFIXES = (
+    "intelbtpatcher",
+    "intelbluetoothinjector",
+    "forbiddenitlwm",
+    "btleadvfixup",
+    "bt4lecontinuityfixup",
+    "brcmpatchram",
+    "brcmfirmware",
+    "brcmbluetoothinjector",
+    "brcmnonpatchram",
+    "ath3kbt",
+    "airportbrcm",
+    "io80211familylegacy",
+    "ioskywalkfamily",
+    "io80211elcap",
+    "hs80211family",
+    "airportatheros40",
+)
 CONFLICT_BLOCKS = {
     "com.apple.iokit.IOSkywalkFamily",
 }
@@ -557,39 +575,254 @@ def kernel_bounds_match(entry, kver=cur_darwin):
         return False
     return True
 
+_bid_cache = {}
+def read_bundle_id(rel_bp):
+    if not rel_bp:
+        return ""
+    if rel_bp in _bid_cache:
+        return _bid_cache[rel_bp]
+    ip = os.path.join(kexts_dir, rel_bp, "Contents", "Info.plist")
+    bid = ""
+    if os.path.isfile(ip):
+        try:
+            with open(ip, "rb") as f:
+                bid = str(plistlib.load(f).get("CFBundleIdentifier", "") or "")
+        except Exception:
+            bid = ""
+    _bid_cache[rel_bp] = bid
+    return bid
+
+def inspect_efi_kext(role_k, rel_bp):
+    """Statically inspect an on-disk kext bundle in EFI/OC/Kexts by role and actual BundlePath."""
+    kdir = os.path.join(kexts_dir, rel_bp)
+    info = {
+        "exists": False,
+        "valid": False,
+        "ver": "",
+        "fix": "",
+        "exe_rel": "",
+        "problem": "",
+        "bp": rel_bp,
+    }
+    if not os.path.isdir(kdir):
+        info["problem"] = "missing"
+        return info
+    info["exists"] = True
+    ip = os.path.join(kdir, "Contents", "Info.plist")
+    if not os.path.isfile(ip):
+        info["problem"] = "missing Info.plist"
+        return info
+    try:
+        with open(ip, "rb") as f:
+            ipd = plistlib.load(f)
+    except Exception:
+        info["problem"] = "corrupt Info.plist"
+        return info
+    bid = str(ipd.get("CFBundleIdentifier", "") or "")
+    exp_bid = EXPECTED_BUNDLE_IDS.get(role_k, "")
+    if exp_bid and bid and bid != exp_bid:
+        info["problem"] = f"wrong bundle ID ({bid})"
+        return info
+    info["ver"] = str(ipd.get("CFBundleShortVersionString") or ipd.get("CFBundleVersion") or "")
+    ce = str(ipd.get("CFBundleExecutable", "") or "")
+    if ce:
+        exe_rel = f"Contents/MacOS/{ce}"
+        exe_path = os.path.join(kdir, exe_rel)
+        if not os.path.isfile(exe_path):
+            info["problem"] = f"missing binary ({ce})"
+            return info
+        info["exe_rel"] = exe_rel
+        try:
+            with open(exe_path, "rb") as f:
+                head = f.read(4)
+                if head not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xce\xfa\xed\xfe"):
+                    info["problem"] = "invalid Mach-O binary"
+                    return info
+                if role_k == "AirportItlwm.kext":
+                    blob = head + f.read()
+                    m_fix = re.search(rb"FIX(\d+)[_-](\d{8})", blob)
+                    if m_fix:
+                        info["fix"] = f"FIX{m_fix.group(1).decode()}_{m_fix.group(2).decode()}"
+                    m_os = re.search(rb"within macOS (\d+) required", blob)
+                    if m_os and m_os.group(1).decode() != str(os_major):
+                        info["problem"] = f"wrong macOS build (for macOS {m_os.group(1).decode()}, running {os_major})"
+                        return info
+                    if os_major.isdigit() and int(os_major) >= 26 and b"AirportItlwmSkywalkInterface" not in blob:
+                        info["problem"] = f"legacy non-Skywalk build (need macOS {os_major} build)"
+                        return info
+        except Exception:
+            info["problem"] = "unreadable binary"
+            return info
+    info["valid"] = True
+    return info
+
+# Resolve each core role robustly by CFBundleIdentifier (tolerates renamed bundles like IntelBluetoothFirmware-2.5.1.kext)
+resolved_entry = {}
+resolved_bp = {}
+duplicate_core_entry_ids = set()
+
+# Pre-scan top-level *.kext bundles on disk by CFBundleIdentifier
+disk_by_bid = {}
+try:
+    for name in sorted(os.listdir(kexts_dir)):
+        if name.endswith(".kext") and os.path.isdir(os.path.join(kexts_dir, name)):
+            bid = read_bundle_id(name)
+            if bid:
+                disk_by_bid.setdefault(bid, []).append(name)
+except Exception:
+    pass
+
+for role_k in REQUIRED:
+    exp_bid = EXPECTED_BUNDLE_IDS[role_k]
+    role_stem = role_k[:-5].lower()
+    matches = []
+    for e in kernel_add:
+        bp = e.get("BundlePath", "")
+        if not bp:
+            continue
+        bid = read_bundle_id(bp)
+        bn = os.path.basename(bp)
+        if bid == exp_bid or (not bid and (bn == role_k or bn.lower().startswith(role_stem + "-") or bn.lower().startswith(role_stem + "_"))):
+            matches.append(e)
+    if matches:
+        # Prefer: valid on-disk & enabled > valid on-disk > canonical name > first entry
+        def _rank(e):
+            bp = e.get("BundlePath", "")
+            di = inspect_efi_kext(role_k, bp)
+            return (
+                1 if di["valid"] else 0,
+                1 if e.get("Enabled", False) else 0,
+                1 if os.path.basename(bp) == role_k else 0,
+            )
+        matches_sorted = sorted(matches, key=_rank, reverse=True)
+        primary = matches_sorted[0]
+        resolved_entry[role_k] = primary
+        resolved_bp[role_k] = primary.get("BundlePath", role_k)
+        for dup in matches_sorted[1:]:
+            duplicate_core_entry_ids.add(id(dup))
+    else:
+        cands = disk_by_bid.get(exp_bid, [])
+        if cands:
+            chosen_bp = role_k if role_k in cands else cands[0]
+            resolved_bp[role_k] = chosen_bp
+        else:
+            resolved_bp[role_k] = role_k
+
 def is_conflicting_add(entry):
     if not kernel_bounds_match(entry):
         return False
+    if id(entry) in duplicate_core_entry_ids:
+        return True
+    if any(entry is resolved_entry.get(rk) for rk in REQUIRED):
+        return False
     bp = entry.get("BundlePath", "")
+    bid = read_bundle_id(bp)
+    if bid in CONFLICT_BUNDLE_IDS:
+        return True
     bn = os.path.basename(bp)
     bn_low = bn.lower()
-    if bn in CONFLICT_EXACT:
+    if any(bn_low.startswith(p) for p in CONFLICT_NAME_PREFIXES):
+        return True
+    if (bn_low.startswith("itlwm") or "-itlwm" in bn_low) and "airportitlwm" not in bn_low:
         return True
     # Sub-plugins inside legacy/Broadcom Wi-Fi bundles (e.g. IO80211FamilyLegacy.kext/Contents/PlugIns/...)
-    if any(parent in bp for parent in ("IO80211FamilyLegacy.kext/", "AirportBrcmFixup.kext/")):
-        return True
-    # Duplicate/renamed AirportItlwm or ForbiddenItlwm variants (keep only canonical AirportItlwm.kext)
-    if (bn_low.startswith("airportitlwm") and bn != "AirportItlwm.kext") or "forbiddenitlwm" in bn_low:
+    if any(parent in bp.lower() for parent in ("io80211familylegacy.kext/", "airportbrcmfixup.kext/")):
         return True
     return False
 
-present_on_disk = {k: os.path.isdir(os.path.join(kexts_dir, k)) for k in REQUIRED}
-in_place_mode = all(present_on_disk.values()) and all(k in by_name for k in REQUIRED)
+disk_info = {k: inspect_efi_kext(k, resolved_bp[k]) for k in REQUIRED}
+present_on_disk = {k: disk_info[k]["valid"] for k in REQUIRED}
 
-print(f"\n  {C_INF}[EFI Inspection]{C_RST}")
-if in_place_mode:
-    print(f"  {C_PRI}[OK]{C_RST} Mode: {C_BOLD}In-place update{C_RST} {C_DIM}(all 4 core kexts already present — safest){C_RST}")
-else:
-    missing = [k for k in REQUIRED if not present_on_disk[k] or k not in by_name]
-    print(f"  {C_WRN}[INFO]{C_RST} Mode: {C_BOLD}Fresh / dependency completion{C_RST} {C_DIM}(missing: {', '.join(missing)}){C_RST}")
-
-# Check MinKernel/MaxKernel mismatches on the 4 core kexts against current Darwin kernel
+# Classify config.plist state for each core kext
+disabled_in_cfg = []
+missing_in_cfg = []
+bad_exec_in_cfg = []
 kbound_mismatches = []
 for k in REQUIRED:
-    if k in by_name and not kernel_bounds_match(by_name[k]):
-        mk = by_name[k].get("MinKernel", "") or "*"
-        xk = by_name[k].get("MaxKernel", "") or "*"
-        kbound_mismatches.append(f"{k} ({mk}..{xk})")
+    if k not in resolved_entry:
+        if disk_info[k]["valid"]:
+            missing_in_cfg.append(resolved_bp[k])
+        continue
+    ent = resolved_entry[k]
+    bp = resolved_bp[k]
+    if not ent.get("Enabled", False):
+        disabled_in_cfg.append(bp)
+    if not kernel_bounds_match(ent):
+        mk = ent.get("MinKernel", "") or "*"
+        xk = ent.get("MaxKernel", "") or "*"
+        kbound_mismatches.append(f"{bp} ({mk}..{xk})")
+    if disk_info[k]["valid"] and disk_info[k]["exe_rel"]:
+        cfg_exe = str(ent.get("ExecutablePath", "") or "")
+        if not cfg_exe or not os.path.isfile(os.path.join(kexts_dir, bp, cfg_exe)):
+            bad_exec_in_cfg.append(bp)
+
+# Compare on-disk wireless kexts against GitHub Releases (do not blindly assume "not loaded" == missing!)
+disk_update_status = {}
+for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", "AirportItlwm")):
+    di = disk_info[k]
+    if not di["valid"]:
+        disk_update_status[k] = ("MUST_INSTALL", di["problem"])
+    elif label in releases:
+        rel, _pat = releases[label]
+        tag = rel.get("tag_name", "?")
+        if k == "AirportItlwm.kext" and wifi_os_unsupported:
+            disk_update_status[k] = ("NEW_MACOS", tag)
+        else:
+            st, need = compare_versions(di["ver"], di["fix"], tag)
+            disk_update_status[k] = (st, tag)
+    else:
+        disk_update_status[k] = ("OK_OFFLINE", "")
+
+def page_header(title, sub=""):
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2J\033[H")
+    print(f"\n  {C_PRI}Eric Wireless Tool{C_RST}  {C_DIM}/{C_RST}  {C_BOLD}{title}{C_RST}")
+    if sub:
+        print(f"  {C_DIM}{sub}{C_RST}")
+    print(f"  {C_INF}{'-' * 68}{C_RST}\n")
+
+page_header("EFI Inspection", f"macOS {os_ver} ({boot_build}) | {cfg_path}")
+print(f"  {C_BOLD}{'Kext':<32} {'On Disk':<18} {'Config':<10} {'Status'}{C_RST}")
+print(f"  {C_INF}{'-' * 76}{C_RST}")
+for k in REQUIRED:
+    di = disk_info[k]
+    bp = resolved_bp[k]
+    disp_name = bp if len(bp) <= 31 else (bp[:28] + "...")
+    if not di["exists"]:
+        d_col = "missing"
+    elif not di["valid"]:
+        d_col = "invalid"
+    else:
+        d_col = f"{di['ver']} ({di['fix'].split('_')[0]})" if di["fix"] else (di["ver"] or "present")
+    if k not in resolved_entry:
+        c_col = "missing"
+    elif not resolved_entry[k].get("Enabled", False):
+        c_col = "DISABLED"
+    elif bp in bad_exec_in_cfg:
+        c_col = "bad exec"
+    else:
+        c_col = "Enabled"
+
+    if not di["valid"]:
+        st_col = f"{C_ERR}[{di['problem']}]{C_RST}"
+    elif k in disk_update_status:
+        st, tag = disk_update_status[k]
+        if st in ("UP TO DATE", "LOCAL NEWER", "OK_OFFLINE", "NEW_MACOS"):
+            if c_col != "Enabled":
+                st_col = f"{C_WRN}[{st}]{C_RST} {C_INF}will enable{C_RST}"
+            else:
+                st_col = f"{C_PRI}[{st}]{C_RST}"
+        else:
+            extra = " + enable" if c_col != "Enabled" else ""
+            st_col = f"{C_WRN}[UPDATE -> {tag}]{C_RST}{C_DIM}{extra}{C_RST}"
+    else:
+        st_col = f"{C_WRN}[OK]{C_RST} {C_INF}will enable{C_RST}" if c_col != "Enabled" else f"{C_PRI}[OK]{C_RST}"
+    print(f"  {disp_name:<32} {d_col:<18} {c_col:<10} {st_col}")
+
+enable_targets = sorted(set(disabled_in_cfg + missing_in_cfg + bad_exec_in_cfg))
+if enable_targets:
+    print(f"\n  {C_WRN}[CONFIG]{C_RST} Present on EFI but inactive/incomplete in config.plist: {', '.join(enable_targets)} (will enable & fix)")
+
 if kbound_mismatches:
     print(f"  {C_WRN}[KERNEL]{C_RST} MinKernel/MaxKernel blocks Darwin {'.'.join(map(str, cur_darwin))}: {', '.join(kbound_mismatches)} (will clear mismatched bound)")
 
@@ -602,24 +835,56 @@ if active_conflicts:
 if active_blocks:
     print(f"  {C_ERR}[CONFLICT]{C_RST} Will disable Kernel->Block: {', '.join(active_blocks)}")
 
-cur_idx = [i for k in REQUIRED for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) == k]
+cur_idx = [i for k in REQUIRED if k in resolved_entry for i, e in enumerate(kernel_add) if e is resolved_entry[k]]
 order_ok = (len(cur_idx) == len(REQUIRED) and cur_idx == sorted(cur_idx))
 if not order_ok:
-    print(f"  {C_WRN}[ORDER]{C_RST} Will enforce relative Kernel -> Add order: {' -> '.join(REQUIRED)}")
+    print(f"  {C_WRN}[ORDER]{C_RST} Will enforce relative Kernel -> Add order: {' -> '.join(resolved_bp[k] for k in REQUIRED)}")
 
-# Decide which kexts to fetch/install
-to_install = []
-for k in ("Lilu.kext", "IntelBluetoothFirmware.kext"):
-    if not present_on_disk[k]:
-        to_install.append(k)
-for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", "AirportItlwm")):
-    if not present_on_disk[k] or need_map.get(label, False) or find_local_kext(k):
+# Separate mandatory installs (missing/corrupt/wrong-macOS) from optional updates (valid on-disk kexts that are older or have adjacent local copy)
+must_install = []
+optional_updates = []
+for k in REQUIRED:
+    if not disk_info[k]["valid"]:
         if k == "AirportItlwm.kext" and wifi_os_unsupported and not find_local_kext(k):
             continue
-        to_install.append(k)
+        must_install.append(k)
+    elif k in ("BlueToolFixup.kext", "AirportItlwm.kext"):
+        st, _tag = disk_update_status[k]
+        if st in ("UPDATE", "INSTALL") or find_local_kext(k):
+            if k == "AirportItlwm.kext" and wifi_os_unsupported and not find_local_kext(k):
+                continue
+            optional_updates.append(k)
 
-if not to_install and not active_conflicts and not active_blocks and not kbound_mismatches and order_ok:
-    print(f"  {C_PRI}[OK]{C_RST} Core kexts, order, and conflict checks all look good.")
+has_cfg_fixes = bool(enable_targets or active_conflicts or active_blocks or kbound_mismatches or not order_ok)
+to_install = list(must_install)
+
+if must_install and optional_updates:
+    print(f"\n  {C_PRI}1){C_RST} Install missing/broken only + fix config {C_DIM}({', '.join(resolved_bp[k] for k in must_install)}){C_RST}")
+    print(f"  {C_PRI}2){C_RST} Also update outdated kexts               {C_DIM}(+ {', '.join(resolved_bp[k] for k in optional_updates)}){C_RST}")
+    print(f"  {C_DIM}0) Cancel{C_RST}")
+    uc = prompt_choice(f"  {C_INF}Choose [0-2, default 2]:{C_RST} ", ["0", "1", "2"], default="2")
+    if uc == "0":
+        print(f"  {C_DIM}Cancelled — EFI untouched.{C_RST}")
+        sys.exit(0)
+    if uc == "2":
+        to_install.extend(optional_updates)
+elif not must_install and optional_updates and has_cfg_fixes:
+    print(f"\n  {C_INF}[TIP]{C_RST} Existing kexts on EFI are valid, while config.plist needs repair.")
+    print(f"  {C_PRI}1){C_RST} Enable & fix config only                 {C_DIM}(keep existing kexts on EFI){C_RST}")
+    print(f"  {C_PRI}2){C_RST} Enable, fix config & update kexts        {C_DIM}({', '.join(resolved_bp[k] for k in optional_updates)}){C_RST}")
+    print(f"  {C_DIM}0) Cancel{C_RST}")
+    uc = prompt_choice(f"  {C_INF}Choose [0-2, default 1]:{C_RST} ", ["0", "1", "2"], default="1")
+    if uc == "0":
+        print(f"  {C_DIM}Cancelled — EFI untouched.{C_RST}")
+        sys.exit(0)
+    if uc == "2":
+        to_install.extend(optional_updates)
+elif not must_install and optional_updates and not has_cfg_fixes:
+    to_install.extend(optional_updates)
+elif not must_install and not optional_updates and has_cfg_fixes:
+    print(f"\n  {C_PRI}[OK]{C_RST} All on-disk kexts are valid & up to date — only config.plist needs repair (no download needed).")
+elif not must_install and not optional_updates and not has_cfg_fixes:
+    print(f"\n  {C_PRI}[OK]{C_RST} Core kexts, config, order, and conflict checks all look good.")
     ans = prompt_line(f"  {C_INF}Re-download & replace AirportItlwm / BlueToolFixup anyway? [y/N]:{C_RST} ").lower()
     if ans in ("y", "yes"):
         if not wifi_os_unsupported:
@@ -635,35 +900,48 @@ if any(k in to_install for k in ("AirportItlwm.kext", "BlueToolFixup.kext")) and
         sys.exit(0)
     flavor = "Debug" if fc == "2" else "Release"
 
-# 5. boot-args prompt (3 options + 255-byte safety guard)
+# 5. boot-args prompt (state-aware 3 options + 255-byte safety guard)
 nvram_uuid = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 nvram_add = plist.setdefault("NVRAM", {}).setdefault("Add", {}).setdefault(nvram_uuid, {})
 cur_args = nvram_add.get("boot-args", "")
 if not isinstance(cur_args, str):
     cur_args = ""
+cur_toks = cur_args.split()
+has_awdl = ("-itlawdl" in cur_toks)
+awdl_badge = f"{C_PRI}ENABLED (-itlawdl present){C_RST}" if has_awdl else f"{C_DIM}DISABLED{C_RST}"
+opt1_note = "(already enabled — no change)" if has_awdl else "(add -itlawdl)"
+opt2_note = "(remove -itlawdl)" if has_awdl else "(already disabled — no change)"
+
 print(f"\n  {C_INF}[Boot Arguments]{C_RST}")
-print(f"  {C_DIM}Current ({len(cur_args.encode('utf-8'))}/255 bytes): {cur_args or '<empty>'}{C_RST}")
-print(f"  {C_PRI}1){C_RST} Enable AWDL / AirDrop / Instant Hotspot  {C_DIM}(add -itlawdl){C_RST}")
-print(f"  {C_PRI}2){C_RST} Disable AWDL                             {C_DIM}(remove -itlawdl){C_RST}")
+print(f"  Current AWDL : {awdl_badge}")
+print(f"  {C_DIM}boot-args ({len(cur_args.encode('utf-8'))}/255 bytes): {cur_args or '<empty>'}{C_RST}")
+print(f"  {C_PRI}1){C_RST} Enable AWDL / AirDrop / Instant Hotspot  {C_DIM}{opt1_note}{C_RST}")
+print(f"  {C_PRI}2){C_RST} Disable AWDL                             {C_DIM}{opt2_note}{C_RST}")
 print(f"  {C_PRI}3){C_RST} Keep current boot-args                   {C_DIM}(no change){C_RST}")
 ba_choice = prompt_choice(f"  {C_INF}Choose boot-args option [1-3, default 3]:{C_RST} ", ["1", "2", "3"], default="3")
 
 new_args = cur_args
-ba_action = "keep"
+ba_action = "keep (no change)"
+ba_changed = False
 if ba_choice == "1":
-    toks = cur_args.split()
-    if "-itlawdl" not in toks:
-        toks.append("-itlawdl")
-    new_args = " ".join(toks)
-    ba_action = "add -itlawdl"
+    if has_awdl:
+        ba_action = "keep (AWDL already enabled)"
+    else:
+        new_args = " ".join(cur_toks + ["-itlawdl"])
+        ba_action = "add -itlawdl"
+        ba_changed = True
 elif ba_choice == "2":
-    toks = [t for t in cur_args.split() if t != "-itlawdl"]
-    new_args = " ".join(toks)
-    ba_action = "remove -itlawdl"
+    if not has_awdl:
+        ba_action = "keep (AWDL already disabled)"
+    else:
+        new_args = " ".join(t for t in cur_toks if t != "-itlawdl")
+        ba_action = "remove -itlawdl"
+        ba_changed = True
 
 ba_overflow = False
-if ba_action != "keep" and len(new_args.encode("utf-8")) > 255:
+if ba_changed and len(new_args.encode("utf-8")) > 255:
     ba_overflow = True
+    ba_changed = False
     print(f"  {C_ERR}[ERR]{C_RST} Resulting boot-args is {len(new_args.encode('utf-8'))} bytes (> 255-byte macOS/OC limit) — will NOT modify boot-args!")
     print(f"        {C_DIM}Trim unused boot-args manually, then re-run.{C_RST}")
     new_args = cur_args
@@ -672,7 +950,8 @@ if ba_action != "keep" and len(new_args.encode("utf-8")) > 255:
 # 6. Summary & explicit confirmation
 print(f"\n  {C_INF}[Apply Plan]{C_RST}")
 print(f"  Target config : {C_DIM}{cfg_path}{C_RST}")
-print(f"  Kexts to write: {C_BOLD}{', '.join(to_install) if to_install else 'none (config repair only)'}{C_RST}")
+print(f"  Kexts to write: {C_BOLD}{', '.join(resolved_bp[k] for k in to_install) if to_install else 'none (config repair only)'}{C_RST}")
+print(f"  Enable / fix  : {C_WRN if enable_targets else C_DIM}{', '.join(enable_targets) if enable_targets else 'none'}{C_RST}")
 disable_summary = active_conflicts + [f"Block:{b}" for b in active_blocks]
 print(f"  Disable       : {C_WRN if disable_summary else C_DIM}{', '.join(disable_summary) if disable_summary else 'none'}{C_RST}")
 print(f"  Order fix     : {'yes' if not order_ok else 'already valid'}")
@@ -725,9 +1004,11 @@ try:
     shutil.copy2(cfg_path, bak_path)
     print(f"  {C_PRI}[OK]{C_RST}   Backed up config.plist -> {C_DIM}{os.path.basename(bak_path)}{C_RST}")
 
-    # 9. Copy staged kexts into EFI/OC/Kexts atomically
+    # 9. Copy staged kexts into EFI/OC/Kexts atomically (preserving user's existing BundlePath name)
     for k, src in staged.items():
-        dst = os.path.join(kexts_dir, k)
+        target_bp = resolved_bp[k]
+        dst = os.path.join(kexts_dir, target_bp)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
         dst_new = dst + ".new"
         if os.path.exists(dst_new):
             shutil.rmtree(dst_new)
@@ -735,11 +1016,11 @@ try:
         if os.path.exists(dst):
             shutil.rmtree(dst)
         os.rename(dst_new, dst)
-        print(f"  {C_PRI}[OK]{C_RST}   Installed {k}")
+        print(f"  {C_PRI}[OK]{C_RST}   Installed {target_bp}")
 
     # 10. Update Kernel -> Add (enable required, add missing, disable conflicts, enforce order)
-    def make_entry(kname):
-        kdir = os.path.join(kexts_dir, kname)
+    def make_entry(rel_bp):
+        kdir = os.path.join(kexts_dir, rel_bp)
         exe = ""
         ip = os.path.join(kdir, "Contents", "Info.plist")
         if os.path.isfile(ip):
@@ -753,7 +1034,7 @@ try:
                 pass
         return {
             "Arch": "x86_64",
-            "BundlePath": kname,
+            "BundlePath": rel_bp,
             "Comment": "",
             "Enabled": True,
             "ExecutablePath": exe,
@@ -773,54 +1054,68 @@ try:
             print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting Kernel->Block: {e.get('Identifier', '')}")
 
     # Insert missing core kexts surgically without disturbing unrelated kexts:
-    # - Lilu.kext goes at index 0 (must load before all Lilu plugins)
+    # - Lilu goes at index 0 (must load before all Lilu plugins)
     # - Each subsequent missing kext is inserted right after its predecessor in REQUIRED
-    by_name = {os.path.basename(e.get("BundlePath", "")): e for e in kernel_add}
     for idx_req, k in enumerate(REQUIRED):
-        if not os.path.isdir(os.path.join(kexts_dir, k)):
+        bp = resolved_bp[k]
+        if not os.path.isdir(os.path.join(kexts_dir, bp)):
             continue
-        if k in by_name:
-            ent = by_name[k]
-            ent["Enabled"] = True
+        if k in resolved_entry:
+            ent = resolved_entry[k]
+            if not ent.get("Enabled", False):
+                ent["Enabled"] = True
+                print(f"  {C_PRI}[OK]{C_RST}   Enabled {bp} in Kernel -> Add")
+            if not ent.get("PlistPath"):
+                ent["PlistPath"] = "Contents/Info.plist"
+            fresh_info = inspect_efi_kext(k, bp)
+            if fresh_info["valid"] and fresh_info["exe_rel"]:
+                cfg_exe = str(ent.get("ExecutablePath", "") or "")
+                if not cfg_exe or not os.path.isfile(os.path.join(kexts_dir, bp, cfg_exe)):
+                    ent["ExecutablePath"] = fresh_info["exe_rel"]
+                    print(f"  {C_PRI}[OK]{C_RST}   Fixed ExecutablePath on {bp} -> {fresh_info['exe_rel']}")
             min_k = parse_kver(ent.get("MinKernel", ""))
             max_k = parse_kver(ent.get("MaxKernel", ""))
             if min_k and cur_darwin < min_k:
                 ent["MinKernel"] = ""
-                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MinKernel on {k}")
+                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MinKernel on {bp}")
             if max_k and cur_darwin > max_k:
                 ent["MaxKernel"] = ""
-                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MaxKernel on {k}")
+                print(f"  {C_PRI}[OK]{C_RST}   Cleared mismatched MaxKernel on {bp}")
         else:
-            ent = make_entry(k)
+            ent = make_entry(bp)
             if k == "Lilu.kext":
                 kernel_add.insert(0, ent)
-                print(f"  {C_PRI}[OK]{C_RST}   Inserted {k} at Kernel -> Add[0]")
+                print(f"  {C_PRI}[OK]{C_RST}   Inserted {bp} at Kernel -> Add[0]")
             else:
                 insert_at = len(kernel_add)
                 for prev_k in reversed(REQUIRED[:idx_req]):
+                    prev_ent = resolved_entry.get(prev_k)
+                    if prev_ent is None:
+                        continue
                     for i, e in enumerate(kernel_add):
-                        if os.path.basename(e.get("BundlePath", "")) == prev_k:
+                        if e is prev_ent:
                             insert_at = i + 1
                             break
                     if insert_at != len(kernel_add):
                         break
                 kernel_add.insert(insert_at, ent)
-                print(f"  {C_PRI}[OK]{C_RST}   Inserted {k} at Kernel -> Add[{insert_at}]")
-            by_name[k] = ent
+                print(f"  {C_PRI}[OK]{C_RST}   Inserted {bp} at Kernel -> Add[{insert_at}]")
+            resolved_entry[k] = ent
 
     # Enforce strict relative order of REQUIRED kexts only if actually inverted
-    present_req = [k for k in REQUIRED if k in by_name]
-    req_positions = [i for i, e in enumerate(kernel_add) if os.path.basename(e.get("BundlePath", "")) in present_req]
+    present_req = [k for k in REQUIRED if k in resolved_entry]
+    req_entry_ids = {id(resolved_entry[k]): k for k in present_req}
+    req_positions = [i for i, e in enumerate(kernel_add) if id(e) in req_entry_ids]
     if req_positions:
-        current_seq = [os.path.basename(kernel_add[i].get("BundlePath", "")) for i in req_positions]
+        current_seq = [req_entry_ids[id(kernel_add[i])] for i in req_positions]
         if current_seq != present_req:
-            ordered_entries = [by_name[k] for k in present_req]
+            ordered_entries = [resolved_entry[k] for k in present_req]
             for pos, ent in zip(req_positions, ordered_entries):
                 kernel_add[pos] = ent
-            print(f"  {C_PRI}[OK]{C_RST}   Reordered Kernel -> Add: {' -> '.join(present_req)}")
+            print(f"  {C_PRI}[OK]{C_RST}   Reordered Kernel -> Add: {' -> '.join(resolved_bp[k] for k in present_req)}")
 
-    # 11. Update boot-args (if requested and within 255 bytes)
-    if ba_action not in ("keep", "skipped (length > 255)") and not ba_overflow:
+    # 11. Update boot-args (only when actually changed and within 255 bytes)
+    if ba_changed and not ba_overflow:
         nvram_add["boot-args"] = new_args
         print(f"  {C_PRI}[OK]{C_RST}   Updated boot-args ({ba_action})")
 
