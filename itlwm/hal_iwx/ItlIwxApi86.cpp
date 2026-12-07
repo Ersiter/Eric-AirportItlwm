@@ -62,7 +62,7 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
         44 : ic->ic_wcl_scan_away_time_ms;
     const auto timing = AirportWCL::scanTiming(awayMs, activeLink,
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
-        iwx_awdl_scan_p2p_go_concurrent(sc));
+        iwx_awdl_scan_p2p_go_concurrent(sc), ic->ic_wcl_scan_high_traffic);
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);
 #else

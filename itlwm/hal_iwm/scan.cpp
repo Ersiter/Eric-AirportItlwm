@@ -396,7 +396,8 @@ iwm_lmac_scan(struct iwm_softc *sc, int bgscan)
     int err, async = bgscan;
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
-        isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FRAGMENTED_SCAN), false,
+        ic->ic_wcl_scan_high_traffic);
 #endif
     
     req_len = sizeof(struct iwm_scan_req_lmac) +
@@ -696,7 +697,8 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
     int err, async = bgscan;
 #ifdef AIRPORT_WCL
     const auto timing = AirportWCL::scanTiming(ic->ic_wcl_scan_away_time_ms, bgscan,
-        isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FRAGMENTED_SCAN));
+        isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FRAGMENTED_SCAN), false,
+        ic->ic_wcl_scan_high_traffic);
 #endif
     
     req_len = iwm_umac_scan_size(sc);

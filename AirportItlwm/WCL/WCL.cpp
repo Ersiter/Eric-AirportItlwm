@@ -333,6 +333,7 @@ void AirportItlwmSkywalkInterface::stopWCL()
     scanPending = joinPending = false;
     joinDeferred = scanDeferred = false;
     clearWCLScanResults();
+    clearWCLScanCache();
     explicit_bzero(&deferredJoin, sizeof(deferredJoin));
     explicit_bzero(&wclDerivedCredential, sizeof(wclDerivedCredential));
     if (fHalService) {
@@ -548,13 +549,19 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanReques
     if (!(ic->ic_if.if_flags & (IFF_UP | IFF_RUNNING)))
         return kIOReturnNotReady;
 
+    uint64_t nowNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    updateWCLTrafficBusy(ic, nowNs);
+    if (tryServeWCLScanFromCache(ic, scan, nowNs))
+        return kIOReturnSuccess;
+
     deferredScan = scan;
     scanPending = true;
     scanDeferred = !(ic->ic_if.if_flags & IFF_RUNNING);
     scanCompleted = false;
     wclScanCount++;
     wclScanLivePosts = wclScanLiveFailures = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &wclScanStartNs);
+    wclScanStartNs = nowNs;
     bzero(wclScanBeaconByChan, sizeof(wclScanBeaconByChan));
     scanSource->setTimeoutMS(WCL_SCAN_TIMEOUT_MS);
     if (scanDeferred)
@@ -705,6 +712,9 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
         if (deferredScan.channelCount && deferredScan.channelCount <= 4)
             setProperty("WCLScanLastRestricted", summary);
     }
+    if (status == kIOReturnSuccess && wclScanResultCount > 0 &&
+        deferredScan.ssidLength == 0 && deferredScan.channelCount != 1)
+        saveWCLScanCache();
     clearWCLScanResults();
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
     // The legacy scan-complete notification still drives airportd's result
@@ -749,6 +759,90 @@ void AirportItlwmSkywalkInterface::clearWCLScanResults()
         IOFree(wclScanCopies[i].data, wclScanCopies[i].size);
     bzero(wclScanCopies, sizeof(wclScanCopies));
     wclScanResultCount = 0;
+}
+
+void AirportItlwmSkywalkInterface::clearWCLScanCache()
+{
+    for (unsigned i = 0; i < wclScanCacheCount; ++i)
+        IOFree(wclScanCacheCopies[i].data, wclScanCacheCopies[i].size);
+    bzero(wclScanCacheCopies, sizeof(wclScanCacheCopies));
+    wclScanCacheCount = 0;
+    wclScanCacheNs = 0;
+}
+
+void AirportItlwmSkywalkInterface::saveWCLScanCache()
+{
+    clearWCLScanCache();
+    for (unsigned i = 0; i < wclScanResultCount && wclScanCacheCount < kWCLScanResultCopies; ++i) {
+        if (!wclScanCopies[i].data || !wclScanCopies[i].size)
+            continue;
+        void *copy = IOMalloc(wclScanCopies[i].size);
+        if (!copy)
+            break;
+        memcpy(copy, wclScanCopies[i].data, wclScanCopies[i].size);
+        auto &dst = wclScanCacheCopies[wclScanCacheCount++];
+        dst.channelSpec = wclScanCopies[i].channelSpec;
+        memcpy(dst.bssid, wclScanCopies[i].bssid, 6);
+        dst.size = wclScanCopies[i].size;
+        dst.data = copy;
+    }
+    absolutetime_to_nanoseconds(mach_absolute_time(), &wclScanCacheNs);
+}
+
+bool AirportItlwmSkywalkInterface::updateWCLTrafficBusy(struct ieee80211com *ic, uint64_t nowNs)
+{
+    uint64_t totalPkts = 0;
+    for (unsigned ac = 0; ac < 4; ++ac)
+        totalPkts += ic->ic_wcl_tx_packets[ac] + ic->ic_wcl_rx_packets[ac];
+    if (wclTrafficSampleNs && nowNs > wclTrafficSampleNs) {
+        const uint64_t dtNs = nowNs - wclTrafficSampleNs;
+        if (dtNs >= 500000000ULL) {
+            const uint64_t delta = totalPkts >= wclTrafficSamplePkts ?
+                (totalPkts - wclTrafficSamplePkts) : 0;
+            const uint64_t fps = (delta * 1000000000ULL) / dtNs;
+            wclTrafficHigh = (fps >= 50);
+            wclTrafficSampleNs = nowNs;
+            wclTrafficSamplePkts = totalPkts;
+        }
+    } else {
+        wclTrafficSampleNs = nowNs;
+        wclTrafficSamplePkts = totalPkts;
+        wclTrafficHigh = false;
+    }
+    ic->ic_wcl_scan_high_traffic = wclTrafficHigh;
+    return wclTrafficHigh;
+}
+
+bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
+    struct ieee80211com *ic, const AirportWCL::ScanRequest &scan, uint64_t nowNs)
+{
+    // Pure state coordination (no magic-number cooldown timers):
+    // Only serve wildcard scans from cache while an AWDL transfer is actively using the radio.
+    // All normal STA scans go straight to hardware and rely on upstream fragmented scan timing.
+    if (!ic->ic_awdl_transfer_busy)
+        return false;
+    if (ic->ic_state != IEEE80211_S_RUN || !(ic->ic_if.if_flags & IFF_RUNNING))
+        return false;
+    if (scan.ssidLength != 0 || scan.channelCount == 1)
+        return false;
+    if (wclScanCacheCount == 0 || !wclScanCacheNs || nowNs < wclScanCacheNs)
+        return false;
+    wclScanCount++;
+    unsigned posted = 0;
+    for (unsigned i = 0; i < wclScanCacheCount; ++i) {
+        if (instance->postMessage(this, AirportWCL::ScanResult,
+                wclScanCacheCopies[i].data, wclScanCacheCopies[i].size, true) == kIOReturnSuccess)
+            ++posted;
+    }
+    IOReturn ok = kIOReturnSuccess;
+    instance->postMessage(this, AirportWCL::ScanDone, &ok, sizeof(ok), true);
+    uint32_t legacyScanDone = 0;
+    this->postMessage(APPLE80211_M_SCAN_DONE, &legacyScanDone, sizeof(legacyScanDone), false);
+    char summary[160];
+    snprintf(summary, sizeof(summary), "cached=1 n=%u posted=%u ageMs=%llu awdl=1",
+        wclScanCount, posted, (nowNs - wclScanCacheNs) / 1000000);
+    setProperty("WCLScanLastCached", summary);
+    return true;
 }
 
 void AirportItlwmSkywalkInterface::completeWCLScan()

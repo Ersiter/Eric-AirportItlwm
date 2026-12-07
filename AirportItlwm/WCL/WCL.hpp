@@ -405,7 +405,8 @@ struct ScanTiming {
 // the MLD path. Splitting by default made each passive channel cost ~0.8 s and
 // full scans ~20 s, and the 30 TU quiet-link timing reset AX210 firmware.
 inline ScanTiming scanTiming(uint32_t awayMilliseconds, bool associated,
-                             bool supportsFragmentation, bool p2pGoConcurrent = false)
+                             bool supportsFragmentation, bool p2pGoConcurrent = false,
+                             bool highTraffic = false)
 {
     if (!associated)
         return {0, false, 0};
@@ -414,8 +415,8 @@ inline ScanTiming scanTiming(uint32_t awayMilliseconds, bool associated,
         return supportsFragmentation ? ScanTiming{37, true, 30} :
             ScanTiming{120, false, 120};
     uint64_t requested = uint64_t(awayMilliseconds) * 1000 / 1024;
-    if (awayMilliseconds && requested < 100 && supportsFragmentation)
-        return {requested < 44 ? 44 : uint32_t(requested), true, 95};
+    if (supportsFragmentation && (highTraffic || (awayMilliseconds && requested < 100)))
+        return {awayMilliseconds && requested >= 44 && requested < 100 ? uint32_t(requested) : 44, true, 95};
     return {120, false, 120};
 }
 

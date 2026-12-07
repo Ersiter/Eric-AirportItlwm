@@ -632,6 +632,8 @@ struct ieee80211com {
     uint8_t ic_wcl_scan_rnr_bssid[8][IEEE80211_ADDR_LEN];
     uint32_t ic_wcl_scan_rnr_short_ssid[8];
     uint32_t ic_wcl_scan_away_time_ms;
+    bool ic_wcl_scan_high_traffic;
+    bool ic_awdl_transfer_busy;
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];
     bool ic_mld_emlsr_supported;

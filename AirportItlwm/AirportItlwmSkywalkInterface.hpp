@@ -497,6 +497,10 @@ private:
     AirportWCL::ScanRequest deferredScan = {};
     void keepWCLScanResult(const AirportWCL::BeaconMetadata *, size_t);
     void clearWCLScanResults();
+    void saveWCLScanCache();
+    void clearWCLScanCache();
+    bool updateWCLTrafficBusy(struct ieee80211com *ic, uint64_t nowNs);
+    bool tryServeWCLScanFromCache(struct ieee80211com *ic, const AirportWCL::ScanRequest &scan, uint64_t nowNs);
     struct WCLScanResultCopy {
         uint16_t channelSpec;
         uint8_t bssid[6];
@@ -506,6 +510,12 @@ private:
     static constexpr unsigned kWCLScanResultCopies = 96;
     WCLScanResultCopy wclScanCopies[kWCLScanResultCopies] = {};
     unsigned wclScanResultCount = 0;
+    WCLScanResultCopy wclScanCacheCopies[kWCLScanResultCopies] = {};
+    unsigned wclScanCacheCount = 0;
+    uint64_t wclScanCacheNs = 0;
+    uint64_t wclTrafficSampleNs = 0;
+    uint64_t wclTrafficSamplePkts = 0;
+    bool wclTrafficHigh = false;
     unsigned wclScanLivePosts = 0;
     unsigned wclScanLiveFailures = 0;
     // Last WCL scan, for ioreg: what was asked, how it ended, which channels produced a beacon.
