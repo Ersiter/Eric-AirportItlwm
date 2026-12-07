@@ -2983,7 +2983,21 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
     if (ic->ic_awdl_service_ba)
         fTxPending |= kTxPendingBA;
     fTxPeriodicSync = chan == ic->ic_awdl_listener_chan && !ic->ic_awdl_listener_dwell_limit_tu;
-    fNextPsfUs = slotStartUs + kTxPSFAtUs;
+    if (fTxPeriodicSync) {
+        const int64_t slot = int64_t(slotUs());
+        const int64_t k = floorDiv(int64_t(slotStartUs) - fRefUs, slot);
+        const uint64_t slotBoundary = uint64_t(fRefUs + k * slot);
+        uint32_t period = fSyncParams.availability_window_period;
+        if (period < 4 || period > 64)
+            period = 16;
+        const uint64_t awMid = slotBoundary + uint64_t(period) * 512;
+        uint64_t anchored = slotBoundary + kTxPSFAtUs;
+        if (slotStartUs > awMid && windowEndUs > slotBoundary + uint64_t(slot) + kTxPSFAtUs)
+            anchored = slotBoundary + uint64_t(slot) + kTxPSFAtUs;
+        fNextPsfUs = MAX(slotStartUs + kTxPSFAtUs, anchored);
+    } else {
+        fNextPsfUs = slotStartUs + kTxPSFAtUs;
+    }
     fPsfRetryUs = 0;
     fNextMiSlotK = floorDiv(int64_t(slotStartUs) - fRefUs, int64_t(slotUs()));
     scheduleTxTimer();
@@ -3044,6 +3058,17 @@ nextMiTxUs(uint64_t now)
 {
     if (!fMITmplLen || !fChanSeqValid || !fTxMIBitmap || now >= fTxEndUs)
         return fTxEndUs;
+    const auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    const bool discoveryChan = ic && ic->ic_awdl_listener_tx_chan &&
+        fTxChan == ic->ic_awdl_listener_tx_chan;
+    uint32_t period = fSyncParams.availability_window_period;
+    if (period < 4 || period > 64)
+        period = 16;
+    const uint64_t awUs = uint64_t(period) * 1024;
+    const uint64_t maxAwOffset = awUs > 4096 ? awUs - 4096 : kTxPSFAtUs;
+    const uint64_t minAwOffset = kTxPSFAtUs + 2048;
+    const uint64_t miOffsetUs = (fMIFresh || discoveryChan) ? kTxPSFAtUs :
+        (fTxMIOffsetUs ? MIN(MAX(uint64_t(fTxMIOffsetUs), minAwOffset), maxAwOffset) : minAwOffset);
     const int64_t slot = int64_t(slotUs());
     const uint64_t slotTime = fTxPeriodicSync ? MAX(now, fTxSlotUs) : fTxSlotUs;
     const int64_t current = floorDiv(int64_t(slotTime) - fRefUs, slot);
@@ -3061,7 +3086,7 @@ nextMiTxUs(uint64_t now)
         if (!(fTxMIBitmap & (1U << channelSequenceIndex(seq))))
             continue;
         const uint64_t retry = k == fNextMiSlotK ? fTxMIRetryUs : 0;
-        const uint64_t at = MAX(uint64_t(start) + (fMIFresh ? 0 : fTxMIOffsetUs), retry);
+        const uint64_t at = MAX(uint64_t(start) + miOffsetUs, retry);
         if (at < end)
             return at;
     }
@@ -3128,16 +3153,19 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
             that->fTxPending &= ~kTxPendingBA;
     }
     uint64_t elapsed = now - that->fTxSlotUs;
-    // An announcement whose content changed goes out at the start of the window, before the sync frame; otherwise at
-    // the offset macOS asked for, after it.
-    const bool miFirst = that->fMIFresh;
+    // An announcement whose content changed (or any ch 6 discovery window) goes
+    // out at the start of the window before PSF; otherwise inside the AW after PSF.
+    const bool discoveryChan = ic && ic->ic_awdl_listener_tx_chan &&
+        that->fTxChan == ic->ic_awdl_listener_tx_chan;
+    const bool miFirst = that->fMIFresh || (discoveryChan && that->fMITmplLen > 0);
+    bool miSentThisTick = false;
     auto announce = [&]() {
         const uint64_t txUs = hostUs();
         if (txUs < that->nextMiTxUs(txUs) || txUs >= that->fTxEndUs)
             return;
         static const uint8_t group[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-        // A standing-window broadcast advertises to any peer listening in this bitmap slot.
-        const uint64_t at = that->fTxPeriodicSync ?
+        // A standing-window or discovery-window broadcast advertises to any peer listening in this slot.
+        const uint64_t at = (that->fTxPeriodicSync || discoveryChan) ?
             (that->fTxEndUs - txUs >= 2 * 1024 ? txUs : that->fTxEndUs) :
             that->dataTxTime(group, that->fTxChan, txUs, that->fTxEndUs);
         if (at != txUs) {
@@ -3149,15 +3177,20 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
             that->fTxMIRetryUs = txUs + 1024;
             return;
         }
-        if (!err && that->fMIFresh) {
-            that->fMIFresh = false;
-            that->fTxMIFirst++;
+        if (!err) {
+            miSentThisTick = true;
+            if (that->fMIFresh) {
+                that->fMIFresh = false;
+                that->fTxMIFirst++;
+            }
         }
         ++that->fNextMiSlotK;
         that->fTxMIRetryUs = 0;
     };
     if (miFirst)
         announce();
+    if (discoveryChan && miFirst && miSentThisTick)
+        that->fNextPsfUs = that->fPsfRetryUs = 0;
     const uint64_t psfNow = hostUs();
     if (that->fNextPsfUs && psfNow >= MAX(that->fNextPsfUs, that->fPsfRetryUs) &&
         psfNow < that->fTxEndUs) {
@@ -3169,9 +3202,20 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
             that->fPsfRetryUs = psfNow + 1024;
         } else if (that->fTxPeriodicSync) {
-            const uint64_t period = uint64_t(ic->ic_awdl_sync_period_tu ?:
-                IEEE80211_AWDL_DEFAULT_SYNC_PERIOD_TU) * IEEE80211_DUR_TU;
-            that->fNextPsfUs += ((psfNow - that->fNextPsfUs) / period + 1) * period;
+            const int64_t slot = int64_t(that->slotUs());
+            const int64_t curK = floorDiv(int64_t(psfNow) - that->fRefUs, slot);
+            const uint64_t syncPeriodTU = ic->ic_awdl_sync_period_tu ?:
+                IEEE80211_AWDL_DEFAULT_SYNC_PERIOD_TU;
+            int64_t stepSlots = MAX(int64_t(1), (int64_t(syncPeriodTU * 1024ULL) + slot - 1) / slot);
+            if (const auto *peer = that->preferredPeerSchedule(psfNow)) {
+                const uint64_t nextSlotBoundary = uint64_t(that->fRefUs + (curK + 1) * slot);
+                if (that->peerChannelAt(*peer, nextSlotBoundary + kTxPSFAtUs) == that->fTxChan)
+                    stepSlots = 1;
+            }
+            uint64_t nextPsf = uint64_t(that->fRefUs + (curK + stepSlots) * slot) + kTxPSFAtUs;
+            while (nextPsf <= psfNow)
+                nextPsf += uint64_t(slot);
+            that->fNextPsfUs = nextPsf;
             that->fPsfRetryUs = 0;
         } else {
             that->fNextPsfUs = that->fPsfRetryUs = 0;
@@ -3223,7 +3267,45 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     // parse error reason 1, with the 1-byte encoding).
     const size_t syncLen = 3 + 33 + 6 + 32 + 2;
     const size_t seqLen = 3 + 6 + 32 + 3;
-    size_t need = sizeof(struct ieee80211_frame) + kAWDLFixedHeaderLen + syncLen + seqLen + tmplLen;
+    bool hasElectionV1 = false;
+    bool hasElectionV2 = false;
+    size_t electionV2Off = 0;
+    size_t electionV2Len = 0;
+    uint8_t topMaster[6] = {};
+    uint32_t masterCounter = 0;
+    uint32_t height = 0;
+    uint32_t masterMetric = 0;
+    uint32_t selfMetric = 0;
+    uint32_t selfCounter = 0;
+    auto get16 = [](const uint8_t *q) -> uint16_t { return (uint16_t)(q[0] | (q[1] << 8)); };
+    auto get32 = [](const uint8_t *q) -> uint32_t {
+        return (uint32_t)q[0] | ((uint32_t)q[1] << 8) |
+               ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+    };
+    for (size_t off = 0; off + 3 <= tmplLen;) {
+        const uint8_t t = payload[off];
+        const size_t tlen = get16(payload + off + 1);
+        if (off + 3 + tlen > tmplLen)
+            break;
+        if (t == 5)
+            hasElectionV1 = true;
+        else if (t == 24 && tlen >= 28) {
+            hasElectionV2 = true;
+            electionV2Off = off;
+            electionV2Len = tlen;
+            const uint8_t *ev = payload + off + 3;
+            memcpy(topMaster, ev, 6);
+            masterCounter = get32(ev + 12);
+            height = get32(ev + 16);
+            masterMetric = get32(ev + 20);
+            selfMetric = get32(ev + 24);
+            if (tlen >= 40)
+                selfCounter = get32(ev + 36);
+        }
+        off += 3 + tlen;
+    }
+    const size_t electionV1Len = (!hasElectionV1 && hasElectionV2) ? (3 + 21) : 0;
+    size_t need = sizeof(struct ieee80211_frame) + kAWDLFixedHeaderLen + syncLen + electionV1Len + seqLen + tmplLen;
     if (need > cap)
         return 0;
     memset(buf, 0, need);
@@ -3276,6 +3358,12 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
 
     uint8_t *p = af + kAWDLFixedHeaderLen;
     auto put16 = [](uint8_t *q, uint16_t v) { q[0] = v & 0xff; q[1] = v >> 8; };
+    auto put32 = [](uint8_t *q, uint32_t v) {
+        q[0] = (uint8_t)(v & 0xff);
+        q[1] = (uint8_t)((v >> 8) & 0xff);
+        q[2] = (uint8_t)((v >> 16) & 0xff);
+        q[3] = (uint8_t)((v >> 24) & 0xff);
+    };
     // Global operating class of a 20 MHz channel (IEEE 802.11 Annex E).
     auto channelNumber = [ic](uint8_t channel) -> uint8_t {
         if (ic && channel && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[channel]))
@@ -3295,14 +3383,11 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (c <= 144) return 121;
         return 124;
     };
-    auto chanSeq = [&](uint8_t *q) {
-        q[0] = 15;          // count - 1
-        q[1] = 3;           // op class encoding: channel, op class
-        // Header bytes as AppleBCMWLANProximityInterface::buildAWDLChanSequence
-        // takes them from the system's sequence: step +7, duplicate +8,
-        // fill +9 (255 = 0xffff, repeat the current channel).
-        q[2] = fChanSeqValid ? fChanSeq[8] : 0;
-        q[3] = fChanSeqValid ? fChanSeq[kChanSeqStep] : (uint8_t)(pm - 1);
+    auto legacySlotFlags = [](uint8_t c) -> uint8_t {
+        if (!c) return 0;
+        return c <= 14 ? 0x2b : 0x1b;
+    };
+    auto fillVal = [&]() -> uint8_t {
         uint8_t fill = fChanSeqValid ? fChanSeq[9] : 255;
         if (listenerChan && fill && fill != 255) {
             fill = listenerChan;
@@ -3322,6 +3407,35 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
                 fill = index ? index : 255;
             }
         }
+        return fill;
+    };
+    auto legacyChanSeq = [&](uint8_t *q) {
+        q[0] = 15;          // count - 1
+        q[1] = 1;           // legacy encoding: flags, channel
+        q[2] = fChanSeqValid ? fChanSeq[8] : 0;
+        q[3] = fChanSeqValid ? fChanSeq[kChanSeqStep] : (uint8_t)(pm - 1);
+        const uint8_t fill = fillVal();
+        if (fill == 255 || (ic && fill && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[fill])))
+            put16(q + 4, 0xffff);
+        else
+            put16(q + 4, (uint16_t)(legacySlotFlags(fill) | (channelNumber(fill) << 8)));
+        for (unsigned i = 0; i < 16; i++) {
+            uint8_t c = chanAt((uint16_t)(i * pm));
+            if (ic && c && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[c]))
+                c = 0;
+            q[6 + 2 * i] = legacySlotFlags(c);
+            q[7 + 2 * i] = channelNumber(c);
+        }
+    };
+    auto chanSeq = [&](uint8_t *q) {
+        q[0] = 15;          // count - 1
+        q[1] = 3;           // op class encoding: channel, op class
+        // Header bytes as AppleBCMWLANProximityInterface::buildAWDLChanSequence
+        // takes them from the system's sequence: step +7, duplicate +8,
+        // fill +9 (255 = 0xffff, repeat the current channel).
+        q[2] = fChanSeqValid ? fChanSeq[8] : 0;
+        q[3] = fChanSeqValid ? fChanSeq[kChanSeqStep] : (uint8_t)(pm - 1);
+        const uint8_t fill = fillVal();
         put16(q + 4, fill == 255 ? 0xffff : (uint16_t)(channelNumber(fill) | (opClass(fill) << 8)));
         for (unsigned i = 0; i < 16; i++) {
             uint8_t c = chanAt((uint16_t)(i * pm));
@@ -3350,16 +3464,30 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     v[27] = (uint8_t)pm;
     put16(v + 29, curAW);                   // next_aw_seq
     put16(v + 31, curAW);                   // ap_alignment
-    chanSeq(v + 33);
+    legacyChanSeq(v + 33);
     p += syncLen;
+
+    if (electionV1Len) {
+        p[0] = 5;                           // Election Parameters v1
+        put16(p + 1, 21);
+        p[3 + 3] = (uint8_t)(height > 0xff ? 0xff : height);
+        memcpy(p + 3 + 5, topMaster, 6);
+        put32(p + 3 + 11, masterMetric);
+        put32(p + 3 + 15, selfMetric);
+        p += electionV1Len;
+    }
 
     p[0] = kAWDLChanSeqTLV;
     put16(p + 1, (uint16_t)(seqLen - 3));
     chanSeq(p + 3);
     p += seqLen;
 
-    if (tmplLen)
+    if (tmplLen) {
         memcpy(p, payload, tmplLen);
+        if (hasElectionV2 && isSyncMaster() && masterCounter == 0 &&
+            electionV2Len >= 40 && selfCounter != 0)
+            put32(p + electionV2Off + 3 + 12, selfCounter);
+    }
     return need;
 }
 
@@ -3382,7 +3510,8 @@ sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
     memcpy(frame + sizeof(struct ieee80211_frame) + 8, &phyTx, sizeof(phyTx));
     int err = ic->ic_awdl_tx(ic, chan, frame, len);
     if (err) {
-        fTxRefused++;
+        if (err != EAGAIN && err != EBUSY && err != ENOBUFS)
+            fTxRefused++;
         fTxLastErr = err;
         return err;
     }

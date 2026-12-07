@@ -1419,10 +1419,14 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     if (!iwx_awdl_listener_is_up(sc))
         iwx_awdl_listen_kick(sc);
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
+    const bool ch6Busy = sc->sc_use_mld_api &&
+        (iwx_awdl_roc_is_ch6(sc) || iwx_awdl_ch6_roc_preparing(sc));
     const bool protectedWindow = !ch6Roc && (sc->sc_awdl_legacy_protection ||
         (sc->sc_awdl_discovery_stage == 2 && sc->sc_listener_phy_owned &&
          sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id));
     const bool secondaryChannel = chan && chan == ic->ic_awdl_listener_tx_chan;
+    if (ch6Busy && !secondaryChannel)
+        return 0;
     const bool standingWindow = iwx_awdl_listener_tx_window(sc, chan);
     const bool rocWindow = iwx_awdl_roc_running(sc) && chan == sc->sc_p2p_roc_chan;
     return chan && (chan != ic->ic_awdl_listener_rx_chan || secondaryChannel) &&
@@ -3347,6 +3351,12 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
             return ENOBUFS;
         }
         return EAGAIN;
+    }
+    if (err == EAGAIN || err == EBUSY) {
+        ic->ic_awdl_tx_busy++;
+        if (unicast || isData)
+            iwx_awdl_record_uc(ic, chan, qid, frame, len, 5);
+        return err;
     }
     if (err) {
         ic->ic_awdl_tx_err++;
