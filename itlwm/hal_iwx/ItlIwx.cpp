@@ -3805,12 +3805,13 @@ iwx_load_pnvm(struct iwx_softc *sc)
         return err;
     
     iwx_pnvm_free(&sc->sc_fw);
-    // Match the reference wait contract and keep the firmware status diagnostic.
+    // Match linux-iwlwifi (iwl_pnvm_complete_fn): validate payload size and log
+    // non-zero status without aborting firmware startup.
     if (!err && sc->sc_pnvm_payload_len != sizeof(uint32_t))
         return EINVAL;
     if (!err && sc->sc_pnvm_status != 0) {
-        XYLogE("%s: PNVM load firmware error status=0x%x\n", __FUNCTION__, sc->sc_pnvm_status);
-        return EIO;
+        XYLog("%s: PNVM complete notification status=0x%x (continuing)\n",
+            __FUNCTION__, sc->sc_pnvm_status);
     }
     
     return err;
