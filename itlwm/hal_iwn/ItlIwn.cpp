@@ -79,6 +79,34 @@ int iwn_debug = 1;
 #define DELAY IODelay
 #endif
 
+static bool
+iwn_tx_stat_valid(struct iwn_softc *sc, uint8_t qid, size_t len,
+    size_t stat_size, uint8_t nframes, size_t agg_entry_size,
+    const char *caller)
+{
+    uint32_t ssn;
+    (void)caller;
+
+    if (stat_size > len) {
+        DPRINTFN(1, ("%s: short tx_stat len=%zu\n", caller, len));
+        return false;
+    }
+    if (nframes < 1 || nframes > IWN_AMPDU_MAX) {
+        DPRINTFN(1, ("%s: invalid nframes=%u\n", caller, nframes));
+        return false;
+    }
+    if (qid < sc->first_agg_txq && nframes > 1) {
+        DPRINTFN(1, ("%s: agg tx_stat on non-agg qid=%u\n", caller, qid));
+        return false;
+    }
+    if (qid >= sc->first_agg_txq &&
+        stat_size + sizeof(ssn) + nframes * agg_entry_size > len) {
+        DPRINTFN(1, ("%s: truncated agg tx_stat len=%zu\n", caller, len));
+        return false;
+    }
+    return true;
+}
+
 bool ItlIwn::init()
 {
     if (!ItlHalService::init())
@@ -2975,34 +3003,6 @@ iwn_ampdu_tx_done(struct iwn_softc *sc, struct iwn_tx_ring *txq,
     ieee80211_output_ba_move_window(ic, ni, tid, ssn);
     iwn_ampdu_txq_advance(sc, txq, desc->qid, IWN_AGG_SSN_TO_TXQ_IDX(ssn));
     iwn_clear_oactive(sc, txq);
-}
-
-static bool
-iwn_tx_stat_valid(struct iwn_softc *sc, uint8_t qid, size_t len,
-    size_t stat_size, uint8_t nframes, size_t agg_entry_size,
-    const char *caller)
-{
-    uint32_t ssn;
-    (void)caller;
-
-    if (stat_size > len) {
-        DPRINTFN(1, ("%s: short tx_stat len=%zu\n", caller, len));
-        return false;
-    }
-    if (nframes < 1 || nframes > IWN_AMPDU_MAX) {
-        DPRINTFN(1, ("%s: invalid nframes=%u\n", caller, nframes));
-        return false;
-    }
-    if (qid < sc->first_agg_txq && nframes > 1) {
-        DPRINTFN(1, ("%s: agg tx_stat on non-agg qid=%u\n", caller, qid));
-        return false;
-    }
-    if (qid >= sc->first_agg_txq &&
-        stat_size + sizeof(ssn) + nframes * agg_entry_size > len) {
-        DPRINTFN(1, ("%s: truncated agg tx_stat len=%zu\n", caller, len));
-        return false;
-    }
-    return true;
 }
 
 /*

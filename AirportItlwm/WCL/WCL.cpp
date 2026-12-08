@@ -21,6 +21,13 @@
 
 extern IOCommandGate *_fCommandGate;
 
+enum { WCL_USER_EAPOL_DEFER, WCL_USER_EAPOL_SET_LINK, WCL_USER_EAPOL_TAKE, WCL_USER_EAPOL_PURGE };
+
+// IO80211 waits for the complete request, including every band and batch.
+// airportd gives up on a scan after 17-20 s (-3905 'Timeout') and the Personal Hotspot fallback
+// scans every channel, 6 GHz included, which takes longer than that; end earlier and keep what was heard.
+static constexpr uint32_t WCL_SCAN_TIMEOUT_MS = 14000;
+
 static AirportWCL::ChannelBand wclChannelBand(const ieee80211_channel *channel)
 {
     return IEEE80211_IS_CHAN_6GHZ(channel) ? AirportWCL::ChannelBand::GHz6 :
@@ -58,7 +65,7 @@ static uint16_t wclCurrentChannelSpec(ieee80211com *ic)
 
 static void clearWCLSAE(ieee80211com *ic)
 {
-	++ic->ic_sae_generation;
+    ++ic->ic_sae_generation;
     explicit_bzero(ic->ic_sae_pt, sizeof(ic->ic_sae_pt));
     explicit_bzero(ic->ic_sae_pwe, sizeof(ic->ic_sae_pwe));
     explicit_bzero(&ic->ic_sae_auth, sizeof(ic->ic_sae_auth));
@@ -68,13 +75,6 @@ static void clearWCLSAE(ieee80211com *ic)
     ic->ic_sae_defer_active = 0;
     ic->ic_xflags &= ~IEEE80211_F_SAE_PWE;
 }
-
-enum { WCL_USER_EAPOL_DEFER, WCL_USER_EAPOL_SET_LINK, WCL_USER_EAPOL_TAKE, WCL_USER_EAPOL_PURGE };
-
-// IO80211 waits for the complete request, including every band and batch.
-// airportd gives up on a scan after 17-20 s (-3905 'Timeout') and the Personal Hotspot fallback
-// scans every channel, 6 GHz included, which takes longer than that; end earlier and keep what was heard.
-static constexpr uint32_t WCL_SCAN_TIMEOUT_MS = 14000;
 
 static void drainWCLUserEapolQueue(mbuf_t &head, mbuf_t &tail, uint32_t &count)
 {

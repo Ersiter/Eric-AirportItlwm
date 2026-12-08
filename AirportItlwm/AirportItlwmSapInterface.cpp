@@ -272,6 +272,316 @@ AirportItlwmSapInterface::free()
     IO80211SapProtocol::free();
 }
 
+#pragma mark - control plane and state machine
+
+template <typename Fn>
+IOReturn
+AirportItlwmSapInterface::withGate(Fn &&fn)
+{
+    IOCommandGate *gate = fController ? fController->getCommandGate() : nullptr;
+    IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
+    if (!gate || (loop && loop->inGate()))
+        return fn();
+    return gate->runAction(
+        [](OSObject *, void *ctx, void *, void *, void *) -> IOReturn {
+            return (*static_cast<Fn *>(ctx))();
+        }, &fn);
+}
+
+IOReturn
+AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
+{
+    if (fActive)
+        return kIOReturnSuccess;
+    if (!data || data->nd_ssid_len > sizeof(fSsid))
+        return kIOReturnBadArgument;
+    const uint32_t bandwidth = data->nd_channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
+        data->nd_channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
+        data->nd_channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
+    const uint32_t authUpper = data->nd_auth_upper;
+    const bool wpa3Requested = authUpper &
+        (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
+    const bool explicitWpa2 = authUpper &
+        (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
+    const bool credentialPresent = data->nd_key.key_len != 0;
+    const bool wpa2Requested = explicitWpa2 ||
+        (!wpa3Requested && credentialPresent);
+    const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
+        data->nd_key.key_len <= 63;
+    const ItlSapSecurityMode security = ItlSapSelectSecurity(wpa2Requested,
+        wpa3Requested, saePasswordAvailable);
+
+    IOReturn result = fController->startSoftAP(this, data);
+    if (result != kIOReturnSuccess)
+        return result;
+
+    fSsidLength = data->nd_ssid_len;
+    memcpy(fSsid, data->nd_ssid, fSsidLength);
+    fChannel = data->nd_channel.channel;
+    fBandwidth = bandwidth;
+    fAuthUpper = authUpper;
+    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(fCredential),
+        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
+    fCredentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
+    explicit_bzero(fCredential, sizeof(fCredential));
+    if (fCredentialLength)
+        memcpy(fCredential, data->nd_key.key, fCredentialLength);
+    fKeyCipher = data->nd_key.key_cipher_type;
+    fKeyFlags = data->nd_key.key_flags;
+    fKeyIndex = data->nd_key.key_index;
+    fSecurity = security;
+    fStack = fController->getSoftAPController();
+    fActive = true;
+    const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
+        "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
+        "WPA2_WPA3_TRANSITION" : fSecurity == ItlSapSecurityMode::Wpa2Psk ?
+        "WPA2_PSK" : "OPEN";
+    setProperty("SoftAPSecurity", securityName);
+    setProperty("SoftAPChecksumOffload", "disabled");
+    if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
+        setProperty("SoftAPSecurityFallback", "WPA2_PSK");
+    if (!applyMulticastFilter()) {
+        stopHostAP();
+        explicit_bzero(fCredential, sizeof(fCredential));
+        fCredentialLength = 0;
+        return kIOReturnError;
+    }
+    notifyLink(true);
+    return kIOReturnSuccess;
+}
+
+void
+AirportItlwmSapInterface::suspendForPowerOff()
+{
+    fResumeAfterPowerOff = fActive;
+    if (fActive)
+        stopHostAP();
+}
+
+void
+AirportItlwmSapInterface::resumeAfterPowerOff()
+{
+    if (!fResumeAfterPowerOff || !fController)
+        return;
+    fResumeAfterPowerOff = false;
+
+    apple80211_network_data network = {};
+    network.version = APPLE80211_VERSION;
+    network.nd_mode = APPLE80211_AP_MODE_INFRA;
+    network.nd_auth_upper = fSecurity == ItlSapSecurityMode::Wpa2Psk ?
+        APPLE80211_AUTHTYPE_WPA2_PSK :
+        fSecurity == ItlSapSecurityMode::Wpa3Sae ?
+        APPLE80211_AUTHTYPE_WPA3_SAE :
+        fSecurity == ItlSapSecurityMode::Wpa3Transition ?
+        APPLE80211_AUTHTYPE_WPA2_PSK | APPLE80211_AUTHTYPE_WPA3_SAE : 0;
+    network.nd_channel.version = APPLE80211_VERSION;
+    network.nd_channel.channel = fChannel;
+    network.nd_channel.flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
+        APPLE80211_C_FLAG_5GHZ;
+    network.nd_channel.flags |= fBandwidth >= 160 ?
+        APPLE80211_C_FLAG_160MHZ : fBandwidth >= 80 ?
+        APPLE80211_C_FLAG_80MHZ : fBandwidth >= 40 ?
+        APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
+    network.nd_ssid_len = fSsidLength;
+    memcpy(network.nd_ssid, fSsid, fSsidLength);
+    network.nd_key.version = APPLE80211_VERSION;
+    network.nd_key.key_cipher_type = fKeyCipher ?: APPLE80211_CIPHER_AES_CCM;
+    network.nd_key.key_flags = fKeyFlags;
+    network.nd_key.key_index = fKeyIndex;
+    if (fSecurity != ItlSapSecurityMode::Open && fCredentialLength) {
+        network.nd_key.key_len = fCredentialLength;
+        memcpy(network.nd_key.key, fCredential, fCredentialLength);
+    }
+
+    const IOReturn result = startHostAP(&network);
+    setProperty("SoftAPResumeAfterWake", result);
+}
+
+void
+AirportItlwmSapInterface::stopHostAP()
+{
+    if (!fActive)
+        return;
+    notifyLink(false);
+    IOReturn ret = fController->stopSoftAP();
+    if (ret != kIOReturnSuccess)
+        XYLogE("%s: stopSoftAP failed=0x%x\n", __FUNCTION__, ret);
+    fActive = false;
+    fStack = nullptr;
+}
+
+void
+AirportItlwmSapInterface::notifyLink(bool up)
+{
+    setLinkState(up ? kIO80211NetworkLinkUp : kIO80211NetworkLinkDown, 0);
+    if (fPlane)
+        fPlane->setLink(up);
+    postMessage(APPLE80211_M_LINK_CHANGED, nullptr, 0, false);
+}
+
+bool
+AirportItlwmSapInterface::applyMulticastFilter()
+{
+    if (!fActive || !fController)
+        return false;
+    const ether_addr *addresses = fAllMulticast ? nullptr : fMulticast;
+    const uint32_t count = fAllMulticast ? 0 : fMulticastCount;
+    const IOReturn result = fController->configureSoftAPMulticast(addresses,
+        count, fAllMulticast);
+    setProperty("SoftAPMulticastAll", fAllMulticast);
+    setProperty("SoftAPMulticastCount", count, 32);
+    setProperty("SoftAPMulticastError", result != kIOReturnSuccess, 32);
+    return result == kIOReturnSuccess;
+}
+
+IOReturn
+AirportItlwmSapInterface::disconnectSoftAPStation(
+    apple80211_sta_disassoc_data *data, uint8_t subtype, uint16_t defaultReason)
+{
+    if (!data)
+        return kIOReturnBadArgument;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnBadArgument;
+        const uint16_t reason = data->reason ? data->reason : defaultReason;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
+        if (ni) {
+            IEEE80211_SEND_MGMT(fStack, ni, subtype, reason);
+            ieee80211_node_leave(fStack, ni);
+        }
+        return fController->removeSoftAPStation(data->address.octet, reason);
+    });
+}
+
+IOReturn
+AirportItlwmSapInterface::applySoftAPBeaconIe(const ItlSapIeUpdate &update)
+{
+    if (update.length > sizeof(fIe))
+        return kIOReturnBadArgument;
+    fIeLength = update.length;
+    memcpy(fIe, update.bytes, update.length);
+    return fActive ? fController->configureSoftAP(ItlSapSetBeaconIe, &update) :
+        kIOReturnSuccess;
+}
+
+#pragma mark - TX/RX data path
+
+bool
+AirportItlwmSapInterface::bridgeEthernet(mbuf_t m, bool &handled,
+                                         bool &multicast)
+{
+    handled = false;
+    multicast = false;
+    if (!fActive || !fStack || !m ||
+        mbuf_pkthdr_len(m) < sizeof(ether_header))
+        return false;
+
+    ether_header ether = {};
+    if (mbuf_copydata(m, 0, sizeof(ether), &ether) != 0)
+        return false;
+
+    struct ieee80211_node *source =
+        ieee80211_find_node(fStack, ether.ether_shost);
+    if (!stationVisible(source))
+        return false;
+
+    multicast = (ether.ether_dhost[0] & 1) != 0;
+    handled = true;
+    if (multicast) {
+        bool peerPresent = false;
+        struct ieee80211_node *ni;
+        RB_FOREACH(ni, ieee80211_tree, &fStack->ic_tree) {
+            if (stationVisible(ni) && ni != source &&
+                !stationHasAddress(ni, ether.ether_shost)) {
+                peerPresent = true;
+                break;
+            }
+        }
+        if (!peerPresent) {
+            handled = false;
+            return false;
+        }
+    } else {
+        struct ieee80211_node *target =
+            ieee80211_find_node(fStack, ether.ether_dhost);
+        if (!stationVisible(target) || target == source ||
+            stationHasAddress(source, ether.ether_dhost)) {
+            handled = false;
+            return false;
+        }
+    }
+
+    if (!multicast)
+        return fController->transmitSoftAP(m) == kIOReturnSuccess;
+
+    mbuf_t copy = nullptr;
+    if (mbuf_copym(m, 0, MBUF_COPYALL, MBUF_DONTWAIT, &copy) != 0 || !copy)
+        return false;
+    return fController->transmitSoftAP(copy) == kIOReturnSuccess;
+}
+
+bool
+AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
+{
+    bool handled = false;
+    bool multicast = false;
+    const bool forwarded = bridgeEthernet(m, handled, multicast);
+    if (handled && !multicast)
+        return forwarded;
+
+    if (!fPlane) {
+        if (fStack && IC2IFP(fStack)->netStat)
+            IC2IFP(fStack)->netStat->inputErrors++;
+#ifdef DEBUG
+        XYLog("%s: fPlane is null, dropping Ethernet packet\n", __FUNCTION__);
+#endif
+        mbuf_freem(m);
+        return false;
+    }
+    const bool delivered = fPlane->deliverRx(m);
+    if (!delivered) {
+        if (fStack && IC2IFP(fStack)->netStat)
+            IC2IFP(fStack)->netStat->inputErrors++;
+#ifdef DEBUG
+        XYLog("%s: deliverRx failed\n", __FUNCTION__);
+#endif
+    }
+    mbuf_freem(m);
+    return delivered;
+}
+
+bool
+AirportItlwmSapInterface::transmitFrame(OSObject *context,
+                                        const uint8_t *frame, size_t length)
+{
+    auto *self = OSDynamicCast(AirportItlwmSapInterface, context);
+    if (!self || !self->fActive || !frame || length < sizeof(ether_header) ||
+        length > AirportItlwmAWDLPlane::kTxFrameMax) {
+        XYLogE("SoftAP transmitFrame rejected active=%d len=%zu\n",
+            self ? self->fActive : 0, length);
+        return false;
+    }
+    mbuf_t m = nullptr;
+    unsigned maxChunks = 1;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, length, &maxChunks, &m) != 0 || !m) {
+        XYLogE("SoftAP transmitFrame mbuf_allocpacket failed len=%zu\n", length);
+        return false;
+    }
+    if (mbuf_copyback(m, 0, length, frame, MBUF_DONTWAIT) != 0) {
+        XYLogE("SoftAP transmitFrame mbuf_copyback failed len=%zu\n", length);
+        mbuf_freem(m);
+        return false;
+    }
+    const IOReturn txRet = self->fController->transmitSoftAP(m);
+    if (txRet != kIOReturnSuccess) {
+        XYLogE("SoftAP transmitFrame transmitSoftAP failed ret=0x%x\n", txRet);
+        return false;
+    }
+    return true;
+}
+
+#pragma mark - system interface callbacks
+
 IOReturn
 AirportItlwmSapInterface::setMacAddress(ether_addr &address)
 {
@@ -364,20 +674,6 @@ AirportItlwmSapInterface::getOP_MODE(apple80211_opmode_data *data)
     data->version = APPLE80211_VERSION;
     data->op_mode = APPLE80211_M_HOSTAP;
     return kIOReturnSuccess;
-}
-
-template <typename Fn>
-IOReturn
-AirportItlwmSapInterface::withGate(Fn &&fn)
-{
-    IOCommandGate *gate = fController ? fController->getCommandGate() : nullptr;
-    IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
-    if (!gate || (loop && loop->inGate()))
-        return fn();
-    return gate->runAction(
-        [](OSObject *, void *ctx, void *, void *, void *) -> IOReturn {
-            return (*static_cast<Fn *>(ctx))();
-        }, &fn);
 }
 
 IOReturn
@@ -665,25 +961,6 @@ AirportItlwmSapInterface::setSTA_AUTHORIZE(apple80211_sta_authorize_data *data)
 }
 
 IOReturn
-AirportItlwmSapInterface::disconnectSoftAPStation(
-    apple80211_sta_disassoc_data *data, uint8_t subtype, uint16_t defaultReason)
-{
-    if (!data)
-        return kIOReturnBadArgument;
-    return withGate([&]() -> IOReturn {
-        if (!fStack)
-            return kIOReturnBadArgument;
-        const uint16_t reason = data->reason ? data->reason : defaultReason;
-        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-        if (ni) {
-            IEEE80211_SEND_MGMT(fStack, ni, subtype, reason);
-            ieee80211_node_leave(fStack, ni);
-        }
-        return fController->removeSoftAPStation(data->address.octet, reason);
-    });
-}
-
-IOReturn
 AirportItlwmSapInterface::setSTA_DISASSOCIATE(apple80211_sta_disassoc_data *data)
 {
     return disconnectSoftAPStation(data, IEEE80211_FC0_SUBTYPE_DISASSOC,
@@ -786,17 +1063,6 @@ AirportItlwmSapInterface::setSOFTAP_TRIGGER_CSA(
 }
 
 IOReturn
-AirportItlwmSapInterface::applySoftAPBeaconIe(const ItlSapIeUpdate &update)
-{
-    if (update.length > sizeof(fIe))
-        return kIOReturnBadArgument;
-    fIeLength = update.length;
-    memcpy(fIe, update.bytes, update.length);
-    return fActive ? fController->configureSoftAP(ItlSapSetBeaconIe, &update) :
-        kIOReturnSuccess;
-}
-
-IOReturn
 AirportItlwmSapInterface::setSOFTAP_WIFI_NETWORK_INFO_IE(
     apple80211_softap_wifi_network_info *data)
 {
@@ -849,266 +1115,6 @@ AirportItlwmSapInterface::setMIS_MAX_STA(apple80211_mis_max_sta *data)
     fMaxPeers = MIN(data->maxStations, (uint32_t)8);
     return fActive ? fController->configureSoftAP(ItlSapSetMaxStations,
         &fMaxPeers) : kIOReturnSuccess;
-}
-
-IOReturn
-AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
-{
-    if (fActive)
-        return kIOReturnSuccess;
-    if (!data || data->nd_ssid_len > sizeof(fSsid))
-        return kIOReturnBadArgument;
-    const uint32_t bandwidth = data->nd_channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
-        data->nd_channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
-        data->nd_channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
-    const uint32_t authUpper = data->nd_auth_upper;
-    const bool wpa3Requested = authUpper &
-        (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
-    const bool explicitWpa2 = authUpper &
-        (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
-    const bool credentialPresent = data->nd_key.key_len != 0;
-    const bool wpa2Requested = explicitWpa2 ||
-        (!wpa3Requested && credentialPresent);
-    const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
-        data->nd_key.key_len <= 63;
-    const ItlSapSecurityMode security = ItlSapSelectSecurity(wpa2Requested,
-        wpa3Requested, saePasswordAvailable);
-
-    IOReturn result = fController->startSoftAP(this, data);
-    if (result != kIOReturnSuccess)
-        return result;
-
-    fSsidLength = data->nd_ssid_len;
-    memcpy(fSsid, data->nd_ssid, fSsidLength);
-    fChannel = data->nd_channel.channel;
-    fBandwidth = bandwidth;
-    fAuthUpper = authUpper;
-    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(fCredential),
-        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
-    fCredentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
-    explicit_bzero(fCredential, sizeof(fCredential));
-    if (fCredentialLength)
-        memcpy(fCredential, data->nd_key.key, fCredentialLength);
-    fKeyCipher = data->nd_key.key_cipher_type;
-    fKeyFlags = data->nd_key.key_flags;
-    fKeyIndex = data->nd_key.key_index;
-    fSecurity = security;
-    fStack = fController->getSoftAPController();
-    fActive = true;
-    const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
-        "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
-        "WPA2_WPA3_TRANSITION" : fSecurity == ItlSapSecurityMode::Wpa2Psk ?
-        "WPA2_PSK" : "OPEN";
-    setProperty("SoftAPSecurity", securityName);
-    setProperty("SoftAPChecksumOffload", "disabled");
-    if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
-        setProperty("SoftAPSecurityFallback", "WPA2_PSK");
-    if (!applyMulticastFilter()) {
-        stopHostAP();
-        explicit_bzero(fCredential, sizeof(fCredential));
-        fCredentialLength = 0;
-        return kIOReturnError;
-    }
-    notifyLink(true);
-    return kIOReturnSuccess;
-}
-
-void
-AirportItlwmSapInterface::suspendForPowerOff()
-{
-    fResumeAfterPowerOff = fActive;
-    if (fActive)
-        stopHostAP();
-}
-
-void
-AirportItlwmSapInterface::resumeAfterPowerOff()
-{
-    if (!fResumeAfterPowerOff || !fController)
-        return;
-    fResumeAfterPowerOff = false;
-
-    apple80211_network_data network = {};
-    network.version = APPLE80211_VERSION;
-    network.nd_mode = APPLE80211_AP_MODE_INFRA;
-    network.nd_auth_upper = fSecurity == ItlSapSecurityMode::Wpa2Psk ?
-        APPLE80211_AUTHTYPE_WPA2_PSK :
-        fSecurity == ItlSapSecurityMode::Wpa3Sae ?
-        APPLE80211_AUTHTYPE_WPA3_SAE :
-        fSecurity == ItlSapSecurityMode::Wpa3Transition ?
-        APPLE80211_AUTHTYPE_WPA2_PSK | APPLE80211_AUTHTYPE_WPA3_SAE : 0;
-    network.nd_channel.version = APPLE80211_VERSION;
-    network.nd_channel.channel = fChannel;
-    network.nd_channel.flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
-        APPLE80211_C_FLAG_5GHZ;
-    network.nd_channel.flags |= fBandwidth >= 160 ?
-        APPLE80211_C_FLAG_160MHZ : fBandwidth >= 80 ?
-        APPLE80211_C_FLAG_80MHZ : fBandwidth >= 40 ?
-        APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
-    network.nd_ssid_len = fSsidLength;
-    memcpy(network.nd_ssid, fSsid, fSsidLength);
-    network.nd_key.version = APPLE80211_VERSION;
-    network.nd_key.key_cipher_type = fKeyCipher ?: APPLE80211_CIPHER_AES_CCM;
-    network.nd_key.key_flags = fKeyFlags;
-    network.nd_key.key_index = fKeyIndex;
-    if (fSecurity != ItlSapSecurityMode::Open && fCredentialLength) {
-        network.nd_key.key_len = fCredentialLength;
-        memcpy(network.nd_key.key, fCredential, fCredentialLength);
-    }
-
-    const IOReturn result = startHostAP(&network);
-    setProperty("SoftAPResumeAfterWake", result);
-}
-
-void
-AirportItlwmSapInterface::stopHostAP()
-{
-    if (!fActive)
-        return;
-    notifyLink(false);
-    IOReturn ret = fController->stopSoftAP();
-    if (ret != kIOReturnSuccess)
-        XYLogE("%s: stopSoftAP failed=0x%x\n", __FUNCTION__, ret);
-    fActive = false;
-    fStack = nullptr;
-}
-
-void
-AirportItlwmSapInterface::notifyLink(bool up)
-{
-    setLinkState(up ? kIO80211NetworkLinkUp : kIO80211NetworkLinkDown, 0);
-    if (fPlane)
-        fPlane->setLink(up);
-    postMessage(APPLE80211_M_LINK_CHANGED, nullptr, 0, false);
-}
-
-bool
-AirportItlwmSapInterface::applyMulticastFilter()
-{
-    if (!fActive || !fController)
-        return false;
-    const ether_addr *addresses = fAllMulticast ? nullptr : fMulticast;
-    const uint32_t count = fAllMulticast ? 0 : fMulticastCount;
-    const IOReturn result = fController->configureSoftAPMulticast(addresses,
-        count, fAllMulticast);
-    setProperty("SoftAPMulticastAll", fAllMulticast);
-    setProperty("SoftAPMulticastCount", count, 32);
-    setProperty("SoftAPMulticastError", result != kIOReturnSuccess, 32);
-    return result == kIOReturnSuccess;
-}
-
-bool
-AirportItlwmSapInterface::bridgeEthernet(mbuf_t m, bool &handled,
-                                         bool &multicast)
-{
-    handled = false;
-    multicast = false;
-    if (!fActive || !fStack || !m ||
-        mbuf_pkthdr_len(m) < sizeof(ether_header))
-        return false;
-
-    ether_header ether = {};
-    if (mbuf_copydata(m, 0, sizeof(ether), &ether) != 0)
-        return false;
-
-    struct ieee80211_node *source =
-        ieee80211_find_node(fStack, ether.ether_shost);
-    if (!stationVisible(source))
-        return false;
-
-    multicast = (ether.ether_dhost[0] & 1) != 0;
-    handled = true;
-    if (multicast) {
-        bool peerPresent = false;
-        struct ieee80211_node *ni;
-        RB_FOREACH(ni, ieee80211_tree, &fStack->ic_tree) {
-            if (stationVisible(ni) && ni != source &&
-                !stationHasAddress(ni, ether.ether_shost)) {
-                peerPresent = true;
-                break;
-            }
-        }
-        if (!peerPresent) {
-            handled = false;
-            return false;
-        }
-    } else {
-        struct ieee80211_node *target =
-            ieee80211_find_node(fStack, ether.ether_dhost);
-        if (!stationVisible(target) || target == source ||
-            stationHasAddress(source, ether.ether_dhost)) {
-            handled = false;
-            return false;
-        }
-    }
-
-    if (!multicast)
-        return fController->transmitSoftAP(m) == kIOReturnSuccess;
-
-    mbuf_t copy = nullptr;
-    if (mbuf_copym(m, 0, MBUF_COPYALL, MBUF_DONTWAIT, &copy) != 0 || !copy)
-        return false;
-    return fController->transmitSoftAP(copy) == kIOReturnSuccess;
-}
-
-bool
-AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
-{
-    bool handled = false;
-    bool multicast = false;
-    const bool forwarded = bridgeEthernet(m, handled, multicast);
-    if (handled && !multicast)
-        return forwarded;
-
-    if (!fPlane) {
-        if (fStack && IC2IFP(fStack)->netStat)
-            IC2IFP(fStack)->netStat->inputErrors++;
-#ifdef DEBUG
-        XYLog("%s: fPlane is null, dropping Ethernet packet\n", __FUNCTION__);
-#endif
-        mbuf_freem(m);
-        return false;
-    }
-    const bool delivered = fPlane->deliverRx(m);
-    if (!delivered) {
-        if (fStack && IC2IFP(fStack)->netStat)
-            IC2IFP(fStack)->netStat->inputErrors++;
-#ifdef DEBUG
-        XYLog("%s: deliverRx failed\n", __FUNCTION__);
-#endif
-    }
-    mbuf_freem(m);
-    return delivered;
-}
-
-bool
-AirportItlwmSapInterface::transmitFrame(OSObject *context,
-                                        const uint8_t *frame, size_t length)
-{
-    auto *self = OSDynamicCast(AirportItlwmSapInterface, context);
-    if (!self || !self->fActive || !frame || length < sizeof(ether_header) ||
-        length > AirportItlwmAWDLPlane::kTxFrameMax) {
-        XYLogE("SoftAP transmitFrame rejected active=%d len=%zu\n",
-            self ? self->fActive : 0, length);
-        return false;
-    }
-    mbuf_t m = nullptr;
-    unsigned maxChunks = 1;
-    if (mbuf_allocpacket(MBUF_DONTWAIT, length, &maxChunks, &m) != 0 || !m) {
-        XYLogE("SoftAP transmitFrame mbuf_allocpacket failed len=%zu\n", length);
-        return false;
-    }
-    if (mbuf_copyback(m, 0, length, frame, MBUF_DONTWAIT) != 0) {
-        XYLogE("SoftAP transmitFrame mbuf_copyback failed len=%zu\n", length);
-        mbuf_freem(m);
-        return false;
-    }
-    const IOReturn txRet = self->fController->transmitSoftAP(m);
-    if (txRet != kIOReturnSuccess) {
-        XYLogE("SoftAP transmitFrame transmitSoftAP failed ret=0x%x\n", txRet);
-        return false;
-    }
-    return true;
 }
 
 #endif

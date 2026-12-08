@@ -123,6 +123,35 @@
 #include <net80211/ieee80211_priv.h>
 #include <HAL/ItlAWDLRx.hpp>
 
+static bool
+iwm_rx_validate_mpdu_len(struct ieee80211com *ic, mbuf_t m, size_t len,
+    size_t max_payload)
+{
+    if (ic->ic_opmode == IEEE80211_M_MONITOR) {
+        /* Allow control frames in monitor mode. */
+        if (len < sizeof(struct ieee80211_frame_cts)) {
+            ic->ic_stats.is_rx_tooshort++;
+            if (IC2IFP(ic)->netStat)
+                IC2IFP(ic)->netStat->inputErrors++;
+            mbuf_freem(m);
+            return false;
+        }
+    } else if (len < sizeof(struct ieee80211_frame)) {
+        ic->ic_stats.is_rx_tooshort++;
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
+        mbuf_freem(m);
+        return false;
+    }
+    if (len > max_payload) {
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
+        mbuf_freem(m);
+        return false;
+    }
+    return true;
+}
+
 void ItlIwm::
 iwm_disable_rx_dma(struct iwm_softc *sc)
 {
@@ -347,35 +376,6 @@ iwm_rx_rx_phy_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     //        sizeof(*phy_info), BUS_DMASYNC_POSTREAD);
     
     memcpy(&sc->sc_last_phy_info, phy_info, sizeof(sc->sc_last_phy_info));
-}
-
-static bool
-iwm_rx_validate_mpdu_len(struct ieee80211com *ic, mbuf_t m, size_t len,
-    size_t max_payload)
-{
-    if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        /* Allow control frames in monitor mode. */
-        if (len < sizeof(struct ieee80211_frame_cts)) {
-            ic->ic_stats.is_rx_tooshort++;
-            if (IC2IFP(ic)->netStat)
-                IC2IFP(ic)->netStat->inputErrors++;
-            mbuf_freem(m);
-            return false;
-        }
-    } else if (len < sizeof(struct ieee80211_frame)) {
-        ic->ic_stats.is_rx_tooshort++;
-        if (IC2IFP(ic)->netStat)
-            IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
-        return false;
-    }
-    if (len > max_payload) {
-        if (IC2IFP(ic)->netStat)
-            IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
-        return false;
-    }
-    return true;
 }
 
 void ItlIwm::

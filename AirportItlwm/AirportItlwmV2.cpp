@@ -1876,7 +1876,7 @@ getPOWER(OSObject *object,
 
 IOReturn AirportItlwm::
 setPOWER(OSObject *object,
-                         struct apple80211_power_data *pd)
+         struct apple80211_power_data *pd)
 {
     if (!pd)
         return kIOReturnError;

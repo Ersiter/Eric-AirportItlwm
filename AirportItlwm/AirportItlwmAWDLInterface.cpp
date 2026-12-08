@@ -5093,6 +5093,31 @@ publishAWDLAddress()
     ic->ic_awdl_addr_gen++;
 }
 
+template <typename Arg>
+bool AirportItlwmAWDLInterface::
+withAWDLGate(Arg *d, IOReturn (AirportItlwmAWDLInterface::*method)(Arg *), IOReturn *result)
+{
+    if (!d) {
+        *result = kIOReturnBadArgument;
+        return true;
+    }
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        struct GateCall {
+            IOReturn (AirportItlwmAWDLInterface::*method)(Arg *);
+            Arg *arg;
+        } call{ method, d };
+        *result = _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *ctx, void *, void *) -> IOReturn {
+                auto *self = static_cast<AirportItlwmAWDLInterface *>(owner);
+                auto *c = static_cast<GateCall *>(ctx);
+                return (self->*(c->method))(c->arg);
+            }, this, &call);
+        return true;
+    }
+    return false;
+}
+
 #pragma mark - getters with cached state
 
 IOReturn AirportItlwmAWDLInterface::
@@ -5193,31 +5218,6 @@ setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *d)
              d->availability_window_length, d->availability_window_period,
              d->extension_length, d->synchronization_frame_period);
     return kIOReturnSuccess;
-}
-
-template <typename Arg>
-bool AirportItlwmAWDLInterface::
-withAWDLGate(Arg *d, IOReturn (AirportItlwmAWDLInterface::*method)(Arg *), IOReturn *result)
-{
-    if (!d) {
-        *result = kIOReturnBadArgument;
-        return true;
-    }
-    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
-    if (_fCommandGate && (!loop || !loop->inGate())) {
-        struct GateCall {
-            IOReturn (AirportItlwmAWDLInterface::*method)(Arg *);
-            Arg *arg;
-        } call{ method, d };
-        *result = _fCommandGate->runAction(
-            [](OSObject *, void *owner, void *ctx, void *, void *) -> IOReturn {
-                auto *self = static_cast<AirportItlwmAWDLInterface *>(owner);
-                auto *c = static_cast<GateCall *>(ctx);
-                return (self->*(c->method))(c->arg);
-            }, this, &call);
-        return true;
-    }
-    return false;
 }
 
 IOReturn AirportItlwmAWDLInterface::
