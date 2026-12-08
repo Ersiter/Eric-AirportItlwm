@@ -114,6 +114,9 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
 int ItlIwx::
 iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
 {
+    const uint8_t scanVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+    auto runScan = [&](auto *reqTypeTag) -> int {
+        using ScanReqPtr = decltype(reqTypeTag);
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     sc->sc_scan_batch_sent = 0;
@@ -129,9 +132,8 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     }
 #endif
     int err = 0, async = bgscan;
-    struct iwx_api86_scan_req *req;
+    ScanReqPtr req;
     size_t req_len;
-    struct iwx_api86_scan_channels *cp;
     struct iwx_host_cmd hcmd = {
         .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
         .len = { 0, },
@@ -140,8 +142,8 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     };
     
     req_len = sizeof(*req);
-    req = (struct iwx_api86_scan_req *)malloc(req_len, 0,
-                                             (async ? M_NOWAIT : M_WAITOK) | M_ZERO);
+    req = (ScanReqPtr)malloc(req_len, 0,
+                             (async ? M_NOWAIT : M_WAITOK) | M_ZERO);
     if (req == NULL)
         return ENOMEM;
     
@@ -164,7 +166,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         ::free(req);
         return err;
     }
-    cp = &req->scan_params.channel_params;
+    auto *cp = &req->scan_params.channel_params;
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
     if (iwx_awdl_scan_p2p_go_concurrent(sc) &&
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN))
@@ -436,4 +438,8 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         sc->sc_scan_batch_pending = 0;
     ::free(req);
     return err;
+    };
+    if (scanVer == 18)
+        return runScan(static_cast<struct iwx_api86_scan_req_v18 *>(nullptr));
+    return runScan(static_cast<struct iwx_api86_scan_req *>(nullptr));
 }

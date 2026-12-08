@@ -2899,10 +2899,16 @@ iwx_read_firmware(struct iwx_softc *sc)
         if (!iwx_nic_lock(sc))
             return EBUSY;
         uint32_t control = iwx_read_umac_prph(sc, IWX_WFPM_CTRL_REG);
-        iwx_write_umac_prph(sc, IWX_WFPM_CTRL_REG, control | 0x80000000);
+        iwx_write_umac_prph(sc, IWX_WFPM_CTRL_REG,
+            control | IWX_WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK);
         uint32_t cnvi = iwx_read_prph(sc, IWX_CNVI_AUX_MISC_CHIP);
         step = IwxBE::bzStep(mac, cnvi);
-        if (!CSR_HW_RFID_TYPE(sc->sc_hw_rf_id)) {
+        uint32_t hw_rf_id = IWX_READ(sc, IWX_CSR_HW_RF_ID);
+        if (hw_rf_id != 0xffffffffU && hw_rf_id != 0xa5a5a5a0U &&
+            CSR_HW_RFID_TYPE(hw_rf_id))
+            sc->sc_hw_rf_id = hw_rf_id;
+        if (sc->sc_hw_rf_id == 0xffffffffU || sc->sc_hw_rf_id == 0xa5a5a5a0U ||
+            !CSR_HW_RFID_TYPE(sc->sc_hw_rf_id)) {
             uint32_t crf = iwx_read_prph(sc, IWX_SD_REG_VER_GEN2);
             uint32_t otp = iwx_read_umac_prph(sc, IWX_WFPM_OTP_CFG1_ADDR);
             sc->sc_hw_rf_id = IwxBE::mappedRF(crf, cnvi, otp);
@@ -3043,7 +3049,15 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     }
     fw->fw_rawsize = fwData->getLength() * 4;
     fw->fw_rawdata = malloc(fw->fw_rawsize, 1, 1);
-    uncompressFirmware((u_char *)fw->fw_rawdata, (uint *)&fw->fw_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength());
+    if (!fw->fw_rawdata) {
+        err = ENOMEM;
+        goto out;
+    }
+    if (!uncompressFirmware((u_char *)fw->fw_rawdata, (uint *)&fw->fw_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength())) {
+        XYLogE("%s: firmware %s uncompress failed\n", DEVNAME(sc), sc->sc_fwname);
+        err = EINVAL;
+        goto out;
+    }
     XYLogE("load firmware %s done\n", sc->sc_fwname);
     
     sc->sc_capaflags = 0;
@@ -3052,6 +3066,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
     sc->n_cmd_versions = 0;
     sc->sc_fw_api = 0;
+    sc->sc_iml_len = 0;
     memcpy(sc->sc_fw_mcc, "ZZ", sizeof(sc->sc_fw_mcc));
     sc->sc_fw_mcc_int = htole16(0x5a5a);
     
@@ -3193,8 +3208,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 api = (struct iwx_ucode_api *)tlv_data;
                 idx = le32toh(api->api_index);
                 if (idx >= howmany(IWX_NUM_UCODE_TLV_API, 32)) {
-                    err = EINVAL;
-                    goto parse_out;
+                    break;
                 }
                 for (i = 0; i < 32; i++) {
                     if ((le32toh(api->api_flags) & (1 << i)) == 0)
@@ -3214,7 +3228,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 capa = (struct iwx_ucode_capa *)tlv_data;
                 idx = le32toh(capa->api_index);
                 if (idx >= howmany(IWX_NUM_UCODE_TLV_CAPA, 32)) {
-                    goto parse_out;
+                    break;
                 }
                 for (i = 0; i < 32; i++) {
                     if ((le32toh(capa->api_capa) & (1 << i)) == 0)
@@ -3456,6 +3470,7 @@ parse_out:
 out:
     if (err) {
         fw->fw_status = IWX_FW_STATUS_NONE;
+        sc->sc_iml_len = 0;
         if (fw->fw_rawdata != NULL)
             iwx_fw_info_free(fw);
     } else
@@ -3704,7 +3719,15 @@ iwx_read_pnvm(struct iwx_softc *sc)
     }
     fw->pnvm_rawsize = fwData->getLength() * 20;
     fw->pnvm_rawdata = malloc(fw->pnvm_rawsize, 1, 1);
-    uncompressFirmware((u_char *)fw->pnvm_rawdata, (uint *)&fw->pnvm_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength());
+    if (!fw->pnvm_rawdata) {
+        err = ENOMEM;
+        goto out;
+    }
+    if (!uncompressFirmware((u_char *)fw->pnvm_rawdata, (uint *)&fw->pnvm_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength())) {
+        XYLogE("%s: PNVM %s uncompress failed\n", DEVNAME(sc), pnvm_name);
+        err = EINVAL;
+        goto out;
+    }
     XYLogE("load firmware %s done %zu\n", pnvm_name, fw->pnvm_rawsize);
     
     XYLog("Parsing PNVM file\n");
@@ -4742,6 +4765,8 @@ iwx_disable_interrupts(struct iwx_softc *sc)
 void ItlIwx::
 iwx_ict_reset(struct iwx_softc *sc)
 {
+    if (sc->sc_msix)
+        return;
     iwx_disable_interrupts(sc);
     
     memset(sc->ict_dma.vaddr, 0, IWX_ICT_SIZE);
@@ -7185,9 +7210,17 @@ iwx_nvm_get(struct iwx_softc *sc)
      */
     struct iwx_nvm_get_info_rsp *rsp;
     struct iwx_nvm_get_info_rsp_v3 *rsp_v3;
+    uint8_t nvm_ver = iwx_lookup_notif_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
+        IWX_NVM_GET_INFO);
     int v4 = isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REGULATORY_NVM_INFO);
     int valid_mac_addr;
-    size_t resp_len = v4 ? sizeof(*rsp) : sizeof(*rsp_v3);
+    size_t resp_len;
+    if (nvm_ver == 5)
+        resp_len = sizeof(struct iwx_nvm_get_info_rsp_v5);
+    else if (nvm_ver == 4 || (nvm_ver == IWX_FW_CMD_VER_UNKNOWN && v4))
+        resp_len = sizeof(*rsp);
+    else
+        resp_len = sizeof(*rsp_v3);
 
     
     hcmd.resp_pkt_len = sizeof(struct iwx_rx_packet) + resp_len;
@@ -7244,9 +7277,10 @@ iwx_nvm_get(struct iwx_softc *sc)
         nvm->lar_enabled = 1;
     }
     
-    if (v4) {
+    if (v4 || nvm_ver >= 4) {
+        const int nchan = (nvm_ver == 5) ? IWX_NUM_CHANNELS_V3 : IWX_NUM_CHANNELS;
         iwx_init_channel_map(sc, NULL,
-                             rsp->regulatory.channel_profile, IWX_NUM_CHANNELS, "nvm");
+                             rsp->regulatory.channel_profile, nchan, "nvm");
     } else {
         rsp_v3 = (struct iwx_nvm_get_info_rsp_v3 *)rsp;
         iwx_init_channel_map(sc, rsp_v3->regulatory.channel_profile,
@@ -9749,8 +9783,9 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         sc->sc_awdl_sta_link_suspended)
         return;
     
-    if (sc->sc_use_mld_api && iwx_fw_notif_ver_at_least(sc, IWX_LEGACY_GROUP,
-            IWX_MISSED_BEACONS_NOTIFICATION, 4)) {
+    if (sc->sc_use_mld_api && (pkt->hdr.group_id == IWX_MAC_CONF_GROUP ||
+            iwx_fw_notif_ver_at_least(sc, IWX_LEGACY_GROUP,
+            IWX_MISSED_BEACONS_NOTIFICATION, 4))) {
         const uint32_t linkId = le32toh(mbn->id);
         // The standing AWDL link has its own firmware ID outside the STA slots.
         if (linkId >= IWX_NUM_PHY_CTX || !(sc->sc_mld_active_links & (1U << linkId)))
@@ -11503,8 +11538,25 @@ iwx_power_mac_update_mode(struct iwx_softc *sc, struct iwx_node *in)
     
     iwx_power_build_cmd(sc, in, &cmd);
     
-    err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
-                           sizeof(cmd), &cmd);
+    const uint8_t pm_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_MAC_PM_POWER_TABLE);
+    if (pm_ver != IWX_FW_CMD_VER_UNKNOWN && pm_ver >= 3) {
+        struct iwx_mac_power_cmd_v3 cmd_v3 = {};
+        cmd_v3.id_and_color = cmd.id_and_color;
+        cmd_v3.flags = cmd.flags;
+        cmd_v3.keep_alive_seconds = cmd.keep_alive_seconds;
+        cmd_v3.rx_data_timeout = cmd.rx_data_timeout;
+        cmd_v3.tx_data_timeout = cmd.tx_data_timeout;
+        cmd_v3.lprx_rssi_threshold = cmd.lprx_rssi_threshold;
+        cmd_v3.skip_dtim_periods = cmd.skip_dtim_periods;
+        cmd_v3.qndp_tid = cmd.qndp_tid;
+        cmd_v3.uapsd_ac_flags = cmd.uapsd_ac_flags;
+        err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
+                               sizeof(cmd_v3), &cmd_v3);
+    } else {
+        err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
+                               sizeof(cmd), &cmd);
+    }
     if (err != 0)
         return err;
     
@@ -12258,6 +12310,8 @@ iwx_umac_scan_size(struct iwx_softc *sc)
         return sizeof(iwx_scan_req_umac_v14);
     else if (scan_ver == 17)
         return sizeof(iwx_api86_scan_req);
+    else if (scan_ver == 18)
+        return sizeof(iwx_api86_scan_req_v18);
     
     if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_ADAPTIVE_DWELL_V2))
         base_size = IWX_SCAN_REQ_UMAC_SIZE_V8;
@@ -12356,7 +12410,8 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
         sc->sc_ic.ic_wcl_scan_restart = false;
     }
 #endif
-    if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17) {
+    const uint8_t top_scan_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+    if (top_scan_ver == 17 || top_scan_ver == 18) {
         bool start = !sc->sc_scan_active;
         if (start) {
             iwx_scan_state_reset(sc);
@@ -15936,7 +15991,7 @@ iwx_send_soc_conf(struct iwx_softc *sc)
    } else { /* VER_2 */
        uint8_t scan_cmd_ver;
        if (sc->sc_ltr_delay != IWX_SOC_FLAGS_LTR_APPLY_DELAY_NONE)
-           flags |= (sc->sc_ltr_delay &
+           flags |= u32_encode_bits(sc->sc_ltr_delay,
                IWX_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
        scan_cmd_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
            IWX_SCAN_REQ_UMAC);
@@ -16073,7 +16128,7 @@ iwx_mcc_profile_needs_apply(uint32_t status, bool profileSynced)
 static int
 iwx_validate_mcc_profile(const struct iwx_mcc_response_view *view)
 {
-    if (!view->n_channels || view->n_channels > IWX_NUM_CHANNELS)
+    if (!view->n_channels || view->n_channels > IWX_NUM_CHANNELS_V3)
         return EIO;
     bool hasValidChannel = false;
     for (uint32_t i = 0; i < view->n_channels; ++i)
@@ -16311,17 +16366,35 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc)
         return 0;
     const uint8_t lariVer = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
         IWX_LARI_CONFIG_CHANGE);
-    if (lariVer != 11 && lariVer != 12)
+    size_t cmdSize = 0;
+    switch (lariVer) {
+    case 11:
+    case 12:
+        cmdSize = sizeof(struct iwx_lari_config_change_cmd);
+        break;
+    case 13:
+        cmdSize = offsetof(struct iwx_lari_config_change_cmd_v15,
+            oem_uhb_allow_extension_bitmap);
+        break;
+    case 14:
+        cmdSize = offsetof(struct iwx_lari_config_change_cmd_v15,
+            oem_supported_dsm_bitmap);
+        break;
+    case 15:
+        cmdSize = sizeof(struct iwx_lari_config_change_cmd_v15);
+        break;
+    default:
         return 0;
+    }
 
-    struct iwx_lari_config_change_cmd cmd{};
+    struct iwx_lari_config_change_cmd_v15 cmd{};
     cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
     cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
     cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
 
     const int err = iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
-        0, sizeof(cmd), &cmd);
+        0, cmdSize, &cmd);
     if (err)
         XYLogE("%s: LARI_CONFIG_CHANGE (ver=%u) failed (error %d)\n",
             DEVNAME(sc), lariVer, err);
@@ -17977,6 +18050,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 break;
                 
             case IWX_MISSED_BEACONS_NOTIFICATION:
+            case IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MISSED_BEACONS_NOTIF):
                 iwx_rx_bmiss(sc, pkt, data);
                 break;
                 
@@ -17990,7 +18064,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 size_t alive_len = iwx_rx_packet_payload_len(pkt);
                 sc->sc_uc.uc_ok = 0;
                 if (alive_len != sizeof(*resp4) && alive_len != sizeof(*resp5) &&
-                    !((alive_ver == 6 || alive_ver == 7) && alive_len == sizeof(struct iwx_alive_resp_v6))) {
+                    !((alive_ver == 6 || alive_ver == 7) && alive_len == sizeof(struct iwx_alive_resp_v6)) &&
+                    !(alive_ver == 8 && alive_len == sizeof(struct iwx_alive_resp_v8))) {
                     XYLogE("Invalid ALIVE payload: version %u size %zu\n", alive_ver, alive_len);
                     sc->sc_uc.uc_intr = 1;
                     getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);
@@ -20355,8 +20430,20 @@ iwx_preinit(struct iwx_softc *sc)
             return ENXIO;
         if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP &&
             sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
-            XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
-                   DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
+            if (attempt == kPreinitMaxAttempts - 1 && sc->sc_be.family == IwxBE::BZ &&
+                !sc->sc_be.pinned && sc->sc_fw_api >= 102) {
+                XYLogE("%s: BZ core c%u failed after FLR (err=%d); falling back to shipped 92 firmware\n",
+                       DEVNAME(sc), sc->sc_fw_api, err);
+                sc->sc_be.max_api = 92;
+                sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
+                sc->sc_iml_len = 0;
+                iwx_fw_info_free(&sc->sc_fw);
+                sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)92, 32);
+                sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", "fallback-92");
+            } else {
+                XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                       DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
+            }
             sc->sc_flr_pending = 1;
             iwx_stop_device(sc);
     if (sc->sc_sap.stack || sc->sc_sap.active)
@@ -20713,6 +20800,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
             XYLogE("BZ core firmware defaults to c107; -itlbzcore=92 restores the shipped 92 ABI\n");
         }
         sc->sc_be.max_api = core;
+        sc->sc_be.pinned = forced && (bz_core == 92 || (bz_core >= 102 && bz_core <= 109));
         sc->sc_pcitag->setProperty("AirportItlwm-BZCore", core, 32);
         sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", source);
     } else if (sc->sc_be.family == IwxBE::SC) {
@@ -21112,10 +21200,14 @@ iwx_resume(struct iwx_softc *sc)
                        PCI_COMMAND_STATUS_REG, reg);
     }
 
+    int err = iwx_prepare_card_hw(sc);
+    if (err == 0 && sc->sc_msix)
+        iwx_conf_msix_hw(sc, 1);
+
     iwx_enable_rfkill_int(sc);
     iwx_check_rfkill(sc);
 
-    return iwx_prepare_card_hw(sc);
+    return err;
 }
 
 int ItlIwx::

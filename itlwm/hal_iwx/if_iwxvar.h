@@ -232,8 +232,8 @@ struct iwx_tx_radiotap_header {
 	 (1 << IEEE80211_RADIOTAP_RATE) |				\
 	 (1 << IEEE80211_RADIOTAP_CHANNEL))
 
-/* BZ FM-92 contains 73 sections, including the CPU and paging separators. */
-#define IWX_UCODE_SECT_MAX 73
+/* BZ/SC/SC2 c107 images reach 79 sections (including CPU/paging separators). */
+#define IWX_UCODE_SECT_MAX 128
 
 /*
  * fw_status is used to determine if we've already parsed the firmware file
@@ -1003,7 +1003,7 @@ struct iwx_softc {
     int sc_mcc_request_pending;
     bool sc_mcc_fixed;
     bool sc_mcc_oem_attempted;
-#define IWX_IML_MAX_LEN 2048*10
+#define IWX_IML_MAX_LEN (64 * 1024)
     uint32_t sc_iml_len;
     uint8_t sc_iml[IWX_IML_MAX_LEN];
 

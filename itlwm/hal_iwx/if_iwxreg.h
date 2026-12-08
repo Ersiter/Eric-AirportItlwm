@@ -1098,7 +1098,7 @@ enum iwx_fw_ini_allocation_id {
 #define IWX_CNVI_AUX_MISC_CHIP       0xa200b0
 #define IWX_SD_REG_VER_GEN2          0xa2b800
 #define IWX_WFPM_OTP_CFG1_ADDR       0xa03098
-#define IWX_WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK    0x08000000
+#define IWX_WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK    0x80000000
 #define IWX_ENABLE_WFPM                0x80000000
 
 #define IWX_AUX_MISC_MASTER1_EN            0xa20818
@@ -1349,7 +1349,7 @@ enum iwx_msix_ivar_for_cause {
 #define IWX_UCODE_TLV_API_ADWELL_HB_DEF_N_AP    57
 #define IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER    58
 #define IWX_UCODE_TLV_API_BAND_IN_RX_DATA       59
-#define IWX_NUM_UCODE_TLV_API            128
+#define IWX_NUM_UCODE_TLV_API            256
 
 #define IWX_UCODE_TLV_API_BITS \
     "\020\10FRAGMENTED_SCAN\11WIFI_MCC_UPDATE\16WIDE_CMD_HDR\22LQ_SS_PARAMS\30EXT_SCAN_PRIO\33TX_POWER_CHAIN\35TKIP_MIC_KEYS"
@@ -1470,7 +1470,7 @@ enum iwx_msix_ivar_for_cause {
 #define IWX_UCODE_TLV_CAPA_BIGTK_TX_SUPPORT          109
 #define IWX_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT        121
 
-#define IWX_NUM_UCODE_TLV_CAPA 128
+#define IWX_NUM_UCODE_TLV_CAPA 256
 
 /*
  * For 16.0 uCode and above, there is no differentiation between sections,
@@ -2105,6 +2105,41 @@ struct iwx_lari_config_change_cmd {
     uint32_t oem_320mhz_allow_bitmap;
     uint32_t oem_11be_allow_bitmap;
 } __packed;
+
+struct iwx_bios_config_hdr {
+    uint8_t table_source;
+    uint8_t table_revision;
+    uint8_t reserved[2];
+} __packed; /* BIOS_CONFIG_HDR_API_S_VER_1 */
+
+struct iwx_lari_config_change_cmd_v15 {
+    uint32_t config_bitmap;
+    uint32_t oem_uhb_allow_bitmap;
+    uint32_t oem_11ax_allow_bitmap;
+    uint32_t oem_unii4_allow_bitmap;
+    uint32_t chan_state_active_bitmap;
+    uint32_t force_disable_channels_bitmap;
+    uint32_t edt_bitmap;
+    uint32_t oem_320mhz_allow_bitmap;
+    uint32_t oem_11be_allow_bitmap;
+    /* since version 13 */
+    uint32_t oem_11bn_allow_bitmap;
+    uint32_t oem_unii9_enable;
+    struct iwx_bios_config_hdr bios_hdr;
+    /* since version 14 */
+    uint32_t oem_uhb_allow_extension_bitmap;
+    struct iwx_bios_config_hdr bios_wcpe_hdr;
+    uint32_t wcpe_bitmap;
+    struct iwx_bios_config_hdr bios_wbem_hdr;
+    uint32_t reserved[10];
+    /* since version 15 */
+    uint32_t oem_supported_dsm_bitmap;
+} __packed; /* LARI_CHANGE_CONF_CMD_S_VER_12..15 */
+static_assert(sizeof(struct iwx_lari_config_change_cmd) == 36, "LARI v11/v12 size");
+static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_11bn_allow_bitmap) == 36, "LARI v12 size");
+static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_uhb_allow_extension_bitmap) == 48, "LARI v13 size");
+static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_supported_dsm_bitmap) == 104, "LARI v14 size");
+static_assert(sizeof(struct iwx_lari_config_change_cmd_v15) == 108, "LARI v15 size");
 #define IWX_TAS_CONFIG      0x03
 #define IWX_PNVM_INIT_COMPLETE_NTFY 0xFE
 
@@ -2357,6 +2392,7 @@ struct iwx_nvm_get_info_phy {
 
 #define IWX_NUM_CHANNELS_V1    51
 #define IWX_NUM_CHANNELS    110
+#define IWX_NUM_CHANNELS_V3    115
 
 /**
  * struct iwx_nvm_get_info_regulatory - regulatory information
@@ -2409,6 +2445,21 @@ struct iwx_nvm_get_info_rsp {
     struct iwx_nvm_get_info_phy phy_sku;
     struct iwx_nvm_get_info_regulatory regulatory;
 } __packed; /* REGULATORY_NVM_GET_INFO_RSP_API_S_VER_4 */
+
+struct iwx_nvm_get_info_regulatory_v3 {
+    uint32_t lar_enabled;
+    uint32_t n_channels;
+    uint32_t channel_profile[IWX_NUM_CHANNELS_V3];
+} __packed; /* REGULATORY_NVM_GET_INFO_REGULATORY_S_VER_3 */
+
+struct iwx_nvm_get_info_rsp_v5 {
+    struct iwx_nvm_get_info_general general;
+    struct iwx_nvm_get_info_sku mac_sku;
+    struct iwx_nvm_get_info_phy phy_sku;
+    struct iwx_nvm_get_info_regulatory_v3 regulatory;
+} __packed; /* REGULATORY_NVM_GET_INFO_RSP_API_S_VER_5 */
+static_assert(sizeof(struct iwx_nvm_get_info_rsp) == 468, "NVM_GET_INFO v4 size");
+static_assert(sizeof(struct iwx_nvm_get_info_rsp_v5) == 488, "NVM_GET_INFO v5 size");
 
 
 #define IWX_ALIVE_STATUS_ERR 0xDEAD
@@ -2467,7 +2518,14 @@ struct iwx_alive_resp_v6 {
     uint64_t imr_base_addr;
     uint32_t imr_size;
     uint32_t imr_enabled;
-} __packed;
+} __packed; /* UCODE_ALIVE_NTFY_API_S_VER_6/7 */
+
+struct iwx_alive_resp_v8 {
+    struct iwx_alive_resp_v6 common;
+    uint64_t platform_id;
+} __packed; /* UCODE_ALIVE_NTFY_API_S_VER_8 */
+static_assert(sizeof(struct iwx_alive_resp_v6) == 144, "ALIVE v6/v7 size");
+static_assert(sizeof(struct iwx_alive_resp_v8) == 152, "ALIVE v8 size");
 
 #define IWX_SOC_CONFIG_CMD_FLAGS_DISCRETE    (1 << 0)
 #define IWX_SOC_CONFIG_CMD_FLAGS_LOW_LATENCY    (1 << 1)
@@ -4116,7 +4174,8 @@ struct iwx_missed_beacons_notif {
     uint32_t consec_missed_beacons;
     uint32_t num_expected_beacons;
     uint32_t num_recvd_beacons;
-} __packed; /* IWX_MISSED_BEACON_NTFY_API_S_VER_3/4 */
+} __packed; /* MISSED_BEACON_NTFY_API_S_VER_3/4/5 */
+static_assert(sizeof(struct iwx_missed_beacons_notif) == 20, "MISSED_BEACON_NTFY size");
 
 /**
  * struct iwx_mfuart_load_notif - mfuart image version & status
@@ -5117,6 +5176,22 @@ struct iwx_mac_power_cmd {
     uint8_t limited_ps_threshold;
     uint8_t reserved;
 } __packed;
+
+struct iwx_mac_power_cmd_v3 {
+    /* CONTEXT_DESC_API_T_VER_1 */
+    uint32_t id_and_color;
+
+    /* CLIENT_PM_POWER_TABLE_S_VER_3 */
+    uint16_t flags;
+    uint16_t keep_alive_seconds;
+    uint32_t rx_data_timeout;
+    uint32_t tx_data_timeout;
+    uint8_t lprx_rssi_threshold;
+    uint8_t skip_dtim_periods;
+    uint8_t qndp_tid;
+    uint8_t uapsd_ac_flags;
+} __packed; /* CLIENT_PM_POWER_TABLE_S_VER_3 */
+static_assert(sizeof(struct iwx_mac_power_cmd_v3) == 20, "CLIENT_PM_POWER_TABLE_S_VER_3 size");
 
 #define IWX_DEFAULT_PS_TX_DATA_TIMEOUT      (100 * 1000)
 #define IWX_DEFAULT_PS_RX_DATA_TIMEOUT      (100 * 1000)

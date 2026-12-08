@@ -65,6 +65,7 @@ struct Selection {
     Family family;
     unsigned max_api;
     unsigned selected_api;
+    bool pinned;
     char prefix[40];
     char firmware[64];
     char pnvm[64];

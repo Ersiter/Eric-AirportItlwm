@@ -155,6 +155,7 @@ struct iwx_mac_low_latency_cmd {
 #define IWX_MLD_RX_BAID_MODIFY 1
 #define IWX_MLD_RX_BAID_REMOVE 2
 #define IWX_MLD_RLC_CONFIG_CMD 0x08
+#define IWX_MLD_MISSED_BEACONS_NOTIF 0xf6
 
 enum iwx_esr_mode_action {
     IWX_ESR_RECOMMEND_LEAVE = 0,

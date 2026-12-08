@@ -4753,7 +4753,11 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
         *end++ = ieee80211_chan2number(&ic, phy.channel);
     }
     if (!ibss) {
-        cmd.tim_length = htole32(sizeof(tim) - 2);
+        const uint8_t bcnVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+            IWX_BEACON_TEMPLATE_CMD);
+        /* v14+ repurposed offset 20 from tim_size to btwt_offset (0 = none). */
+        if (bcnVer == IWX_FW_CMD_VER_UNKNOWN || bcnVer < 14)
+            cmd.tim_length = htole32(sizeof(tim) - 2);
         cmd.tim_offset = htole32(end - cmd.frame);
         memcpy(end, tim, sizeof(tim));
         end += sizeof(tim);
@@ -4952,8 +4956,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             return ENOTSUP;
     }
 
-    if (go && (!ic->ic_awdl_addr_gen ||
-        iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_BEACON_TEMPLATE_CMD) != 13))
+    const uint8_t bcnVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_BEACON_TEMPLATE_CMD);
+    if (go && (!ic->ic_awdl_addr_gen || bcnVer < 13 || bcnVer > 15))
         return ENOTSUP;
     const bool ibss = go && canIbss;
     sc->sc_listener_go = go;

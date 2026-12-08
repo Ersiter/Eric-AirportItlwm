@@ -450,7 +450,11 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
     if (!ItlSapFindTim(cmd.frame, length, timOffset, timSize))
         return EINVAL;
     cmd.tim_offset = htole32(timOffset);
-    cmd.tim_length = htole32(timSize);
+    /* v14+ repurposed offset 20 from tim_size to btwt_offset (0 = none). */
+    const uint8_t bcnVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_BEACON_TEMPLATE_CMD);
+    if (bcnVer == IWX_FW_CMD_VER_UNKNOWN || bcnVer < 14)
+        cmd.tim_length = htole32(timSize);
     sc->sc_sap.sequence++;
     const int err = iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0,
         offsetof(struct iwx_sap_beacon_cmd, frame) + length, &cmd);

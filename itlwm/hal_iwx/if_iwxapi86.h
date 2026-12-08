@@ -94,6 +94,13 @@ struct iwx_api86_scan_channels {
     struct iwx_api86_scan_channel channel_config[67];
 } __packed;
 
+struct iwx_api86_scan_channels_v18 {
+    uint8_t flags;
+    uint8_t count;
+    uint8_t n_aps_override[2];
+    struct iwx_api86_scan_channel channel_config[68];
+} __packed;
+
 struct iwx_api86_scan_req {
     uint32_t uid;
     uint32_t ooc_priority;
@@ -105,9 +112,22 @@ struct iwx_api86_scan_req {
     } __packed scan_params;
 } __packed;
 
+struct iwx_api86_scan_req_v18 {
+    uint32_t uid;
+    uint32_t ooc_priority;
+    struct {
+        struct iwx_api86_scan_general general_params;
+        struct iwx_api86_scan_channels_v18 channel_params;
+        struct iwx_scan_periodic_parms_v1 periodic_params;
+        struct iwx_scan_probe_params_v4 probe_params;
+    } __packed scan_params;
+} __packed;
+
 static_assert(sizeof(iwx_api86_scan_channel) == 8, "scan v17 channel wire size");
 static_assert(sizeof(iwx_api86_scan_general) == 36, "scan v17 general wire size");
 static_assert(sizeof(iwx_api86_scan_channels) == 540, "scan v17 channel array wire size");
+static_assert(sizeof(iwx_api86_scan_channels_v18) == 548, "scan v18 channel array wire size");
+static_assert(sizeof(iwx_api86_scan_req_v18) == sizeof(iwx_api86_scan_req) + 8, "scan v18 wire size");
 static_assert(offsetof(iwx_api86_scan_general, flags2) == 9, "scan v17 flags2 offset");
 
 #endif
