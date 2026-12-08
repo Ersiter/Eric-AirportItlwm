@@ -271,7 +271,7 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
-    void notePeerDataRx(const uint8_t *address, uint64_t now);
+    void notePeerDataRx(const uint8_t *address, uint64_t now, uint8_t channel = 0);
     void notePeerDataTx(const uint8_t *address, uint64_t now);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
@@ -313,6 +313,7 @@ private:
         ItlAWDL::PeerPauseState pauseState;
         ItlAWDL::PeerPauseState gateHoldState;
         uint8_t observedChannel;
+        uint8_t lastDataRxChan;
         int64_t refUs;
         uint16_t refSeq, pm;
         uint32_t slotUs;

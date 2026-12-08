@@ -1223,6 +1223,8 @@ struct iwx_softc {
 	bool sc_awdl_tlc_amsdu_valid;
 	bool sc_awdl_he_verified;
 	uint8_t sc_awdl_he_low_streak;
+	uint64_t sc_awdl_mld_tx_ba_notifs;
+	uint64_t sc_awdl_mld_tx_ba_frames;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;

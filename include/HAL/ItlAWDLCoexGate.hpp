@@ -23,7 +23,7 @@ constexpr uint64_t kGateHoldMaxUs = 1500000;      // Max send-gate hold (~1 full
 constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
 constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
 constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
-constexpr uint64_t kAwActiveWindowUs = 16 * 1024; // Idle peers listen reliably in first 16 TU of each AW.
+constexpr uint64_t kAwActiveWindowUs = 8 * 1024;  // Idle peers listen reliably in first half of each 16 TU AW.
 constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
 
 enum class SendGateReason : uint8_t {
@@ -299,12 +299,16 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     };
 
     const uint64_t minLeadUs = kGateLeadUs > kPeerResumeLateUs ? kGateLeadUs : kPeerResumeLateUs;
-    const bool dozing = isPeerDozing(peer, chan, nowUs);
+    // Short replies (e.g. ADDBA responses via baTxReady) answer a peer that is already awake.
+    const bool dozing = !shortFrame && isPeerDozing(peer, chan, nowUs);
+    const uint64_t awUs = (peer.pm > 0 && peer.slotUs >= peer.pm) ?
+        (peer.slotUs / peer.pm) : peer.slotUs;
     SendGateReason reasonAtNow = SendGateReason::Away;
     bool reasonSet = false;
 
     uint64_t candidate = nowUs;
-    for (unsigned i = 0; i <= kPeerSeqEntries && candidate + guardUs <= endUs; ++i) {
+    const unsigned maxSteps = kPeerSeqEntries * (peer.pm > 0 && peer.pm <= 16 ? peer.pm : 4);
+    for (unsigned i = 0; i <= maxSteps && candidate + guardUs <= endUs; ++i) {
         if (peerChannelAt(peer, candidate) == chan) {
             const uint64_t rs = runStart(candidate);
             uint64_t rawRe = endUs;
@@ -315,16 +319,18 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
             const uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
 
             if (at + tailMargin <= re) {
-                if (dozing) {
+                if (dozing && awUs) {
                     const int64_t curSlot = slotIndexAt(peer, at);
                     const uint64_t curSlotStart = static_cast<uint64_t>(ref + curSlot * slotUs);
-                    const uint64_t activeEnd = curSlotStart + kAwActiveWindowUs;
-                    if (at + guardUs > activeEnd) {
+                    const uint64_t intoSlot = at >= curSlotStart ? (at - curSlotStart) : 0;
+                    const uint64_t intoAw = intoSlot % awUs;
+                    const uint64_t activeWindow = kAwActiveWindowUs < awUs ? kAwActiveWindowUs : awUs;
+                    if (intoAw + guardUs > activeWindow) {
                         if (!reasonSet) {
                             reasonAtNow = SendGateReason::Doze;
                             reasonSet = true;
                         }
-                        candidate = boundaryAfter(at);
+                        candidate = at - intoAw + awUs;
                         continue;
                     }
                 }

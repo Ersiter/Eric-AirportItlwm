@@ -1457,13 +1457,12 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
 {
     auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
     auto *that = container_of(sc, ItlIwx, com);
-    if (!iwx_awdl_listener_is_up(sc) || iwx_awdl_listener_refitting(sc) ||
-        (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)))
+    if ((sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)) ||
+        (!iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_refitting(sc) && !iwx_awdl_listener_setting_up(sc)))
         return ENOTSUP;
-    if (sc->sc_awdl_peer_busy)
+    if (sc->sc_awdl_peer_busy || iwx_awdl_listener_refitting(sc) || iwx_awdl_listener_setting_up(sc))
         return EBUSY;
-    const auto pausePeer = [&](const uint8_t *peer, int sta, bool &paused,
-        int dataQ, int mgmtQ, int llwQ) {
+    const auto pausePeer = [&](const uint8_t *peer, int sta, bool &paused) {
         bool pause = false;
         for (unsigned i = 0; i < count; i++)
             pause |= IEEE80211_ADDR_EQ(peer, away[i]);
@@ -1497,20 +1496,18 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         for (auto &p : sc->sc_legacy_peers) {
             if (!p.used || !p.legacy_ba_peer_added || p.legacy_ba_remove)
                 continue;
-            const int result = pausePeer(p.legacy_ba_peer, p.station, p.paused, p.qid, -1, -1);
+            const int result = pausePeer(p.legacy_ba_peer, p.station, p.paused);
             if (result)
                 error = result;
         }
     } else if (sc->sc_awdl_peer_added) {
-        error = pausePeer(sc->sc_awdl_peer_addr, IWX_AWDL_PEER_STA_ID, sc->sc_awdl_peer_paused,
-            sc->sc_awdl_peer_qid, sc->sc_awdl_peer_mgmt_qid, sc->sc_awdl_peer_llw_qid);
+        error = pausePeer(sc->sc_awdl_peer_addr, IWX_AWDL_PEER_STA_ID, sc->sc_awdl_peer_paused);
     }
     for (unsigned i = 0; sc->sc_use_mld_api && i < nitems(sc->sc_awdl_secondary); i++) {
         auto &peer = sc->sc_awdl_secondary[i];
         if (!peer.added || peer.remove)
             continue;
-        const int result = pausePeer(peer.addr, IWX_AWDL_SECONDARY_STA_ID + i, peer.paused,
-            peer.data_qid, peer.mgmt_qid, peer.llw_qid);
+        const int result = pausePeer(peer.addr, IWX_AWDL_SECONDARY_STA_ID + i, peer.paused);
         if (result)
             error = result;
     }
@@ -2461,7 +2458,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_160MHZ;
     // The peer cache has no legacy rate set. Allow full OFDM fallback (6..54 Mbps).
     tlc.non_ht_rates = htole16(0x0ff0 |
-        (IEEE80211_IS_CHAN_2GHZ(phy->channel) ? 0x000f : 0));
+        (phy->channel && IEEE80211_IS_CHAN_2GHZ(phy->channel) ? 0x000f : 0));
     const unsigned streams = MIN((unsigned)iwx_num_of_ant(txAnt), (unsigned)IWX_TLC_NSS_MAX);
     const uint16_t rxMcs = peerVht ? le16toh(vht->supp_mcs.rx_mcs_map) : 0;
     const uint16_t txMcs = le16toh(sc->sc_ic.ic_vht_tx_mcs_map);
@@ -2469,17 +2466,13 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     const bool peerHt2ss = ht && ht->hc_mcsset[1] != 0;
     for (unsigned nss = 0; nss < streams; nss++) {
         // Peer cache often leaves HT SMPS bits zero even for 2x2 Apple peers;
-        // match ForbiddenItlwm by enabling NSS=2 whenever peer VHT/HT advertises 2 streams.
+        // enable NSS=2 whenever peer VHT/HT advertises 2 streams.
         if (nss && !peerVht2ss && !peerHt2ss && ht && !(htCaps & IEEE80211_HTCAP_SMPS_MASK))
             break;
         if (!peerVht) {
-            if (ht) {
-                uint8_t htMask = ht->hc_mcsset[nss] & sc->sc_ic.ic_sup_mcs[nss];
-                // High-MCS floor (MCS 4..7, matching ForbiddenItlwm) avoids away-slot drops dragging TLC to MCS 0.
-                if (htMask & 0xf0)
-                    htMask &= 0xf0;
-                tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(htMask);
-            }
+            if (ht)
+                tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] =
+                    htole16(ht->hc_mcsset[nss] & sc->sc_ic.ic_sup_mcs[nss]);
             continue;
         }
         const unsigned rx = (rxMcs >> (2 * nss)) & 3;
@@ -2501,6 +2494,22 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
         phy->channel && !IEEE80211_IS_CHAN_2GHZ(phy->channel);
+    const auto localHeMcsMask = [&](unsigned nss, bool bw160) -> uint16_t {
+        const uint16_t map = le16toh(bw160 ? sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_160 :
+            sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_80);
+        const unsigned code = (map >> (2 * nss)) & 3;
+        if (code == IEEE80211_HE_MCS_SUPPORT_0_7) return 0x00ff;
+        if (code == IEEE80211_HE_MCS_SUPPORT_0_9) return 0x03ff;
+        if (code == IEEE80211_HE_MCS_SUPPORT_0_11) return 0x0fff;
+        return bw160 ? 0 : 0x0fff;
+    };
+    const auto recordTlcReq = [&](uint8_t ver, const void *buf, size_t sz) {
+        sc->sc_tlc_req_len = static_cast<uint8_t>(MIN(sz, sizeof(sc->sc_tlc_req)));
+        sc->sc_tlc_req_ver = ver;
+        memcpy(sc->sc_tlc_req, buf, sc->sc_tlc_req_len);
+    };
+    if (staId == IWX_AWDL_PEER_STA_ID && !tryHe)
+        sc->sc_awdl_he_active = false;
     if (version == 4) {
         if (tryHe) {
             struct iwx_tlc_config_cmd_v4 heTlc = tlc;
@@ -2509,12 +2518,13 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
             heTlc.sgi_ch_width_supp = 0;
             for (unsigned nss = 0; nss < streams; nss++) {
                 if (tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80])
-                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(0x0fff);
+                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(localHeMcsMask(nss, false));
                 if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ &&
                     tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160])
-                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(0x0fff);
+                    heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(localHeMcsMask(nss, true));
             }
             sc->sc_awdl_he_active = true;
+            recordTlcReq(4, &heTlc, sizeof(heTlc));
             const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
                 IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
             if (heErr == 0 && !sc->sc_awdl_he_disabled) {
@@ -2526,10 +2536,15 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
             }
             sc->sc_awdl_he_active = false;
             sc->sc_awdl_he_disabled = true;
+            if (staId == IWX_AWDL_PEER_STA_ID) {
+                sc->sc_awdl_peer_sta_config_dirty = true;
+                task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+            }
             if (sc->sc_pcitag)
                 sc->sc_pcitag->setProperty("AWDLHeState", "fallback-v4");
             XYLog("AWDL TLC v4 HE fallback to VHT sta=%u err=%d\n", staId, heErr);
         }
+        recordTlcReq(4, &tlc, sizeof(tlc));
         return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
             IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(tlc), &tlc);
     }
@@ -2555,12 +2570,13 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         heTlc.sgi_ch_width_supp = 0;
         for (unsigned nss = 0; nss < streams; nss++) {
             if (mldTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80])
-                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole32(0x0fff);
+                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole32(localHeMcsMask(nss, false));
             if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ &&
                 mldTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160])
-                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole32(0x0fff);
+                heTlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole32(localHeMcsMask(nss, true));
         }
         sc->sc_awdl_he_active = true;
+        recordTlcReq(6, &heTlc, sizeof(heTlc));
         const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
             IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
         if (heErr == 0 && !sc->sc_awdl_he_disabled) {
@@ -2572,10 +2588,15 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         }
         sc->sc_awdl_he_active = false;
         sc->sc_awdl_he_disabled = true;
+        if (staId == IWX_AWDL_PEER_STA_ID) {
+            sc->sc_awdl_peer_sta_config_dirty = true;
+            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+        }
         if (sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLHeState", "fallback-v6");
         XYLog("AWDL TLC v6 HE fallback to VHT sta=%u err=%d\n", staId, heErr);
     }
+    recordTlcReq(6, &mldTlc, sizeof(mldTlc));
     return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
         IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(mldTlc), &mldTlc);
 }
@@ -2655,6 +2676,7 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         if (!sc->sc_listener_ibss)
             cmd.assoc_id = htole32(2 + slot);
         cmd.sp_length = htole32(128);
+        cmd.tx_ampdu_max_size = htole32(3);
         if (iwx_mimo_enabled(sc))
             cmd.mimo = htole32(1);
         IEEE80211_ADDR_COPY(cmd.peer_mld_address, peer.addr);
@@ -2910,6 +2932,7 @@ iwx_awdl_peer_task(void *arg)
             goto failed;
         iwx_awdl_record_peer(&sc->sc_ic, 4, sc->sc_awdl_peer_addr, 0);
         sc->sc_awdl_peer_added = 0;
+        sc->sc_awdl_peer_paused = false;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
         sc->sc_awdl_peer_llw_rate_ready = false;
@@ -2996,7 +3019,7 @@ iwx_awdl_peer_task(void *arg)
                     IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT : ampdu & IEEE80211_AMPDU_PARAM_LE);
             const bool peer2ss = (vht.ie && (((le16toh(vht.supp_mcs.rx_mcs_map) >> 2) & 3) != IEEE80211_VHT_MCS_NOT_SUPPORTED)) ||
                 sc->sc_awdl_peer_ht.hc_mcsset[1] != 0;
-            if (canMimo && (peer2ss || (htCaps & IEEE80211_HTCAP_SMPS_MASK)))
+            if (canMimo && peer2ss)
                 cmd.mimo = htole32(1);
             if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled) {
                 cmd.ack_enabled = htole32(1);
@@ -3042,9 +3065,11 @@ iwx_awdl_peer_task(void *arg)
         }
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
+        sc->sc_awdl_tlc_notif_count = 0;
         sc->sc_awdl_tlc_amsdu_valid = false;
         sc->sc_awdl_tlc_amsdu_size = 0;
         sc->sc_awdl_tlc_amsdu_enabled = 0;
+        sc->sc_awdl_tlc_rate = 0;
         sc->sc_awdl_tlc_rate_kbps = 0;
         sc->sc_awdl_he_verified = false;
         sc->sc_awdl_he_low_streak = 0;
@@ -4267,10 +4292,9 @@ iwx_awdl_sta_coex_task(void *arg)
         sc->sc_awdl_sta_data_paused = false;
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     }
-    // Re-evaluate Overlap-1 width (20 MHz <-> 80 MHz) when -itlawdlcoex toggles STA link suspension.
-    if (iwx_awdl_listener_is_up(sc) && sc->sc_listener_go && sc->sc_listener_chan &&
-        !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))
-        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    // Do not trigger iwx_awdl_listener_refit() here: GO/IBSS refit tears down the
+    // standing link (which clears STA suspension via iwx_awdl_sync_sta_data_pause)
+    // and would cause a 20<->80 MHz teardown oscillation loop mid-transfer.
 }
 
 void
@@ -5638,9 +5662,16 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_listener_tries = 0;
 
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_tlc_configured = 0;
+    sc->sc_awdl_peer_paused = false;
+    sc->sc_awdl_he_active = false;
+    sc->sc_awdl_he_verified = false;
+    sc->sc_awdl_he_low_streak = 0;
+    sc->sc_awdl_tlc_notif_count = 0;
     sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
+    sc->sc_awdl_tlc_rate = 0;
+    sc->sc_awdl_tlc_rate_kbps = 0;
     sc->sc_awdl_peer_rate_ready = false;
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;

@@ -532,7 +532,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
         if (submitted && IEEE80211_ADDR_EQ(ethernetHeader, &fMac)) {
             const uint64_t rxNowUs = hostUs();
             const uint8_t *peerAddr = ethernetHeader + IEEE80211_ADDR_LEN;
-            notePeerDataRx(peerAddr, rxNowUs);
+            const uint8_t rxChan = ic && rxi ?
+                awdlChannelIndex(ic, rxi->rxi_chan, rxi->rxi_band) : 0;
+            notePeerDataRx(peerAddr, rxNowUs, rxChan);
             if (fNativePeerCache)
                 notePeerCacheData(peerAddr, rxNowUs);
         }
@@ -2224,17 +2226,19 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
     }
     if (!group) {
         const auto *sched = findPeerSchedule(address, now);
-        const bool leavingSoon = sched && sched->slotUs && sched->pm &&
-            peerChannelAt(*sched, now + marginUs) != chan;
+        const uint8_t nextChan = sched && sched->slotUs && sched->pm ?
+            peerChannelAt(*sched, now + marginUs) : 0;
+        const bool leavingSoon = sched && sched->slotUs && sched->pm && nextChan != chan;
         const bool unspecifiedSlot = sched && sched->slotUs && sched->pm &&
             peerChannelAt(*sched, now) == 0;
         // Align with RTLAirLink (owly_native_link.c:405-408): if the peer just sent us
         // unicast data/ACKs on this channel within the current AW (16 TU), allow TX
         // while staying on this channel or in an unspecified (0) slot, but never leak
-        // frames into a slot where the peer explicitly advertises another channel (149/6).
-        if (!leavingSoon || unspecifiedSlot) {
+        // frames across a boundary where the peer explicitly advertises another channel (149/6).
+        if (!leavingSoon || (unspecifiedSlot && (nextChan == chan || nextChan == 0))) {
             for (const auto &peer : fPeers) {
-                if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
+                const uint8_t dataChan = peer.lastDataRxChan ? peer.lastDataRxChan : peer.observedChannel;
+                if (IEEE80211_ADDR_EQ(&peer.mac, address) && dataChan == chan &&
                     peer.lastDataRxUs && peer.lastDataRxUs <= now &&
                     now - peer.lastDataRxUs <= kPeerDataHeardUs)
                     return now;
@@ -2265,13 +2269,24 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             if (!record.slotUs || !record.pm)
                 continue;
             const bool dozing = ItlAWDL::isPeerDozing(toScheduleView(record), chan, now);
+            const uint64_t awUs = (record.pm > 0 && record.slotUs >= record.pm) ?
+                (record.slotUs / record.pm) : record.slotUs;
             for (uint64_t at = now; at <= end - guardUs;) {
                 const int64_t slot = floorDiv(static_cast<int64_t>(at) - record.refUs, record.slotUs);
                 const uint64_t start = static_cast<uint64_t>(record.refUs + slot * record.slotUs);
                 const uint64_t candidate = MAX(at, start + kPeerLeadUs);
-                const bool awakeOk = !dozing || (candidate + guardUs <= start + ItlAWDL::kAwActiveWindowUs);
-                if (awakeOk && candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
+                if (candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
                     peerChannelAt(record, candidate + guardUs) == chan) {
+                    if (dozing && awUs) {
+                        const uint64_t intoSlot = candidate >= start ? (candidate - start) : 0;
+                        const uint64_t intoAw = intoSlot % awUs;
+                        const uint64_t activeWindow = ItlAWDL::kAwActiveWindowUs < awUs ?
+                            ItlAWDL::kAwActiveWindowUs : awUs;
+                        if (intoAw + guardUs > activeWindow) {
+                            at = candidate - intoAw + awUs;
+                            continue;
+                        }
+                    }
                     common = MIN(common, candidate);
                     break;
                 }
@@ -5493,13 +5508,15 @@ publishCoexGateState()
 }
 
 void AirportItlwmAWDLInterface::
-notePeerDataRx(const uint8_t *address, uint64_t now)
+notePeerDataRx(const uint8_t *address, uint64_t now, uint8_t channel)
 {
     if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
         return;
     for (auto &peer : fPeers) {
         if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, address)) {
             peer.lastDataRxUs = now;
+            if (channel)
+                peer.lastDataRxChan = channel;
             return;
         }
     }
@@ -5510,6 +5527,8 @@ notePeerDataRx(const uint8_t *address, uint64_t now)
     }
     peer.observedUs = now ? now : 1;
     peer.lastDataRxUs = now;
+    if (channel)
+        peer.lastDataRxChan = channel;
 }
 
 void AirportItlwmAWDLInterface::

@@ -9274,7 +9274,9 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         return;
 
     bool reclaimedAwdl = false;
+    bool mldAwdlUnicastDone = false;
     const uint32_t done = le16toh(ba_res->done);
+    const uint32_t txed = le16toh(ba_res->txed);
     for (i = 0; i < le16toh(ba_res->tfd_cnt); i++) {
         struct iwx_compressed_ba_tfd *ba_tfd = &ba_res->tfd[i];
 
@@ -9313,54 +9315,60 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                     iwx_clear_oactive(sc, ring);
                     continue;
                 }
-                // A BA releases acknowledged descriptors, but does not establish
-                // the first single-MPDU ACK for a newly selected channel.
-                sc->sc_ic.ic_awdl_tx_ok += queued - ring->queued;
+                // Firmware TX_AMPDU_SETUP_IN_HW delivers aggregated ACKs via BA_NOTIF
+                // instead of single-MPDU TX responses; keep rate_ready and data activity in sync.
+                const uint32_t reclaimed = static_cast<uint32_t>(queued - ring->queued);
+                const uint32_t acked = MIN(done, reclaimed);
                 const bool unicastSta = sta == IWX_AWDL_PEER_STA_ID ||
                     (sta >= IWX_AWDL_SECONDARY_STA_ID &&
                      sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary));
-                if (tid == 0 && done && unicastSta)
-                    sc->sc_ic.ic_awdl_tx_uc_data +=
-                        MIN(done, static_cast<uint32_t>(queued - ring->queued));
+                if ((tid == 0 || tid == 6) && acked && unicastSta)
+                    sc->sc_ic.ic_awdl_tx_uc_data += acked;
                 if (done) {
-                    if (qid == sc->sc_awdl_peer_qid)
-                        sc->sc_awdl_peer_rate_ready = true;
-                    else if (qid == sc->sc_awdl_peer_llw_qid)
-                        sc->sc_awdl_peer_llw_rate_ready = true;
-                    else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
-                             sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
-                        auto &peer = sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID];
-                        if (qid == peer.data_qid)
-                            peer.rate_ready = 1;
-                        else if (qid == peer.llw_qid)
-                            peer.llw_rate_ready = 1;
-                    }
-                    sc->sc_listener_last_data_us = iwx_uptime_us();
-                    if (sc->sc_pcitag && unicastSta) {
-                        static uint64_t mldBaNotifs, mldBaFrames;
-                        mldBaNotifs++;
-                        mldBaFrames += done;
-                        if (mldBaNotifs == 1 || !(mldBaNotifs % 64)) {
-                            char baState[64];
-                            snprintf(baState, sizeof(baState), "notifs=%llu frames=%llu last_done=%u",
-                                (unsigned long long)mldBaNotifs, (unsigned long long)mldBaFrames, done);
-                            sc->sc_pcitag->setProperty("AWDLMldTxBa", baState);
+                    const bool onRateChannel = sc->sc_listener_chan &&
+                        sc->sc_listener_chan == sc->sc_awdl_peer_rate_chan;
+                    if (onRateChannel) {
+                        if (qid == sc->sc_awdl_peer_qid)
+                            sc->sc_awdl_peer_rate_ready = true;
+                        else if (qid == sc->sc_awdl_peer_llw_qid)
+                            sc->sc_awdl_peer_llw_rate_ready = true;
+                        else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
+                                 sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
+                            auto &peer = sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID];
+                            if (qid == peer.data_qid)
+                                peer.rate_ready = 1;
+                            else if (qid == peer.llw_qid)
+                                peer.llw_rate_ready = 1;
                         }
+                        sc->sc_listener_last_data_us = iwx_uptime_us();
                     }
+                    if (unicastSta)
+                        mldAwdlUnicastDone = true;
                 }
             } else if (done && legacyPeer) {
+                sc->sc_ic.ic_awdl_tx_uc_data += done;
                 sc->sc_listener_last_data_us = iwx_uptime_us();
             }
         }
         iwx_clear_oactive(sc, ring);
     }
-    if (reclaimedAwdl && !mld) {
-        const uint32_t txed = le16toh(ba_res->txed);
-        if (legacyPeer && txed > 1 && legacyOwner->legacy_tx_ba_aggregates++ == 0)
+    if (reclaimedAwdl) {
+        if (!mld && legacyPeer && txed > 1 && legacyOwner->legacy_tx_ba_aggregates++ == 0)
             XYLog("AWDL TX A-MPDU qid=%d sent=%u acked=%u\n", legacyOwner->qid, txed, done);
         sc->sc_ic.ic_awdl_tx_ok += done;
         if (txed > done)
             sc->sc_ic.ic_awdl_tx_fail += txed - done;
+        if (mld && mldAwdlUnicastDone && sc->sc_pcitag) {
+            sc->sc_awdl_mld_tx_ba_notifs++;
+            sc->sc_awdl_mld_tx_ba_frames += done;
+            if (sc->sc_awdl_mld_tx_ba_notifs == 1 || !(sc->sc_awdl_mld_tx_ba_notifs % 64)) {
+                char baState[64];
+                snprintf(baState, sizeof(baState), "notifs=%llu frames=%llu last_done=%u",
+                    (unsigned long long)sc->sc_awdl_mld_tx_ba_notifs,
+                    (unsigned long long)sc->sc_awdl_mld_tx_ba_frames, done);
+                sc->sc_pcitag->setProperty("AWDLMldTxBa", baState);
+            }
+        }
     }
 }
 
@@ -13991,13 +13999,16 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     }
 
     if (awdlPeer) {
-        if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
-            if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
-                const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
-                return iwx_awdl_configure_tlc(sc, 1U << awdlStation, awdlStation,
-                    sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1].id, &peer->ht,
-                    peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
-            }
+        const int tlcVer = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+        if (tlcVer == 4 || tlcVer == 6) {
+            if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
+                if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
+                    const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
+                    return iwx_awdl_configure_tlc(sc, 1U << awdlStation, awdlStation,
+                        sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1].id, &peer->ht,
+                        peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
+                }
+        }
         // An ADDBA exchange establishes HT support, but does not establish VHT, extra streams or A-MSDU limits.
         cfg_cmd = {};
         cfg_cmd.sta_id = awdlStation;
@@ -14300,9 +14311,10 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
                     sc->sc_awdl_he_disabled = true;
                     sc->sc_awdl_he_active = false;
                     sc->sc_awdl_peer_tlc_configured = 0;
+                    sc->sc_awdl_peer_sta_config_dirty = true;
                     if (sc->sc_pcitag)
                         sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-vht");
-                    iwx_add_task(sc, systq, &sc->sc_awdl_peer_task);
+                    iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
                 }
             }
         }
@@ -17008,6 +17020,9 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_ibss_linked_failed = false;
     sc->sc_listener_phy_owned = false;
     sc->sc_awdl_he_active = false;
+    sc->sc_awdl_peer_he = false;
+    sc->sc_awdl_peer_sta_config_dirty = false;
+    memset(sc->sc_awdl_peer_ampdu_addr, 0, sizeof(sc->sc_awdl_peer_ampdu_addr));
     sc->sc_awdl_tlc_notif_count = 0;
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
@@ -17016,6 +17031,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_awdl_he_verified = false;
     sc->sc_awdl_he_low_streak = 0;
+    sc->sc_awdl_mld_tx_ba_notifs = 0;
+    sc->sc_awdl_mld_tx_ba_frames = 0;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_discovery_stage = 0;
