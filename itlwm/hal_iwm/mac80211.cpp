@@ -3078,6 +3078,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     }
 
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_roc_qid = -1;
     sc->sc_awdl_listener_chan = 0;
     sc->sc_awdl_listener_retry_at = 0;
@@ -3262,6 +3263,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
     sc->sc_awdl_addr_gen = ic->ic_awdl_addr_gen;
     sc->sc_awdl_listener_up = 1;
     ic->ic_awdl_listener_chan = chan;
+    ic->ic_awdl_listener_width = IEEE80211_CHAN_WIDTH_20;
     ic->ic_awdl_listener_stage = 0;
     ic->ic_awdl_listener_code = 0;
     return 0;
@@ -5126,6 +5128,7 @@ iwm_stop(struct _ifnet *ifp)
     iwm_del_task(sc, systq, &sc->ba_task);
     iwm_del_task(sc, systq, &sc->sc_awdl_ba_task);
     iwm_del_task(sc, sc->sc_nswq, &sc->sc_awdl_stop_task);
+    iwm_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
     sc->sc_awdl_stopping = false;
     sc->sc_awdl_setting_up = false;
     iwm_del_task(sc, systq, &sc->mac_ctxt_task);
@@ -6398,11 +6401,13 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     task_set(&sc->ba_task, iwm_ba_task, sc, "ba_task");
     task_set(&sc->sc_awdl_ba_task, iwm_awdl_ba_task, sc, "awdl_ba_task");
     task_set(&sc->sc_awdl_stop_task, iwm_awdl_stop_task, sc, "awdl_stop_task");
+    task_set(&sc->sc_scan_abort_task, iwm_scan_abort_task, sc, "iwm_scan_abort_task");
     task_set(&sc->mac_ctxt_task, iwm_mac_ctxt_task, sc, "mac_ctxt_task");
     task_set(&sc->chan_ctxt_task, iwm_chan_ctxt_task, sc, "chan_ctxt_task");
     
     ic->ic_node_alloc = iwm_node_alloc;
     ic->ic_bgscan_start = iwm_bgscan;
+    ic->ic_scan_abort = iwm_wcl_scan_abort;
     ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
         const auto *sc = static_cast<iwm_softc *>(ic->ic_softc);
         return sc->ns_nstate == IEEE80211_S_RUN &&

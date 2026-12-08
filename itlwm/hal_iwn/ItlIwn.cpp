@@ -4690,6 +4690,7 @@ iwn_awdl_stop(struct ieee80211com *ic)
     }
     sc->pan_requested = false;
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_listen_chan = 0;
     if (!sc->pan_cleanup_failed)
         ic->ic_awdl_listener_code = 0;
@@ -4802,6 +4803,7 @@ iwn_awdl_pan_update(struct iwn_softc *sc)
         return err;
     };
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_listen_chan = 0;
     if (sc->pan_configured) {
         int err = deactivate();
@@ -4871,6 +4873,7 @@ iwn_awdl_pan_update(struct iwn_softc *sc)
         return;
     if (!err && wanted()) {
         ic->ic_awdl_listener_chan = sc->rxon.chan;
+        ic->ic_awdl_listener_width = IEEE80211_CHAN_WIDTH_20;
         ic->ic_awdl_listen_chan = sc->rxon.chan;
         ic->ic_awdl_listener_stage = 0;
         ic->ic_awdl_listener_code = 0;
@@ -6312,8 +6315,12 @@ iwn_wcl_scan_abort(struct ieee80211com *ic)
     struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
     if (!sc || !(sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN)))
         return;
+    int s = splnet();
     ItlIwn *that = container_of(sc, ItlIwn, com);
     that->iwn_scan_abort(sc);
+    if ((ic->ic_flags & IEEE80211_F_BGSCAN) || ic->ic_state == IEEE80211_S_SCAN)
+        ieee80211_end_scan(&ic->ic_if);
+    splx(s);
 }
 
 int ItlIwn::
@@ -8110,6 +8117,7 @@ iwn_hw_stop(struct iwn_softc *sc)
     sc->pan_addr_gen = 0;
     sc->pan_deactivation_pending = false;
     sc->sc_ic.ic_awdl_listener_chan = 0;
+    sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_code = 0;
     getMainCommandGate()->commandWakeup(&sc->pan_deactivation_pending);

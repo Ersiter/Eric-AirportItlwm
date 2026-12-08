@@ -5251,7 +5251,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_peer_rate_chan = chan;
     sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
-    ic->ic_awdl_listener_width = iwx_phy_context_width(ic, &sc->sc_listener_phy);
+    ic->ic_awdl_listener_width = sc->sc_listener_phy.mld_width;
     {
         const uint8_t announce = iwx_awdl_go_home_channel(sc);
         ic->ic_awdl_announce_home_chan = announce && announce != 6 && chan == announce ? announce : 0;
@@ -5699,7 +5699,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
                 sc->sc_awdl_peer_rate_chan = want;
                 sc->sc_awdl_peer_rate_width = width;
                 ic->ic_awdl_listener_chan = want;
-                ic->ic_awdl_listener_width = width;
+                ic->ic_awdl_listener_width = phy->mld_width;
             }
             if (generation != sc->sc_generation)
                 return;
@@ -5843,7 +5843,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             sc->sc_awdl_peer_rate_width = rateWidth;
         }
         ic->ic_awdl_listener_chan = chan;
-        ic->ic_awdl_listener_width = iwx_phy_context_width(ic, &sc->sc_listener_phy);
+        ic->ic_awdl_listener_width = sc->sc_listener_phy.mld_width;
     } else {
         sc->sc_awdl_peer_rate_ready = false;
         sc->sc_awdl_peer_llw_rate_ready = false;
@@ -6062,7 +6062,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     ic->ic_awdl_roc_qid = queue;
     sc->sc_listener_chan = chan;
     ic->ic_awdl_listener_chan = chan;
-    ic->ic_awdl_listener_width = width;
+    ic->ic_awdl_listener_width = phy->mld_width;
     sc->sc_listener_width = width;
     sc->sc_awdl_rate_step = 0;
     sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;

@@ -438,6 +438,8 @@ public:
     int    iwm_umac_scan_abort(struct iwm_softc *);
     int    iwm_lmac_scan_abort(struct iwm_softc *);
     int    iwm_scan_abort(struct iwm_softc *);
+    static void iwm_wcl_scan_abort(struct ieee80211com *);
+    static void iwm_scan_abort_task(void *);
     int    iwm_phy_ctxt_update(struct iwm_softc *, struct iwm_phy_ctxt *,
                                struct ieee80211_channel *, uint8_t, uint8_t, uint32_t);
     int    iwm_auth(struct iwm_softc *);

@@ -1119,3 +1119,41 @@ iwm_scan_abort(struct iwm_softc *sc)
         sc->sc_flags &= ~(IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN);
     return err;
 }
+
+void ItlIwm::
+iwm_wcl_scan_abort(struct ieee80211com *ic)
+{
+    struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
+    if (!sc || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
+        return;
+    if (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))
+        container_of(sc, ItlIwm, com)->iwm_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+}
+
+void ItlIwm::
+iwm_scan_abort_task(void *arg)
+{
+    struct iwm_softc *sc = (struct iwm_softc *)arg;
+    ItlIwm *that = container_of(sc, ItlIwm, com);
+    struct ieee80211com *ic = &sc->sc_ic;
+    int s = splnet();
+    if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) ||
+        !(sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))) {
+        splx(s);
+        return;
+    }
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested) {
+        splx(s);
+        return;
+    }
+#endif
+    that->iwm_scan_abort(sc);
+    if (!(sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
+        if (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))
+            that->iwm_endscan(sc);
+        else if (ic->ic_flags & IEEE80211_F_BGSCAN)
+            ieee80211_end_scan(&ic->ic_if);
+    }
+    splx(s);
+}

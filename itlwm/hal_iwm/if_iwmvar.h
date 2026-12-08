@@ -781,6 +781,7 @@ struct iwm_softc {
     /* An ADDBA request is answered from a task: its firmware session needs a command that sleeps. */
     struct task sc_awdl_ba_task;
     struct task sc_awdl_stop_task;
+    struct task sc_scan_abort_task;
     bool sc_awdl_stopping;
     bool sc_awdl_setting_up;
     uint8_t sc_awdl_ba_peer[ETHER_ADDR_LEN];

@@ -16928,6 +16928,7 @@ iwx_stop(struct _ifnet *ifp)
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
     sc->sc_ic.ic_awdl_listener_chan = 0;
+    sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_rx_chan = 0;
     sc->sc_ic.ic_awdl_listener_tx_chan = 0;
     sc->sc_awdl_ch6_qid = -1;

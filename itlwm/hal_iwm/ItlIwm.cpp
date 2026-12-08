@@ -288,6 +288,7 @@ getDriverController()
 void ItlIwm::
 clearScanningFlags()
 {
+    iwm_del_task(&com, com.sc_nswq, &com.sc_scan_abort_task);
     com.sc_flags &= ~(IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN);
 }
 
