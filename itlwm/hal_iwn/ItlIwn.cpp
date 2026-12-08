@@ -2668,7 +2668,7 @@ iwn_rx_compressed_ba(struct iwn_softc *sc, struct iwn_rx_desc *desc,
 
     qid = le16toh(cba->qid);
     if (qid < sc->first_agg_txq || qid >= sc->ntxqs) {
-        XYLogE("%s: invalid BA qid=%d\n", __FUNCTION__, qid);
+        DPRINTFN(1, ("%s: invalid BA qid=%d\n", __FUNCTION__, qid));
         return;
     }
 
@@ -2676,7 +2676,7 @@ iwn_rx_compressed_ba(struct iwn_softc *sc, struct iwn_rx_desc *desc,
 
     /* Protect against a firmware bug where the queue/TID are off. */
     if (qid != sc->first_agg_txq + cba->tid) {
-        XYLogE("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, cba->tid);
+        DPRINTFN(1, ("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, cba->tid));
         return;
     }
 
@@ -2983,22 +2983,23 @@ iwn_tx_stat_valid(struct iwn_softc *sc, uint8_t qid, size_t len,
     const char *caller)
 {
     uint32_t ssn;
+    (void)caller;
 
     if (stat_size > len) {
-        XYLogE("%s: short tx_stat len=%zu\n", caller, len);
+        DPRINTFN(1, ("%s: short tx_stat len=%zu\n", caller, len));
         return false;
     }
     if (nframes < 1 || nframes > IWN_AMPDU_MAX) {
-        XYLogE("%s: invalid nframes=%u\n", caller, nframes);
+        DPRINTFN(1, ("%s: invalid nframes=%u\n", caller, nframes));
         return false;
     }
     if (qid < sc->first_agg_txq && nframes > 1) {
-        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", caller, qid);
+        DPRINTFN(1, ("%s: agg tx_stat on non-agg qid=%u\n", caller, qid));
         return false;
     }
     if (qid >= sc->first_agg_txq &&
         stat_size + sizeof(ssn) + nframes * agg_entry_size > len) {
-        XYLogE("%s: truncated agg tx_stat len=%zu\n", caller, len);
+        DPRINTFN(1, ("%s: truncated agg tx_stat len=%zu\n", caller, len));
         return false;
     }
     return true;
@@ -3020,7 +3021,7 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     uint32_t ssn;
 
     if (desc->qid > IWN4965_NTXQUEUES) {
-        XYLogE("%s: invalid qid=%u\n", __FUNCTION__, desc->qid);
+        DPRINTFN(1, ("%s: invalid qid=%u\n", __FUNCTION__, desc->qid));
         return;
     }
 
@@ -3067,7 +3068,7 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     uint32_t ssn;
 
     if (desc->qid > IWN5000_NTXQUEUES) {
-        XYLogE("%s: invalid qid=%u\n", __FUNCTION__, desc->qid);
+        DPRINTFN(1, ("%s: invalid qid=%u\n", __FUNCTION__, desc->qid));
         return;
     }
 
@@ -3166,7 +3167,7 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_node *wn = (struct iwn_node *)data->ni;
 
     if (data->ni == NULL) {
-        XYLogE("%s: null node qid=%d idx=%u\n", __FUNCTION__, qid, desc->idx);
+        DPRINTFN(1, ("%s: null node qid=%d idx=%u\n", __FUNCTION__, qid, desc->idx));
         if (ifp->netStat)
             ifp->netStat->outputErrors++;
         if (data->m != NULL) {

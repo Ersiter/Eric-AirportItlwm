@@ -279,14 +279,18 @@ outputLowLatency(mbuf_t packet, void *)
 {
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
     if (!controller) {
-        XYLogE("%s: missing controller\n", __FUNCTION__);
+#ifdef DEBUG
+        XYLog("%s: missing controller\n", __FUNCTION__);
+#endif
         if (packet)
             mbuf_freem(packet);
         return kIOReturnOutputDropped;
     }
     auto *ic = controller->fHalService->get80211Controller();
     if (!ic || !ic->ic_awdl_llw_tx || !controller->fAWDLIf || !_fCommandGate) {
-        XYLogE("%s: LLW not ready\n", __FUNCTION__);
+#ifdef DEBUG
+        XYLog("%s: LLW not ready\n", __FUNCTION__);
+#endif
         if (controller->fLLWBsdIf && controller->fLLWBsdIf->getIfnet())
             ifnet_stat_increment_out(controller->fLLWBsdIf->getIfnet(), 0, 0, 1);
         if (packet)
@@ -616,7 +620,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 #ifdef AIRPORT_WCL
                     if (llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub) != kIOReturnSuccess) {
                         fDataRxBad++;
-                        XYLogE("%s: llw->inputPacket failed (AMSDU)\n", __FUNCTION__);
+#ifdef DEBUG
+                        XYLog("%s: llw->inputPacket failed (AMSDU)\n", __FUNCTION__);
+#endif
                     }
 #else
                     mbuf_freem(sub);
@@ -661,7 +667,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 #ifdef AIRPORT_WCL
         if (llw->inputPacket(m, (UInt32)mbuf_pkthdr_len(m), 0, m) != kIOReturnSuccess) {
             fDataRxBad++;
-            XYLogE("%s: llw->inputPacket failed\n", __FUNCTION__);
+#ifdef DEBUG
+            XYLog("%s: llw->inputPacket failed\n", __FUNCTION__);
+#endif
         }
 #else
         mbuf_freem(m);
@@ -714,10 +722,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 static bool awListenAllowed()
 {
     static int allowed = -1;
-    if (allowed < 0) {
-        int v;
+    if (allowed < 0)
         allowed = itlAWDLBootFlag("-itlawdllisten") ? 1 : 0;
-    }
     return allowed == 1;
 }
 
@@ -738,10 +744,8 @@ static unsigned awListenChannelOverride()
 static bool awHuntAllowed()
 {
     static int allowed = -1;
-    if (allowed < 0) {
-        int v = 0;
+    if (allowed < 0)
         allowed = itlAWDLBootFlag("-itlawdlhunt") ? 1 : 0;
-    }
     return allowed == 1;
 }
 
@@ -761,10 +765,8 @@ static bool awPeerListenAllowed()
 static bool awDataAllowed()
 {
     static int allowed = -1;
-    if (allowed < 0) {
-        int v;
+    if (allowed < 0)
         allowed = itlAWDLBootFlag("-itlawdldata") ? 1 : 0;
-    }
     return allowed == 1;
 }
 
@@ -772,10 +774,8 @@ static bool awDataAllowed()
 static bool awTxAllowed()
 {
     static int allowed = -1;
-    if (allowed < 0) {
-        int v;
+    if (allowed < 0)
         allowed = itlAWDLBootFlag("-itlawdltx") ? 1 : 0;
-    }
     return allowed == 1;
 }
 
@@ -792,10 +792,8 @@ static bool awUmiAckAllowed()
 static bool awTimelineAllowed()
 {
     static int allowed = -1;
-    if (allowed < 0) {
-        int v;
+    if (allowed < 0)
         allowed = itlAWDLBootFlag("-itlawdlaw") ? 1 : 0;
-    }
     return allowed == 1;
 }
 

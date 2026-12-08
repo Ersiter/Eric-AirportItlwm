@@ -1098,7 +1098,7 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
         if (len < minsz || len > (IWM_RBUF_SIZE - offset)) {
             if (ifp->netStat)
                 ifp->netStat->inputErrors++;
-            XYLogE("%s: invalid rx packet len=%u offset=%u\n", __FUNCTION__, len, offset);
+            DPRINTFN(1, ("%s: invalid rx packet len=%u offset=%u\n", __FUNCTION__, len, offset));
             break;
         }
         

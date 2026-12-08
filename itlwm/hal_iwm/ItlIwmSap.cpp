@@ -1208,14 +1208,14 @@ ItlIwm::iwm_sap_start(struct _ifnet *ifp)
         if (!ni) {
             if (ifp->netStat)
                 ifp->netStat->outputErrors++;
-            XYLogE("%s: mgtq packet missing node\n", __FUNCTION__);
+            DPRINTFN(1, ("%s: mgtq packet missing node\n", __FUNCTION__));
             mbuf_freem(m);
             continue;
         }
         if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic)) {
             if (ifp->netStat)
                 ifp->netStat->outputErrors++;
-            XYLogE("%s: mgtq iwm_tx failed\n", __FUNCTION__);
+            DPRINTFN(1, ("%s: mgtq iwm_tx failed\n", __FUNCTION__));
             ieee80211_release_node(ic, ni);
         }
     }
@@ -1234,7 +1234,7 @@ ItlIwm::iwm_sap_start(struct _ifnet *ifp)
         if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic)) {
             if (ifp->netStat)
                 ifp->netStat->outputErrors++;
-            XYLogE("%s: data iwm_tx failed\n", __FUNCTION__);
+            DPRINTFN(1, ("%s: data iwm_tx failed\n", __FUNCTION__));
             ieee80211_release_node(ic, ni);
         }
     }

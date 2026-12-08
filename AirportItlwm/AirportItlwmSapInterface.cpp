@@ -1061,13 +1061,22 @@ AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
         return forwarded;
 
     if (!fPlane) {
-        XYLogE("%s: fPlane is null, dropping Ethernet packet\n", __FUNCTION__);
+        if (fStack && IC2IFP(fStack)->netStat)
+            IC2IFP(fStack)->netStat->inputErrors++;
+#ifdef DEBUG
+        XYLog("%s: fPlane is null, dropping Ethernet packet\n", __FUNCTION__);
+#endif
         mbuf_freem(m);
         return false;
     }
     const bool delivered = fPlane->deliverRx(m);
-    if (!delivered)
-        XYLogE("%s: deliverRx failed\n", __FUNCTION__);
+    if (!delivered) {
+        if (fStack && IC2IFP(fStack)->netStat)
+            IC2IFP(fStack)->netStat->inputErrors++;
+#ifdef DEBUG
+        XYLog("%s: deliverRx failed\n", __FUNCTION__);
+#endif
+    }
     mbuf_freem(m);
     return delivered;
 }

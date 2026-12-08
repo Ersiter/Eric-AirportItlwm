@@ -1253,7 +1253,7 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
         return;
     
     if (iwm_rx_packet_payload_len(pkt) < sizeof(*ba_notif)) {
-        XYLogE("%s: short BA notif\n", __FUNCTION__);
+        DPRINTFN(1, ("%s: short BA notif\n", __FUNCTION__));
         return;
     }
     
@@ -1265,13 +1265,13 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
     
     qid = le16toh(ba_notif->scd_flow);
     if (qid < IWM_FIRST_AGG_TX_QUEUE || qid > IWM_LAST_AGG_TX_QUEUE) {
-        XYLogE("%s: invalid BA qid=%d\n", __FUNCTION__, qid);
+        DPRINTFN(1, ("%s: invalid BA qid=%d\n", __FUNCTION__, qid));
         return;
     }
     
     /* Protect against a firmware bug where the queue/TID are off. */
     if (qid != IWM_FIRST_AGG_TX_QUEUE + ba_notif->tid) {
-        XYLogE("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, ba_notif->tid);
+        DPRINTFN(1, ("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, ba_notif->tid));
         return;
     }
     
@@ -1578,20 +1578,20 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     
     /* Sanity checks. */
     if (sizeof(*tx_resp) > len) {
-        XYLogE("%s: short tx_resp len=%zu\n", __FUNCTION__, len);
+        DPRINTFN(1, ("%s: short tx_resp len=%zu\n", __FUNCTION__, len));
         return;
     }
     if (qid < IWM_FIRST_AGG_TX_QUEUE && tx_resp->frame_count > 1) {
-        XYLogE("%s: agg tx_resp on non-agg qid=%d\n", __FUNCTION__, qid);
+        DPRINTFN(1, ("%s: agg tx_resp on non-agg qid=%d\n", __FUNCTION__, qid));
         return;
     }
     if (qid > IWM_LAST_AGG_TX_QUEUE) {
-        XYLogE("%s: invalid tx_resp qid=%d\n", __FUNCTION__, qid);
+        DPRINTFN(1, ("%s: invalid tx_resp qid=%d\n", __FUNCTION__, qid));
         return;
     }
     if (sizeof(*tx_resp) + sizeof(ssn) +
         tx_resp->frame_count * sizeof(struct iwm_agg_tx_status) > len) {
-        XYLogE("%s: truncated agg tx_resp len=%zu\n", __FUNCTION__, len);
+        DPRINTFN(1, ("%s: truncated agg tx_resp len=%zu\n", __FUNCTION__, len));
         return;
     }
     
@@ -1615,7 +1615,7 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
         }
         int tid = cmd_hdr->qid - IWM_FIRST_AGG_TX_QUEUE;
         if (tid < 0) {
-            XYLogE("%s: invalid agg tid=%d qid=%d\n", __FUNCTION__, tid, cmd_hdr->qid);
+            DPRINTFN(1, ("%s: invalid agg tid=%d qid=%d\n", __FUNCTION__, tid, cmd_hdr->qid));
             return;
         }
         tid_data = &sc->sc_tx_ba[tid];
