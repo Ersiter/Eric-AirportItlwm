@@ -4824,6 +4824,9 @@ withController(AirportItlwm *controller, ether_addr *mac)
         controller->getWorkLoop()->addEventSource(ifp->fAWTimer) != kIOReturnSuccess) {
         AWDL_LOG("AW timer setup failed");
         OSSafeReleaseNULL(ifp->fAWTimer);
+        ifp->teardownAW();
+        ifp->release();
+        return nullptr;
     }
     ifp->fPeerCacheTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
                                                                 ifp, &AirportItlwmAWDLInterface::peerCacheTimerFired);
@@ -4831,6 +4834,9 @@ withController(AirportItlwm *controller, ether_addr *mac)
         controller->getWorkLoop()->addEventSource(ifp->fPeerCacheTimer) != kIOReturnSuccess) {
         AWDL_LOG("peer cache timer setup failed");
         OSSafeReleaseNULL(ifp->fPeerCacheTimer);
+        ifp->teardownAW();
+        ifp->release();
+        return nullptr;
     }
 #if __IO80211_TARGET == __MAC_26_0 && !defined(ITL_MACOS27)
     const auto *ic = controller->fHalService->get80211Controller();
@@ -4843,6 +4849,9 @@ withController(AirportItlwm *controller, ether_addr *mac)
             controller->getWorkLoop()->addEventSource(ifp->fUmiAckTimer) != kIOReturnSuccess) {
             AWDL_LOG("umi ack timer setup failed");
             OSSafeReleaseNULL(ifp->fUmiAckTimer);
+            ifp->teardownAW();
+            ifp->release();
+            return nullptr;
         }
     }
     if (awListenAllowed()) {
@@ -4852,6 +4861,9 @@ withController(AirportItlwm *controller, ether_addr *mac)
             controller->getWorkLoop()->addEventSource(ifp->fListenTimer) != kIOReturnSuccess) {
             AWDL_LOG("listen timer setup failed");
             OSSafeReleaseNULL(ifp->fListenTimer);
+            ifp->teardownAW();
+            ifp->release();
+            return nullptr;
         }
     }
     if (awListenAllowed() && awTxAllowed()) {
@@ -4861,6 +4873,9 @@ withController(AirportItlwm *controller, ether_addr *mac)
             controller->getWorkLoop()->addEventSource(ifp->fTxTimer) != kIOReturnSuccess) {
             AWDL_LOG("tx timer setup failed");
             OSSafeReleaseNULL(ifp->fTxTimer);
+            ifp->teardownAW();
+            ifp->release();
+            return nullptr;
         }
     }
     return ifp;

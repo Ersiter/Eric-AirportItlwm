@@ -445,6 +445,7 @@ public:
     virtual IOReturn setBLOCKED_BANDS(apple80211_blocked_bands *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     
     void free() override;
+    void stopRanging();
 #ifdef AIRPORT_WCL
     bool initWCL();
     void stopWCL();

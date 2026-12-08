@@ -824,24 +824,33 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
 {
     if (fActive)
         return kIOReturnSuccess;
-    if (data->nd_ssid_len > sizeof(fSsid))
+    if (!data || data->nd_ssid_len > sizeof(fSsid))
         return kIOReturnBadArgument;
-    fSsidLength = data->nd_ssid_len;
-    memcpy(fSsid, data->nd_ssid, fSsidLength);
-    fChannel = data->nd_channel.channel;
-    fBandwidth = data->nd_channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
+    const uint32_t bandwidth = data->nd_channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
         data->nd_channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
         data->nd_channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
-    fAuthUpper = data->nd_auth_upper;
-    const bool wpa3Requested = fAuthUpper &
+    const uint32_t authUpper = data->nd_auth_upper;
+    const bool wpa3Requested = authUpper &
         (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
-    const bool explicitWpa2 = fAuthUpper &
+    const bool explicitWpa2 = authUpper &
         (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
     const bool credentialPresent = data->nd_key.key_len != 0;
     const bool wpa2Requested = explicitWpa2 ||
         (!wpa3Requested && credentialPresent);
     const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
         data->nd_key.key_len <= 63;
+    const ItlSapSecurityMode security = ItlSapSelectSecurity(wpa2Requested,
+        wpa3Requested, saePasswordAvailable);
+
+    IOReturn result = fController->startSoftAP(this, data);
+    if (result != kIOReturnSuccess)
+        return result;
+
+    fSsidLength = data->nd_ssid_len;
+    memcpy(fSsid, data->nd_ssid, fSsidLength);
+    fChannel = data->nd_channel.channel;
+    fBandwidth = bandwidth;
+    fAuthUpper = authUpper;
     const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(fCredential),
         sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
     fCredentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
@@ -851,27 +860,25 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     fKeyCipher = data->nd_key.key_cipher_type;
     fKeyFlags = data->nd_key.key_flags;
     fKeyIndex = data->nd_key.key_index;
-    fSecurity = ItlSapSelectSecurity(wpa2Requested, wpa3Requested,
-        saePasswordAvailable);
-    IOReturn result = fController->startSoftAP(this, data);
-    if (result == kIOReturnSuccess) {
-        fStack = fController->getSoftAPController();
-        fActive = true;
-        const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
-            "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
-            "WPA2_WPA3_TRANSITION" : fSecurity == ItlSapSecurityMode::Wpa2Psk ?
-            "WPA2_PSK" : "OPEN";
-        setProperty("SoftAPSecurity", securityName);
-        setProperty("SoftAPChecksumOffload", "disabled");
-        if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
-            setProperty("SoftAPSecurityFallback", "WPA2_PSK");
-        if (!applyMulticastFilter()) {
-            stopHostAP();
-            return kIOReturnError;
-        }
-        notifyLink(true);
+    fSecurity = security;
+    fStack = fController->getSoftAPController();
+    fActive = true;
+    const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
+        "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
+        "WPA2_WPA3_TRANSITION" : fSecurity == ItlSapSecurityMode::Wpa2Psk ?
+        "WPA2_PSK" : "OPEN";
+    setProperty("SoftAPSecurity", securityName);
+    setProperty("SoftAPChecksumOffload", "disabled");
+    if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
+        setProperty("SoftAPSecurityFallback", "WPA2_PSK");
+    if (!applyMulticastFilter()) {
+        stopHostAP();
+        explicit_bzero(fCredential, sizeof(fCredential));
+        fCredentialLength = 0;
+        return kIOReturnError;
     }
-    return result;
+    notifyLink(true);
+    return kIOReturnSuccess;
 }
 
 void

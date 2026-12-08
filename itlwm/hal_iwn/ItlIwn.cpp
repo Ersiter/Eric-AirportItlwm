@@ -8273,6 +8273,10 @@ iwn_stop(struct _ifnet *ifp)
     struct ieee80211com *ic = &sc->sc_ic;
 
     timeout_del(&sc->calib_to);
+    task_del(systq, &sc->init_task);
+#ifdef AIRPORT_WCL
+    task_del(systq, &sc->pan_task);
+#endif
     ifp->if_timer = sc->sc_tx_timer = 0;
     ifp->if_flags &= ~IFF_RUNNING;
 #ifdef AIRPORT_WCL
@@ -8285,6 +8289,11 @@ iwn_stop(struct _ifnet *ifp)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
 #endif
 
+    sc->sc_flags &= ~(IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN);
+    memset(sc->bss_node_addr, 0, sizeof(sc->bss_node_addr));
+    sc->agg_queue_mask = 0;
+    memset(sc->sc_tx_ba, 0, sizeof(sc->sc_tx_ba));
+    ifq_flush(&ifp->if_snd);
     ifq_clr_oactive(&ifp->if_snd);
 
     ieee80211_new_state(ic, IEEE80211_S_INIT, -1);

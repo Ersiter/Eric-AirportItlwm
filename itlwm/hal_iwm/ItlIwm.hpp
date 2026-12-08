@@ -361,6 +361,7 @@ public:
     int    iwm_awdl_mac_context_cmd(struct iwm_softc *, uint32_t);
     int    iwm_sap_setup(struct iwm_softc *);
     int    iwm_sap_teardown(struct iwm_softc *);
+    void   iwm_sap_reset_soft_state(struct iwm_softc *, bool);
     int    iwm_sap_beacon(struct iwm_softc *);
     int    iwm_sap_update_ies(struct iwm_softc *);
     int    iwm_sap_update_quota(struct iwm_softc *);

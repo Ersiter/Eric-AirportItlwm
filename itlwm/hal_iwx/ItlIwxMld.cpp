@@ -2512,8 +2512,9 @@ iwx_mld_auth(struct iwx_softc *sc)
     sc->sc_mld_link_active = 0;
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 1;
-    sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_primary_link = 0;
+    sc->sc_mld_sta_mask = 0;
+    sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_emlsr_active = 0;
     sc->sc_mld_txq_tidmask = 0;
     for (int i = 0; i < IWX_NUM_PHY_CTX; i++) {
@@ -2790,7 +2791,11 @@ iwx_mld_deauth(struct iwx_softc *sc)
         }
         sc->sc_mld_phy_active &= ~(1U << i);
     }
-    sc->sc_rx_ba_sessions = 0;
+    int activeBa = 0;
+    for (const auto &rxba : sc->sc_rxba_data)
+        if (rxba.baid != IWX_RX_REORDER_DATA_INVALID_BAID)
+            activeBa++;
+    sc->sc_rx_ba_sessions = activeBa;
     sc->ba_rx.start_tidmask = 0;
     sc->ba_rx.stop_tidmask = 0;
     sc->ba_tx.start_tidmask = 0;

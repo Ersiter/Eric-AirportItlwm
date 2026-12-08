@@ -560,6 +560,7 @@ public:
     int iwx_sap_setup_legacy(struct iwx_softc *);
     int iwx_sap_teardown(struct iwx_softc *);
     int iwx_sap_teardown_legacy(struct iwx_softc *);
+    void iwx_sap_reset_soft_state(struct iwx_softc *, bool);
     int iwx_sap_demote_awdl(struct iwx_softc *);
     int iwx_sap_restore_awdl(struct iwx_softc *);
     int iwx_sap_beacon(struct iwx_softc *);

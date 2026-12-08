@@ -606,8 +606,9 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     if (!client)
         return ENOSPC;
     struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
-    cmd.sta_id = htole32(IWX_SAP_CLIENT_STA_BASE +
-        (unsigned)(client - sc->sc_sap.clients));
+    const uint8_t staId = IWX_SAP_CLIENT_STA_BASE +
+        (unsigned)(client - sc->sc_sap.clients);
+    cmd.sta_id = htole32(staId);
     cmd.link_id = htole32(sc->sc_sap.link_id);
     cmd.station_type = htole32(IWX_STA_LINK);
     cmd.assoc_id = htole16(aid);
@@ -617,18 +618,20 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     int err = iwx_mld_send_sta_cfg(sc, &cmd);
     if (err)
         return err;
-    if (!iwx_nic_lock(sc))
+    if (!iwx_nic_lock(sc)) {
+        sapRemoveStation(this, sc, staId);
         return EBUSY;
+    }
     const int qid = iwx_tvqm_enable_txq(sc, kSapDataTid, 0,
-        IWX_DEFAULT_QUEUE_SIZE, cmd.sta_id);
+        IWX_DEFAULT_QUEUE_SIZE, staId);
     iwx_nic_unlock(sc);
     if (qid < 0) {
-        sapRemoveStation(this, sc, cmd.sta_id);
+        sapRemoveStation(this, sc, staId);
         return -qid;
     }
     client->used = true;
     client->aid = aid;
-    client->sta_id = cmd.sta_id;
+    client->sta_id = staId;
     client->qid = qid;
     memcpy(client->address, address, IEEE80211_ADDR_LEN);
     sc->sc_sap.client_count++;
@@ -1003,7 +1006,49 @@ fail_phy:
     iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
 fail_tsf:
     iwx_sap_free_tsf(sc, sap.tsf_id);
+    sap.mac_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    sap.mcast_ready = false;
     return err;
+}
+
+void
+ItlIwx::iwx_sap_reset_soft_state(struct iwx_softc *sc, bool notifyLink)
+{
+    auto &sap = sc->sc_sap;
+    const bool wasActive = sap.active;
+    sap.active = false;
+    sap.legacy = false;
+    sap.mcast_ready = false;
+    sap.phy_owned = false;
+    sap.awdl_demoted = false;
+    if (notifyLink && wasActive && sap.config.linkChanged)
+        sap.config.linkChanged(sap.config.receiveTarget, false);
+    if (sap.stack) {
+        sap.stack->ic_state = IEEE80211_S_INIT;
+        sap.stack->ic_defer_eapol_key_input = nullptr;
+#ifdef AIRPORT_WCL
+        sap.stack->ic_wcl_defer_user_eapol = nullptr;
+        sap.stack->ic_wcl_user_eapol_arg = nullptr;
+#endif
+        sap.stack->ic_schedule_m4_authorize = nullptr;
+        sap.stack->ic_wait_rekey_m4 = nullptr;
+        sap.stack->ic_wake_rekey_m4 = nullptr;
+        sap.stack->ic_eapol_worker = nullptr;
+        ieee80211_new_state(sap.stack, IEEE80211_S_INIT, -1);
+        ieee80211_ifdetach(&sap.stack->ic_if);
+        bzero(sap.stack, sizeof(*sap.stack));
+        ::free(sap.stack);
+        sap.stack = nullptr;
+    }
+    sap.mac_id = sap.link_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
+    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    sap.client_count = 0;
+    bzero(sap.clients, sizeof(sap.clients));
+    for (auto &client : sap.clients)
+        client.qid = -1;
+    explicit_bzero(sap.early_keys, sizeof(sap.early_keys));
 }
 
 int
@@ -1038,31 +1083,8 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
         iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
     }
     iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
-    if (sap.stack) {
-        sap.stack->ic_state = IEEE80211_S_INIT;
-        sap.stack->ic_defer_eapol_key_input = nullptr;
-#ifdef AIRPORT_WCL
-        sap.stack->ic_wcl_defer_user_eapol = nullptr;
-        sap.stack->ic_wcl_user_eapol_arg = nullptr;
-#endif
-        sap.stack->ic_schedule_m4_authorize = nullptr;
-        sap.stack->ic_wait_rekey_m4 = nullptr;
-        sap.stack->ic_wake_rekey_m4 = nullptr;
-        sap.stack->ic_eapol_worker = nullptr;
-        ieee80211_new_state(sap.stack, IEEE80211_S_INIT, -1);
-        ieee80211_ifdetach(&sap.stack->ic_if);
-        bzero(sap.stack, sizeof(*sap.stack));
-        ::free(sap.stack);
-        sap.stack = nullptr;
-    }
     iwx_sap_free_tsf(sc, sap.tsf_id);
-    sap.mac_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
-    sap.mgmt_qid = sap.mcast_qid = -1;
-    sap.mcast_ready = false;
-    memset(sap.clients, 0, sizeof(sap.clients));
-    for (auto &client : sap.clients)
-        client.qid = -1;
-    memset(sap.early_keys, 0, sizeof(sap.early_keys));
+    iwx_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
     sc->sc_pcitag->setProperty("SoftAPBTCoexError",
         iwx_send_bt_init_conf(sc), 32);
@@ -1277,6 +1299,12 @@ fail_phy:
         iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
 fail_tsf:
     iwx_sap_free_tsf(sc, sap.tsf_id);
+    sap.mac_id = sap.link_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
+    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    sap.mcast_ready = false;
+    sap.phy_owned = false;
+    iwx_sap_restore_awdl(sc);
     return err;
 }
 
@@ -1310,32 +1338,9 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
     if (sap.phy_owned)
         iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
 
-    if (sap.stack) {
-        sap.stack->ic_state = IEEE80211_S_INIT;
-        sap.stack->ic_defer_eapol_key_input = nullptr;
-#ifdef AIRPORT_WCL
-        sap.stack->ic_wcl_defer_user_eapol = nullptr;
-        sap.stack->ic_wcl_user_eapol_arg = nullptr;
-#endif
-        sap.stack->ic_schedule_m4_authorize = nullptr;
-        sap.stack->ic_wait_rekey_m4 = nullptr;
-        sap.stack->ic_wake_rekey_m4 = nullptr;
-        sap.stack->ic_eapol_worker = nullptr;
-        ieee80211_new_state(sap.stack, IEEE80211_S_INIT, -1);
-        ieee80211_ifdetach(&sap.stack->ic_if);
-        bzero(sap.stack, sizeof(*sap.stack));
-        ::free(sap.stack);
-        sap.stack = nullptr;
-    }
     iwx_sap_free_tsf(sc, sap.tsf_id);
-    sap.mac_id = sap.link_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
-    sap.mgmt_qid = sap.mcast_qid = -1;
-    sap.mcast_ready = false;
-    bzero(sap.clients, sizeof(sap.clients));
-    for (auto &client : sap.clients)
-        client.qid = -1;
-    bzero(sap.early_keys, sizeof(sap.early_keys));
     const int restore = iwx_sap_restore_awdl(sc);
+    iwx_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
     sc->sc_pcitag->setProperty("SoftAPBTCoexError",
         iwx_send_bt_init_conf(sc), 32);

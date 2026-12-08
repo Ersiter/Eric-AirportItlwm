@@ -3722,8 +3722,11 @@ iwm_deauth(struct iwm_softc *sc)
                   DEVNAME(sc), err);
             return err;
         }
-        sc->sc_rx_ba_sessions = 0;
-        for (i = 0; i < nitems(sc->sc_tx_ba); i++)
+        int activeBa = 0;
+    for (const auto &rxba : sc->sc_rxba_data)
+        if (rxba.baid != IWM_RX_REORDER_DATA_INVALID_BAID)
+            activeBa++;
+    sc->sc_rx_ba_sessions = activeBa;
             sc->sc_tx_ba[i].wn = NULL;
         sc->ba_rx.start_tidmask = 0;
         sc->ba_rx.stop_tidmask = 0;
@@ -3952,11 +3955,9 @@ iwm_run_stop(struct iwm_softc *sc)
             continue;
         struct ieee80211_node *ba_ni = rxba->sta_id == IWM_AWDL_STA_ID && sc->sc_awdl_node ?
             &sc->sc_awdl_node->in_ni : &in->in_ni;
-        if (iwm_sta_rx_agg(sc, ba_ni, rxba->tid, 0, 0, 0, 0, 0)) {
-            iwm_clear_reorder_buffer(sc, rxba);
-            if (sc->sc_rx_ba_sessions > 0)
-                sc->sc_rx_ba_sessions--;
-        }
+        err = iwm_sta_rx_agg(sc, ba_ni, rxba->tid, 0, 0, 0, 0, 0);
+        if (err)
+            return err;
     }
     for (tid = 0; tid < IWM_MAX_TID_COUNT; tid++) {
         int qid = IWM_FIRST_AGG_TX_QUEUE + tid;
@@ -4422,9 +4423,10 @@ iwm_newstate_task(void *psc)
     enum ieee80211_state ostate = ic->ic_state;
     IWM_DIAG(sc, "newstate", 0, (uint32_t)((ostate << 8) | nstate));
     int arg = sc->ns_arg;
+    const int generation = sc->sc_generation;
     int err = 0, s = splnet();
     
-    if (sc->sc_flags & IWM_FLAG_SHUTDOWN) {
+    if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
         /* iwm_stop() is waiting for us. */
         //            refcnt_rele_wake(&sc->task_refs);
         splx(s);
@@ -4440,6 +4442,10 @@ iwm_newstate_task(void *psc)
         (sc->sc_awdl_context_up || sc->sc_awdl_mac_up || sc->sc_awdl_binding_up ||
          sc->sc_awdl_sta_up || sc->sc_awdl_mgmt_qid >= 0 || sc->sc_awdl_data_qid >= 0)) {
         err = that->iwm_awdl_listener_reset(sc);
+        if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
+            splx(s);
+            return;
+        }
         if (err)
             goto out;
         sc->sc_awdl_listener_tries = 0;
@@ -4479,7 +4485,7 @@ iwm_newstate_task(void *psc)
         }
         
         /* Die now if iwm_stop() was called while we were sleeping. */
-        if (sc->sc_flags & IWM_FLAG_SHUTDOWN) {
+        if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
             //                refcnt_rele_wake(&sc->task_refs);
             splx(s);
             return;
@@ -4493,6 +4499,10 @@ iwm_newstate_task(void *psc)
         case IEEE80211_S_SCAN:
         next_scan:
             err = that->iwm_scan(sc);
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
+                splx(s);
+                return;
+            }
             if (err)
                 break;
             //            refcnt_rele_wake(&sc->task_refs);
@@ -4512,7 +4522,7 @@ iwm_newstate_task(void *psc)
     }
     
 out:
-    if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0) {
+    if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0 && generation == sc->sc_generation) {
         if (err)
             IWM_RESTART(sc, "newstate-failed", err, (uint32_t)((ostate << 8) | nstate));
         else
@@ -5160,6 +5170,8 @@ iwm_stop(struct _ifnet *ifp)
     //    refcnt_finalize(&sc->task_refs, "iwmstop");
     
     iwm_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwm_sap_reset_soft_state(sc, true);
     iwm_awdl_listener_reset(sc);
     iwm_awdl_clear_keys(sc);
     sc->sc_awdl_listener_tries = 0;
@@ -5202,11 +5214,12 @@ iwm_stop(struct _ifnet *ifp)
     sc->sc_flags &= ~IWM_FLAG_STA_ACTIVE;
     sc->sc_flags &= ~IWM_FLAG_TE_ACTIVE;
     sc->sc_flags &= ~IWM_FLAG_HW_ERR;
-    sc->sc_flags &= ~IWM_FLAG_SHUTDOWN;
 
     sc->sc_rx_ba_sessions = 0;
     sc->ba_rx.start_tidmask = 0;
     sc->ba_rx.stop_tidmask = 0;
+    sc->agg_tid_disable = 0xffff;
+    sc->agg_queue_mask = 0;
     for (i = 0; i < nitems(sc->sc_tx_ba); i++)
         sc->sc_tx_ba[i].wn = NULL;
     sc->ba_tx.start_tidmask = 0;
@@ -5223,6 +5236,7 @@ iwm_stop(struct _ifnet *ifp)
     iwm_led_blink_stop(sc);
     memset(sc->sc_tx_timer, 0, sizeof(sc->sc_tx_timer));
     ifp->if_timer = 0;
+    sc->sc_flags &= ~IWM_FLAG_SHUTDOWN;
     
     splx(s);
 }
@@ -6804,8 +6818,10 @@ iwm_ba_task(void *arg)
     struct ieee80211_node *ni = ic->ic_bss;
     int s = splnet();
     int tid, err = 0;
+    const int generation = sc->sc_generation;
     
     if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) ||
+        generation != sc->sc_generation ||
         ic->ic_state != IEEE80211_S_RUN) {
 //        refcnt_rele_wake(&sc->task_refs);
         splx(s);
@@ -6813,17 +6829,21 @@ iwm_ba_task(void *arg)
     }
     
     for (tid = 0; tid < IWM_MAX_TID_COUNT; tid++) {
-        if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
+        if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
             break;
         if (sc->ba_rx.start_tidmask & (1 << tid)) {
             struct ieee80211_rx_ba *ba = &ni->ni_rx_ba[tid];
             int tidErr = that->iwm_sta_rx_agg(sc, ni, tid, ba->ba_winstart,
                            ba->ba_winsize, ba->ba_timeout_val, 1, 1);
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
+                break;
             if (tidErr)
                 XYLogE("%s ba_rx_start tid=%d err=%d\n", __FUNCTION__, tid, tidErr);
             sc->ba_rx.start_tidmask &= ~(1 << tid);
         } else if (sc->ba_rx.stop_tidmask & (1 << tid)) {
             int tidErr = that->iwm_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0, 1);
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
+                break;
             if (tidErr)
                 XYLogE("%s ba_rx_stop tid=%d err=%d\n", __FUNCTION__, tid, tidErr);
             sc->ba_rx.stop_tidmask &= ~(1 << tid);
@@ -6831,7 +6851,7 @@ iwm_ba_task(void *arg)
     }
     
     for (tid = 0; tid < IWM_MAX_TID_COUNT; tid++) {
-        if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
+        if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
             break;
         struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
         int qid = IWM_FIRST_AGG_TX_QUEUE + tid;
@@ -6847,6 +6867,10 @@ iwm_ba_task(void *arg)
                 goto out;
             if (that->iwm_enable_txq(sc, IWM_STATION_ID, qid, fifo, ssn, tid, 1))
                 goto out;
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
+                that->iwm_nic_unlock(sc);
+                break;
+            }
             /*
              * If iwm_enable_txq() employed the SCD hardware bug
              * workaround we must skip the frame with seqnum SSN.
@@ -6859,12 +6883,20 @@ iwm_ba_task(void *arg)
             }
             if (that->iwm_add_sta_cmd(sc, (struct iwm_node *)ni, 1, IWM_STA_MODIFY_QUEUES))
                 goto out;
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
+                that->iwm_nic_unlock(sc);
+                break;
+            }
 
             sc->agg_tid_disable &= ~(1 << tid);
             sc->agg_queue_mask |= (1 << qid);
             sc->sc_tx_ba[tid].wn = (iwm_node *)ni;
             ba->ba_bitmap = 0;
             if (!that->iwm_sta_tx_agg(sc, ni, tid, 0, ssn, 1)) {
+                if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation) {
+                    that->iwm_nic_unlock(sc);
+                    break;
+                }
                 ieee80211_addba_resp_accept(ic, ni, tid);
 
                 XYLog("Tx aggregation enabled on ra = %s tid = %d\n",
@@ -6873,13 +6905,19 @@ iwm_ba_task(void *arg)
                 iwl_mvm_rs_set_agg_limit(sc, LINK_QUAL_AGG_FRAME_LIMIT_DEF);
             } else {
             out:
-                ieee80211_addba_resp_refuse(ic, ni, tid,
-                                            IEEE80211_STATUS_UNSPECIFIED);
+                if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0 &&
+                    generation == sc->sc_generation)
+                    ieee80211_addba_resp_refuse(ic, ni, tid,
+                                                IEEE80211_STATUS_UNSPECIFIED);
             }
             that->iwm_nic_unlock(sc);
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
+                break;
             sc->ba_tx.start_tidmask &= ~(1 << tid);
         } else if (sc->ba_tx.stop_tidmask & (1 << tid)) {
             err = that->iwm_sta_tx_agg(sc, ni, tid, 0, 0, 0);
+            if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) || generation != sc->sc_generation)
+                break;
             if (err) {
                 /* DMA ownership is unknown: let reset stop the hardware first. */
                 IWM_RESTART(sc, "ba-stop-failed", err, tid);

@@ -458,68 +458,35 @@ bool AirportItlwm::start(IOService *provider)
         fHalService->get80211Controller()->ic_awdl_ba_accept = 0;
     }
 #endif
-    fWatchdogWorkLoop = _fWorkloop;
-    if (fWatchdogWorkLoop == NULL) {
-        XYLogF("init watchdog workloop fail\n");
-        fHalAttached = false;
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
-    }
-    fWatchdogWorkLoop->retain();
-    watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
-    if (!watchdogTimer) {
-        XYLogF("init watchdog fail\n");
-        fHalAttached = false;
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
-    }
-    fWatchdogWorkLoop->addEventSource(watchdogTimer);
-    scanSource = IOTimerEventSource::timerEventSource(this, &fakeScanDone);
-#ifdef AIRPORT_WCL
-    if (!scanSource || _fWorkloop->addEventSource(scanSource) != kIOReturnSuccess) {
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-#else
-    _fWorkloop->addEventSource(scanSource);
-#endif
-    scanSource->enable();
-
-    fNetIf = new AirportItlwmSkywalkInterface;
-#ifdef AIRPORT_WCL
-    if (!fNetIf || !static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->init(this)) {
-#else
-    if (!fNetIf->init(this)) {
-#endif
-        XYLogF("Skywalk interface init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-    fNetIf->setInterfaceRole(1);
-    fNetIf->setInterfaceId(1);
-
-#ifndef AIRPORT_WCL
-    if (!initCCLogs()) {
-        XYLogF("CCLog init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-#endif
-    if (!fNetIf->attach(this)) {
-        XYLogF("attach to service fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-    if (!attachInterface(fNetIf, this)) {
-        XYLogF("attach to interface fail\n");
+    bool netIfServiceAttached = false;
+    bool netIfInterfaceAttached = false;
+    bool netIfStarted = false;
+    void *ownNetReg = nullptr;
+    void *ownEthReg = nullptr;
+    auto failStart = [&]() -> bool {
+        if (fNetIf) {
+            if (fNetIf->mExpansionData && ownNetReg &&
+                fNetIf->mExpansionData->fRegistrationInfo == ownNetReg)
+                fNetIf->mExpansionData->fRegistrationInfo = nullptr;
+            if (fNetIf->mExpansionData2 && ownEthReg &&
+                fNetIf->mExpansionData2->fRegistrationInfo == ownEthReg)
+                fNetIf->mExpansionData2->fRegistrationInfo = nullptr;
+            if (netIfInterfaceAttached)
+                detachInterface(fNetIf, true);
+            if (!netIfInterfaceAttached && netIfStarted)
+                fNetIf->stop(this);
+            if (!netIfInterfaceAttached && netIfServiceAttached)
+                fNetIf->detach(this);
+            OSSafeReleaseNULL(fNetIf);
+        }
+        if (ownNetReg)
+            IOFree(ownNetReg, sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
+        if (ownEthReg)
+            IOFree(ownEthReg, sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
+        if (bsdInterface) {
+            detachInterface(bsdInterface, true);
+            bsdInterface = nullptr;
+        }
         if (fHalAttached) {
             fHalAttached = false;
             fHalService->detach(pciNub);
@@ -527,7 +494,58 @@ bool AirportItlwm::start(IOService *provider)
         super::stop(provider);
         releaseAll();
         return false;
+    };
+
+    fWatchdogWorkLoop = _fWorkloop;
+    if (fWatchdogWorkLoop == NULL) {
+        XYLogF("init watchdog workloop fail\n");
+        return failStart();
     }
+    fWatchdogWorkLoop->retain();
+    watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
+    if (!watchdogTimer) {
+        XYLogF("init watchdog fail\n");
+        return failStart();
+    }
+    fWatchdogWorkLoop->addEventSource(watchdogTimer);
+    scanSource = IOTimerEventSource::timerEventSource(this, &fakeScanDone);
+#ifdef AIRPORT_WCL
+    if (!scanSource || _fWorkloop->addEventSource(scanSource) != kIOReturnSuccess)
+        return failStart();
+#else
+    if (!scanSource || _fWorkloop->addEventSource(scanSource) != kIOReturnSuccess)
+        return failStart();
+#endif
+    scanSource->enable();
+
+    fNetIf = new AirportItlwmSkywalkInterface;
+#ifdef AIRPORT_WCL
+    if (!fNetIf || !static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->init(this)) {
+#else
+    if (!fNetIf || !fNetIf->init(this)) {
+#endif
+        XYLogF("Skywalk interface init fail\n");
+        return failStart();
+    }
+    fNetIf->setInterfaceRole(1);
+    fNetIf->setInterfaceId(1);
+
+#ifndef AIRPORT_WCL
+    if (!initCCLogs()) {
+        XYLogF("CCLog init fail\n");
+        return failStart();
+    }
+#endif
+    if (!fNetIf->attach(this)) {
+        XYLogF("attach to service fail\n");
+        return failStart();
+    }
+    netIfServiceAttached = true;
+    if (!attachInterface(fNetIf, this)) {
+        XYLogF("attach to interface fail\n");
+        return failStart();
+    }
+    netIfInterfaceAttached = true;
     if (!IONetworkController::attachInterface((IONetworkInterface **)&bsdInterface,
 #ifdef AIRPORT_WCL
                                              false
@@ -536,51 +554,26 @@ bool AirportItlwm::start(IOService *provider)
 #endif
                                              )) {
         XYLogF("attach to IONetworkController interface fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart();
     }
     memset(&registInfo, 0, sizeof(registInfo));
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
         XYLogF("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart();
     }
-#ifdef AIRPORT_WCL
-    fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
-    fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
-    if (!fNetIf->mExpansionData->fRegistrationInfo || !fNetIf->mExpansionData2->fRegistrationInfo) {
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
+    ownNetReg = IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
+    ownEthReg = IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
+    if (!ownNetReg || !ownEthReg)
+        return failStart();
+    fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)ownNetReg;
+    fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)ownEthReg;
     memcpy(fNetIf->mExpansionData->fRegistrationInfo, &registInfo, sizeof(registInfo));
     memcpy(fNetIf->mExpansionData2->fRegistrationInfo, &registInfo, sizeof(registInfo));
     if (fNetIf->getInterfaceRole() == 1)
         fNetIf->deferBSDAttach(true);
-    if (!fNetIf->start(this)) {
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-
-#else
-    if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
-        XYLogF("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
-    }
-    fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
-    fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
-    memcpy(fNetIf->mExpansionData->fRegistrationInfo, &registInfo, sizeof(registInfo));
-    memcpy(fNetIf->mExpansionData2->fRegistrationInfo, &registInfo, sizeof(registInfo));
-    if (fNetIf->getInterfaceRole() == 1)
-        fNetIf->deferBSDAttach(true);
-    fNetIf->start(this);
-
-#endif
+    if (!fNetIf->start(this))
+        return failStart();
+    netIfStarted = true;
     setLinkStatus(kIONetworkLinkValid);
     if (TAILQ_EMPTY(&fHalService->get80211Controller()->ic_ess))
         fHalService->get80211Controller()->ic_flags |= IEEE80211_F_AUTO_JOIN;
@@ -1004,7 +997,7 @@ void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
 
 void AirportItlwm::stop(IOService *provider)
 {
-    XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
+    XYLog("%s\n", __PRETTY_FUNCTION__);
     if (!fHalService) {
         super::stop(provider);
         OSSafeReleaseNULL(fNetIf);
@@ -1012,15 +1005,19 @@ void AirportItlwm::stop(IOService *provider)
         return;
     }
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
-#ifdef AIRPORT_WCL
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
     destroySapInterface();
+#endif
+#ifdef ITL_AWDL_TARGET
     destroyAWDLInterface();
 #endif
+    if (fNetIf) {
+        auto *skywalkIf = static_cast<AirportItlwmSkywalkInterface *>(fNetIf);
+        skywalkIf->stopRanging();
 #ifdef AIRPORT_WCL
-    if (fNetIf)
-        static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->stopWCL();
+        skywalkIf->stopWCL();
 #endif
-    super::stop(provider);
+    }
     disableAdapter(bsdInterface);
     setLinkStatus(kIONetworkLinkValid);
     if (fHalAttached) {
@@ -1029,9 +1026,14 @@ void AirportItlwm::stop(IOService *provider)
             fHalService->detach(pciNub);
     }
     ether_ifdetach(ifp);
+    if (bsdInterface) {
+        detachInterface(bsdInterface, true);
+        bsdInterface = nullptr;
+    }
     if (fNetIf)
         detachInterface(fNetIf, true);
     OSSafeReleaseNULL(fNetIf);
+    super::stop(provider);
     releaseAll();
 }
 
@@ -1103,6 +1105,7 @@ IOReturn AirportItlwm::disable(IO80211SkywalkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     super::disable(netif);
+    disableAdapter(bsdInterface);
     setLinkStatus(kIONetworkLinkValid);
     return kIOReturnSuccess;
 }
@@ -2152,6 +2155,30 @@ IOReturn AirportItlwm::registerWithPolicyMaker(IOService *policyMaker)
 }
 
 
+void AirportItlwm::suspendSecondaryInterfacesForPowerOff()
+{
+#ifdef ITL_AWDL_TARGET
+#if __IO80211_TARGET >= __MAC_26_0
+    if (fSapIf)
+        fSapIf->suspendForPowerOff();
+#endif
+    if (fAWDLIf)
+        fAWDLIf->stopForPowerOff();
+#endif
+}
+
+void AirportItlwm::resumeSecondaryInterfacesAfterPowerOn()
+{
+#ifdef ITL_AWDL_TARGET
+#if __IO80211_TARGET >= __MAC_26_0
+    if (fSapIf)
+        fSapIf->resumeAfterPowerOff();
+#endif
+    if (fAWDLIf)
+        fAWDLIf->resumeAfterPowerOff();
+#endif
+}
+
 bool AirportItlwm::prepareWowlan()
 {
     if (!fHalService || !magicPacketSupported ||
@@ -2174,28 +2201,14 @@ bool AirportItlwm::prepareWowlan()
         watchdogTimer->cancelTimeout();
         watchdogTimer->disable();
     }
-#ifdef ITL_AWDL_TARGET
-#if __IO80211_TARGET >= __MAC_26_0
-    if (fSapIf)
-        fSapIf->suspendForPowerOff();
-#endif
-    if (fAWDLIf)
-        fAWDLIf->stopForPowerOff();
-#endif
+    suspendSecondaryInterfacesForPowerOff();
     setProperty("ItlwmWowPrepare", true);
     return true;
 }
 
 void AirportItlwm::restoreWowlanInterfaces()
 {
-#ifdef ITL_AWDL_TARGET
-#if __IO80211_TARGET >= __MAC_26_0
-    if (fSapIf)
-        fSapIf->resumeAfterPowerOff();
-#endif
-    if (fAWDLIf)
-        fAWDLIf->resumeAfterPowerOff();
-#endif
+    resumeSecondaryInterfacesAfterPowerOn();
 #ifdef __PRIVATE_SPI__
     if (bsdInterface && (currentStatus & kIONetworkLinkActive))
         bsdInterface->startOutputThread();
@@ -2210,7 +2223,8 @@ void AirportItlwm::restoreWowlanInterfaces()
 void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
-    if (prepareWowlan()) {
+    const bool wowPrepared = prepareWowlan();
+    if (wowPrepared) {
         IOReturn wowResult = kIOReturnBusy;
         for (unsigned attempt = 0; attempt < 5 &&
                 wowResult == kIOReturnBusy; attempt++) {
@@ -2245,6 +2259,8 @@ void AirportItlwm::setPowerStateOff()
     }
     wowSession = false;
     pmPowerState = kPowerStateOff;
+    if (!wowPrepared)
+        suspendSecondaryInterfacesForPowerOff();
 #ifdef AIRPORT_WCL
     sleepRadioGeneration = __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE);
     lidRadioWasUp = power_state && fHalService &&
@@ -2367,6 +2383,9 @@ void AirportItlwm::setPowerStateOn()
         XYLog("%s: starting the deferred Wi-Fi enable\n", __FUNCTION__);
         enableAdapter(bsdInterface);
     }
+    if (power_state && fHalService != nullptr &&
+        (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
+        resumeSecondaryInterfacesAfterPowerOn();
 }
 
 /*

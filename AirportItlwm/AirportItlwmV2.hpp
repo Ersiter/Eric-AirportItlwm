@@ -238,6 +238,8 @@ public:
     void setPowerStateOn(void);
     bool prepareWowlan();
     void restoreWowlanInterfaces();
+    void suspendSecondaryInterfacesForPowerOff();
+    void resumeSecondaryInterfacesAfterPowerOn();
     void unregistPM();
     bool initPCIPowerManagment(IOPCIDevice *provider);
 

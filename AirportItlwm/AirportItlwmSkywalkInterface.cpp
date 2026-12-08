@@ -1455,10 +1455,15 @@ IOReturn AirportItlwmSkywalkInterface::getHW_ADDR(apple80211_hw_mac_address *)
 }
 #endif
 
-void AirportItlwmSkywalkInterface::free()
+void AirportItlwmSkywalkInterface::stopRanging()
 {
     if (fRangingPrimary && !fRanging.stopping)
         rangingCommand(RangingOperation::Stop, nullptr);
+}
+
+void AirportItlwmSkywalkInterface::free()
+{
+    stopRanging();
 #ifdef AIRPORT_WCL
     if (joinTimer || wclEapolSource)
         stopWCL();

@@ -211,9 +211,20 @@ void AirportItlwmSkywalkInterface::releaseWCLUserEapol()
 
 void AirportItlwmSkywalkInterface::purgeWCLUserEapol()
 {
-    if (_fCommandGate)
+    if (_fCommandGate) {
         _fCommandGate->runAction(wclUserEapolGated, this,
             reinterpret_cast<void *>(WCL_USER_EAPOL_PURGE));
+        return;
+    }
+    mbuf_t pkt = wclUserEapolHead;
+    wclUserEapolHead = wclUserEapolTail = nullptr;
+    wclUserEapolCount = 0;
+    while (pkt) {
+        mbuf_t next = mbuf_nextpkt(pkt);
+        mbuf_setnextpkt(pkt, nullptr);
+        mbuf_freem(pkt);
+        pkt = next;
+    }
 }
 
 struct AirportItlwmSkywalkInterface::CountryUpdate {

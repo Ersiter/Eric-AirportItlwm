@@ -622,7 +622,47 @@ fail_phy:
     iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
 fail_tsf:
     iwm_sap_free_tsf(sc, sap.tsf_id);
+    sap.mac_id = sap.tsf_id = UINT8_MAX;
+    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    sap.mcast_ready = false;
     return err;
+}
+
+void
+ItlIwm::iwm_sap_reset_soft_state(struct iwm_softc *sc, bool notifyLink)
+{
+    auto &sap = sc->sc_sap;
+    const bool wasActive = sap.active;
+    sap.active = false;
+    sap.mcast_ready = false;
+    if (notifyLink && wasActive && sap.config.linkChanged)
+        sap.config.linkChanged(sap.config.receiveTarget, false);
+    if (sap.stack) {
+        sap.stack->ic_state = IEEE80211_S_INIT;
+        sap.stack->ic_defer_eapol_key_input = nullptr;
+#ifdef AIRPORT_WCL
+        sap.stack->ic_wcl_defer_user_eapol = nullptr;
+        sap.stack->ic_wcl_user_eapol_arg = nullptr;
+#endif
+        sap.stack->ic_schedule_m4_authorize = nullptr;
+        sap.stack->ic_wait_rekey_m4 = nullptr;
+        sap.stack->ic_wake_rekey_m4 = nullptr;
+        sap.stack->ic_eapol_worker = nullptr;
+        ieee80211_new_state(sap.stack, IEEE80211_S_INIT, -1);
+        ieee80211_ifdetach(&sap.stack->ic_if);
+        bzero(sap.stack, sizeof(*sap.stack));
+        ::free(sap.stack);
+        sap.stack = nullptr;
+    }
+    sap.mac_id = sap.tsf_id = UINT8_MAX;
+    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    sap.client_count = 0;
+    memset(sap.clients, 0, sizeof(sap.clients));
+    for (auto &client : sap.clients)
+        client.qid = -1;
+    explicit_bzero(sap.early_keys, sizeof(sap.early_keys));
 }
 
 int
@@ -665,31 +705,8 @@ ItlIwm::iwm_sap_teardown(struct iwm_softc *sc)
     }
     iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
 
-    if (sap.stack) {
-        sap.stack->ic_state = IEEE80211_S_INIT;
-        sap.stack->ic_defer_eapol_key_input = nullptr;
-#ifdef AIRPORT_WCL
-        sap.stack->ic_wcl_defer_user_eapol = nullptr;
-        sap.stack->ic_wcl_user_eapol_arg = nullptr;
-#endif
-        sap.stack->ic_schedule_m4_authorize = nullptr;
-        sap.stack->ic_wait_rekey_m4 = nullptr;
-        sap.stack->ic_wake_rekey_m4 = nullptr;
-        sap.stack->ic_eapol_worker = nullptr;
-        ieee80211_new_state(sap.stack, IEEE80211_S_INIT, -1);
-        ieee80211_ifdetach(&sap.stack->ic_if);
-        bzero(sap.stack, sizeof(*sap.stack));
-        ::free(sap.stack);
-        sap.stack = nullptr;
-    }
     iwm_sap_free_tsf(sc, sap.tsf_id);
-    sap.mac_id = sap.tsf_id = UINT8_MAX;
-    sap.mgmt_qid = sap.mcast_qid = -1;
-    sap.mcast_ready = false;
-    memset(sap.clients, 0, sizeof(sap.clients));
-    for (auto &client : sap.clients)
-        client.qid = -1;
-    memset(sap.early_keys, 0, sizeof(sap.early_keys));
+    iwm_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
     sc->sc_pcitag->setProperty("SoftAPBTCoexError",
         iwm_send_bt_init_conf(sc), 32);

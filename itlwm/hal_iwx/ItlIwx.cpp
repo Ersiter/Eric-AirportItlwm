@@ -409,6 +409,7 @@ detach(IOPCIDevice *device)
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 0;
     sc->sc_mld_primary_link = 0;
+    sc->sc_mld_sta_mask = 0;
     sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_emlsr_active = 0;
     sc->sc_mld_txq_tidmask = 0;
@@ -5280,6 +5281,7 @@ iwx_stop_device(struct iwx_softc *sc)
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 0;
     sc->sc_mld_primary_link = 0;
+    sc->sc_mld_sta_mask = 0;
     sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_emlsr_active = 0;
     sc->sc_mld_txq_tidmask = 0;
@@ -11676,7 +11678,11 @@ iwx_rm_sta(struct iwx_softc *sc, struct iwx_node *in)
         return err;
     }
 
-    sc->sc_rx_ba_sessions = 0;
+    int activeBa = 0;
+    for (const auto &rxba : sc->sc_rxba_data)
+        if (rxba.baid != IWX_RX_REORDER_DATA_INVALID_BAID)
+            activeBa++;
+    sc->sc_rx_ba_sessions = activeBa;
     sc->ba_rx.start_tidmask = 0;
     sc->ba_rx.stop_tidmask = 0;
     sc->ba_tx.start_tidmask = 0;
@@ -14689,7 +14695,8 @@ iwx_run_stop(struct iwx_softc *sc, bool peerDisconnected)
      */
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
-        if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID)
+        if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
+            !(rxba->sta_mask & (1U << IWX_STATION_ID)))
             continue;
         err = iwx_sta_rx_agg(sc, ic->ic_bss, rxba->tid, 0, 0, 0, 0);
         if (err)
@@ -16584,6 +16591,8 @@ iwx_init(struct _ifnet *ifp)
         if (sc->sc_pcie_flr_count != flrBefore)
             sc->sc_flr_pending = 0;
         iwx_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
         if (attempt != 0 || err == ENXIO || !(ifp->if_flags & IFF_UP) ||
             (sc->sc_flags & IWX_FLAG_RFKILL) || sc->sc_hw_err_final) {
             return err;
@@ -16819,7 +16828,8 @@ iwx_stop(struct _ifnet *ifp)
     getMainCommandGate()->commandWakeup(&ic->ic_state);
     
     /* Cancel scheduled tasks and let any stale tasks finish up. */
-    task_del(systq, &sc->init_task);
+    iwx_del_task(sc, systq, &sc->init_task);
+    iwx_setkey_queue_reset(sc);
     task_del(sc->sc_nswq, &sc->sc_awdl_peer_task);
     task_del(sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     task_del(sc->sc_nswq, &sc->sc_awdl_listen_task);
@@ -16856,6 +16866,8 @@ iwx_stop(struct _ifnet *ifp)
     //    refcnt_finalize(&sc->task_refs, "iwxstop");
     
     iwx_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
     
     /* Reset soft state. */
     
@@ -16966,7 +16978,11 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_flags &= ~IWX_FLAG_HW_ERR;
     sc->sc_flags &= ~IWX_FLAG_TXFLUSH;
 
-    sc->sc_rx_ba_sessions = 0;
+    int activeBa = 0;
+    for (const auto &rxba : sc->sc_rxba_data)
+        if (rxba.baid != IWX_RX_REORDER_DATA_INVALID_BAID)
+            activeBa++;
+    sc->sc_rx_ba_sessions = activeBa;
     sc->ba_rx.start_tidmask = 0;
     sc->ba_rx.stop_tidmask = 0;
     sc->ba_tx.start_tidmask = 0;
@@ -20187,6 +20203,8 @@ iwx_preinit(struct iwx_softc *sc)
             if (attempt < kPreinitMaxAttempts && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
                 sc->sc_flr_pending = 1;
                 iwx_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
                 IOSleep(50);
                 continue;
             }
@@ -20203,11 +20221,15 @@ iwx_preinit(struct iwx_softc *sc)
                    DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
             sc->sc_flr_pending = 1;
             iwx_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
             sc->sc_flags &= ~IWX_FLAG_HW_ERR;
             IOSleep(50);
             continue;
         }
         iwx_stop_device(sc);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
         if (err) {
             sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
             return err;
