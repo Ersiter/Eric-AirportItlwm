@@ -2039,7 +2039,8 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
 // A listen goes out this long before the slot: the firmware took about 4.4 ms
 // from the command to its START notification.
 static const int64_t kListenLeadUs = 6000;
-static const int64_t kProtectedListenLeadUs = 12000;
+// Aligned with ForbiddenItlwm kFollowLeadUS (7 ms; measured BE200 ROC/SP start delay ~4.7 ms).
+static const int64_t kProtectedListenLeadUs = 7000;
 // Hunt: each social channel for this long, dwell and pause between listens. The pause keeps
 // the station link alive (a beacon every 100 TU still gets through). The first kHuntWindowUs of
 // each AWDL session (counted from its first listen) hunt at full pace, then at kHuntLateGapUs.
@@ -2056,10 +2057,12 @@ static const uint64_t kPeerReplaceUs = 10000000;
 // Data goes out when the peer is on the channel and there is time to finish, not at the first instant a prediction
 // says so: a frame from the peer in the last 4 TU shows it is here, 12 TU must remain before it (or our dwell)
 // leaves, and a predicted slot start is trusted only after 3 TU.
+// Aligned with ForbiddenItlwm (kPeerPauseEarlyUS=3ms, kPeerResumeLateUS=1ms) and RTLAirLink (3 TU guard):
+// 6 TU leaves room for bulk A-MSDU/BA completion without starving 128 TU windows; 3 TU for short ACKs/control.
 static const uint64_t kPeerHeardUs = 4 * 1024;
-static const uint64_t kDataMarginUs = 12 * 1024;
-static const uint64_t kPeerLeadUs = 3 * 1024;
-static const uint64_t kShortDataMarginUs = 4 * 1024;
+static const uint64_t kDataMarginUs = 6 * 1024;
+static const uint64_t kPeerLeadUs = 2 * 1024;
+static const uint64_t kShortDataMarginUs = 3 * 1024;
 
 static uint64_t dataFrameMarginUs(const uint8_t *destination, size_t length, bool lowLatency)
 {
@@ -2698,9 +2701,9 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         }
         activeListenerTransfer = anyActiveOnListener && !anyActiveOffListener;
     }
-    const bool rxSyncDue = !fLastRxChanListenUs ||
-        (now >= fLastRxChanListenUs && now - fLastRxChanListenUs >= 2800000ULL);
-    const bool skipRxChannel = activeListenerTransfer && !rxSyncDue;
+    // While actively transferring with all peers on the 5 GHz standing listener,
+    // do not preempt it every 2.8 s for an off-channel ch 6 ROC.
+    const bool skipRxChannel = activeListenerTransfer;
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
@@ -2946,7 +2949,9 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                 }
                 if (chan != ic->ic_awdl_listener_rx_chan || chan == ic->ic_awdl_listener_tx_chan)
                     that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
-                if (offChannel && rocChannel) {
+                const bool stillRocChannel = !ic->ic_awdl_listener_chan ||
+                    chan == ic->ic_awdl_listener_rx_chan;
+                if (offChannel && stillRocChannel) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = dwellEnd;
                 }

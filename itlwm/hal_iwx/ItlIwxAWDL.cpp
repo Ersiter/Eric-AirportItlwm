@@ -4580,6 +4580,9 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
         return EAGAIN;
     const uint16_t maxTU = offHome && !sc->sc_awdl_low_latency &&
         !iwx_awdl_transfer_active(sc, now) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
+    if (sc->sc_use_mld_api && sc->sc_awdl_discovery_stage == 2 &&
+        sc->sc_listener_phy_owned && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id)
+        sc->sc_ic.ic_awdl_listener_dwell_limit_tu = maxTU;
     const uint16_t budgetTU = MIN(remainingTU, maxTU);
     // Firmware counts duration from START. Reserve the measured command-to-START delay.
     const uint16_t reserveTU = offHome ?
