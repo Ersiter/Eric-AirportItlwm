@@ -1905,9 +1905,10 @@ setPOWER(OSObject *object,
             IOReturn pmRet = changePowerStateToPriv(offState);
             if (pmRet != kIOReturnSuccess) {
 #ifdef AIRPORT_WCL
-                XYLogE("%s: changePowerStateToPriv(Off) failed=0x%x\n", __FUNCTION__, pmRet);
+                XYLogE("%s: changePowerStateToPriv(Off) returned 0x%x\n", __FUNCTION__, pmRet);
+#else
+                (void)pmRet;
 #endif
-                ret = pmRet;
             }
 #ifdef AIRPORT_WCL
             if (ic->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
@@ -1924,9 +1925,10 @@ setPOWER(OSObject *object,
             IOReturn pmRet = changePowerStateToPriv(onState);
             if (pmRet != kIOReturnSuccess) {
 #ifdef AIRPORT_WCL
-                XYLogE("%s: changePowerStateToPriv(On) failed=0x%x\n", __FUNCTION__, pmRet);
+                XYLogE("%s: changePowerStateToPriv(On) returned 0x%x\n", __FUNCTION__, pmRet);
+#else
+                (void)pmRet;
 #endif
-                ret = pmRet;
             }
             if (!isRunning) {
                 IOReturn enRet = enableAdapterWhenPowered();
