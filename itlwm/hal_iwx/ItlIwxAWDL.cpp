@@ -4121,14 +4121,16 @@ iwx_awdl_has_discovered_peer(const struct ieee80211com *ic)
 static bool
 iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
 {
-    const auto &ic = sc->sc_ic;
-    if (ic.ic_state != IEEE80211_S_RUN || sc->sc_awdl_low_latency != 0 ||
-        sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending ||
-        ic.ic_awdl_tx_pending != 0 || sc->sc_awdl_peer_added != 0)
-        return true;
-    return ic.ic_awdl_peer_channel_slots[0] != 0 ||
-        ic.ic_awdl_peer_channel_slots[1] != 0 ||
-        ic.ic_awdl_peer_channel_slots[2] != 0;
+    /*
+     * On BE200 MLD, bounded P2P ROC (0x30e) is deaf to AWDL Action/group frames
+     * (passes beacons only). Gating off-home standing IBSS (e.g. ch 44 while STA
+     * is on ch 36) on already having discovered a peer creates a Catch-22 deadlock
+     * where standing IBSS never starts until a peer is heard, and no peer can be
+     * heard until standing IBSS starts. Always allow off-home standing IBSS while
+     * AWDL is active; iwx_awdl_stop() tears it down cleanly when AWDL goes idle.
+     */
+    (void)sc;
+    return true;
 }
 
 bool
