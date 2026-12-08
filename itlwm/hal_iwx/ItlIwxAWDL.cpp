@@ -654,6 +654,31 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
             (ic.ic_channels[c].ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
             return;
     }
+    /*
+     * ForbiddenItlwm Overlap 1 & 2 rule (AWDLListenerWidth.hpp, #26 / #113 / PR #21):
+     * When STA is active on a different primary channel inside the same 80 MHz block
+     * (e.g. STA ch 36 vs AWDL ch 44) or at 160 MHz covering the same 160 MHz group,
+     * an 80 MHz standing listener starves RX in firmware dual-PHY coexistence.
+     * Keep it steadily at 20 MHz (no dynamic 20<->80 flapping) unless STA link is
+     * suspended (-itlawdlcoex), disconnected, on the same primary, or outside the block.
+     */
+    if (!sc->sc_awdl_sta_link_suspended &&
+        ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+        ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC) {
+        const uint8_t staChan = ieee80211_chan2number(&ic, ic.ic_bss->ni_chan);
+        const bool sta160 = ic.ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_160;
+        const bool same160Group = sta160 &&
+            ((chan == 44 && staChan >= 36 && staChan <= 64) ||
+             (chan == 149 && staChan >= 149 && staChan <= 177));
+        if (same160Group)
+            return;
+        if (staChan && staChan != chan) {
+            for (unsigned i = 0; i < 4; i++) {
+                if (staChan == block[i])
+                    return;
+            }
+        }
+    }
     width = IEEE80211_CHAN_WIDTH_80;
     center = chan == 149 ? 5775 : 5210;
 }
