@@ -1943,7 +1943,7 @@ ieee80211_get_probe_resp(struct ieee80211com *ic, struct ieee80211_node *ni)
 
 	m = ieee80211_getmgmt(MBUF_DONTWAIT, MT_DATA,
 	    8 + 2 + 2 +
-	    2 + ni->ni_esslen +
+	    2 + ic->ic_bss->ni_esslen +
 	    2 + min(rs->rs_nrates, IEEE80211_RATE_SIZE) +
 	    2 + 1 +
 	    ((ic->ic_opmode == IEEE80211_M_IBSS) ? 2 + 2 : 0) +

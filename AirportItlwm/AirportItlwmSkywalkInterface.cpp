@@ -1247,7 +1247,7 @@ getVHT_CAPABILITY(apple80211_vht_capability *d)
     if (awdl != 1 || !d || !ic ||
         (!(ic->ic_flags & IEEE80211_F_VHTON) && !ic->ic_vhtcaps))
         return kIOReturnUnsupported;
-    memset(d, 0, sizeof(*d));
+    memset(d, 0, 18);
     d->version = APPLE80211_VERSION;
     /*
      * Apple IO80211 getVhtCapabilityIE() expects an 18-byte layout:
@@ -1264,7 +1264,8 @@ getVHT_CAPABILITY(apple80211_vht_capability *d)
     raw[9] = (uint8_t)((vhtCap >> 24) & 0xff);
     const bool twoStream = ic->ic_sup_mcs[1] != 0;
     const uint16_t mcsMap = twoStream ? 0xfffa : 0xfffe;
-    const uint16_t highest = twoStream ? 0x0363 : 0x01b1;
+    /* IEEE 802.11-2020 §9.4.2.157.3: Highest Supported Long GI Data Rate (780 / 390 Mbps). */
+    const uint16_t highest = twoStream ? 0x030c : 0x0186;
     raw[10] = (uint8_t)(mcsMap & 0xff);
     raw[11] = (uint8_t)(mcsMap >> 8);
     raw[12] = (uint8_t)(highest & 0xff);

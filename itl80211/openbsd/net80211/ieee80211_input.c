@@ -719,15 +719,16 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             ic->ic_awdl_rx_uc_last_chan;
         ic->ic_awdl_rx_uc_by_chan[awdl_chan == 6 ? 0 : awdl_chan == 44 ? 1 :
             awdl_chan == 149 ? 2 : 3]++;
+        const u_int awdl_hdrlen = ieee80211_get_hdrlen(wh);
         if (six_ghz && (!awdl_chan || awdl_chan != ic->ic_awdl_listen_chan) &&
             type == IEEE80211_FC0_TYPE_MGT &&
-            subtype == IEEE80211_FC0_SUBTYPE_ACTION && mbuf_len(m) > sizeof(struct ieee80211_frame) &&
-            ((const uint8_t *)&wh[1])[0] == IEEE80211_CATEG_BA)
+            subtype == IEEE80211_FC0_SUBTYPE_ACTION && mbuf_len(m) > awdl_hdrlen &&
+            (mtod(m, const uint8_t *) + awdl_hdrlen)[0] == IEEE80211_CATEG_BA)
             goto out;
         if (type == IEEE80211_FC0_TYPE_MGT && subtype == IEEE80211_FC0_SUBTYPE_ACTION &&
-            mbuf_len(m) >= sizeof(struct ieee80211_frame) + 6 &&
+            mbuf_len(m) >= awdl_hdrlen + 6 &&
             ic->ic_awdl_rx_ba) {
-            const uint8_t *body = (const uint8_t *)&wh[1];
+            const uint8_t *body = mtod(m, const uint8_t *) + awdl_hdrlen;
             if (body[0] == IEEE80211_CATEG_BA && body[1] == IEEE80211_ACTION_DELBA) {
                 uint16_t params = body[2] | ((uint16_t)body[3] << 8);
                 if (params & 0x0800) {
@@ -736,14 +737,14 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 }
                 goto out;
             }
-            if (mbuf_len(m) >= sizeof(struct ieee80211_frame) + 9 &&
+            if (mbuf_len(m) >= awdl_hdrlen + 9 &&
                 body[0] == IEEE80211_CATEG_BA && body[1] == IEEE80211_ACTION_ADDBA_RESP)
                 goto out;
         }
         /* Establish the firmware receive session before acknowledging ADDBA. */
         if (type == IEEE80211_FC0_TYPE_MGT && subtype == IEEE80211_FC0_SUBTYPE_ACTION &&
-            mbuf_len(m) >= sizeof(struct ieee80211_frame) + 9 && rxi && ic->ic_awdl_tx) {
-            const uint8_t *body = (const uint8_t *)&wh[1];
+            mbuf_len(m) >= awdl_hdrlen + 9 && rxi && ic->ic_awdl_tx) {
+            const uint8_t *body = mtod(m, const uint8_t *) + awdl_hdrlen;
             if (body[0] == IEEE80211_CATEG_BA && body[1] == IEEE80211_ACTION_ADDBA_REQ) {
                 if (ic->ic_awdl_action_handler && IEEE80211_ADDR_EQ(wh->i_addr3, bssid))
                     (*ic->ic_awdl_action_handler)(ic, m, rxi);

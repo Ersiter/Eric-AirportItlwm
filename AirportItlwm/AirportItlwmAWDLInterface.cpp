@@ -557,10 +557,14 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
                 const bool lowLatency = memcmp(subhdr + 14, kLlwSnap, sizeof(kLlwSnap)) == 0;
                 const size_t payloadOffset = lowLatency ? 22 : 30;
                 const size_t consumed = 14 + sublen;
+                const bool validAwdlData = subhdr[22] == 0x03 &&
+                    (subhdr[23] == 0x00 || subhdr[23] == 0x04) &&
+                    subhdr[26] == 0x00 && subhdr[27] == 0x00;
                 if (lowLatency ? !llwIf :
                     (sublen < 16 || memcmp(subhdr + 14, kSnap, sizeof(kSnap)) ||
                      subhdr[20] != 0x08 || subhdr[21] != 0x00 ||
-                     mbuf_copydata(m, offset + 22, 8, subhdr + 22) != 0)) {
+                     mbuf_copydata(m, offset + 22, 8, subhdr + 22) != 0 ||
+                     !validAwdlData)) {
                     fDataRxBad++;
                     offset += (consumed + 3) & ~size_t(3);
                     continue;
@@ -623,6 +627,11 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             return 1;
         }
     }
+    if (len >= hdr + 16 && !memcmp(p + hdr, kLlwSnap, sizeof(kLlwSnap)) &&
+        !memcmp(p + hdr + 8, kSnap, sizeof(kSnap)) &&
+        p[hdr + 14] == 0x08 && p[hdr + 15] == 0x00) {
+        hdr += 8;
+    }
     if (len >= hdr + 8 && !memcmp(p + hdr, kLlwSnap, sizeof(kLlwSnap))) {
         if (!llwIf) {
             fDataRxBad++;
@@ -657,6 +666,11 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
         return 1;
     }
     const uint8_t *ad = p + hdr + llc;
+    if (ad[0] != 0x03 || (ad[1] != 0x00 && ad[1] != 0x04) || ad[4] != 0x00 || ad[5] != 0x00) {
+        fDataRxBad++;
+        mbuf_freem(m);
+        return 1;
+    }
     uint8_t ethType[2] = { ad[6], ad[7] };
     uint8_t dst[6], src[6];
     notePeer(wh->i_addr2);
@@ -957,7 +971,8 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     if (len < hdr + kAWDLFixedHeaderLen)
         return 0;
     // The firmware path delivers the frame body, starting at the category byte.
-    if (af[0] != 127 || af[1] != 0x00 || af[2] != 0x17 || af[3] != 0xf2 || af[4] != 0x08)
+    if (af[0] != 127 || af[1] != 0x00 || af[2] != 0x17 || af[3] != 0xf2 || af[4] != 0x08 ||
+        af[5] != 0x10 || (af[6] != 0 && af[6] != 3) || af[7] != 0)
         return 0;
 
     const size_t payload = len - hdr;
@@ -2061,7 +2076,11 @@ parsePeerChanSeq(PeerSchedule &peer, const uint8_t *v, size_t len, ieee80211com 
         ieee80211_chan2number(ic, &ic->ic_channels[observedPrimary]) : 0;
     for (unsigned i = 0; i < 16; i++) {
         const uint8_t *entry = v + 6 + i * size;
-        const uint8_t chan = entry[at];
+        uint8_t chan = entry[at];
+        if (v[1] == 1 && (entry[0] & 0x1f) == 0x1d) {
+            if (chan == 46) chan = 44;
+            else if (chan == 151) chan = 149;
+        }
         const uint8_t opClass = v[1] == 3 ? entry[1] : 0;
         if (opClass == 131) {
             peer.channels[i] = awdlChannelIndex(ic, chan, IEEE80211_CHAN_6GHZ);
@@ -5179,7 +5198,7 @@ setAWDL_SYNC_STATE(apple80211_awdl_sync_state *d)
         return kIOReturnSuccess;
     const ether_addr previousMaster = fSyncMaster;
     memcpy(&fSyncMaster, raw + 8, sizeof(fSyncMaster));
-    fSyncMode = *(const uint32_t *)(raw + 16);
+    memcpy(&fSyncMode, raw + 16, sizeof(fSyncMode));
     AWDL_LOG("state %u master %s mode %u flags 0x%x", d->state, ether_sprintf(fSyncMaster.octet),
              fSyncMode, raw[20]);
     if (fAWRunning &&
@@ -5249,7 +5268,8 @@ setPEER_CACHE_CONTROL(apple80211_peer_cache_control *d)
     if (!d)
         return kIOReturnBadArgument;
     const uint8_t *r = (const uint8_t *)d;
-    uint32_t op = *(const uint32_t *)(r + 4);
+    uint32_t op = 0;
+    memcpy(&op, r + 4, sizeof(op));
     fPeerCacheOps++;
     char s[96];
     snprintf(s, sizeof(s), "op %u %s ht %u/%u vht %u he %u", op, ether_sprintf((uint8_t *)r + 8),
@@ -5570,6 +5590,8 @@ static void awdlTLVList(const uint8_t *b, size_t len, char *out, size_t outLen)
     out[0] = 0;
     while (off + 3 <= len && n + 12 < outLen) {
         uint16_t tlen = b[off + 1] | (b[off + 2] << 8);
+        if (tlen > len - off - 3)
+            break;
         n += snprintf(out + n, outLen - n, "%s%u:%u", n ? " " : "", b[off], tlen);
         off += 3 + tlen;
     }
@@ -5594,8 +5616,10 @@ setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *d)
 {
     fCallCount++;
     const uint8_t *raw = (const uint8_t *)d;
-    uint32_t len = *(const uint32_t *)(raw + 4);
-    const uint8_t *p = *(const uint8_t * const *)(raw + 8);
+    uint32_t len = 0;
+    const uint8_t *p = nullptr;
+    memcpy(&len, raw + 4, sizeof(len));
+    memcpy(&p, raw + 8, sizeof(p));
     AWDL_LOG("version %u len %u", d->version, len);
     if (!awTimelineAllowed())
         return kIOReturnSuccess;
@@ -5684,8 +5708,10 @@ setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *d)
     auto action = [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
         auto that = static_cast<AirportItlwmAWDLInterface *>(owner);
         const uint8_t *raw = static_cast<const uint8_t *>(arg);
-        uint16_t len = *(const uint16_t *)(raw + 40);
-        const uint8_t *payload = *(const uint8_t * const *)(raw + 48);
+        uint16_t len = 0;
+        const uint8_t *payload = nullptr;
+        memcpy(&len, raw + 40, sizeof(len));
+        memcpy(&payload, raw + 48, sizeof(payload));
         if (len > sizeof(that->fMITmpl) || (len && !awdlKernelPtr(payload)))
             return kIOReturnBadArgument;
         if (awTimelineAllowed())
@@ -5758,7 +5784,7 @@ setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *d)
     fCallCount++;
     if (!d)
         return kIOReturnBadArgument;
-    fMasterChannel = *(const uint32_t *)((const uint8_t *)d + 4);
+    memcpy(&fMasterChannel, (const uint8_t *)d + 4, sizeof(fMasterChannel));
     AWDL_LOG("channel %u", fMasterChannel);
     if (awTimelineAllowed())
         setProperty("AWDLMasterChannel", fMasterChannel, 32);
@@ -5771,7 +5797,7 @@ setAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *d)
     fCallCount++;
     if (!d)
         return kIOReturnBadArgument;
-    fSecondaryMasterChannel = *(const uint32_t *)((const uint8_t *)d + 4);
+    memcpy(&fSecondaryMasterChannel, (const uint8_t *)d + 4, sizeof(fSecondaryMasterChannel));
     AWDL_LOG("secondary channel %u", fSecondaryMasterChannel);
     if (awTimelineAllowed())
         setProperty("AWDLSecondaryMasterChannel", fSecondaryMasterChannel, 32);
@@ -5782,7 +5808,7 @@ IOReturn AirportItlwmAWDLInterface::
 setAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *d)
 {
     fCallCount++;
-    fAfTxMode = *(const uint32_t *)((const uint8_t *)d + 4);
+    memcpy(&fAfTxMode, (const uint8_t *)d + 4, sizeof(fAfTxMode));
     AWDL_LOG("mode %u", fAfTxMode);
     if (awTimelineAllowed())
         setProperty("AWDLTxAfMode", fAfTxMode, 32);
@@ -5941,8 +5967,9 @@ getAWDL_ENCRYPTION_TYPE(apple80211_encrypt *d)
 {
     if (!d)
         return kIOReturnBadArgument;
-    reinterpret_cast<uint32_t *>(d)[0] = APPLE80211_VERSION;
-    reinterpret_cast<uint32_t *>(d)[1] = fEncryptionType;
+    const uint32_t ver = APPLE80211_VERSION;
+    memcpy(d, &ver, sizeof(ver));
+    memcpy(reinterpret_cast<uint8_t *>(d) + 4, &fEncryptionType, sizeof(fEncryptionType));
     return kIOReturnSuccess;
 }
 AWDL_GET_STUB(AWDL_TXCAL_PERIOD, apple80211_awdl_txcal_period)
@@ -6144,7 +6171,8 @@ setAWDL_ENCRYPTION_TYPE(apple80211_encrypt *d)
     fCallCount++;
     if (!d || !fController || !_fCommandGate)
         return kIOReturnBadArgument;
-    uint32_t type = reinterpret_cast<uint32_t *>(d)[1];
+    uint32_t type = 0;
+    memcpy(&type, reinterpret_cast<const uint8_t *>(d) + 4, sizeof(type));
     if (type != APPLE80211_CIPHER_NONE && type != APPLE80211_CIPHER_AES_CCM)
         return kIOReturnUnsupported;
     return _fCommandGate->runAction([](OSObject *, void *owner, void *value, void *, void *) -> IOReturn {
