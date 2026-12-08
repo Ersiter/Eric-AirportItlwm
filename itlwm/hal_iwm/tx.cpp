@@ -683,7 +683,9 @@ iwm_tt_tx_backoff(struct iwm_softc *sc, uint32_t backoff)
         .data = { &backoff, },
     };
     
-    iwm_send_cmd(sc, &cmd);
+    int err = iwm_send_cmd(sc, &cmd);
+    if (err)
+        XYLogE("%s: IWM_REPLY_THERMAL_MNG_BACKOFF failed err=%d\n", __FUNCTION__, err);
 }
 
 void ItlIwm::

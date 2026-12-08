@@ -1093,10 +1093,12 @@ void *AirportItlwm::getFaultReporterFromDriver()
 IOReturn AirportItlwm::enable(IO80211SkywalkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
-    super::enable(netif);
+    IOReturn ret = super::enable(netif);
+    if (ret != kIOReturnSuccess)
+        return ret;
     _fCommandGate->enable();
     if (power_state) {
-        enableAdapterWhenPowered();
+        return enableAdapterWhenPowered();
     }
     return kIOReturnSuccess;
 }
@@ -1104,10 +1106,10 @@ IOReturn AirportItlwm::enable(IO80211SkywalkInterface *netif)
 IOReturn AirportItlwm::disable(IO80211SkywalkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
-    super::disable(netif);
+    IOReturn ret = super::disable(netif);
     disableAdapter(bsdInterface);
     setLinkStatus(kIONetworkLinkValid);
-    return kIOReturnSuccess;
+    return ret;
 }
 
 bool AirportItlwm::configureInterface(IONetworkInterface *netif)
@@ -1142,7 +1144,8 @@ bool AirportItlwm::configureInterface(IONetworkInterface *netif)
         IOEthernetInterface::kOutputPacketSchedulingModelNormal, 0) != kIOReturnSuccess)
         return false;
 #else
-    netif->configureOutputPullModel(fHalService->getDriverInfo()->getTxQueueSize(), 0, 0, IOEthernetInterface::kOutputPacketSchedulingModelNormal, 0);
+    if (netif->configureOutputPullModel(fHalService->getDriverInfo()->getTxQueueSize(), 0, 0, IOEthernetInterface::kOutputPacketSchedulingModelNormal, 0) != kIOReturnSuccess)
+        return false;
 #endif
 #endif
 
@@ -1221,7 +1224,8 @@ setLinkStatus(UInt32 status, const IONetworkMedium * activeMedium, UInt64 speed,
 #ifdef __PRIVATE_SPI__
             bsdInterface->startOutputThread();
 #endif
-            getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkUp, (void *)0);
+            if (getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkUp, (void *)0) != kIOReturnSuccess)
+                XYLogE("%s: setLinkStateGated(Up) failed\n", __FUNCTION__);
 //            fNetIf->setLinkQualityMetric(100);
         } else if (!(status & kIONetworkLinkNoNetworkChange)) {
 #ifdef __PRIVATE_SPI__
@@ -1230,7 +1234,8 @@ setLinkStatus(UInt32 status, const IONetworkMedium * activeMedium, UInt64 speed,
 #endif
             ifq_flush(&ifq->if_snd);
             mq_purge(&fHalService->get80211Controller()->ic_mgtq);
-            getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkDown, (void *)fHalService->get80211Controller()->ic_deauth_reason);
+            if (getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkDown, (void *)fHalService->get80211Controller()->ic_deauth_reason) != kIOReturnSuccess)
+                XYLogE("%s: setLinkStateGated(Down) failed\n", __FUNCTION__);
         }
     }
     return ret;
@@ -1885,6 +1890,7 @@ setPOWER(OSObject *object,
     if (!pd)
         return kIOReturnError;
     IOLog("itlwm: setPOWER: num_radios[%d]  power_state(0:%u  1:%u  2:%u  3:%u)\n", pd->num_radios, pd->power_state[0], pd->power_state[1], pd->power_state[2], pd->power_state[3]);
+    IOReturn ret = kIOReturnSuccess;
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
         if (pd->power_state[0] == 0) {
@@ -1896,44 +1902,61 @@ setPOWER(OSObject *object,
                 fAWDLIf->stopForPowerOff();
             fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
             enableAwaitingPowerOn = false;
-            changePowerStateToPriv(kPowerStateOff);
+            IOReturn pmRet = changePowerStateToPriv(kPowerStateOff);
+            if (pmRet != kIOReturnSuccess) {
+                XYLogE("%s: changePowerStateToPriv(Off) failed=0x%x\n", __FUNCTION__, pmRet);
+                ret = pmRet;
+            }
             if (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
                 net80211_ifstats(fHalService->get80211Controller());
                 disableAdapter(bsdInterface);
             }
         } else {
-            changePowerStateToPriv(kPowerStateOn);
+            IOReturn pmRet = changePowerStateToPriv(kPowerStateOn);
+            if (pmRet != kIOReturnSuccess) {
+                XYLogE("%s: changePowerStateToPriv(On) failed=0x%x\n", __FUNCTION__, pmRet);
+                ret = pmRet;
+            }
             if (!isRunning) {
-                enableAdapterWhenPowered();
+                IOReturn enRet = enableAdapterWhenPowered();
+                if (enRet != kIOReturnSuccess)
+                    ret = enRet;
             }
         }
         power_state = (pd->power_state[0]);
     }
 
-    return kIOReturnSuccess;
+    return ret;
 #else
     if (!pd)
         return kIOReturnError;
     IOLog("itlwm: setPOWER: num_radios[%d]  power_state(0:%u  1:%u  2:%u  3:%u)\n", pd->num_radios, pd->power_state[0], pd->power_state[1], pd->power_state[2], pd->power_state[3]);
+    IOReturn ret = kIOReturnSuccess;
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) != 0;
         if (pd->power_state[0] == 0) {
             enableAwaitingPowerOn = false;
-            changePowerStateToPriv(1);
+            IOReturn pmRet = changePowerStateToPriv(1);
+            if (pmRet != kIOReturnSuccess)
+                ret = pmRet;
             if (isRunning) {
                 net80211_ifstats(fHalService->get80211Controller());
                 disableAdapter(bsdInterface);
             }
         } else {
-            changePowerStateToPriv(2);
+            IOReturn pmRet = changePowerStateToPriv(2);
+            if (pmRet != kIOReturnSuccess)
+                ret = pmRet;
             if (!isRunning) {
-                enableAdapterWhenPowered();
+                IOReturn enRet = enableAdapterWhenPowered();
+                if (enRet != kIOReturnSuccess)
+                    ret = enRet;
             }
         }
         power_state = (pd->power_state[0]);
     }
 
-    return kIOReturnSuccess;
+    return ret;
 #endif
 }
 
@@ -1982,14 +2005,10 @@ SInt32 AirportItlwm::apple80211SkywalkRequest(UInt request,int cmd,IO80211Skywal
 
 IOReturn AirportItlwm::enableAdapter(IONetworkInterface *netif)
 {
-#ifdef AIRPORT_WCL
     IOReturn status = fHalService->enable(netif);
     if (status != kIOReturnSuccess) {
         return status;
     }
-#else
-    fHalService->enable(netif);
-#endif
     watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
     watchdogTimer->enable();
     return kIOReturnSuccess;
@@ -2001,8 +2020,11 @@ void AirportItlwm::disableAdapter(IONetworkInterface *netif)
         watchdogTimer->cancelTimeout();
         watchdogTimer->disable();
     }
-    if (fHalService)
-        fHalService->disable(netif);
+    if (fHalService) {
+        IOReturn status = fHalService->disable(netif);
+        if (status != kIOReturnSuccess)
+            XYLogE("%s: fHalService->disable failed=0x%x\n", __FUNCTION__, status);
+    }
 }
 
 IOReturn AirportItlwm::
@@ -2086,6 +2108,8 @@ IOReturn AirportItlwm::setPowerState(unsigned long powerStateOrdinal, IOService 
                 if (thread_call_enter(powerOffThreadCall))
                     release();
                 result = 5000000;
+            } else {
+                result = kIOReturnNotReady;
             }
             break;
         case kPowerStateOn:
@@ -2094,6 +2118,8 @@ IOReturn AirportItlwm::setPowerState(unsigned long powerStateOrdinal, IOService 
                 if (thread_call_enter(powerOnThreadCall))
                     release();
                 result = 5000000;
+            } else {
+                result = kIOReturnNotReady;
             }
             break;
 
@@ -2120,9 +2146,12 @@ static void handleSetPowerStateOff(thread_call_param_t param0,
 
     if (param1 == 0)
     {
-        self->getCommandGate()->runAction((IOCommandGate::Action)
-                                           handleSetPowerStateOff,
-                                           (void *) 1);
+        if (self->getCommandGate()->runAction((IOCommandGate::Action)
+                                              handleSetPowerStateOff,
+                                              (void *) 1) != kIOReturnSuccess) {
+            XYLogE("%s: runAction failed\n", __FUNCTION__);
+            self->release();
+        }
     }
     else
     {
@@ -2138,9 +2167,12 @@ static void handleSetPowerStateOn(thread_call_param_t param0,
 
     if (param1 == 0)
     {
-        self->getCommandGate()->runAction((IOCommandGate::Action)
-                                           handleSetPowerStateOn,
-                                           (void *) 1);
+        if (self->getCommandGate()->runAction((IOCommandGate::Action)
+                                              handleSetPowerStateOn,
+                                              (void *) 1) != kIOReturnSuccess) {
+            XYLogE("%s: runAction failed\n", __FUNCTION__);
+            self->release();
+        }
     }
     else
     {
@@ -2355,7 +2387,9 @@ void AirportItlwm::setPowerStateOn()
     if (wowSession) {
         wowSession = false;
         if (pciNub) {
-            pciNub->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
+            IOReturn d0Ret = pciNub->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
+            if (d0Ret != kIOReturnSuccess)
+                XYLogE("%s: enablePCIPowerManagement(D0) failed=0x%x\n", __FUNCTION__, d0Ret);
             if (pmPCICapPtr) {
                 const UInt16 pmcsr = pciNub->configRead16(pmPCICapPtr + 4);
                 pciNub->configWrite16(pmPCICapPtr + 4,
@@ -2381,13 +2415,19 @@ void AirportItlwm::setPowerStateOn()
     pmPowerState = kPowerStateOn;
 #ifdef AIRPORT_WCL
     restoreLidRadio();
-    if (wowRestart && power_state && bsdInterface && fHalService)
-        enableAdapter(bsdInterface);
+    if (wowRestart && power_state && bsdInterface && fHalService) {
+        IOReturn enRet = enableAdapter(bsdInterface);
+        if (enRet != kIOReturnSuccess)
+            XYLogE("%s: wowRestart enableAdapter failed=0x%x\n", __FUNCTION__, enRet);
+    }
 #else
     if (bsdInterface != nullptr && fHalService != nullptr &&
         (wowRestart || !(fHalService->get80211Controller()->
-            ic_ac.ac_if.if_flags & IFF_UP)))
-        enableAdapter(bsdInterface);
+            ic_ac.ac_if.if_flags & IFF_UP))) {
+        IOReturn enRet = enableAdapter(bsdInterface);
+        if (enRet != kIOReturnSuccess)
+            XYLogE("%s: enableAdapter failed=0x%x\n", __FUNCTION__, enRet);
+    }
 #endif
     pmPolicyMaker->acknowledgeSetPowerState();
     // Wi-Fi was asked for while the card was still off: start it now that it is powered. The interface has IFF_UP
@@ -2395,7 +2435,9 @@ void AirportItlwm::setPowerStateOn()
     if (enableAwaitingPowerOn && power_state && bsdInterface != nullptr && fHalService != nullptr) {
         enableAwaitingPowerOn = false;
         XYLog("%s: starting the deferred Wi-Fi enable\n", __FUNCTION__);
-        enableAdapter(bsdInterface);
+        IOReturn enRet = enableAdapter(bsdInterface);
+        if (enRet != kIOReturnSuccess)
+            XYLogE("%s: deferred enableAdapter failed=0x%x\n", __FUNCTION__, enRet);
     }
     if (power_state && fHalService != nullptr &&
         (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
@@ -2409,14 +2451,14 @@ void AirportItlwm::setPowerStateOn()
  * and start the adapter in setPowerStateOn. A power-off or a Wi-Fi-off request in between drops it, so a dark wake
  * never starts Wi-Fi. Before power management is registered there is no power state to wait for.
  */
-void AirportItlwm::enableAdapterWhenPowered()
+IOReturn AirportItlwm::enableAdapterWhenPowered()
 {
     if (pmPolicyMaker && pmPowerState != kPowerStateOn) {
         enableAwaitingPowerOn = true;
         setProperty("ItlwmEnableDeferrals", ++enableDeferrals, 32);
         XYLog("%s: power is off, starting Wi-Fi once it is on\n", __FUNCTION__);
-        return;
+        return kIOReturnSuccess;
     }
     enableAwaitingPowerOn = false;
-    enableAdapter(bsdInterface);
+    return enableAdapter(bsdInterface);
 }

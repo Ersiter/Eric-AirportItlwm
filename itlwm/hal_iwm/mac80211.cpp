@@ -1252,26 +1252,36 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
     if (ic->ic_state != IEEE80211_S_RUN)
         return;
     
-    if (iwm_rx_packet_payload_len(pkt) < sizeof(*ba_notif))
+    if (iwm_rx_packet_payload_len(pkt) < sizeof(*ba_notif)) {
+        XYLogE("%s: short BA notif\n", __FUNCTION__);
         return;
+    }
     
     if (ba_notif->sta_id != IWM_STATION_ID ||
-        !IEEE80211_ADDR_EQ(in->in_macaddr, ba_notif->sta_addr))
+        !IEEE80211_ADDR_EQ(in->in_macaddr, ba_notif->sta_addr)) {
+        DPRINTFN(1, ("%s: ignoring BA notif sta_id=%u\n", __FUNCTION__, ba_notif->sta_id));
         return;
+    }
     
     qid = le16toh(ba_notif->scd_flow);
-    if (qid < IWM_FIRST_AGG_TX_QUEUE || qid > IWM_LAST_AGG_TX_QUEUE)
+    if (qid < IWM_FIRST_AGG_TX_QUEUE || qid > IWM_LAST_AGG_TX_QUEUE) {
+        XYLogE("%s: invalid BA qid=%d\n", __FUNCTION__, qid);
         return;
+    }
     
     /* Protect against a firmware bug where the queue/TID are off. */
-    if (qid != IWM_FIRST_AGG_TX_QUEUE + ba_notif->tid)
+    if (qid != IWM_FIRST_AGG_TX_QUEUE + ba_notif->tid) {
+        XYLogE("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, ba_notif->tid);
         return;
+    }
     
     sc->sc_tx_timer[qid] = 0;
     
     ba = &ni->ni_tx_ba[ba_notif->tid];
-    if (ba->ba_state != IEEE80211_BA_AGREED)
+    if (ba->ba_state != IEEE80211_BA_AGREED) {
+        DPRINTFN(1, ("%s: BA not agreed tid=%u\n", __FUNCTION__, ba_notif->tid));
         return;
+    }
     
     ring = &sc->txq[qid];
     
@@ -1293,8 +1303,10 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
     ba_info.status.status_driver_data[0] =
         (void *)(uintptr_t)ba_notif->reduced_txp;
     
-    if (SEQ_LT(ssn, ba->ba_winstart))
+    if (SEQ_LT(ssn, ba->ba_winstart)) {
+        DPRINTFN(1, ("%s: stale BA ssn=%u winstart=%u\n", __FUNCTION__, ssn, ba->ba_winstart));
         return;
+    }
 
     /* Skip rate control if our Tx rate is fixed. */
     if (ic->ic_fixed_mcs == -1)
@@ -1338,8 +1350,10 @@ iwm_ampdu_tx_done(struct iwm_softc *sc, struct iwm_cmd_header *cmd_hdr,
     ba = &ni->ni_tx_ba[tid];
     if (ba->ba_state != IEEE80211_BA_AGREED)
         return;
-    if (SEQ_LT(ssn, ba->ba_winstart))
+    if (SEQ_LT(ssn, ba->ba_winstart)) {
+        DPRINTFN(1, ("%s: stale BA ssn=%u winstart=%u\n", __FUNCTION__, ssn, ba->ba_winstart));
         return;
+    }
     
     /* This is a final single-frame Tx attempt. */
     DPRINTFN(3, ("%s: final tx status=0x%x qid=%d queued=%d idx=%d ssn=%u "
@@ -1563,15 +1577,23 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
                     BUS_DMASYNC_POSTREAD);
     
     /* Sanity checks. */
-    if (sizeof(*tx_resp) > len)
+    if (sizeof(*tx_resp) > len) {
+        XYLogE("%s: short tx_resp len=%zu\n", __FUNCTION__, len);
         return;
-    if (qid < IWM_FIRST_AGG_TX_QUEUE && tx_resp->frame_count > 1)
+    }
+    if (qid < IWM_FIRST_AGG_TX_QUEUE && tx_resp->frame_count > 1) {
+        XYLogE("%s: agg tx_resp on non-agg qid=%d\n", __FUNCTION__, qid);
         return;
-    if (qid > IWM_LAST_AGG_TX_QUEUE)
+    }
+    if (qid > IWM_LAST_AGG_TX_QUEUE) {
+        XYLogE("%s: invalid tx_resp qid=%d\n", __FUNCTION__, qid);
         return;
+    }
     if (sizeof(*tx_resp) + sizeof(ssn) +
-        tx_resp->frame_count * sizeof(struct iwm_agg_tx_status) > len)
+        tx_resp->frame_count * sizeof(struct iwm_agg_tx_status) > len) {
+        XYLogE("%s: truncated agg tx_resp len=%zu\n", __FUNCTION__, len);
         return;
+    }
     
     sc->sc_tx_timer[qid] = 0;
     
@@ -1592,8 +1614,10 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
                          le16_to_cpu(frame_status[i].idx)));
         }
         int tid = cmd_hdr->qid - IWM_FIRST_AGG_TX_QUEUE;
-        if (tid < 0)
+        if (tid < 0) {
+            XYLogE("%s: invalid agg tid=%d qid=%d\n", __FUNCTION__, tid, cmd_hdr->qid);
             return;
+        }
         tid_data = &sc->sc_tx_ba[tid];
         tid_data->lq_color = TX_RES_RATE_TABLE_COL_GET(tx_resp->tlc_info);
         tid_data->tx_time = le16toh(tx_resp->wireless_media_time);
@@ -2705,8 +2729,10 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
             if (enable) {
                 err = iwm_enable_txq(sc, IWM_AWDL_STA_ID, qids[i],
                     iwm_ac_to_tx_fifo[EDCA_AC_BE], 0, tids[i], 0);
-                if (generation != sc->sc_generation)
-                    return ENXIO;
+                if (generation != sc->sc_generation) {
+                    err = ENXIO;
+                    break;
+                }
                 if (err)
                     break;
                 *stored_qid = qids[i];
@@ -2718,8 +2744,10 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
                 cmd.tid = tids[i];
                 err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0,
                     sizeof(cmd), &cmd);
-                if (generation != sc->sc_generation)
-                    return ENXIO;
+                if (generation != sc->sc_generation) {
+                    err = ENXIO;
+                    break;
+                }
                 if (err)
                     break;
                 iwm_reset_tx_ring(sc, &sc->txq[*stored_qid]);
@@ -4133,7 +4161,9 @@ iwm_delete_key_v1(struct ieee80211com *ic, struct ieee80211_node *ni,
    cmd.common.key_offset = 0;
    cmd.common.sta_id = IWM_STATION_ID;
 
-   iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC, sizeof(cmd), &cmd);
+   int err = iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC, sizeof(cmd), &cmd);
+   if (err)
+       XYLogE("%s: IWM_ADD_STA_KEY delete failed err=%d\n", __FUNCTION__, err);
 }
 
 void ItlIwm::
@@ -4175,7 +4205,9 @@ iwm_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     cmd.common.key_offset = 0;
     cmd.common.sta_id = IWM_STATION_ID;
     
-    that->iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC, sizeof(cmd), &cmd);
+    int err = that->iwm_send_cmd_pdu(sc, IWM_ADD_STA_KEY, IWM_CMD_ASYNC, sizeof(cmd), &cmd);
+    if (err)
+        XYLogE("%s: IWM_ADD_STA_KEY delete failed err=%d\n", __FUNCTION__, err);
 }
 
 static void iwm_restart_timeout(void *);
@@ -4204,7 +4236,8 @@ iwm_calib_timeout(void *arg)
          */
         if (ni->ni_txrate != old_txrate) {
             XYLogE("iwm_calib_timeout in->ni_txrate=%d\n", in->in_ni.ni_txrate);
-            iwl_mvm_send_lq_cmd(sc, &sc->lq_sta.rs_drv.lq);
+            if (iwl_mvm_send_lq_cmd(sc, &sc->lq_sta.rs_drv.lq) != 0)
+                XYLogE("%s: iwl_mvm_send_lq_cmd failed\n", __FUNCTION__);
         }
     }
     

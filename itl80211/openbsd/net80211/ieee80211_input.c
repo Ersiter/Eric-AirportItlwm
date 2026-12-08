@@ -817,6 +817,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 m = NULL;
                 goto out;
             }
+            ic->ic_stats.is_rx_mgtdiscard++;
             goto out;
         }
     }
@@ -1026,7 +1027,11 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             
             /* dequeue buffered unicast frames */
             while ((m = mq_dequeue(&ni->ni_savedq)) != NULL) {
-                mq_enqueue(&ic->ic_pwrsaveq, m);
+                if (mq_enqueue(&ic->ic_pwrsaveq, m) != 0) {
+                    if (ifp->netStat)
+                        ifp->netStat->outputErrors++;
+                    continue;
+                }
                 ifp->if_start(ifp);
             }
         }
@@ -1204,6 +1209,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                         !(wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
                         !(rxi->rxi_flags & IEEE80211_RXI_HWDEC)) {
                         /* unicast mgmt not encrypted */
+                        ic->ic_stats.is_rx_unencrypted++;
                         goto out;
                     }
                     if (rxi->rxi_flags & IEEE80211_RXI_HWDEC) {
@@ -1211,7 +1217,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                     } else
                         m = ieee80211_decrypt(ic, m, ni);
                     if (m == NULL) {
-                        /* XXX stats */
+                        ic->ic_stats.is_rx_decryptcrc++;
                         goto out;
                     }
                     wh = mtod(m, struct ieee80211_frame *);
@@ -1219,6 +1225,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             } else if ((ic->ic_flags & IEEE80211_F_RSNON) &&
                        (wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
                 /* encrypted but MMPDU Rx protection off for TA */
+                ic->ic_stats.is_rx_wepfail++;
                 goto out;
             }
 
@@ -1226,16 +1233,20 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 (security_ni->ni_flags & IEEE80211_NODE_BEACON_PROT)) {
                 if (rxi->rxi_flags & IEEE80211_RXI_HWDEC) {
                     m = ieee80211_input_hwdecrypt(ic, ni, m, rxi);
-                    if (m == NULL)
+                    if (m == NULL) {
+                        ic->ic_stats.is_rx_decryptcrc++;
                         goto out;
+                    }
                     wh = mtod(m, struct ieee80211_frame *);
                 } else {
                     struct ieee80211_key *keys =
                         ieee80211_get_rxgroupkeys(ic, wh->i_addr2);
                     if (keys != NULL &&
                         ((keys[6].k_flags | keys[7].k_flags) &
-                         IEEE80211_KEY_BIGTK))
+                         IEEE80211_KEY_BIGTK)) {
+                        ic->ic_stats.is_rx_unencrypted++;
                         goto out;
+                    }
                 }
             }
             
@@ -5087,7 +5098,11 @@ ieee80211_recv_pspoll(struct ieee80211com *ic, mbuf_t m,
         wh = mtod(m, struct ieee80211_frame *);
         wh->i_fc[1] |= IEEE80211_FC1_MORE_DATA;
     }
-    mq_enqueue(&ic->ic_pwrsaveq, m);
+    if (mq_enqueue(&ic->ic_pwrsaveq, m) != 0) {
+        if (ifp->netStat)
+            ifp->netStat->outputErrors++;
+        return;
+    }
     ifp->if_start(ifp);
 }
 #endif	/* IEEE80211_STA_ONLY */

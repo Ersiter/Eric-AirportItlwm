@@ -279,12 +279,16 @@ outputLowLatency(mbuf_t packet, void *)
 {
     AirportItlwm *controller = OSDynamicCast(AirportItlwm, getController());
     if (!controller) {
+        XYLogE("%s: missing controller\n", __FUNCTION__);
         if (packet)
             mbuf_freem(packet);
         return kIOReturnOutputDropped;
     }
     auto *ic = controller->fHalService->get80211Controller();
     if (!ic || !ic->ic_awdl_llw_tx || !controller->fAWDLIf || !_fCommandGate) {
+        XYLogE("%s: LLW not ready\n", __FUNCTION__);
+        if (controller->fLLWBsdIf && controller->fLLWBsdIf->getIfnet())
+            ifnet_stat_increment_out(controller->fLLWBsdIf->getIfnet(), 0, 0, 1);
         if (packet)
             mbuf_freem(packet);
         return kIOReturnOutputDropped;
@@ -610,7 +614,10 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
                     ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
                 if (lowLatency) {
 #ifdef AIRPORT_WCL
-                    llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub);
+                    if (llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub) != kIOReturnSuccess) {
+                        fDataRxBad++;
+                        XYLogE("%s: llw->inputPacket failed (AMSDU)\n", __FUNCTION__);
+                    }
 #else
                     mbuf_freem(sub);
 #endif
@@ -652,7 +659,10 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
         mbuf_pkthdr_setrcvif(m, llwIf);
         ifnet_stat_increment_in(llwIf, 1, (u_int32_t)mbuf_pkthdr_len(m), 0);
 #ifdef AIRPORT_WCL
-        llw->inputPacket(m, (UInt32)mbuf_pkthdr_len(m), 0, m);
+        if (llw->inputPacket(m, (UInt32)mbuf_pkthdr_len(m), 0, m) != kIOReturnSuccess) {
+            fDataRxBad++;
+            XYLogE("%s: llw->inputPacket failed\n", __FUNCTION__);
+        }
 #else
         mbuf_freem(m);
 #endif

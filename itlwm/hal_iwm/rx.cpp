@@ -999,6 +999,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     }
     
     if (!sapFrame && iwm_detect_duplicate(sc, m, desc, &rxi)) {
+        ic->ic_stats.is_rx_dup++;
         mbuf_freem(m);
         return;
     }
@@ -1099,8 +1100,12 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             break;
         
         len = sizeof(pkt->len_n_flags) + iwm_rx_packet_len(pkt);
-        if (len < minsz || len > (IWM_RBUF_SIZE - offset))
+        if (len < minsz || len > (IWM_RBUF_SIZE - offset)) {
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
+            XYLogE("%s: invalid rx packet len=%u offset=%u\n", __FUNCTION__, len, offset);
             break;
+        }
         
         if (code == IWM_REPLY_RX_MPDU_CMD && sc->sc_ic.ic_awdl_addr_gen) {
             const size_t payloadLen = len - minsz;

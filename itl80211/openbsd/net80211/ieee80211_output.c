@@ -310,7 +310,12 @@ ieee80211_mgmt_output(struct _ifnet *ifp, struct ieee80211_node *ni,
             ieee80211_pwrsave(ic, m, ni) != 0)
             return 0;
     #endif
-        mq_enqueue(&ic->ic_mgtq, m);
+        if (mq_enqueue(&ic->ic_mgtq, m) != 0) {
+            ieee80211_release_node(ic, ni);
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
+            return ENOBUFS;
+        }
         ifp->if_timer = 1;
         ifp->if_start(ifp);
         return 0;
@@ -3074,7 +3079,11 @@ ieee80211_pwrsave(struct ieee80211com *ic, mbuf_t m,
 	 */
     mbuf_pkthdr_setrcvif(m, (ifnet_t)ni);
 //	m->m_pkthdr.ph_cookie = ni;
-	mq_enqueue(&ni->ni_savedq, m);
+	if (mq_enqueue(&ni->ni_savedq, m) != 0) {
+		if (ic->ic_if.netStat)
+			ic->ic_if.netStat->outputErrors++;
+		ieee80211_release_node(ic, ni);
+	}
 	return 1;
 }
 #endif	/* IEEE80211_STA_ONLY */

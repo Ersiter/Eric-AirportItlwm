@@ -719,7 +719,8 @@ ieee80211_set_ess(struct ieee80211com *ic, struct ieee80211_ess *ess,
                 (*ic->ic_delete_key)(ic, NULL, k);
             memcpy(&ic->ic_nw_keys[i], &ess->nw_keys[i],
                    sizeof(struct ieee80211_key));
-            (*ic->ic_set_key)(ic, NULL, k);
+            if ((*ic->ic_set_key)(ic, NULL, k) != 0)
+                XYLogE("%s: ic_set_key failed for WEP key %d\n", __FUNCTION__, i);
         }
         ic->ic_def_txkey = ess->def_txkey;
         ic->ic_flags |= IEEE80211_F_WEPON;
@@ -1049,7 +1050,8 @@ ieee80211_create_ibss(struct ieee80211com* ic, struct ieee80211_channel *chan)
         k->k_flags = IEEE80211_KEY_GROUP | IEEE80211_KEY_TX;
         k->k_len = ieee80211_cipher_keylen(k->k_cipher);
         arc4random_buf(k->k_key, k->k_len);
-        (*ic->ic_set_key)(ic, ni, k);	/* XXX */
+        if ((*ic->ic_set_key)(ic, ni, k) != 0)	/* XXX */
+            XYLogE("%s: ic_set_key failed for GTK\n", __FUNCTION__);
         
         if (ic->ic_caps & IEEE80211_C_MFP) {
             ic->ic_igtk_kid = 4;
@@ -1060,7 +1062,8 @@ ieee80211_create_ibss(struct ieee80211com* ic, struct ieee80211_channel *chan)
             k->k_flags = IEEE80211_KEY_IGTK | IEEE80211_KEY_TX;
             k->k_len = ieee80211_cipher_keylen(k->k_cipher);
             arc4random_buf(k->k_key, k->k_len);
-            (*ic->ic_set_key)(ic, ni, k);	/* XXX */
+            if ((*ic->ic_set_key)(ic, ni, k) != 0)	/* XXX */
+                XYLogE("%s: ic_set_key failed for IGTK\n", __FUNCTION__);
         }
         /*
          * In HostAP mode, multicast traffic is sent using ic_bss
@@ -3970,7 +3973,11 @@ ieee80211_notify_dtim(struct ieee80211com *ic)
             wh = mtod(m, struct ieee80211_frame *);
             wh->i_fc[1] |= IEEE80211_FC1_MORE_DATA;
         }
-        mq_enqueue(&ic->ic_pwrsaveq, m);
+        if (mq_enqueue(&ic->ic_pwrsaveq, m) != 0) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
+            continue;
+        }
         (*ifp->if_start)(ifp);
     }
     /* XXX assumes everything has been sent */

@@ -203,8 +203,14 @@ enable(IONetworkInterface *netif)
     }
     const bool resuming = com.sc_suspended;
     ifp->if_flags |= IFF_UP;
-    iwm_activate(&com, DVACT_RESUME);
-    iwm_activate(&com, DVACT_WAKEUP);
+    int err = iwm_activate(&com, DVACT_RESUME);
+    if (err)
+        XYLogE("%s: DVACT_RESUME failed err=%d\n", __FUNCTION__, err);
+    err = iwm_activate(&com, DVACT_WAKEUP);
+    if (err) {
+        XYLogE("%s: DVACT_WAKEUP failed err=%d\n", __FUNCTION__, err);
+        return kIOReturnError;
+    }
     /*
      * A cold enable never quiesced the controller, so WAKEUP had nothing to
      * resume; load firmware exactly once here. A resumed controller has

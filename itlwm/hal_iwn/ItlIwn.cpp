@@ -1455,6 +1455,8 @@ iwn_reset_rx_ring(struct iwn_softc *sc, struct iwn_rx_ring *ring)
             DELAY(10);
         }
         iwn_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwn_nic_lock failed\n", __FUNCTION__);
     }
     ring->cur = 0;
     sc->last_rx_valid = 0;
@@ -2172,8 +2174,9 @@ iwn_calib_timeout(void *arg)
         uint32_t flags = 0;
 
         DPRINTFN(2, ("sending request for statistics\n"));
-        (void)that->iwn_cmd(sc, IWN_CMD_GET_STATISTICS, &flags,
-            sizeof flags, 1);
+        if (that->iwn_cmd(sc, IWN_CMD_GET_STATISTICS, &flags,
+            sizeof flags, 1) != 0)
+            DPRINTFN(1, ("%s: IWN_CMD_GET_STATISTICS failed\n", __FUNCTION__));
         sc->calib_cnt = 0;
     }
     splx(s);
@@ -2302,6 +2305,8 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         BUS_DMASYNC_POSTREAD);
 
     if (stat->cfg_phy_len > IWN_STAT_MAXLEN) {
+        if (ifp->netStat)
+            ifp->netStat->inputErrors++;
         XYLogE("%s: invalid RX statistic header\n",
             sc->sc_dev.dv_xname);
         return;
@@ -2654,24 +2659,32 @@ iwn_rx_compressed_ba(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     bus_dmamap_sync(sc->sc_dmat, data->map, sizeof (*desc), sizeof (*cba),
         BUS_DMASYNC_POSTREAD);
 
-    if (!IEEE80211_ADDR_EQ(ic->ic_bss->ni_macaddr, cba->macaddr))
+    if (!IEEE80211_ADDR_EQ(ic->ic_bss->ni_macaddr, cba->macaddr)) {
+        DPRINTFN(1, ("%s: BA macaddr mismatch\n", __FUNCTION__));
         return;
+    }
 
     ni = ic->ic_bss;
 
     qid = le16toh(cba->qid);
-    if (qid < sc->first_agg_txq || qid >= sc->ntxqs)
+    if (qid < sc->first_agg_txq || qid >= sc->ntxqs) {
+        XYLogE("%s: invalid BA qid=%d\n", __FUNCTION__, qid);
         return;
+    }
 
     txq = &sc->txq[qid];
 
     /* Protect against a firmware bug where the queue/TID are off. */
-    if (qid != sc->first_agg_txq + cba->tid)
+    if (qid != sc->first_agg_txq + cba->tid) {
+        XYLogE("%s: mismatched BA qid=%d tid=%u\n", __FUNCTION__, qid, cba->tid);
         return;
+    }
 
     ba = &ni->ni_tx_ba[cba->tid];
-    if (ba->ba_state != IEEE80211_BA_AGREED)
+    if (ba->ba_state != IEEE80211_BA_AGREED) {
+        DPRINTFN(1, ("%s: BA not agreed tid=%u\n", __FUNCTION__, cba->tid));
         return;
+    }
 
     /*
      * The first bit in cba->bitmap corresponds to the sequence number
@@ -2691,8 +2704,10 @@ iwn_rx_compressed_ba(struct iwn_softc *sc, struct iwn_rx_desc *desc,
      */
     ssn = le16toh(cba->ssn);
     
-    if (SEQ_LT(ssn, ba->ba_winstart))
+    if (SEQ_LT(ssn, ba->ba_winstart)) {
+        DPRINTFN(1, ("%s: stale BA ssn=%u winstart=%u\n", __FUNCTION__, ssn, ba->ba_winstart));
         return;
+    }
 
     /* Skip rate control if our Tx rate is fixed. */
     if (ic->ic_fixed_mcs == -1)
@@ -2919,8 +2934,10 @@ iwn_ampdu_tx_done(struct iwn_softc *sc, struct iwn_tx_ring *txq,
     ba = &ni->ni_tx_ba[tid];
     if (ba->ba_state != IEEE80211_BA_AGREED)
         return;
-    if (SEQ_LT(ssn, ba->ba_winstart))
+    if (SEQ_LT(ssn, ba->ba_winstart)) {
+        DPRINTFN(1, ("%s: stale BA ssn=%u winstart=%u\n", __FUNCTION__, ssn, ba->ba_winstart));
         return;
+    }
 
     /* This was a final single-frame Tx attempt for frame SSN-1. */
     seq = (ssn - 1) & 0xfff;
@@ -2975,8 +2992,10 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     uint16_t status = letoh32(stat->stat.status) & 0xff;
     uint32_t ssn;
 
-    if (desc->qid > IWN4965_NTXQUEUES)
+    if (desc->qid > IWN4965_NTXQUEUES) {
+        XYLogE("%s: invalid qid=%u\n", __FUNCTION__, desc->qid);
         return;
+    }
 
     ring = &sc->txq[desc->qid];
 
@@ -2984,15 +3003,23 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         len, BUS_DMASYNC_POSTREAD);
 
     /* Sanity checks. */
-    if (sizeof(*stat) > len)
+    if (sizeof(*stat) > len) {
+        XYLogE("%s: short tx_stat len=%zu\n", __FUNCTION__, len);
         return;
-    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX)
+    }
+    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX) {
+        XYLogE("%s: invalid nframes=%u\n", __FUNCTION__, stat->nframes);
         return;
-    if (desc->qid < sc->first_agg_txq && stat->nframes > 1)
+    }
+    if (desc->qid < sc->first_agg_txq && stat->nframes > 1) {
+        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", __FUNCTION__, desc->qid);
         return;
+    }
     if (desc->qid >= sc->first_agg_txq && sizeof(*stat) + sizeof(ssn) +
-        stat->nframes * sizeof(stat->stat) > len)
+        stat->nframes * sizeof(stat->stat) > len) {
+        XYLogE("%s: truncated agg tx_stat len=%zu\n", __FUNCTION__, len);
         return;
+    }
 
     if (desc->qid < sc->first_agg_txq) {
         /* XXX 4965 does not report byte count */
@@ -3026,8 +3053,10 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     uint16_t status = letoh32(stat->stat.status) & 0xff;
     uint32_t ssn;
 
-    if (desc->qid > IWN5000_NTXQUEUES)
+    if (desc->qid > IWN5000_NTXQUEUES) {
+        XYLogE("%s: invalid qid=%u\n", __FUNCTION__, desc->qid);
         return;
+    }
 
     ring = &sc->txq[desc->qid];
 
@@ -3035,15 +3064,23 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         sizeof (*stat), BUS_DMASYNC_POSTREAD);
 
     /* Sanity checks. */
-    if (sizeof(*stat) > len)
+    if (sizeof(*stat) > len) {
+        XYLogE("%s: short tx_stat len=%zu\n", __FUNCTION__, len);
         return;
-    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX)
+    }
+    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX) {
+        XYLogE("%s: invalid nframes=%u\n", __FUNCTION__, stat->nframes);
         return;
-    if (desc->qid < sc->first_agg_txq && stat->nframes > 1)
+    }
+    if (desc->qid < sc->first_agg_txq && stat->nframes > 1) {
+        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", __FUNCTION__, desc->qid);
         return;
+    }
     if (desc->qid >= sc->first_agg_txq && sizeof(*stat) + sizeof(ssn) +
-        stat->nframes * sizeof(stat->stat) > len)
+        stat->nframes * sizeof(stat->stat) > len) {
+        XYLogE("%s: truncated agg tx_stat len=%zu\n", __FUNCTION__, len);
         return;
+    }
 
     /* If this was not an aggregated frame, complete it now. */
     if (desc->qid < sc->first_agg_txq) {
@@ -3129,8 +3166,19 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_tx_data *data = &ring->data[desc->idx];
     struct iwn_node *wn = (struct iwn_node *)data->ni;
 
-    if (data->ni == NULL)
+    if (data->ni == NULL) {
+        XYLogE("%s: null node qid=%d idx=%u\n", __FUNCTION__, qid, desc->idx);
+        if (ifp->netStat)
+            ifp->netStat->outputErrors++;
+        if (data->m != NULL) {
+            mbuf_freem(data->m);
+            data->m = NULL;
+        }
+        if (ring->queued > 0)
+            ring->queued--;
+        iwn_clear_oactive(sc, ring);
         return;
+    }
 
 #ifdef AIRPORT_WCL
     if (sc->cmdqid == IWN_PAN_CMD_QUEUE && qid == IWN_PAN_DATA_QUEUE) {
@@ -3199,7 +3247,6 @@ iwn_cmd_done(struct iwn_softc *sc, struct iwn_rx_desc *desc)
         return;    /* Not a command ack. */
 
     data = &ring->data[desc->idx];
-#ifdef AIRPORT_VTD
     if (!data->commandPending)
         return;
     data->commandPending = false;
@@ -3208,7 +3255,6 @@ iwn_cmd_done(struct iwn_softc *sc, struct iwn_rx_desc *desc)
         ((letoh32(desc->len) & IWN_RX_DESC_LEN_MASK) < sizeof(*desc) - sizeof(desc->len) + 1 ||
          *(const uint8_t *)(desc + 1) != IWN_ADD_NODE_SUCCESS))
         data->commandError = EIO;
-#endif
 
 
     /* If the command was mapped in an mbuf, free it. */
@@ -4375,11 +4421,9 @@ iwn_cmd(struct iwn_softc *sc, int code, const void *buf, int size, int async, bo
     ops->update_sched(sc, ring->qid, ring->cur, 0, 0);
 
     /* Kick command ring. */
-#ifdef AIRPORT_VTD
     data->commandPending = true;
     data->commandWaiting = !async;
     data->commandError = 0;
-#endif
     ring->cur = (ring->cur + 1) % IWN_TX_RING_COUNT;
     IWN_WRITE(sc, IWN_HBUS_TARG_WRPTR, ring->qid << 8 | ring->cur);
 
@@ -4403,8 +4447,13 @@ iwn_cmd(struct iwn_softc *sc, int code, const void *buf, int size, int async, bo
     }
     return error;
 #else
-    (void)checked;
-    return async ? 0 : tsleep_nsec(desc, PCATCH, "iwncmd", SEC_TO_NSEC(1));
+    if (async)
+        return 0;
+    error = tsleep_nsec(desc, PCATCH, "iwncmd", SEC_TO_NSEC(1));
+    data->commandWaiting = false;
+    if (checked && !error)
+        error = data->commandError;
+    return error;
 #endif
 }
 
@@ -4952,7 +5001,8 @@ iwn_set_led(struct iwn_softc *sc, uint8_t which, uint8_t off, uint8_t on)
     led.unit = htole32(10000);    /* on/off in unit of 100ms */
     led.off = off;
     led.on = on;
-    (void)iwn_cmd(sc, IWN_CMD_SET_LED, &led, sizeof led, 1);
+    if (iwn_cmd(sc, IWN_CMD_SET_LED, &led, sizeof led, 1) != 0)
+        DPRINTFN(1, ("%s: IWN_CMD_SET_LED failed\n", __FUNCTION__));
 }
 
 /*
@@ -5391,8 +5441,10 @@ iwn_collect_noise(struct iwn_softc *sc,
 #endif
 
     /* Enable power-saving mode if requested by user. */
-    if (sc->sc_ic.ic_flags & IEEE80211_F_PMGTON)
-        (void)iwn_set_pslevel(sc, 0, 3, 1);
+    if (sc->sc_ic.ic_flags & IEEE80211_F_PMGTON) {
+        if (iwn_set_pslevel(sc, 0, 3, 1) != 0)
+            XYLogE("%s: iwn_set_pslevel failed\n", __FUNCTION__);
+    }
 }
 
 int ItlIwn::
@@ -6927,10 +6979,12 @@ iwn_ampdu_tx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
     that->iwn_ampdu_txq_advance(sc, &sc->txq[qid], qid,
         IWN_AGG_SSN_TO_TXQ_IDX(ba->ba_winend));
 
-    if (iwn_nic_lock(sc) != 0)
-        return;
-    ops->ampdu_tx_stop(sc, tid, ba->ba_winstart);
-    iwn_nic_unlock(sc);
+    if (iwn_nic_lock(sc) == 0) {
+        ops->ampdu_tx_stop(sc, tid, ba->ba_winstart);
+        iwn_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwn_nic_lock failed stopping AMPDU tid=%u\n", __FUNCTION__, tid);
+    }
 
     sc->agg_queue_mask &= ~(1 << qid);
     sc->sc_tx_ba[tid].wn = NULL;
@@ -8167,6 +8221,8 @@ iwn_hw_stop(struct iwn_softc *sc)
             }
         }
         iwn_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwn_nic_lock failed\n", __FUNCTION__);
     }
 
     /* Stop RX ring. */
@@ -8182,6 +8238,8 @@ iwn_hw_stop(struct iwn_softc *sc)
         iwn_prph_write(sc, IWN_APMG_CLK_DIS,
             IWN_APMG_CLK_CTRL_DMA_CLK_RQT);
         iwn_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwn_nic_lock failed\n", __FUNCTION__);
     }
     DELAY(5);
     /* Power OFF adapter. */

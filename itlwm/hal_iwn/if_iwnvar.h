@@ -84,11 +84,9 @@ struct iwn_dma_info {
 };
 
 struct iwn_tx_data {
-#ifdef AIRPORT_VTD
     bool commandPending;
     bool commandWaiting;
     int commandError;
-#endif
     bus_dmamap_t        map;
     bus_addr_t        cmd_paddr;
     bus_addr_t        scratch_paddr;

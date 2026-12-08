@@ -3823,6 +3823,10 @@ iwx_load_pnvm(struct iwx_softc *sc)
     // Match the reference wait contract and keep the firmware status diagnostic.
     if (!err && sc->sc_pnvm_payload_len != sizeof(uint32_t))
         return EINVAL;
+    if (!err && sc->sc_pnvm_status != 0) {
+        XYLogE("%s: PNVM load firmware error status=0x%x\n", __FUNCTION__, sc->sc_pnvm_status);
+        return EIO;
+    }
     
     return err;
 }
@@ -4026,6 +4030,8 @@ iwx_set_bits_mask_prph(struct iwx_softc *sc, uint32_t reg, uint32_t bits,
         val |= bits;
         iwx_write_prph(sc, reg, val);
         iwx_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwx_nic_lock failed reg=0x%x\n", __FUNCTION__, reg);
     }
 }
 
@@ -4263,6 +4269,8 @@ iwx_disable_rx_dma(struct iwx_softc *sc)
             }
         }
         iwx_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwx_nic_lock failed\n", __FUNCTION__);
     }
 }
 
@@ -5051,17 +5059,25 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
     
     if (!sc->sc_msix) {
         /* Newer chips default to MSIX. */
-        if (!stopped && iwx_nic_lock(sc)) {
-            iwx_write_umac_prph(sc, IWX_UREG_CHICK,
-                           IWX_UREG_CHICK_MSI_ENABLE);
-            iwx_nic_unlock(sc);
+        if (!stopped) {
+            if (iwx_nic_lock(sc)) {
+                iwx_write_umac_prph(sc, IWX_UREG_CHICK,
+                               IWX_UREG_CHICK_MSI_ENABLE);
+                iwx_nic_unlock(sc);
+            } else {
+                XYLogE("%s: iwx_nic_lock failed (MSI)\n", __FUNCTION__);
+            }
         }
         return;
     }
     
-    if (!stopped && iwx_nic_lock(sc)) {
-        iwx_write_umac_prph(sc, IWX_UREG_CHICK, IWX_UREG_CHICK_MSIX_ENABLE);
-        iwx_nic_unlock(sc);
+    if (!stopped) {
+        if (iwx_nic_lock(sc)) {
+            iwx_write_umac_prph(sc, IWX_UREG_CHICK, IWX_UREG_CHICK_MSIX_ENABLE);
+            iwx_nic_unlock(sc);
+        } else {
+            XYLogE("%s: iwx_nic_lock failed (MSIX)\n", __FUNCTION__);
+        }
     }
     
     /* Disable all interrupts */
@@ -8801,6 +8817,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     if (!sapFrame && !awdlUc && !awdlGroup &&
         !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
         ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
+        ic->ic_stats.is_rx_mgtdiscard++;
         mbuf_freem(m);
         return;
     }
@@ -9235,13 +9252,17 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
 
     const size_t length = iwx_rx_packet_payload_len(pkt);
     if (length < sizeof(*ba_res) ||
-        le16toh(ba_res->tfd_cnt) > (length - sizeof(*ba_res)) / sizeof(ba_res->tfd[0]))
+        le16toh(ba_res->tfd_cnt) > (length - sizeof(*ba_res)) / sizeof(ba_res->tfd[0])) {
+        XYLogE("%s: invalid BA notif length=%zu\n", __FUNCTION__, length);
         return;
+    }
     auto *legacyOwner = iwx_legacy_peer_find(sc, nullptr, -1, ba_res->sta_id);
     const bool legacyPeer = legacyOwner && legacyOwner->legacy_ba_peer_added;
     const bool mld = sc->sc_use_mld_api;
-    if (!sc->sc_use_mld_api && ba_res->sta_id != IWX_STATION_ID && !legacyPeer)
+    if (!sc->sc_use_mld_api && ba_res->sta_id != IWX_STATION_ID && !legacyPeer) {
+        DPRINTFN(1, ("%s: ignoring BA notif for sta_id=%u\n", __FUNCTION__, ba_res->sta_id));
         return;
+    }
     const bool infrastructure = ba_res->sta_id < 32 &&
         (sc->sc_mld_sta_mask & (1U << ba_res->sta_id));
     if (le32toh(ba_res->flags) != IWX_BA_RESP_TX_BAR && le32toh(ba_res->flags) != IWX_BA_RESP_TX_AGG){
@@ -9263,13 +9284,17 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         struct iwx_compressed_ba_tfd *ba_tfd = &ba_res->tfd[i];
 
         qid = le16toh(ba_tfd->q_num);
-        if (qid == IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq) || !sc->txq[qid].ring_count)
+        if (qid == IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq) || !sc->txq[qid].ring_count) {
+            DPRINTFN(1, ("%s: invalid BA tfd qid=%u\n", __FUNCTION__, qid));
             continue;
+        }
         /* As in iwlmld, the TFD queue identifies entries to reclaim. */
         const bool awdl = mld ? iwx_awdl_tx_queue(sc, qid) : legacyPeer;
         if ((legacyPeer && qid != legacyOwner->qid) ||
-            (mld && !awdl && !infrastructure))
+            (mld && !awdl && !infrastructure)) {
+            DPRINTFN(1, ("%s: skipping BA tfd qid=%u sta_id=%u\n", __FUNCTION__, qid, ba_res->sta_id));
             continue;
+        }
         ring = &sc->txq[qid];
         if (legacyPeer && (ba_tfd->tid != 0 || !ring->queued ||
             ring->data[ring->tail].awdl_generation != sc->sc_generation ||
@@ -9445,11 +9470,15 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     const size_t length = iwx_rx_packet_payload_len(pkt);
     if (length < sizeof(*tx_resp) || !tx_resp->frame_count ||
         length < offsetof(struct iwx_tx_resp, status) +
-        size_t(tx_resp->frame_count) * sizeof(tx_resp->status) + sizeof(ssn))
+        size_t(tx_resp->frame_count) * sizeof(tx_resp->status) + sizeof(ssn)) {
+        XYLogE("%s: invalid tx_resp length=%zu frame_count=%u\n", __FUNCTION__, length, tx_resp->frame_count);
         return;
+    }
     int qid = le16toh(tx_resp->tx_queue);
-    if (qid == IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq) || !sc->txq[qid].ring_count)
+    if (qid == IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq) || !sc->txq[qid].ring_count) {
+        XYLogE("%s: invalid tx_resp qid=%d\n", __FUNCTION__, qid);
         return;
+    }
     struct iwx_tx_ring *ring = &sc->txq[qid];
     struct iwx_tx_data *txd;
 
@@ -9473,8 +9502,11 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         memcpy(&ssn, &tx_resp->status + tx_resp->frame_count, sizeof(ssn));
         ssn = le32toh(ssn) & 0xfff;
         idx = IWX_AGG_SSN_TO_TXQ_IDX(ssn, ring->ring_count);
-        if (!itlTxCompletionValid(ring->tail, ring->queued, idx, ring->ring_count))
+        if (!itlTxCompletionValid(ring->tail, ring->queued, idx, ring->ring_count)) {
+            XYLogE("%s: out-of-window completion qid=%d tail=%d queued=%d idx=%d\n",
+                __FUNCTION__, qid, ring->tail, ring->queued, idx);
             return;
+        }
         if (idx == ring->tail)
             return;
         txd = &ring->data[(idx + ring->ring_count - 1) % ring->ring_count];
@@ -11659,12 +11691,13 @@ iwx_add_aux_sta(struct iwx_softc *sc)
     status = IWX_ADD_STA_SUCCESS;
     err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd,
                                   &status);
-    if (!err && (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
+    if (err)
+        return err;
+    if ((status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
         return EIO;
     
     return iwx_enable_txq(sc, IWX_AUX_STA_ID, qid, IWX_MGMT_TID,
                           sc->txq[qid].ring_count);
-    return 0;
 }
 
 int ItlIwx::
@@ -15042,7 +15075,9 @@ iwx_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
         cmd.common.key_offset = 0;
     cmd.common.sta_id = IWX_STATION_ID;
     
-    that->iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, IWX_CMD_ASYNC, sizeof(cmd), &cmd);
+    int err = that->iwx_send_cmd_pdu(sc, IWX_ADD_STA_KEY, IWX_CMD_ASYNC, sizeof(cmd), &cmd);
+    if (err)
+        XYLogE("%s: IWX_ADD_STA_KEY delete failed err=%d\n", __FUNCTION__, err);
     ieee80211_delete_key(ic, ni, k);
 }
 
@@ -17805,8 +17840,12 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
         }
         
         len = sizeof(pkt->len_n_flags) + iwx_rx_packet_len(pkt);
-        if (len < minsz || len > (IWX_RBUF_SIZE - offset))
+        if (len < minsz || len > (IWX_RBUF_SIZE - offset)) {
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
+            XYLogE("%s: invalid rx packet len=%u offset=%u\n", __FUNCTION__, len, offset);
             break;
+        }
 
         // A rejection sets a flag in the group byte of the command reply.
         if ((pkt->hdr.group_id & IWX_CMD_FAILED_MSK) && qid == IWX_DQA_CMD_QUEUE &&
@@ -17854,6 +17893,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 !sc->sc_cmd_resp_pkt[idx])
                 return;
             if (len > sc->sc_cmd_resp_len[idx]) {
+                XYLogE("%s: cmd resp overflow code=0x%x len=%u max=%zu\n",
+                    __FUNCTION__, code, len, sc->sc_cmd_resp_len[idx]);
                 ::free(sc->sc_cmd_resp_pkt[idx]);
                 sc->sc_cmd_resp_pkt[idx] = NULL;
                 return;
@@ -18459,27 +18500,33 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             
             case IWX_WIDE_ID(IWX_LEGACY_GROUP, IWX_FRAME_RELEASE): {
                 struct iwx_frame_release *release;
-                if (iwx_rx_packet_payload_len(pkt) < sizeof(*release))
+                if (iwx_rx_packet_payload_len(pkt) < sizeof(*release)) {
+                    XYLogE("%s: short IWX_FRAME_RELEASE\n", __FUNCTION__);
                     break;
+                }
                 SYNC_RESP_STRUCT(release, pkt, struct iwx_frame_release *);
                 unsigned int baid = release->baid;
                 unsigned int nssn = le16toh(release->nssn) & 0xfff;
-                if (baid >= nitems(sc->sc_rxba_data))
+                if (baid >= nitems(sc->sc_rxba_data)) {
+                    XYLogE("%s: invalid FRAME_RELEASE baid=%u\n", __FUNCTION__, baid);
                     break;
+                }
                 struct iwx_rxba_data *rxba = &sc->sc_rxba_data[baid];
                 if (rxba->baid != baid || rxba->reorder_buf.removed ||
-                    rxba->reorder_buf.buf_size == 0)
+                    rxba->reorder_buf.buf_size == 0) {
+                    DPRINTFN(1, ("%s: inactive FRAME_RELEASE baid=%u\n", __FUNCTION__, baid));
                     break;
+                }
                 iwx_release_frames(sc, sc->sc_ic.ic_bss, rxba,
                     &rxba->reorder_buf, nssn, ml);
                 break;
             }
             case IWX_WIDE_ID(IWX_LEGACY_GROUP, IWX_BAR_FRAME_RELEASE): {
                 struct iwx_bar_frame_release *release;
-                if (iwx_rx_packet_payload_len(pkt) < sizeof(*release))
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_bar_frame_release)) {
+                    XYLogE("%s: short IWX_BAR_FRAME_RELEASE\n", __FUNCTION__);
                     break;
-                if (!IWX_NOTIF_FITS(pkt, struct iwx_bar_frame_release))
-                    break;
+                }
                 SYNC_RESP_STRUCT(release, pkt, struct iwx_bar_frame_release *);
                 unsigned int baid = le32_get_bits(release->ba_info,
                                   IWX_BAR_FRAME_RELEASE_BAID_MASK);
@@ -18491,8 +18538,10 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                                  IWX_BAR_FRAME_RELEASE_TID_MASK);
                 struct iwx_rxba_data *baid_data;
                 
-                if (baid == IWX_RX_REORDER_DATA_INVALID_BAID || baid >= IWX_MAX_BAID)
+                if (baid == IWX_RX_REORDER_DATA_INVALID_BAID || baid >= IWX_MAX_BAID) {
+                    XYLogE("%s: invalid BAR_FRAME_RELEASE baid=%u\n", __FUNCTION__, baid);
                     break;
+                }
                 
                 baid_data = &sc->sc_rxba_data[baid];
                 

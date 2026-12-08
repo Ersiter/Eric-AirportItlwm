@@ -389,9 +389,13 @@ iwm_add_sta_cmd(struct iwm_softc *sc, struct iwm_node *in, int update, unsigned 
         cmdsize = sizeof(struct iwm_add_sta_cmd_v7);
     err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, cmdsize,
                                   &add_sta_cmd, &status);
-    if (!err && (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) {
+    if (err) {
+        XYLogE("%s cmd failed err=%d\n", __FUNCTION__, err);
+        return err;
+    }
+    if ((status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) {
         err = EIO;
-        XYLogE("%s failed\n", __FUNCTION__);
+        XYLogE("%s failed status=0x%x\n", __FUNCTION__, status);
     } else
         sc->sc_flags |= IWM_FLAG_STA_ACTIVE;
 
@@ -461,6 +465,8 @@ iwm_drain_sta(struct iwm_softc *sc, struct iwm_node *in, bool drain)
     err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
                       cmdsize,
                       &cmd, &status);
+    if (!err && (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
+        err = EIO;
     return err;
 }
 

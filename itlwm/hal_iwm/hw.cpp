@@ -408,13 +408,12 @@ iwm_apm_init(struct iwm_softc *sc)
         if (iwm_nic_lock(sc)) {
             iwm_read_prph(sc, IWM_OSC_CLK);
             iwm_read_prph(sc, IWM_OSC_CLK);
-            iwm_nic_unlock(sc);
-        }
-        iwm_set_bits_prph(sc, IWM_OSC_CLK, IWM_OSC_CLK_FORCE_CONTROL);
-        if (iwm_nic_lock(sc)) {
+            iwm_set_bits_prph(sc, IWM_OSC_CLK, IWM_OSC_CLK_FORCE_CONTROL);
             iwm_read_prph(sc, IWM_OSC_CLK);
             iwm_read_prph(sc, IWM_OSC_CLK);
             iwm_nic_unlock(sc);
+        } else {
+            XYLogE("%s: iwm_nic_lock failed for OSC_CLK\n", __FUNCTION__);
         }
     }
     
@@ -430,18 +429,21 @@ iwm_apm_init(struct iwm_softc *sc)
             iwm_write_prph(sc, IWM_APMG_CLK_EN_REG,
                            IWM_APMG_CLK_VAL_DMA_CLK_RQT);
             iwm_nic_unlock(sc);
+        } else {
+            XYLogE("%s: iwm_nic_lock failed for APMG_CLK_EN_REG\n", __FUNCTION__);
         }
         DELAY(20);
         
         /* Disable L1-Active */
-        iwm_set_bits_prph(sc, IWM_APMG_PCIDEV_STT_REG,
-                          IWM_APMG_PCIDEV_STT_VAL_L1_ACT_DIS);
-        
-        /* Clear the interrupt in APMG if the NIC is in RFKILL */
         if (iwm_nic_lock(sc)) {
+            iwm_set_bits_prph(sc, IWM_APMG_PCIDEV_STT_REG,
+                              IWM_APMG_PCIDEV_STT_VAL_L1_ACT_DIS);
+            /* Clear the interrupt in APMG if the NIC is in RFKILL */
             iwm_write_prph(sc, IWM_APMG_RTC_INT_STT_REG,
                            IWM_APMG_RTC_INT_STT_RFKILL);
             iwm_nic_unlock(sc);
+        } else {
+            XYLogE("%s: iwm_nic_lock failed for APMG_PCIDEV_STT/RFKILL\n", __FUNCTION__);
         }
     }
 out:
@@ -502,17 +504,25 @@ iwm_conf_msix_hw(struct iwm_softc *sc, int stopped)
     
     if (!sc->sc_msix) {
         /* Newer chips default to MSIX. */
-        if (sc->sc_mqrx_supported && !stopped && iwm_nic_lock(sc)) {
-            iwm_write_prph(sc, IWM_UREG_CHICK,
-                           IWM_UREG_CHICK_MSI_ENABLE);
-            iwm_nic_unlock(sc);
+        if (sc->sc_mqrx_supported && !stopped) {
+            if (iwm_nic_lock(sc)) {
+                iwm_write_prph(sc, IWM_UREG_CHICK,
+                               IWM_UREG_CHICK_MSI_ENABLE);
+                iwm_nic_unlock(sc);
+            } else {
+                XYLogE("%s: iwm_nic_lock failed (MSI)\n", __FUNCTION__);
+            }
         }
         return;
     }
     
-    if (!stopped && iwm_nic_lock(sc)) {
-        iwm_write_prph(sc, IWM_UREG_CHICK, IWM_UREG_CHICK_MSIX_ENABLE);
-        iwm_nic_unlock(sc);
+    if (!stopped) {
+        if (iwm_nic_lock(sc)) {
+            iwm_write_prph(sc, IWM_UREG_CHICK, IWM_UREG_CHICK_MSIX_ENABLE);
+            iwm_nic_unlock(sc);
+        } else {
+            XYLogE("%s: iwm_nic_lock failed (MSIX)\n", __FUNCTION__);
+        }
     }
     
     /* Disable all interrupts */

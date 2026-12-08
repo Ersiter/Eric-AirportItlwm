@@ -764,8 +764,11 @@ iwm_send_cmd_status(struct iwm_softc *sc, struct iwm_host_cmd *cmd,
         return err;
     
     pkt = cmd->resp_pkt;
-    if (pkt == NULL || (pkt->hdr.flags & IWM_CMD_FAILED_MSK))
+    if (pkt == NULL || (pkt->hdr.flags & IWM_CMD_FAILED_MSK)) {
+        if (pkt != NULL)
+            iwm_free_resp(sc, cmd);
         return EIO;
+    }
     
     resp_len = iwm_rx_packet_payload_len(pkt);
     if (resp_len != sizeof(*resp)) {

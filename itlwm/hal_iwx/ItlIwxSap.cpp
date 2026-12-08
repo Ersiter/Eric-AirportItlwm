@@ -992,7 +992,9 @@ fail_binding:
             sap.phy.id, sap.phy.color));
         cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
-        iwx_send_cmd_pdu(sc, IWX_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        int rbErr = iwx_send_cmd_pdu(sc, IWX_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        if (rbErr)
+            XYLogE("%s: binding rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
 fail_mac:
     {
@@ -1000,10 +1002,16 @@ fail_mac:
         cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-        iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        int rbErr = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        if (rbErr)
+            XYLogE("%s: mac rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
 fail_phy:
-    iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+    {
+        int rbErr = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        if (rbErr)
+            XYLogE("%s: phy rollback failed err=%d\n", __FUNCTION__, rbErr);
+    }
 fail_tsf:
     iwx_sap_free_tsf(sc, sap.tsf_id);
     sap.mac_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
@@ -1063,33 +1071,41 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
         if (client.used)
             iwx_sap_remove_client(sc, client.address,
                 IEEE80211_REASON_ASSOC_LEAVE);
-    sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
-    sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID);
-    sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID);
-    sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID);
+    int firstErr = 0;
+    auto recordErr = [&](int rc, const char *step) {
+        if (rc) {
+            XYLogE("%s: %s failed err=%d\n", __FUNCTION__, step, rc);
+            if (!firstErr)
+                firstErr = rc;
+        }
+    };
+    recordErr(sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0), "remove mcast queue");
+    recordErr(sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID), "remove mgmt queue");
+    recordErr(sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID), "remove mcast sta");
+    recordErr(sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID), "remove bcast sta");
     {
         struct iwx_binding_cmd cmd = {};
         cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
             sap.phy.id, sap.phy.color));
         cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
-        iwx_send_cmd_pdu(sc, IWX_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        recordErr(iwx_send_cmd_pdu(sc, IWX_BINDING_CONTEXT_CMD, 0, sizeof(cmd), &cmd), "remove binding");
     }
     {
         struct iwx_mac_ctx_cmd cmd = {};
         cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-        iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        recordErr(iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd), "remove mac");
     }
-    iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+    recordErr(iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0), "remove phy");
     iwx_sap_free_tsf(sc, sap.tsf_id);
     iwx_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
     sc->sc_pcitag->setProperty("SoftAPBTCoexError",
         iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPState", "STOPPED");
-    return 0;
+    return firstErr;
 }
 
 int

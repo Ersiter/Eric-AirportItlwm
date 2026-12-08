@@ -106,7 +106,7 @@ static int ieeeChanFlag2apple(int flags, int bw)
     return ret;
 }
 
-void AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_len, const struct ether_addr &bssid, uint32_t authtype_lower, uint32_t authtype_upper, uint8_t *key, uint32_t key_len, int key_index)
+IOReturn AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_len, const struct ether_addr &bssid, uint32_t authtype_lower, uint32_t authtype_upper, uint8_t *key, uint32_t key_len, int key_index)
 {
     struct ieee80211com *ic = fHalService->get80211Controller();
     
@@ -160,18 +160,20 @@ void AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_le
         wpa.i_enabled = 1;
         memcpy(ic->ic_psk, key, sizeof(ic->ic_psk));
         ic->ic_flags |= IEEE80211_F_PSK;
-        ieee80211_ioctl_setwpaparms(ic, &wpa);
+        if (ieee80211_ioctl_setwpaparms(ic, &wpa) != 0)
+            return kIOReturnBadArgument;
     }
     if (authtype_upper & (APPLE80211_AUTHTYPE_WPA | APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_SHA256_8021X)) {
         XYLog("%s %d\n", __FUNCTION__, __LINE__);
         wpa.i_akms |= IEEE80211_WPA_AKM_8021X | IEEE80211_WPA_AKM_SHA256_8021X;
         wpa.i_enabled = 1;
-        ieee80211_ioctl_setwpaparms(ic, &wpa);
+        if (ieee80211_ioctl_setwpaparms(ic, &wpa) != 0)
+            return kIOReturnBadArgument;
     }
     
     if (authtype_lower == APPLE80211_AUTHTYPE_SHARED) {
         XYLog("shared key authentication is not supported!\n");
-        return;
+        return kIOReturnUnsupported;
     }
     
     if (authtype_upper == APPLE80211_AUTHTYPE_NONE && authtype_lower == APPLE80211_AUTHTYPE_OPEN) { // Open or WEP Open System
@@ -181,9 +183,11 @@ void AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_le
             nwkey.i_defkid = key_index + 1;
             nwkey.i_key[key_index].i_keylen = (int)key_len;
             nwkey.i_key[key_index].i_keydat = key;
-            ieee80211_ioctl_setnwkeys(ic, &nwkey);
+            if (ieee80211_ioctl_setnwkeys(ic, &nwkey) != 0)
+                return kIOReturnBadArgument;
         }
     }
+    return kIOReturnSuccess;
 }
 
 IOReturn AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
@@ -446,8 +450,10 @@ setCIPHER_KEY(struct apple80211_key *key)
                     return setPTK(key->key, key->key_len);
                 case 0: // GTK
                     return setGTK(key->key, key->key_len, key->key_index, key->key_rsc);
+                default:
+                    XYLogE("%s: unsupported key_flags=0x%x\n", __FUNCTION__, key->key_flags);
+                    return kIOReturnBadArgument;
             }
-            break;
         case APPLE80211_CIPHER_PMK:
         case APPLE80211_CIPHER_MSK:
         case APPLE80211_CIPHER_PMKSA:
@@ -906,7 +912,7 @@ setASSOCIATE(struct apple80211_assoc_data *ad)
         if (rsnRet != kIOReturnSuccess)
             return rsnRet;
 
-        associateSSID(ad->ad_ssid, ad->ad_ssid_len, ad->ad_bssid, ad->ad_auth_lower, ad->ad_auth_upper, ad->ad_key.key, ad->ad_key.key_len, ad->ad_key.key_index);
+        return associateSSID(ad->ad_ssid, ad->ad_ssid_len, ad->ad_bssid, ad->ad_auth_lower, ad->ad_auth_upper, ad->ad_key.key, ad->ad_key.key_len, ad->ad_key.key_index);
     }
     return kIOReturnSuccess;
 }
@@ -1416,10 +1422,15 @@ IOReturn AirportItlwmSkywalkInterface::setWOW_ENABLED(
 
 void AirportItlwmSkywalkInterface::setWoWEnabled(bool enabled)
 {
+    if (fHalService) {
+        IOReturn ret = fHalService->setWowEnabled(enabled);
+        if (ret != kIOReturnSuccess) {
+            XYLogE("%s: setWowEnabled(%d) failed=0x%x\n", __FUNCTION__, enabled, ret);
+            return;
+        }
+    }
     fWowEnabled = enabled;
     fWowConfig.enabled = enabled;
-    if (fHalService)
-        fHalService->setWowEnabled(enabled);
     setProperty("ItlwmWowEnabled", enabled);
 }
 

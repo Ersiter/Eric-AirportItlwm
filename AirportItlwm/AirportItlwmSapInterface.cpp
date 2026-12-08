@@ -970,7 +970,9 @@ AirportItlwmSapInterface::stopHostAP()
     if (!fActive)
         return;
     notifyLink(false);
-    fController->stopSoftAP();
+    IOReturn ret = fController->stopSoftAP();
+    if (ret != kIOReturnSuccess)
+        XYLogE("%s: stopSoftAP failed=0x%x\n", __FUNCTION__, ret);
     fActive = false;
     fStack = nullptr;
 }
@@ -1063,10 +1065,13 @@ AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
         return forwarded;
 
     if (!fPlane) {
+        XYLogE("%s: fPlane is null, dropping Ethernet packet\n", __FUNCTION__);
         mbuf_freem(m);
         return false;
     }
     const bool delivered = fPlane->deliverRx(m);
+    if (!delivered)
+        XYLogE("%s: deliverRx failed\n", __FUNCTION__);
     mbuf_freem(m);
     return delivered;
 }

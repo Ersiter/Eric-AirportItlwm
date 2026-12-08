@@ -609,17 +609,25 @@ fail_binding: {
         const size_t size = isset(sc->sc_enabled_capa,
             IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
             sizeof(cmd) : sizeof(struct iwm_binding_cmd_v1);
-        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
+        int rbErr = iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
+        if (rbErr)
+            XYLogE("%s: binding rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
 fail_mac: {
         struct iwm_mac_ctx_cmd cmd = {};
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
-        iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        int rbErr = iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        if (rbErr)
+            XYLogE("%s: mac rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
 fail_phy:
-    iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
+    {
+        int rbErr = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
+        if (rbErr)
+            XYLogE("%s: phy rollback failed err=%d\n", __FUNCTION__, rbErr);
+    }
 fail_tsf:
     iwm_sap_free_tsf(sc, sap.tsf_id);
     sap.mac_id = sap.tsf_id = UINT8_MAX;
@@ -694,16 +702,24 @@ ItlIwm::iwm_sap_teardown(struct iwm_softc *sc)
         const size_t size = isset(sc->sc_enabled_capa,
             IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
             sizeof(cmd) : sizeof(struct iwm_binding_cmd_v1);
-        iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
+        int tdErr = iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, 0, size, &cmd);
+        if (tdErr)
+            XYLogE("%s: remove binding failed err=%d\n", __FUNCTION__, tdErr);
     }
     {
         struct iwm_mac_ctx_cmd cmd = {};
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
-        iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        int tdErr = iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        if (tdErr)
+            XYLogE("%s: remove mac failed err=%d\n", __FUNCTION__, tdErr);
     }
-    iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
+    {
+        int tdErr = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
+        if (tdErr)
+            XYLogE("%s: remove phy failed err=%d\n", __FUNCTION__, tdErr);
+    }
 
     iwm_sap_free_tsf(sc, sap.tsf_id);
     iwm_sap_reset_soft_state(sc, false);
@@ -1190,24 +1206,37 @@ ItlIwm::iwm_sap_start(struct _ifnet *ifp)
         if (!ni)
             ni = ic->ic_bss ? ieee80211_ref_node(ic->ic_bss) : nullptr;
         if (!ni) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
+            XYLogE("%s: mgtq packet missing node\n", __FUNCTION__);
             mbuf_freem(m);
             continue;
         }
-        if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic))
+        if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic)) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
+            XYLogE("%s: mgtq iwm_tx failed\n", __FUNCTION__);
             ieee80211_release_node(ic, ni);
+        }
     }
     while ((m = ifq_dequeue(&ifp->if_snd)) != nullptr) {
         struct ieee80211_node *ni = nullptr;
         m = ieee80211_encap(ifp, m, &ni);
         if (!m || !ni) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
             if (m)
                 mbuf_freem(m);
             if (ni)
                 ieee80211_release_node(ic, ni);
             continue;
         }
-        if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic))
+        if (that->iwm_tx(sc, m, ni, EDCA_AC_BE, ic)) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
+            XYLogE("%s: data iwm_tx failed\n", __FUNCTION__);
             ieee80211_release_node(ic, ni);
+        }
     }
 }
 

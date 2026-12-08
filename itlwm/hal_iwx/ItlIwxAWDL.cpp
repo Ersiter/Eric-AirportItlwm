@@ -5929,7 +5929,9 @@ iwx_legacy_awdl_context(struct iwx_softc *sc, struct iwx_phy_ctxt *phy, uint8_t 
     if (!err && !status)
         return 0;
     mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-    iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+    int rmErr = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(mac), &mac);
+    if (rmErr)
+        XYLogE("%s: MAC context rollback failed err=%d\n", __FUNCTION__, rmErr);
     return err ? err : EIO;
 }
 
@@ -6536,7 +6538,9 @@ iwx_aux_roc_rm_sta(struct iwx_softc *sc)
     rm.sta_id = IWX_AUX_STA_ID;
     /* Async: called from the notification path. The firmware frees the
      * station's queue with it (new tx API). */
-    iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, IWX_CMD_ASYNC, sizeof(rm), &rm);
+    int err = iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, IWX_CMD_ASYNC, sizeof(rm), &rm);
+    if (err)
+        XYLogE("%s: IWX_REMOVE_STA failed err=%d\n", __FUNCTION__, err);
     sc->sc_aux_roc_sta = 0;
 }
 

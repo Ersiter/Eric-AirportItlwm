@@ -978,6 +978,9 @@ iwm_load_firmware_8000(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
         iwm_write_prph(sc, IWM_RELEASE_CPU_RESET,
                        IWM_RELEASE_CPU_RESET_BIT);
         iwm_nic_unlock(sc);
+    } else {
+        XYLogE("%s: iwm_nic_lock failed releasing CPU reset\n", __FUNCTION__);
+        return EBUSY;
     }
     
     /* load to FW the binary Secured sections of CPU1 */

@@ -178,10 +178,11 @@ bool AirportItlwmSkywalkInterface::deferWCLUserEapol(
 
 void AirportItlwmSkywalkInterface::setWCLNativeLinkReady(bool ready)
 {
-    if (_fCommandGate)
+    if (_fCommandGate &&
         _fCommandGate->runAction(wclUserEapolGated, this,
             reinterpret_cast<void *>(WCL_USER_EAPOL_SET_LINK),
-            reinterpret_cast<void *>(uintptr_t(ready)));
+            reinterpret_cast<void *>(uintptr_t(ready))) != kIOReturnSuccess)
+        XYLogE("%s: runAction failed\n", __FUNCTION__);
 }
 
 void AirportItlwmSkywalkInterface::releaseWCLUserEapol()
@@ -212,9 +213,10 @@ void AirportItlwmSkywalkInterface::releaseWCLUserEapol()
 void AirportItlwmSkywalkInterface::purgeWCLUserEapol()
 {
     if (_fCommandGate) {
-        _fCommandGate->runAction(wclUserEapolGated, this,
-            reinterpret_cast<void *>(WCL_USER_EAPOL_PURGE));
-        return;
+        if (_fCommandGate->runAction(wclUserEapolGated, this,
+                reinterpret_cast<void *>(WCL_USER_EAPOL_PURGE)) == kIOReturnSuccess)
+            return;
+        XYLogE("%s: runAction failed, purging directly\n", __FUNCTION__);
     }
     mbuf_t pkt = wclUserEapolHead;
     wclUserEapolHead = wclUserEapolTail = nullptr;
@@ -264,7 +266,8 @@ void AirportItlwmSkywalkInterface::wclCountryUpdateThread(void *arg, void *)
     auto update = static_cast<CountryUpdate *>(arg);
     // Native country notifications synchronously query WCL. Holding the gate
     // is necessary, but executing on the driver's workloop thread is forbidden.
-    update->gate->runAction(wclCountryUpdateGated, update);
+    if (update->gate->runAction(wclCountryUpdateGated, update) != kIOReturnSuccess)
+        XYLogE("%s: wclCountryUpdateGated runAction failed\n", __FUNCTION__);
     thread_call_free(update->call);
     update->interface->release();
     update->controller->release();
@@ -325,8 +328,9 @@ void AirportItlwmSkywalkInterface::stopWCL()
 {
     rangingCommand(RangingOperation::Stop, nullptr);
     // Pending country tasks must observe shutdown under the same gate.
-    if (_fCommandGate)
-        _fCommandGate->runAction(stopWCLGated, this);
+    if (_fCommandGate &&
+        _fCommandGate->runAction(stopWCLGated, this) != kIOReturnSuccess)
+        XYLogE("%s: stopWCLGated runAction failed\n", __FUNCTION__);
     wclStopping = true;
     if (fHalService) {
         auto ic = fHalService->get80211Controller();
@@ -384,9 +388,10 @@ IOReturn AirportItlwmSkywalkInterface::stopWCLGated(
 
 void AirportItlwmSkywalkInterface::updateWCLLinkQuality(bool force)
 {
-    if (_fCommandGate)
+    if (_fCommandGate &&
         _fCommandGate->runAction(updateWCLLinkQualityGated, this,
-                                reinterpret_cast<void *>(uintptr_t(force)));
+                                 reinterpret_cast<void *>(uintptr_t(force))) != kIOReturnSuccess)
+        XYLogE("%s: updateWCLLinkQualityGated runAction failed\n", __FUNCTION__);
 }
 
 IOReturn AirportItlwmSkywalkInterface::updateWCLLinkQualityGated(
@@ -1654,7 +1659,9 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
     clearWCLSAE(ic);
     clearWCLPMKSA();
     ItlWowRekeyMaterial emptyRekey = {};
-    fHalService->setWowRekeyMaterial(emptyRekey);
+    IOReturn rekeyRet = fHalService->setWowRekeyMaterial(emptyRekey);
+    if (rekeyRet != kIOReturnSuccess)
+        XYLogE("%s: setWowRekeyMaterial(empty) failed=0x%x\n", __FUNCTION__, rekeyRet);
     fWowConfig.rekey = emptyRekey;
     ic->ic_wcl_enterprise = false;
     ic->ic_wcl_enterprise_mode = IEEE80211_WCL_ENTERPRISE_NONE;
@@ -1667,9 +1674,9 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
 
 IOReturn AirportItlwmSkywalkInterface::abortWCLJoin()
 {
-    leaveWCLNetwork();
+    IOReturn ret = leaveWCLNetwork();
     instance->postMessage(this, AirportWCL::JoinAbortComplete, nullptr, 0, true);
-    return kIOReturnSuccess;
+    return ret;
 }
 
 void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
@@ -1707,8 +1714,9 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
     // Serialize only lifecycle notifications; never run synchronous WCL ioctls here.
     if ((code == IEEE80211_EVT_DRIVER_RESET_BEGIN || code == IEEE80211_EVT_DRIVER_READY ||
          code == IEEE80211_EVT_DRIVER_STOPPED) && !instance->getWorkQueue()->inGate()) {
-        _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(12),
-                                 reinterpret_cast<void *>(uintptr_t(code)));
+        if (_fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(12),
+                                     reinterpret_cast<void *>(uintptr_t(code))) != kIOReturnSuccess)
+            XYLogE("%s: wclCommand runAction failed for evt=%d\n", __FUNCTION__, code);
         return;
     }
     ieee80211com *ic = fHalService->get80211Controller();

@@ -294,7 +294,7 @@ public:
     void lidWakeAvailability(bool ready);
     void restoreLidRadio();
 #endif
-    void enableAdapterWhenPowered();
+    IOReturn enableAdapterWhenPowered();
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
     bool wowSession;
