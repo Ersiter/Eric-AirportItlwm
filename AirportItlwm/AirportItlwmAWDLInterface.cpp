@@ -2752,7 +2752,11 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             // Standing listeners without a firmware dwell cap (e.g. BE200 IBSS/GO) do not need
             // artificial 160 TU (163.8 ms) splits that trigger mid-run kDataMarginUs TX stalls.
-            const uint32_t maxDwellTU = (listener && chan == listener && !standingLimit) ?
+            // Conversely, an off-channel ch 6 coex ROC beside a 5 GHz standing listener only
+            // needs the 16 TU AW + margin (<= 32 TU) so it finishes well before slot 9 (ch 44).
+            const bool coexAuxRoc = listener && rxChannel && rxChannel != listener && chan == rxChannel;
+            const uint32_t maxDwellTU = coexAuxRoc ? 32U :
+                (listener && chan == listener && !standingLimit) ?
                 MAX(fListenDwellTU, 512U) : fListenDwellTU;
             uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), maxDwellTU);
             if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
@@ -2783,7 +2787,14 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         }
         uint64_t resumeUs = 0;
         const uint64_t dwellEnd = window.requestUs + uint64_t(window.dwell) * 1024;
-        if (standingLimit && fListenEveryNth == 1 && window.endUs - dwellEnd < (uint64_t)lead) {
+        const bool coexAuxWindow = listener && rxChannel && rxChannel != listener &&
+            window.channel == rxChannel;
+        if (coexAuxWindow && dwellEnd < window.endUs) {
+            // Leave the rest of the ch 6 slot idle so the next listen wakes `lead` before slot 9.
+            resumeUs = window.endUs;
+        }
+        if ((standingLimit || usesRoc(window.channel)) && fListenEveryNth == 1 &&
+            dwellEnd + (uint64_t)lead > window.endUs) {
             const auto next = findListen(window.endUs, window.requestUs);
             if (next.channel && next.txStartUs >= window.endUs && next.requestUs < dwellEnd &&
                 next.requestUs - window.requestUs >= kListenDwellMinTU * 1024) {

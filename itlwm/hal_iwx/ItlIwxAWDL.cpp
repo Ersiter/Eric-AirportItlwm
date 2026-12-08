@@ -954,7 +954,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
         }
         const int generation = sc->sc_generation;
-        err = that->iwx_p2p_roc(sc, chan, dwell_tu, IWX_AWDL_ROC_CH6_COEX);
+        const uint16_t ch6Dwell = MIN(dwell_tu, (uint16_t)32);
+        err = that->iwx_p2p_roc(sc, chan, ch6Dwell, IWX_AWDL_ROC_CH6_COEX);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (sc->sc_listener_stop_pending) {
