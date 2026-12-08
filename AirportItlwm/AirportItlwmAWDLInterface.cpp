@@ -1953,6 +1953,9 @@ maybeListen(uint32_t slotChannel, uint16_t seq)
         ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC;
     if (!associated && !ic->ic_awdl_standalone_roc)
         return;
+    if (!ic->ic_awdl_listener_chan &&
+        (ic->ic_wcl_scan_requested || (ic->ic_flags & IEEE80211_F_BGSCAN)))
+        return;
     unsigned home = associated ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
     if (unsigned forced = awListenChannelOverride())
         slotChannel = forced;
@@ -2872,7 +2875,9 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                 dwell = MIN(dwell, homeTU);
             const uint64_t dwellEnd = now + (uint64_t)dwell * 1024;
             const uint8_t previousListener = ic->ic_awdl_listener_chan;
-            const int err = that->startListen(chan, dwell, home, true);
+            const bool scanYield = !previousListener &&
+                (ic->ic_wcl_scan_requested || (ic->ic_flags & IEEE80211_F_BGSCAN));
+            const int err = scanYield ? EBUSY : that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
                 that->fListenNextEndUs != end || that->fListenNextChan != chan ||
                 that->fListenNextTxStartUs != txStart || that->fListenNextResumeUs != resumeUs)
@@ -2901,17 +2906,23 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = dwellEnd;
                 }
-            } else if (end && !huntGap && (err == EBUSY || err == EAGAIN)) {
-                // A previous ROC can still be waiting for its END notification.
-                const uint64_t retryTU = ic->ic_awdl_listener_dwell_limit_tu ? 1 : 4;
-                const uint64_t retry = hostUs() + retryTU * 1024;
-                if (retry + kListenDwellMinTU * 1024 <= end) {
-                    --that->fListenSlot;
-                    uint64_t abs;
-                    nanoseconds_to_absolutetime(retry * 1000, &abs);
-                    timer->wakeAtTime(abs);
-                    that->fListenAlignedAtUs = retry;
-                    return;
+            } else if (!scanYield && end && !huntGap && (err == EBUSY || err == EAGAIN)) {
+                const bool hardScanBusy = err == EBUSY &&
+                    (ic->ic_awdl_listener_stage == 8 || ic->ic_awdl_listener_stage == 11 ||
+                     ic->ic_awdl_listener_stage == 13 || ic->ic_wcl_scan_requested ||
+                     (ic->ic_flags & IEEE80211_F_BGSCAN));
+                if (!hardScanBusy) {
+                    // A previous ROC can still be waiting for its END notification.
+                    const uint64_t retryTU = ic->ic_awdl_listener_dwell_limit_tu ? 1 : 4;
+                    const uint64_t retry = hostUs() + retryTU * 1024;
+                    if (retry + kListenDwellMinTU * 1024 <= end) {
+                        --that->fListenSlot;
+                        uint64_t abs;
+                        nanoseconds_to_absolutetime(retry * 1000, &abs);
+                        timer->wakeAtTime(abs);
+                        that->fListenAlignedAtUs = retry;
+                        return;
+                    }
                 }
             }
         }

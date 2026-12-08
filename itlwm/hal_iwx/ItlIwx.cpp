@@ -16863,6 +16863,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_p2p_mac = 0;
     sc->sc_p2p_promisc = 0;
     sc->sc_p2p_ext_disc = 0;
+    sc->sc_p2p_handle_addr = 0;
     sc->sc_p2p_bound = 0;
     sc->sc_p2p_sta = 0;
     sc->sc_p2p_queue = 0;

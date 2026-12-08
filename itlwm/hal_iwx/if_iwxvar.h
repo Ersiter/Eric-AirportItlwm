@@ -1134,6 +1134,7 @@ struct iwx_softc {
 	int sc_p2p_mac;
 	int sc_p2p_promisc;	/* IN_PROMISC currently set on the P2P MAC */
 	int sc_p2p_ext_disc;	/* is_disc_extended currently set on the P2P MAC */
+	int sc_p2p_handle_addr;	/* synthetic handle MAC currently set on the P2P MAC */
 	int sc_p2p_bound;
 	int sc_p2p_sta;
 	int sc_p2p_queue;

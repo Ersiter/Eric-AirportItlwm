@@ -3751,6 +3751,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
         if (kind == IWX_AWDL_ROC_CH6_COEX) {
             const int generation = sc->sc_generation;
             if (!sc->sc_p2p_mac || !sc->sc_p2p_promisc || sc->sc_p2p_ext_disc ||
+                !sc->sc_p2p_handle_addr ||
                 (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen)) {
                 err = iwx_mld_p2p_mac_cmd(sc,
                     sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY : IWX_FW_CTXT_ACTION_ADD,
@@ -3762,6 +3763,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
                 sc->sc_p2p_mac = 1;
                 sc->sc_p2p_promisc = 1;
                 sc->sc_p2p_ext_disc = 0;
+                sc->sc_p2p_handle_addr = 1;
                 sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
             }
             return iwx_mld_aux_sta_add(sc, true);
@@ -4275,16 +4277,17 @@ iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
     if (err)
         return err;
 
-    if (sc->sc_p2p_mac) {
+    if (sc->sc_p2p_mac && (!sc->sc_p2p_handle_addr || sc->sc_awdl_discovery_stage == 2)) {
         const bool staAssociated = sc->sc_ic.ic_state == IEEE80211_S_RUN;
         const bool wantExtDisc = sc->sc_listener_go && !staAssociated;
         const bool wantP2pPromisc = wantGoPromisc && !staAssociated &&
             sc->sc_awdl_discovery_stage == 2 && sc->sc_listener_phy_owned &&
             sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id;
-        if (sc->sc_p2p_promisc != wantP2pPromisc || sc->sc_p2p_ext_disc != wantExtDisc) {
+        if (sc->sc_p2p_promisc != wantP2pPromisc || sc->sc_p2p_ext_disc != wantExtDisc ||
+            sc->sc_p2p_handle_addr != (wantExtDisc ? 1 : 0)) {
             ItlIwx *that = container_of(sc, ItlIwx, com);
             err = that->iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
-                wantP2pPromisc, wantExtDisc);
+                wantP2pPromisc, wantExtDisc, wantExtDisc);
             if (generation != sc->sc_generation)
                 return ENXIO;
             if (err)
@@ -4293,6 +4296,7 @@ iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
                 sc->sc_ic.ic_awdl_promisc_changes++;
             sc->sc_p2p_promisc = wantP2pPromisc;
             sc->sc_p2p_ext_disc = wantExtDisc;
+            sc->sc_p2p_handle_addr = wantExtDisc ? 1 : 0;
         }
     }
     return 0;
@@ -4478,7 +4482,8 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     const bool wantExtDisc = sc->sc_listener_go && !staAssociated;
     if (!sc->sc_p2p_mac || sc->sc_p2p_addr_gen != sc->sc_ic.ic_awdl_addr_gen ||
         sc->sc_p2p_promisc != wantPromisc ||
-        sc->sc_p2p_ext_disc != wantExtDisc) {
+        sc->sc_p2p_ext_disc != wantExtDisc ||
+        sc->sc_p2p_handle_addr != (wantExtDisc ? 1 : 0)) {
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
             IWX_FW_CTXT_ACTION_ADD, wantPromisc, wantExtDisc);
         if (generation != sc->sc_generation)
@@ -4489,6 +4494,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         sc->sc_p2p_addr_gen = sc->sc_ic.ic_awdl_addr_gen;
         sc->sc_p2p_promisc = wantPromisc;
         sc->sc_p2p_ext_disc = wantExtDisc;
+        sc->sc_p2p_handle_addr = wantExtDisc ? 1 : 0;
     }
 
     struct iwx_mld_link_config_cmd link = {};
@@ -5296,8 +5302,10 @@ fail:
             sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
             cleanup = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
                 sc->sc_p2p_promisc, false);
-            if (!cleanup)
+            if (!cleanup) {
                 sc->sc_p2p_ext_disc = 0;
+                sc->sc_p2p_handle_addr = 0;
+            }
         }
         if (!cleanup && queue_added && generation == sc->sc_generation) {
             cleanup = iwx_mld_queue_cmd(sc, 1U << mgmtSta,
@@ -5527,6 +5535,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
             if (err)
                 return err;
             sc->sc_p2p_ext_disc = 0;
+            sc->sc_p2p_handle_addr = 0;
         }
         if (!sc->sc_listener_phy_owned)
             return 0;
@@ -6126,7 +6135,8 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
     const bool wantPromisc = ic->ic_awdl_addr_gen != 0;
     if (!sc->sc_p2p_mac ||
         (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen) ||
-        sc->sc_p2p_promisc != wantPromisc || sc->sc_p2p_ext_disc) {
+        sc->sc_p2p_promisc != wantPromisc || sc->sc_p2p_ext_disc ||
+        sc->sc_p2p_handle_addr) {
         stage = sc->sc_p2p_mac ? 9 : 4;
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
             IWX_FW_CTXT_ACTION_ADD, wantPromisc, false);
@@ -6144,6 +6154,7 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
         sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
         sc->sc_p2p_promisc = wantPromisc;
         sc->sc_p2p_ext_disc = 0;
+        sc->sc_p2p_handle_addr = 0;
     }
     if (!sc->sc_p2p_queue) {
         stage = 7;
@@ -6209,7 +6220,7 @@ iwx_mld_p2p_stop(struct iwx_softc *sc)
             return ENXIO;
         if (err)
             return err;
-        sc->sc_p2p_mac = sc->sc_p2p_promisc = sc->sc_p2p_ext_disc = 0;
+        sc->sc_p2p_mac = sc->sc_p2p_promisc = sc->sc_p2p_ext_disc = sc->sc_p2p_handle_addr = 0;
         sc->sc_p2p_addr_gen = 0;
     }
     sc->sc_p2p_roc_chan = 0;
