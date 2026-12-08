@@ -349,6 +349,35 @@ iwm_rx_rx_phy_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     memcpy(&sc->sc_last_phy_info, phy_info, sizeof(sc->sc_last_phy_info));
 }
 
+static bool
+iwm_rx_validate_mpdu_len(struct ieee80211com *ic, mbuf_t m, size_t len,
+    size_t max_payload)
+{
+    if (ic->ic_opmode == IEEE80211_M_MONITOR) {
+        /* Allow control frames in monitor mode. */
+        if (len < sizeof(struct ieee80211_frame_cts)) {
+            ic->ic_stats.is_rx_tooshort++;
+            if (IC2IFP(ic)->netStat)
+                IC2IFP(ic)->netStat->inputErrors++;
+            mbuf_freem(m);
+            return false;
+        }
+    } else if (len < sizeof(struct ieee80211_frame)) {
+        ic->ic_stats.is_rx_tooshort++;
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
+        mbuf_freem(m);
+        return false;
+    }
+    if (len > max_payload) {
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
+        mbuf_freem(m);
+        return false;
+    }
+    return true;
+}
+
 void ItlIwm::
 iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             size_t maxlen, struct mbuf_list *ml)
@@ -371,25 +400,8 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     phy_info = &sc->sc_last_phy_info;
     rx_res = (struct iwm_rx_mpdu_res_start *)pktdata;
     len = le16toh(rx_res->byte_count);
-    if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        /* Allow control frames in monitor mode. */
-        if (len < sizeof(struct ieee80211_frame_cts)) {
-            ic->ic_stats.is_rx_tooshort++;
-            IC2IFP(ic)->netStat->inputErrors++;
-            mbuf_freem(m);
-            return;
-        }
-    } else if (len < sizeof(struct ieee80211_frame)) {
-        ic->ic_stats.is_rx_tooshort++;
-        IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
+    if (!iwm_rx_validate_mpdu_len(ic, m, len, maxlen - sizeof(*rx_res)))
         return;
-    }
-    if (len > maxlen - sizeof(*rx_res)) {
-        IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
-        return;
-    }
     
     if (phy_info->cfg_phy_cnt > 20) {
         if (IC2IFP(ic)->netStat)
@@ -886,25 +898,8 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     }
     
     len = le16toh(desc->mpdu_len);
-    if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        /* Allow control frames in monitor mode. */
-        if (len < sizeof(struct ieee80211_frame_cts)) {
-            ic->ic_stats.is_rx_tooshort++;
-            IC2IFP(ic)->netStat->inputErrors++;
-            mbuf_freem(m);
-            return;
-        }
-    } else if (len < sizeof(struct ieee80211_frame)) {
-        ic->ic_stats.is_rx_tooshort++;
-        IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
+    if (!iwm_rx_validate_mpdu_len(ic, m, len, maxlen - sizeof(*desc)))
         return;
-    }
-    if (len > maxlen - sizeof(*desc)) {
-        IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
-        return;
-    }
     
     //    m->m_data = pktdata + sizeof(*desc);
     //    m->m_pkthdr.len = m->m_len = len;

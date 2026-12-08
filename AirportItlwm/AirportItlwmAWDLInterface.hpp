@@ -507,6 +507,8 @@ private:
     };
     uint8_t fAwdlTrafficMask;
     IOReturn setAwdlTrafficReason(uint8_t reason, bool active);
+    template <typename Arg>
+    bool withAWDLGate(Arg *d, IOReturn (AirportItlwmAWDLInterface::*method)(Arg *), IOReturn *result);
     uint64_t fCallCount;
 };
 

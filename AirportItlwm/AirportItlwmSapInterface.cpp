@@ -665,41 +665,36 @@ AirportItlwmSapInterface::setSTA_AUTHORIZE(apple80211_sta_authorize_data *data)
 }
 
 IOReturn
-AirportItlwmSapInterface::setSTA_DISASSOCIATE(apple80211_sta_disassoc_data *data)
+AirportItlwmSapInterface::disconnectSoftAPStation(
+    apple80211_sta_disassoc_data *data, uint8_t subtype, uint16_t defaultReason)
 {
     if (!data)
         return kIOReturnBadArgument;
     return withGate([&]() -> IOReturn {
         if (!fStack)
             return kIOReturnBadArgument;
+        const uint16_t reason = data->reason ? data->reason : defaultReason;
         struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
         if (ni) {
-            IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DISASSOC,
-                data->reason ? data->reason : IEEE80211_REASON_ASSOC_LEAVE);
+            IEEE80211_SEND_MGMT(fStack, ni, subtype, reason);
             ieee80211_node_leave(fStack, ni);
         }
-        return fController->removeSoftAPStation(data->address.octet,
-            data->reason ? data->reason : IEEE80211_REASON_ASSOC_LEAVE);
+        return fController->removeSoftAPStation(data->address.octet, reason);
     });
+}
+
+IOReturn
+AirportItlwmSapInterface::setSTA_DISASSOCIATE(apple80211_sta_disassoc_data *data)
+{
+    return disconnectSoftAPStation(data, IEEE80211_FC0_SUBTYPE_DISASSOC,
+        IEEE80211_REASON_ASSOC_LEAVE);
 }
 
 IOReturn
 AirportItlwmSapInterface::setSTA_DEAUTH(apple80211_sta_disassoc_data *data)
 {
-    if (!data)
-        return kIOReturnBadArgument;
-    return withGate([&]() -> IOReturn {
-        if (!fStack)
-            return kIOReturnBadArgument;
-        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-        if (ni) {
-            IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
-                data->reason ? data->reason : IEEE80211_REASON_AUTH_LEAVE);
-            ieee80211_node_leave(fStack, ni);
-        }
-        return fController->removeSoftAPStation(data->address.octet,
-            data->reason ? data->reason : IEEE80211_REASON_AUTH_LEAVE);
-    });
+    return disconnectSoftAPStation(data, IEEE80211_FC0_SUBTYPE_DEAUTH,
+        IEEE80211_REASON_AUTH_LEAVE);
 }
 
 IOReturn
@@ -791,6 +786,17 @@ AirportItlwmSapInterface::setSOFTAP_TRIGGER_CSA(
 }
 
 IOReturn
+AirportItlwmSapInterface::applySoftAPBeaconIe(const ItlSapIeUpdate &update)
+{
+    if (update.length > sizeof(fIe))
+        return kIOReturnBadArgument;
+    fIeLength = update.length;
+    memcpy(fIe, update.bytes, update.length);
+    return fActive ? fController->configureSoftAP(ItlSapSetBeaconIe, &update) :
+        kIOReturnSuccess;
+}
+
+IOReturn
 AirportItlwmSapInterface::setSOFTAP_WIFI_NETWORK_INFO_IE(
     apple80211_softap_wifi_network_info *data)
 {
@@ -812,12 +818,7 @@ AirportItlwmSapInterface::setSOFTAP_WIFI_NETWORK_INFO_IE(
         memcpy(ie, data, sizeof(*data));
         update.length = 6 + sizeof(*data);
     }
-    if (update.length > sizeof(fIe))
-        return kIOReturnBadArgument;
-    fIeLength = update.length;
-    memcpy(fIe, update.bytes, update.length);
-    return fActive ? fController->configureSoftAP(ItlSapSetBeaconIe, &update) :
-        kIOReturnSuccess;
+    return applySoftAPBeaconIe(update);
 }
 
 IOReturn
@@ -837,12 +838,7 @@ AirportItlwmSapInterface::setSOFTAP_EXTENDED_CAPABILITIES_IE(
         update.bytes[1] = sizeof(data->bytes) - 2;
         memcpy(update.bytes + 2, data->bytes, sizeof(data->bytes) - 2);
     }
-    if (update.length > sizeof(fIe))
-        return kIOReturnBadArgument;
-    fIeLength = update.length;
-    memcpy(fIe, update.bytes, update.length);
-    return fActive ? fController->configureSoftAP(ItlSapSetBeaconIe, &update) :
-        kIOReturnSuccess;
+    return applySoftAPBeaconIe(update);
 }
 
 IOReturn

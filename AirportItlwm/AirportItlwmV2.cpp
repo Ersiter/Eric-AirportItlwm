@@ -1393,31 +1393,27 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
     IOReturn ret = kIOReturnOutputSuccess;
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     
-    if (fHalService->get80211Controller()->ic_state != IEEE80211_S_RUN || ifp->if_snd.queue == NULL) {
+    auto dropPacket = [&](bool shouldFree) -> UInt32 {
         if (ifp->netStat)
             ifp->netStat->outputErrors++;
-        if (m && mbuf_type(m) != MBUF_TYPE_FREE)
+        if (shouldFree && m && mbuf_type(m) != MBUF_TYPE_FREE)
             freePacket(m);
         return kIOReturnOutputDropped;
-    }
+    };
+
+    if (fHalService->get80211Controller()->ic_state != IEEE80211_S_RUN || ifp->if_snd.queue == NULL)
+        return dropPacket(true);
     if (m == NULL) {
         XYLog("%s m==NULL!!\n", __FUNCTION__);
-        if (ifp->netStat)
-            ifp->netStat->outputErrors++;
-        return kIOReturnOutputDropped;
+        return dropPacket(false);
     }
-    if (!(mbuf_flags(m) & MBUF_PKTHDR) ){
+    if (!(mbuf_flags(m) & MBUF_PKTHDR)) {
         XYLog("%s pkthdr is NULL!!\n", __FUNCTION__);
-        if (ifp->netStat)
-            ifp->netStat->outputErrors++;
-        freePacket(m);
-        return kIOReturnOutputDropped;
+        return dropPacket(true);
     }
     if (mbuf_type(m) == MBUF_TYPE_FREE) {
         XYLog("%s mbuf is FREE!!\n", __FUNCTION__);
-        if (ifp->netStat)
-            ifp->netStat->outputErrors++;
-        return kIOReturnOutputDropped;
+        return dropPacket(false);
     }
     size_t len = mbuf_len(m);
     ether_header_t *eh = (ether_header_t *)mbuf_data(m);
@@ -1427,12 +1423,8 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
         if (dump)
             IOFree((void*)dump, 3 * len + 1);
     }
-    if (!ifp->if_snd.queue->lockEnqueue(m)) {
-        if (ifp->netStat)
-            ifp->netStat->outputErrors++;
-        freePacket(m);
-        ret = kIOReturnOutputDropped;
-    }
+    if (!ifp->if_snd.queue->lockEnqueue(m))
+        ret = dropPacket(true);
     (*ifp->if_start)(ifp);
     return ret;
 }
@@ -1886,78 +1878,66 @@ IOReturn AirportItlwm::
 setPOWER(OSObject *object,
                          struct apple80211_power_data *pd)
 {
-#ifdef AIRPORT_WCL
     if (!pd)
         return kIOReturnError;
     IOLog("itlwm: setPOWER: num_radios[%d]  power_state(0:%u  1:%u  2:%u  3:%u)\n", pd->num_radios, pd->power_state[0], pd->power_state[1], pd->power_state[2], pd->power_state[3]);
     IOReturn ret = kIOReturnSuccess;
     if (pd->num_radios > 0) {
-        bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
-        if (pd->power_state[0] == 0) {
-            power_state = 0;
+        struct ieee80211com *ic = fHalService->get80211Controller();
 #ifdef AIRPORT_WCL
-            __atomic_add_fetch(&radioOffGeneration, 1U, __ATOMIC_RELEASE);
+        bool isRunning = (ic->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
+        const unsigned long offState = kPowerStateOff;
+        const unsigned long onState = kPowerStateOn;
+#else
+        bool isRunning = (ic->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) != 0;
+        const unsigned long offState = 1;
+        const unsigned long onState = 2;
 #endif
+        if (pd->power_state[0] == 0) {
+#ifdef AIRPORT_WCL
+            power_state = 0;
+            __atomic_add_fetch(&radioOffGeneration, 1U, __ATOMIC_RELEASE);
             if (fAWDLIf)
                 fAWDLIf->stopForPowerOff();
-            fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
-            enableAwaitingPowerOn = false;
-            IOReturn pmRet = changePowerStateToPriv(kPowerStateOff);
-            if (pmRet != kIOReturnSuccess) {
-                XYLogE("%s: changePowerStateToPriv(Off) failed=0x%x\n", __FUNCTION__, pmRet);
-                ret = pmRet;
-            }
-            if (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
-                net80211_ifstats(fHalService->get80211Controller());
-                disableAdapter(bsdInterface);
-            }
-        } else {
-            IOReturn pmRet = changePowerStateToPriv(kPowerStateOn);
-            if (pmRet != kIOReturnSuccess) {
-                XYLogE("%s: changePowerStateToPriv(On) failed=0x%x\n", __FUNCTION__, pmRet);
-                ret = pmRet;
-            }
-            if (!isRunning) {
-                IOReturn enRet = enableAdapterWhenPowered();
-                if (enRet != kIOReturnSuccess)
-                    ret = enRet;
-            }
-        }
-        power_state = (pd->power_state[0]);
-    }
-
-    return ret;
-#else
-    if (!pd)
-        return kIOReturnError;
-    IOLog("itlwm: setPOWER: num_radios[%d]  power_state(0:%u  1:%u  2:%u  3:%u)\n", pd->num_radios, pd->power_state[0], pd->power_state[1], pd->power_state[2], pd->power_state[3]);
-    IOReturn ret = kIOReturnSuccess;
-    if (pd->num_radios > 0) {
-        bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) != 0;
-        if (pd->power_state[0] == 0) {
-            enableAwaitingPowerOn = false;
-            IOReturn pmRet = changePowerStateToPriv(1);
-            if (pmRet != kIOReturnSuccess)
-                ret = pmRet;
-            if (isRunning) {
-                net80211_ifstats(fHalService->get80211Controller());
-                disableAdapter(bsdInterface);
-            }
-        } else {
-            IOReturn pmRet = changePowerStateToPriv(2);
-            if (pmRet != kIOReturnSuccess)
-                ret = pmRet;
-            if (!isRunning) {
-                IOReturn enRet = enableAdapterWhenPowered();
-                if (enRet != kIOReturnSuccess)
-                    ret = enRet;
-            }
-        }
-        power_state = (pd->power_state[0]);
-    }
-
-    return ret;
+            ic->ic_wcl_mac_reconfig = false;
 #endif
+            enableAwaitingPowerOn = false;
+            IOReturn pmRet = changePowerStateToPriv(offState);
+            if (pmRet != kIOReturnSuccess) {
+#ifdef AIRPORT_WCL
+                XYLogE("%s: changePowerStateToPriv(Off) failed=0x%x\n", __FUNCTION__, pmRet);
+#endif
+                ret = pmRet;
+            }
+#ifdef AIRPORT_WCL
+            if (ic->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
+                net80211_ifstats(ic);
+                disableAdapter(bsdInterface);
+            }
+#else
+            if (isRunning) {
+                net80211_ifstats(ic);
+                disableAdapter(bsdInterface);
+            }
+#endif
+        } else {
+            IOReturn pmRet = changePowerStateToPriv(onState);
+            if (pmRet != kIOReturnSuccess) {
+#ifdef AIRPORT_WCL
+                XYLogE("%s: changePowerStateToPriv(On) failed=0x%x\n", __FUNCTION__, pmRet);
+#endif
+                ret = pmRet;
+            }
+            if (!isRunning) {
+                IOReturn enRet = enableAdapterWhenPowered();
+                if (enRet != kIOReturnSuccess)
+                    ret = enRet;
+            }
+        }
+        power_state = (pd->power_state[0]);
+    }
+
+    return ret;
 }
 
 SInt32 AirportItlwm::apple80211_ioctl(IO80211SkywalkInterface *interface,unsigned long cmd,void *data, bool b1, bool b2)

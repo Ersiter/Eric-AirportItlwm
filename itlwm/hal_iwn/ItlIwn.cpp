@@ -2977,6 +2977,33 @@ iwn_ampdu_tx_done(struct iwn_softc *sc, struct iwn_tx_ring *txq,
     iwn_clear_oactive(sc, txq);
 }
 
+static bool
+iwn_tx_stat_valid(struct iwn_softc *sc, uint8_t qid, size_t len,
+    size_t stat_size, uint8_t nframes, size_t agg_entry_size,
+    const char *caller)
+{
+    uint32_t ssn;
+
+    if (stat_size > len) {
+        XYLogE("%s: short tx_stat len=%zu\n", caller, len);
+        return false;
+    }
+    if (nframes < 1 || nframes > IWN_AMPDU_MAX) {
+        XYLogE("%s: invalid nframes=%u\n", caller, nframes);
+        return false;
+    }
+    if (qid < sc->first_agg_txq && nframes > 1) {
+        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", caller, qid);
+        return false;
+    }
+    if (qid >= sc->first_agg_txq &&
+        stat_size + sizeof(ssn) + nframes * agg_entry_size > len) {
+        XYLogE("%s: truncated agg tx_stat len=%zu\n", caller, len);
+        return false;
+    }
+    return true;
+}
+
 /*
  * Process a TX_DONE firmware notification.  Unfortunately, the 4965AGN
  * and 5000 adapters have different incompatible TX status formats.
@@ -3003,23 +3030,9 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         len, BUS_DMASYNC_POSTREAD);
 
     /* Sanity checks. */
-    if (sizeof(*stat) > len) {
-        XYLogE("%s: short tx_stat len=%zu\n", __FUNCTION__, len);
+    if (!iwn_tx_stat_valid(sc, desc->qid, len, sizeof(*stat),
+            stat->nframes, sizeof(stat->stat), __FUNCTION__))
         return;
-    }
-    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX) {
-        XYLogE("%s: invalid nframes=%u\n", __FUNCTION__, stat->nframes);
-        return;
-    }
-    if (desc->qid < sc->first_agg_txq && stat->nframes > 1) {
-        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", __FUNCTION__, desc->qid);
-        return;
-    }
-    if (desc->qid >= sc->first_agg_txq && sizeof(*stat) + sizeof(ssn) +
-        stat->nframes * sizeof(stat->stat) > len) {
-        XYLogE("%s: truncated agg tx_stat len=%zu\n", __FUNCTION__, len);
-        return;
-    }
 
     if (desc->qid < sc->first_agg_txq) {
         /* XXX 4965 does not report byte count */
@@ -3064,23 +3077,9 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         sizeof (*stat), BUS_DMASYNC_POSTREAD);
 
     /* Sanity checks. */
-    if (sizeof(*stat) > len) {
-        XYLogE("%s: short tx_stat len=%zu\n", __FUNCTION__, len);
+    if (!iwn_tx_stat_valid(sc, desc->qid, len, sizeof(*stat),
+            stat->nframes, sizeof(stat->stat), __FUNCTION__))
         return;
-    }
-    if (stat->nframes < 1 || stat->nframes > IWN_AMPDU_MAX) {
-        XYLogE("%s: invalid nframes=%u\n", __FUNCTION__, stat->nframes);
-        return;
-    }
-    if (desc->qid < sc->first_agg_txq && stat->nframes > 1) {
-        XYLogE("%s: agg tx_stat on non-agg qid=%u\n", __FUNCTION__, desc->qid);
-        return;
-    }
-    if (desc->qid >= sc->first_agg_txq && sizeof(*stat) + sizeof(ssn) +
-        stat->nframes * sizeof(stat->stat) > len) {
-        XYLogE("%s: truncated agg tx_stat len=%zu\n", __FUNCTION__, len);
-        return;
-    }
 
     /* If this was not an aggregated frame, complete it now. */
     if (desc->qid < sc->first_agg_txq) {

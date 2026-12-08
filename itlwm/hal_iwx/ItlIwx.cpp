@@ -400,22 +400,7 @@ detach(IOPCIDevice *device)
     iwx_dma_contig_free(&com.ctxt_info_dma);
 #ifdef AIRPORT_VTD
     iwx_ctxt_info_free_fw_img(sc);
-    iwx_ctxt_info_free_paging(sc);
-    iwx_dma_contig_free(&sc->prph_info_dma);
-    iwx_dma_contig_free(&sc->prph_scratch_dma);
-    iwx_dma_contig_free(&sc->iml_dma);
-    iwx_free_pnvm_dma(sc);
-    sc->sc_mld_link_active = 0;
-    sc->sc_mld_phy_active = 0;
-    sc->sc_mld_active_links = 0;
-    sc->sc_mld_primary_link = 0;
-    sc->sc_mld_sta_mask = 0;
-    sc->sc_mld_active_sta_mask = 0;
-    sc->sc_mld_emlsr_active = 0;
-    sc->sc_mld_txq_tidmask = 0;
-    iwx_dma_contig_free(&sc->fw_mon);
-    if (sc->sc_dmat)
-        sc->sc_dmat->reclaim();
+    iwx_free_gen3_fw_and_mld_state(sc, true);
 #endif
     if (sc->sc_ifattach_done) {
         sc->sc_ifattach_done = false;
@@ -5306,13 +5291,19 @@ iwx_stop_device(struct iwx_softc *sc)
     iwx_enable_rfkill_int(sc);
     iwx_check_rfkill(sc);
 
+    sc->sc_aux_roc_fail_streak = 0;
+    iwx_free_gen3_fw_and_mld_state(sc, false);
+}
+
+void ItlIwx::
+iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc, bool free_fw_mon)
+{
     iwx_ctxt_info_free_paging(sc);
     /* free gen3 devices related firmware DMA resource */
     iwx_dma_contig_free(&sc->prph_info_dma);
     iwx_dma_contig_free(&sc->prph_scratch_dma);
     iwx_dma_contig_free(&sc->iml_dma);
     iwx_free_pnvm_dma(sc);
-    sc->sc_aux_roc_fail_streak = 0;
     sc->sc_mld_link_active = 0;
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 0;
@@ -5321,8 +5312,11 @@ iwx_stop_device(struct iwx_softc *sc)
     sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_emlsr_active = 0;
     sc->sc_mld_txq_tidmask = 0;
+    if (free_fw_mon)
+        iwx_dma_contig_free(&sc->fw_mon);
 #ifdef AIRPORT_VTD
-    sc->sc_dmat->reclaim();
+    if (sc->sc_dmat)
+        sc->sc_dmat->reclaim();
 #endif
 }
 

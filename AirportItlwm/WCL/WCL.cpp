@@ -76,6 +76,19 @@ enum { WCL_USER_EAPOL_DEFER, WCL_USER_EAPOL_SET_LINK, WCL_USER_EAPOL_TAKE, WCL_U
 // scans every channel, 6 GHz included, which takes longer than that; end earlier and keep what was heard.
 static constexpr uint32_t WCL_SCAN_TIMEOUT_MS = 14000;
 
+static void drainWCLUserEapolQueue(mbuf_t &head, mbuf_t &tail, uint32_t &count)
+{
+    mbuf_t packet = head;
+    head = tail = nullptr;
+    count = 0;
+    while (packet) {
+        mbuf_t next = mbuf_nextpkt(packet);
+        mbuf_setnextpkt(packet, nullptr);
+        mbuf_freem(packet);
+        packet = next;
+    }
+}
+
 IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
     OSObject *, void *arg0, void *arg1, void *arg2, void *arg3)
 {
@@ -115,17 +128,9 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
                 return kIOReturnSuccess;
             self->wclNativeLinkReady = uintptr_t(arg2) != 0;
             self->wclUserEapolReady = false;
-            if (!self->wclNativeLinkReady) {
-                mbuf_t packet = self->wclUserEapolHead;
-                self->wclUserEapolHead = self->wclUserEapolTail = nullptr;
-                self->wclUserEapolCount = 0;
-                while (packet) {
-                    mbuf_t next = mbuf_nextpkt(packet);
-                    mbuf_setnextpkt(packet, nullptr);
-                    mbuf_freem(packet);
-                    packet = next;
-                }
-            }
+            if (!self->wclNativeLinkReady)
+                drainWCLUserEapolQueue(self->wclUserEapolHead,
+                    self->wclUserEapolTail, self->wclUserEapolCount);
             return kIOReturnSuccess;
         case WCL_USER_EAPOL_TAKE: {
             auto batch = static_cast<mbuf_t *>(arg2);
@@ -145,19 +150,11 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
             }
             return kIOReturnSuccess;
         }
-        case WCL_USER_EAPOL_PURGE: {
-            mbuf_t packet = self->wclUserEapolHead;
-            self->wclUserEapolHead = self->wclUserEapolTail = nullptr;
-            self->wclUserEapolCount = 0;
+        case WCL_USER_EAPOL_PURGE:
             self->wclNativeLinkReady = self->wclUserEapolReady = false;
-            while (packet) {
-                mbuf_t next = mbuf_nextpkt(packet);
-                mbuf_setnextpkt(packet, nullptr);
-                mbuf_freem(packet);
-                packet = next;
-            }
+            drainWCLUserEapolQueue(self->wclUserEapolHead,
+                self->wclUserEapolTail, self->wclUserEapolCount);
             return kIOReturnSuccess;
-        }
     }
     return kIOReturnUnsupported;
 }

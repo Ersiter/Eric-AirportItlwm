@@ -85,6 +85,8 @@ private:
     bool applyMulticastFilter();
     IOReturn startHostAP(apple80211_network_data *);
     void stopHostAP();
+    IOReturn disconnectSoftAPStation(apple80211_sta_disassoc_data *, uint8_t, uint16_t);
+    IOReturn applySoftAPBeaconIe(const ItlSapIeUpdate &);
     template <typename Fn>
     IOReturn withGate(Fn &&fn);
 

@@ -1880,9 +1880,7 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
         /* process an A-MSDU subframe */
         if (mbuf_len(m) < ETHER_HDR_LEN + LLC_SNAPFRAMELEN &&
             mbuf_pullup(&m, ETHER_HDR_LEN + LLC_SNAPFRAMELEN)) {
-            ic->ic_stats.is_rx_decap++;
-            ml_purge(&subframes);
-            return;
+            goto fail;
         }
         eh = mtod(m, struct ether_header *);
         /* examine 802.3 header */
@@ -1890,10 +1888,7 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
         if (len < LLC_SNAPFRAMELEN) {
             DPRINTF(("A-MSDU subframe too short (%d)\n", len));
             /* stop processing A-MSDU subframes */
-            ic->ic_stats.is_rx_decap++;
-            ml_purge(&subframes);
-            mbuf_freem(m);
-            return;
+            goto fail;
         }
         llc = (struct llc *)&eh[1];
         /* Examine the 802.2 LLC header after the A-MSDU header. */
@@ -1915,18 +1910,12 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
         if (len > mbuf_pkthdr_len(m)) {
             /* stop processing A-MSDU subframes */
             DPRINTF(("A-MSDU subframe too long (%d)\n", len));
-            ic->ic_stats.is_rx_decap++;
-            ml_purge(&subframes);
-            mbuf_freem(m);
-            return;
+            goto fail;
         }
         
         if (ieee80211_amsdu_decap_validate(ic, m, ni)) {
             /* stop processing A-MSDU subframes */
-            ic->ic_stats.is_rx_decap++;
-            ml_purge(&subframes);
-            mbuf_freem(m);
-            return;
+            goto fail;
         }
         
         if (len == mbuf_pkthdr_len(m)) {
@@ -1938,10 +1927,7 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
         mbuf_split(m, len, MBUF_DONTWAIT, &n);
         if (n == NULL) {
             /* stop processing A-MSDU subframes */
-            ic->ic_stats.is_rx_decap++;
-            ml_purge(&subframes);
-            mbuf_freem(m);
-            return;
+            goto fail;
         }
         
         ml_enqueue(&subframes, m);
@@ -1956,6 +1942,13 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
         ieee80211_enqueue_data(ic, n, ni, mcast, ml);
     
     mbuf_freem(m);
+    return;
+
+fail:
+    ic->ic_stats.is_rx_decap++;
+    ml_purge(&subframes);
+    if (m != NULL)
+        mbuf_freem(m);
 }
 
 /*

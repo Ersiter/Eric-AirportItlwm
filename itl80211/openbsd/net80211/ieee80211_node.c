@@ -2757,7 +2757,6 @@ ieee80211_mld_active_node(struct ieee80211com *ic)
 	return ic->ic_bss;
 }
 
-#ifdef AIRPORT_WCL
 /* Multi-link association needs an eligible AKM and verified MLD addresses. */
 const char *
 ieee80211_mlo_unusable_reason(struct ieee80211com *ic,
@@ -2790,7 +2789,6 @@ ieee80211_mlo_downgrade(struct ieee80211com *ic, const char *reason)
 	memset(ic->ic_wcl_peer_mld_addr, 0, sizeof(ic->ic_wcl_peer_mld_addr));
 	ieee80211_mld_clear_links(ic);
 }
-#endif
 
 int
 ieee80211_mld_discover_links(struct ieee80211com *ic,
