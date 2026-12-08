@@ -16284,14 +16284,11 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc)
     struct iwx_lari_config_change_cmd cmd{};
     cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
     cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
-    if (lariVer >= 12)
-        cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
-    const size_t cmdLen = lariVer >= 12 ? sizeof(cmd) :
-        offsetof(struct iwx_lari_config_change_cmd, oem_11be_allow_bitmap);
+    cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
 
     const int err = iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
-        0, cmdLen, &cmd);
+        0, sizeof(cmd), &cmd);
     if (err)
         XYLogE("%s: LARI_CONFIG_CHANGE (ver=%u) failed (error %d)\n",
             DEVNAME(sc), lariVer, err);

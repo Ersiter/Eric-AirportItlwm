@@ -565,14 +565,19 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
                 const bool lowLatency = memcmp(subhdr + 14, kLlwSnap, sizeof(kLlwSnap)) == 0;
                 const size_t payloadOffset = lowLatency ? 22 : 30;
                 const size_t consumed = 14 + sublen;
-                const bool validAwdlData = subhdr[22] == 0x03 &&
-                    (subhdr[23] == 0x00 || subhdr[23] == 0x04) &&
-                    subhdr[26] == 0x00 && subhdr[27] == 0x00;
-                if (lowLatency ? !llwIf :
-                    (sublen < 16 || memcmp(subhdr + 14, kSnap, sizeof(kSnap)) ||
-                     subhdr[20] != 0x08 || subhdr[21] != 0x00 ||
-                     mbuf_copydata(m, offset + 22, 8, subhdr + 22) != 0 ||
-                     !validAwdlData)) {
+                bool validSubframe = !lowLatency;
+                if (lowLatency) {
+                    validSubframe = (llwIf != nullptr);
+                } else {
+                    validSubframe = sublen >= 16 &&
+                        memcmp(subhdr + 14, kSnap, sizeof(kSnap)) == 0 &&
+                        subhdr[20] == 0x08 && subhdr[21] == 0x00 &&
+                        mbuf_copydata(m, offset + 22, 8, subhdr + 22) == 0 &&
+                        subhdr[22] == 0x03 &&
+                        (subhdr[23] == 0x00 || subhdr[23] == 0x04) &&
+                        subhdr[26] == 0x00 && subhdr[27] == 0x00;
+                }
+                if (!validSubframe) {
                     fDataRxBad++;
                     offset += (consumed + 3) & ~size_t(3);
                     continue;
