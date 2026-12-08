@@ -1588,6 +1588,12 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
 IOReturn
 ItlIwx::stopSoftAP()
 {
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(owner)->stopSoftAP();
+            });
+    }
     const int err = iwx_sap_teardown(&com);
     return sapIOReturn(err);
 }
@@ -1597,6 +1603,13 @@ ItlIwx::configureSoftAP(ItlSapAction action, const void *data)
 {
     if (!data)
         return kIOReturnBadArgument;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *owner, void *act, void *d, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(owner)->configureSoftAP(
+                    *static_cast<ItlSapAction *>(act), d);
+            }, &action, const_cast<void *>(data));
+    }
     if (!com.sc_sap.stack)
         return kIOReturnNotReady;
     switch (action) {

@@ -48,17 +48,17 @@ void ifq_set_maxlen(struct _ifqueue *ifq, uint32_t maxLen)
 
 void ifq_set_oactive(struct _ifqueue *ifq)
 {
-    ifq->ifq_oactive = 1;
+    __atomic_store_n(&ifq->ifq_oactive, 1, __ATOMIC_SEQ_CST);
 }
 
 unsigned int ifq_is_oactive(struct _ifqueue *ifq)
 {
-    return ifq->ifq_oactive;
+    return __atomic_load_n(&ifq->ifq_oactive, __ATOMIC_SEQ_CST);
 }
 
 void ifq_clr_oactive(struct _ifqueue *ifq)
 {
-    ifq->ifq_oactive = 0;
+    __atomic_store_n(&ifq->ifq_oactive, 0, __ATOMIC_SEQ_CST);
 }
 
 mbuf_t ifq_dequeue(struct _ifqueue *ifq)

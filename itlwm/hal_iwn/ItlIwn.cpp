@@ -928,8 +928,16 @@ iwn_init_task(void *arg1)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwn_softc *sc = (struct iwn_softc *)arg1;
-    struct _ifnet *ifp = &sc->sc_ic.ic_if;
     ItlIwn *that = container_of(sc, ItlIwn, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwn_init_task(a);
+                return kIOReturnSuccess;
+            }, arg1);
+        return;
+    }
+    struct _ifnet *ifp = &sc->sc_ic.ic_if;
     int s;
 
 //    rw_enter_write(&sc->sc_rwlock);

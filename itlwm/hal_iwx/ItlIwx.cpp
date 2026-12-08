@@ -4473,6 +4473,16 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
     ring->awdl_tx_backpressure = false;
     ring->cur = 0;
     ring->tail = 0;
+    if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
+        (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
+        sc->qfullmsk.empty() && ifq_is_oactive(&sc->sc_ic.ic_if.if_snd)) {
+        ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+        (*sc->sc_ic.ic_if.if_start)(&sc->sc_ic.ic_if);
+#ifdef __PRIVATE_SPI__
+        if (sc->sc_ic.ic_if.iface)
+            sc->sc_ic.ic_if.iface->signalOutputThread();
+#endif
+    }
 }
 
 void ItlIwx::
@@ -4596,8 +4606,18 @@ iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
     if (ring->qid != IWX_INVALID_QUEUE) {
         sc->qfullmsk.clear(ring->qid);
         sc->sc_tx_timer[ring->qid] = 0;
-        if (sc->qfullmsk.empty())
+        if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
+            (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
+            sc->qfullmsk.empty() && ifq_is_oactive(&sc->sc_ic.ic_if.if_snd)) {
             ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+            (*sc->sc_ic.ic_if.if_start)(&sc->sc_ic.ic_if);
+#ifdef __PRIVATE_SPI__
+            if (sc->sc_ic.ic_if.iface)
+                sc->sc_ic.ic_if.iface->signalOutputThread();
+#endif
+        } else if (sc->qfullmsk.empty()) {
+            ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+        }
     }
     ring->qid = IWX_INVALID_QUEUE;
     ring->hi_mark = 0;
@@ -13338,6 +13358,14 @@ iwx_scan_abort_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
     ItlIwx *that = container_of(sc, ItlIwx, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwx_scan_abort_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     int s = splnet();
     if ((sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_SCAN_ABORTING)) ||
@@ -17037,44 +17065,54 @@ iwx_watchdog(struct _ifnet *ifp)
                 return kIOReturnSuccess;
             }, sc);
 #endif
-    for (int qid = 0; qid < nitems(sc->sc_tx_timer); qid++) {
-        if (sc->sc_tx_timer[qid] == 0)
-            continue;
-        const bool paused = iwx_txq_held(sc, qid);
-        if (paused) {
-            ifp->if_timer = 1;
-            continue;
-        }
-        if (--sc->sc_tx_timer[qid] == 0) {
-            XYLogE("%s: device timeout on queue %d\n", DEVNAME(sc), qid);
+    bool txTimedOut = false;
+    that->getMainCommandGate()->runAction(
+        [](OSObject *, void *arg, void *timedOutPtr, void *, void *) -> IOReturn {
+            auto *sc = static_cast<struct iwx_softc *>(arg);
+            auto *that = container_of(sc, ItlIwx, com);
+            auto *ifp = &sc->sc_ic.ic_if;
+            auto *timedOut = static_cast<bool *>(timedOutPtr);
+            if (sc->sc_flags & IWX_FLAG_SHUTDOWN)
+                return kIOReturnSuccess;
+            for (int qid = 0; qid < nitems(sc->sc_tx_timer); qid++) {
+                if (sc->sc_tx_timer[qid] == 0)
+                    continue;
+                const bool paused = iwx_txq_held(sc, qid);
+                if (paused) {
+                    ifp->if_timer = 1;
+                    continue;
+                }
+                if (--sc->sc_tx_timer[qid] == 0) {
+                    XYLogE("%s: device timeout on queue %d\n", DEVNAME(sc), qid);
 #ifdef AIRPORT_WCL
-            iwx_record_diagnostic(sc, "tx-queue-timeout", __FUNCTION__, __LINE__,
-                ETIMEDOUT, 0, -1, -1, nullptr, qid);
+                    iwx_record_diagnostic(sc, "tx-queue-timeout", __FUNCTION__, __LINE__,
+                        ETIMEDOUT, 0, -1, -1, nullptr, qid);
 #endif
 #ifdef IWX_DEBUG
-            int i;
-
-            /* Dump driver status (TX and RX rings) while we're here. */
-            XYLog("driver status:\n");
-            for (i = 0; i < IWX_MAX_QUEUES; i++) {
-                struct iwx_tx_ring *ring = &sc->txq[i];
-                XYLog("  tx ring %2d: qid=%-2d cur=%-3d "
-                      "queued=%-3d\n",
-                      i, ring->qid, ring->cur, ring->queued);
-            }
-            XYLog("  rx ring: cur=%d\n", sc->rxq.cur);
-            XYLog("  802.11 state %s\n",
-                  ieee80211_state_name[sc->sc_ic.ic_state]);
-
-            that->iwx_nic_error(sc);
+                    XYLog("driver status:\n");
+                    for (int i = 0; i < IWX_MAX_QUEUES; i++) {
+                        struct iwx_tx_ring *ring = &sc->txq[i];
+                        XYLog("  tx ring %2d: qid=%-2d cur=%-3d "
+                              "queued=%-3d\n",
+                              i, ring->qid, ring->cur, ring->queued);
+                    }
+                    XYLog("  rx ring: cur=%d\n", sc->rxq.cur);
+                    XYLog("  802.11 state %s\n",
+                          ieee80211_state_name[sc->sc_ic.ic_state]);
+                    that->iwx_nic_error(sc);
 #endif
-            if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
-                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-            ifp->netStat->outputErrors++;
-            return;
-        }
-        ifp->if_timer = 1;
-    }
+                    if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
+                        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                    ifp->netStat->outputErrors++;
+                    *timedOut = true;
+                    return kIOReturnSuccess;
+                }
+                ifp->if_timer = 1;
+            }
+            return kIOReturnSuccess;
+        }, sc, &txTimedOut);
+    if (txTimedOut)
+        return;
 
     const uint64_t nowUS = iwx_uptime_us();
     if (sc->sc_listener_stop_pending || sc->sc_mld_roc_cancel_fails ||
@@ -20832,6 +20870,14 @@ iwx_mcc_task(void *arg)
 {
     auto sc = static_cast<struct iwx_softc *>(arg);
     auto that = container_of(sc, ItlIwx, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwx_mcc_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct _ifnet *ifp = &sc->sc_ic.ic_if;
     char mcc[3];
     uint8_t sourceId;

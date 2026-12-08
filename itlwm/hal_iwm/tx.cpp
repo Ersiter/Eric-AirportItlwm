@@ -213,6 +213,16 @@ iwm_reset_tx_ring(struct iwm_softc *sc, struct iwm_tx_ring *ring)
 //    bus_dmamap_sync(sc->sc_dmat, ring->desc_dma.map, 0,
 //        ring->desc_dma.size, BUS_DMASYNC_PREWRITE);
     sc->qfullmsk &= ~(1 << ring->qid);
+    if (!(sc->sc_flags & IWM_FLAG_SHUTDOWN) &&
+        (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
+        sc->qfullmsk == 0 && ifq_is_oactive(&sc->sc_ic.ic_if.if_snd)) {
+        ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
+        (*sc->sc_ic.ic_if.if_start)(&sc->sc_ic.ic_if);
+#ifdef __PRIVATE_SPI__
+        if (sc->sc_ic.ic_if.iface)
+            sc->sc_ic.ic_if.iface->signalOutputThread();
+#endif
+    }
     /* 7000 family NICs are locked while commands are in progress. */
     if (ring->qid == sc->cmdqid && ring->queued > 0) {
         if (sc->sc_device_family == IWM_DEVICE_FAMILY_7000

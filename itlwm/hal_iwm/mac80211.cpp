@@ -2938,6 +2938,14 @@ iwm_awdl_ba_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_awdl_ba_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = sc->sc_awdl_node;
     const size_t replyLen = sizeof(struct ieee80211_frame) + 9;
@@ -3316,6 +3324,14 @@ iwm_awdl_stop_task(void *arg)
 {
     auto *sc = static_cast<struct iwm_softc *>(arg);
     auto *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_awdl_stop_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     const int generation = sc->sc_generation;
     if (!sc->sc_awdl_stopping || (sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR)))
         return;
@@ -4418,6 +4434,14 @@ iwm_newstate_task(void *psc)
 {
     struct iwm_softc *sc = (struct iwm_softc *)psc;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_newstate_task(a);
+                return kIOReturnSuccess;
+            }, psc);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     enum ieee80211_state nstate = sc->ns_nstate;
     enum ieee80211_state ostate = ic->ic_state;
@@ -5017,7 +5041,7 @@ iwm_init(struct _ifnet *ifp)
      * ieee80211_begin_scan() ends up scheduling iwm_newstate_task().
      * Wait until the transition to SCAN state has completed.
      */
-    do {
+    while (ic->ic_state != IEEE80211_S_SCAN) {
         err = tsleep_nsec(&ic->ic_state, PCATCH, "iwminit",
                           SEC_TO_NSEC(1));
         if (generation != sc->sc_generation)
@@ -5027,7 +5051,7 @@ iwm_init(struct _ifnet *ifp)
             iwm_stop(ifp);
             return err;
         }
-    } while (ic->ic_state != IEEE80211_S_SCAN);
+    }
 #ifdef AIRPORT_WCL
     if (ic->ic_event_handler)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_READY, NULL);
@@ -6683,6 +6707,14 @@ iwm_init_task(void *arg1)
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)arg1;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_init_task(a);
+                return kIOReturnSuccess;
+            }, arg1);
+        return;
+    }
     struct _ifnet *ifp = &sc->sc_ic.ic_if;
     int s = splnet();
     int generation = sc->sc_generation;
@@ -6752,6 +6784,14 @@ iwm_mac_ctxt_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_mac_ctxt_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
     int err, s = splnet();
@@ -6778,9 +6818,17 @@ void ItlIwm::
 iwm_chan_ctxt_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
+    ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_chan_ctxt_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
     int err, s = splnet();
     
     if (sc->sc_flags & IWM_FLAG_SHUTDOWN ||
@@ -6814,6 +6862,14 @@ iwm_ba_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_ba_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
     int s = splnet();

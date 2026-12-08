@@ -366,26 +366,42 @@ AirportItlwmSapInterface::getOP_MODE(apple80211_opmode_data *data)
     return kIOReturnSuccess;
 }
 
+template <typename Fn>
+IOReturn
+AirportItlwmSapInterface::withGate(Fn &&fn)
+{
+    IOCommandGate *gate = fController ? fController->getCommandGate() : nullptr;
+    IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
+    if (!gate || (loop && loop->inGate()))
+        return fn();
+    return gate->runAction(
+        [](OSObject *, void *ctx, void *, void *, void *) -> IOReturn {
+            return (*static_cast<Fn *>(ctx))();
+        }, &fn);
+}
+
 IOReturn
 AirportItlwmSapInterface::getSTATION_LIST(apple80211_sta_data *data)
 {
     if (!data)
         return kIOReturnBadArgument;
-    memset(data, 0, sizeof(*data));
-    data->version = APPLE80211_VERSION;
-    if (!fStack)
+    return withGate([&]() -> IOReturn {
+        memset(data, 0, sizeof(*data));
+        data->version = APPLE80211_VERSION;
+        if (!fStack)
+            return kIOReturnSuccess;
+        struct ieee80211_node *ni;
+        RB_FOREACH(ni, ieee80211_tree, &fStack->ic_tree) {
+            if (!stationVisible(ni) ||
+                data->num_stations >= APPLE80211_MAX_STATIONS)
+                continue;
+            auto &station = data->station_list[data->num_stations++];
+            station.version = APPLE80211_VERSION;
+            memcpy(&station.sta_mac, ni->ni_macaddr, sizeof(station.sta_mac));
+            station.sta_rssi = -(IWX_MIN_DBM - ni->ni_rssi);
+        }
         return kIOReturnSuccess;
-    struct ieee80211_node *ni;
-    RB_FOREACH(ni, ieee80211_tree, &fStack->ic_tree) {
-        if (!stationVisible(ni) ||
-            data->num_stations >= APPLE80211_MAX_STATIONS)
-            continue;
-        auto &station = data->station_list[data->num_stations++];
-        station.version = APPLE80211_VERSION;
-        memcpy(&station.sta_mac, ni->ni_macaddr, sizeof(station.sta_mac));
-        station.sta_rssi = -(IWX_MIN_DBM - ni->ni_rssi);
-    }
-    return kIOReturnSuccess;
+    });
 }
 
 IOReturn
@@ -393,25 +409,27 @@ AirportItlwmSapInterface::getSTA_IE_LIST(apple80211_sta_ie_data *data)
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!fStack)
-        return kIOReturnNotReady;
-    struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-    if (!ni)
-        return kIOReturnNotFound;
-    data->version = APPLE80211_VERSION;
-    data->ie_len = 0;
-    memset(data->ie, 0, sizeof(data->ie));
-    const uint8_t *source = ni->ni_assoc_rsne;
-    size_t length = ni->ni_assoc_rsne_len;
-    if (!length && ni->ni_rsnie_tlv_len) {
-        source = ni->ni_rsnie_tlv;
-        length = ni->ni_rsnie_tlv_len;
-    }
-    if (length > sizeof(data->ie))
-        length = sizeof(data->ie);
-    memcpy(data->ie, source, length);
-    data->ie_len = (uint32_t)length;
-    return kIOReturnSuccess;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnNotReady;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
+        if (!ni)
+            return kIOReturnNotFound;
+        data->version = APPLE80211_VERSION;
+        data->ie_len = 0;
+        memset(data->ie, 0, sizeof(data->ie));
+        const uint8_t *source = ni->ni_assoc_rsne;
+        size_t length = ni->ni_assoc_rsne_len;
+        if (!length && ni->ni_rsnie_tlv_len) {
+            source = ni->ni_rsnie_tlv;
+            length = ni->ni_rsnie_tlv_len;
+        }
+        if (length > sizeof(data->ie))
+            length = sizeof(data->ie);
+        memcpy(data->ie, source, length);
+        data->ie_len = (uint32_t)length;
+        return kIOReturnSuccess;
+    });
 }
 
 IOReturn
@@ -419,23 +437,25 @@ AirportItlwmSapInterface::getKEY_RSC(apple80211_key *data)
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!fStack)
-        return kIOReturnNotReady;
-    struct ieee80211_key *key = nullptr;
-    if (data->key_flags & APPLE80211_KEY_FLAG_MULTICAST) {
-        if (data->key_index >= nitems(fStack->ic_nw_keys))
-            return kIOReturnBadArgument;
-        key = &fStack->ic_nw_keys[data->key_index];
-    } else {
-        struct ieee80211_node *ni =
-            ieee80211_find_node(fStack, data->key_ea.octet);
-        if (!ni)
-            return kIOReturnNotFound;
-        key = &ni->ni_pairwise_key;
-    }
-    data->key_rsc_len = MIN((uint32_t)8, (uint32_t)sizeof(data->key_rsc));
-    memcpy(data->key_rsc, &key->k_rsc[0], data->key_rsc_len);
-    return kIOReturnSuccess;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnNotReady;
+        struct ieee80211_key *key = nullptr;
+        if (data->key_flags & APPLE80211_KEY_FLAG_MULTICAST) {
+            if (data->key_index >= nitems(fStack->ic_nw_keys))
+                return kIOReturnBadArgument;
+            key = &fStack->ic_nw_keys[data->key_index];
+        } else {
+            struct ieee80211_node *ni =
+                ieee80211_find_node(fStack, data->key_ea.octet);
+            if (!ni)
+                return kIOReturnNotFound;
+            key = &ni->ni_pairwise_key;
+        }
+        data->key_rsc_len = MIN((uint32_t)8, (uint32_t)sizeof(data->key_rsc));
+        memcpy(data->key_rsc, &key->k_rsc[0], data->key_rsc_len);
+        return kIOReturnSuccess;
+    });
 }
 
 IOReturn
@@ -443,16 +463,18 @@ AirportItlwmSapInterface::getSTA_STATS(apple80211_sta_stats_data *data)
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!fStack)
-        return kIOReturnNotReady;
-    const ether_addr address = data->address;
-    memset(data, 0, sizeof(*data));
-    data->version = 1;
-    data->address = address;
-    struct ieee80211_node *ni = ieee80211_find_node(fStack, address.octet);
-    if (!ni)
-        return kIOReturnNotFound;
-    return kIOReturnSuccess;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnNotReady;
+        const ether_addr address = data->address;
+        memset(data, 0, sizeof(*data));
+        data->version = 1;
+        data->address = address;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, address.octet);
+        if (!ni)
+            return kIOReturnNotFound;
+        return kIOReturnSuccess;
+    });
 }
 
 IOReturn
@@ -541,57 +563,59 @@ AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
 {
     if (!data || data->key_len > sizeof(data->key))
         return kIOReturnBadArgument;
-    if (!fStack)
-        return kIOReturnNotReady;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnNotReady;
 
-    const bool isMulticast = (data->key_flags & APPLE80211_KEY_FLAG_MULTICAST) != 0;
-    if (isMulticast && data->key_index >= nitems(fStack->ic_nw_keys))
-        return kIOReturnBadArgument;
-    struct ieee80211_node *ni = fStack->ic_bss;
-    if (!isMulticast)
-        ni = ieee80211_find_node(fStack, data->key_ea.octet);
-    if (!ni)
-        return kIOReturnNotFound;
+        const bool isMulticast = (data->key_flags & APPLE80211_KEY_FLAG_MULTICAST) != 0;
+        if (isMulticast && data->key_index >= nitems(fStack->ic_nw_keys))
+            return kIOReturnBadArgument;
+        struct ieee80211_node *ni = fStack->ic_bss;
+        if (!isMulticast)
+            ni = ieee80211_find_node(fStack, data->key_ea.octet);
+        if (!ni)
+            return kIOReturnNotFound;
 
-    ItlSapKey key = {};
-    key.cipher = data->key_cipher_type;
-    key.flags = data->key_flags;
-    key.index = data->key_index;
-    key.length = data->key_len;
-    key.rxSequence = 0;
-    key.txSequence = 0;
-    memcpy(key.address, &data->key_ea, sizeof(key.address));
-    memcpy(key.key, data->key, key.length);
-    if (data->key_rsc_len)
-        for (unsigned i = 0; i < MIN(data->key_rsc_len, 8U); ++i)
-            key.rxSequence |= ((uint64_t)data->key_rsc[i]) << (8U * i);
-    key.valid = true;
+        ItlSapKey key = {};
+        key.cipher = data->key_cipher_type;
+        key.flags = data->key_flags;
+        key.index = data->key_index;
+        key.length = data->key_len;
+        key.rxSequence = 0;
+        key.txSequence = 0;
+        memcpy(key.address, &data->key_ea, sizeof(key.address));
+        memcpy(key.key, data->key, key.length);
+        if (data->key_rsc_len)
+            for (unsigned i = 0; i < MIN(data->key_rsc_len, 8U); ++i)
+                key.rxSequence |= ((uint64_t)data->key_rsc[i]) << (8U * i);
+        key.valid = true;
 
-    IOReturn result = fController->installSoftAPKey(key, false);
-    if (result != kIOReturnSuccess)
+        IOReturn result = fController->installSoftAPKey(key, false);
+        if (result != kIOReturnSuccess)
+            return result;
+
+        struct ieee80211_key *slot = isMulticast ?
+            &fStack->ic_nw_keys[key.index] : &ni->ni_pairwise_key;
+        ieee80211_delete_key(fStack, ni, slot);
+        memset(slot, 0, sizeof(*slot));
+        slot->k_id = key.index;
+        slot->k_len = key.length;
+        slot->k_cipher = key.cipher == APPLE80211_CIPHER_AES_CCM ?
+            IEEE80211_CIPHER_CCMP : IEEE80211_CIPHER_TKIP;
+        slot->k_flags = isMulticast ? IEEE80211_KEY_GROUP : 0;
+        if (key.flags & APPLE80211_KEY_FLAG_TX)
+            slot->k_flags |= IEEE80211_KEY_TX;
+        memcpy(slot->k_key, key.key, key.length);
+        slot->k_rsc[0] = key.rxSequence;
+        slot->k_tsc = key.txSequence;
+        result = ieee80211_set_key(fStack, ni, slot) == 0 ?
+            kIOReturnSuccess : kIOReturnError;
+        if (result != kIOReturnSuccess)
+            fController->installSoftAPKey(key, true);
+        else if (isMulticast)
+            fStack->ic_def_txkey = key.index;
         return result;
-
-    struct ieee80211_key *slot = isMulticast ?
-        &fStack->ic_nw_keys[key.index] : &ni->ni_pairwise_key;
-    ieee80211_delete_key(fStack, ni, slot);
-    memset(slot, 0, sizeof(*slot));
-    slot->k_id = key.index;
-    slot->k_len = key.length;
-    slot->k_cipher = key.cipher == APPLE80211_CIPHER_AES_CCM ?
-        IEEE80211_CIPHER_CCMP : IEEE80211_CIPHER_TKIP;
-    slot->k_flags = isMulticast ? IEEE80211_KEY_GROUP : 0;
-    if (key.flags & APPLE80211_KEY_FLAG_TX)
-        slot->k_flags |= IEEE80211_KEY_TX;
-    memcpy(slot->k_key, key.key, key.length);
-    slot->k_rsc[0] = key.rxSequence;
-    slot->k_tsc = key.txSequence;
-    result = ieee80211_set_key(fStack, ni, slot) == 0 ?
-        kIOReturnSuccess : kIOReturnError;
-    if (result != kIOReturnSuccess)
-        fController->installSoftAPKey(key, true);
-    else if (isMulticast)
-        fStack->ic_def_txkey = key.index;
-    return result;
+    });
 }
 
 IOReturn
@@ -621,49 +645,61 @@ AirportItlwmSapInterface::setHOST_AP_MODE(apple80211_network_data *data)
 IOReturn
 AirportItlwmSapInterface::setSTA_AUTHORIZE(apple80211_sta_authorize_data *data)
 {
-    if (!data || !fStack)
+    if (!data)
         return kIOReturnBadArgument;
-    struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-    if (!ni)
-        return kIOReturnNotFound;
-    ni->ni_port_valid = data->authorized != 0;
-    if (ni->ni_port_valid)
-        ni->ni_flags |= IEEE80211_NODE_TXRXPROT;
-    else
-        ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
-    return data->authorized ?
-        fController->addSoftAPStation(data->address.octet, ni->ni_associd) :
-        kIOReturnSuccess;
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnBadArgument;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
+        if (!ni)
+            return kIOReturnNotFound;
+        ni->ni_port_valid = data->authorized != 0;
+        if (ni->ni_port_valid)
+            ni->ni_flags |= IEEE80211_NODE_TXRXPROT;
+        else
+            ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
+        return data->authorized ?
+            fController->addSoftAPStation(data->address.octet, ni->ni_associd) :
+            kIOReturnSuccess;
+    });
 }
 
 IOReturn
 AirportItlwmSapInterface::setSTA_DISASSOCIATE(apple80211_sta_disassoc_data *data)
 {
-    if (!data || !fStack)
+    if (!data)
         return kIOReturnBadArgument;
-    struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-    if (ni) {
-        IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DISASSOC,
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnBadArgument;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
+        if (ni) {
+            IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DISASSOC,
+                data->reason ? data->reason : IEEE80211_REASON_ASSOC_LEAVE);
+            ieee80211_node_leave(fStack, ni);
+        }
+        return fController->removeSoftAPStation(data->address.octet,
             data->reason ? data->reason : IEEE80211_REASON_ASSOC_LEAVE);
-        ieee80211_node_leave(fStack, ni);
-    }
-    return fController->removeSoftAPStation(data->address.octet,
-        data->reason ? data->reason : IEEE80211_REASON_ASSOC_LEAVE);
+    });
 }
 
 IOReturn
 AirportItlwmSapInterface::setSTA_DEAUTH(apple80211_sta_disassoc_data *data)
 {
-    if (!data || !fStack)
+    if (!data)
         return kIOReturnBadArgument;
-    struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
-    if (ni) {
-        IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
+    return withGate([&]() -> IOReturn {
+        if (!fStack)
+            return kIOReturnBadArgument;
+        struct ieee80211_node *ni = ieee80211_find_node(fStack, data->address.octet);
+        if (ni) {
+            IEEE80211_SEND_MGMT(fStack, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
+                data->reason ? data->reason : IEEE80211_REASON_AUTH_LEAVE);
+            ieee80211_node_leave(fStack, ni);
+        }
+        return fController->removeSoftAPStation(data->address.octet,
             data->reason ? data->reason : IEEE80211_REASON_AUTH_LEAVE);
-        ieee80211_node_leave(fStack, ni);
-    }
-    return fController->removeSoftAPStation(data->address.octet,
-        data->reason ? data->reason : IEEE80211_REASON_AUTH_LEAVE);
+    });
 }
 
 IOReturn

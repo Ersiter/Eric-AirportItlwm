@@ -1135,6 +1135,14 @@ iwm_scan_abort_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
     ItlIwm *that = container_of(sc, ItlIwm, com);
+    if (!that->getMainWorkLoop()->inGate()) {
+        that->getMainCommandGate()->runAction(
+            [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+                iwm_scan_abort_task(a);
+                return kIOReturnSuccess;
+            }, arg);
+        return;
+    }
     struct ieee80211com *ic = &sc->sc_ic;
     int s = splnet();
     if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) ||

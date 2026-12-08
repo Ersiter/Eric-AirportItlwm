@@ -1281,9 +1281,18 @@ IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits o
     if (!ifq_empty(&ifp->if_snd))
         (*ifp->if_start)(ifp);
     const uint32_t capacity = ifp->if_snd.queue->getCapacity();
-    const uint32_t queued = ifq_len(&ifp->if_snd);
-    if (ifq_is_oactive(&ifp->if_snd) || queued >= capacity)
-        return kIOReturnNoResources;
+    uint32_t queued = ifq_len(&ifp->if_snd);
+    if (ifq_is_oactive(&ifp->if_snd) || queued >= capacity) {
+        if (queued >= capacity && !ifq_is_oactive(&ifp->if_snd))
+            ifq_set_oactive(&ifp->if_snd);
+        (*ifp->if_start)(ifp);
+        queued = ifq_len(&ifp->if_snd);
+        if (ifq_is_oactive(&ifp->if_snd) || queued >= capacity) {
+            if (!ifq_is_oactive(&ifp->if_snd) && queued < capacity)
+                return kIOReturnSuccess;
+            return kIOReturnNoResources;
+        }
+    }
     const uint32_t count = MIN(32U, capacity - queued);
     if (interface->dequeueOutputPackets(count, &m) != kIOReturnSuccess || !m)
         return kIOReturnSuccess;
@@ -1300,6 +1309,8 @@ IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits o
     (*ifp->if_start)(ifp);
     if (ifq_is_oactive(&ifp->if_snd))
         return kIOReturnNoResources;
+    if (ret != kIOReturnSuccess && !ifq_is_oactive(&ifp->if_snd) && ifq_len(&ifp->if_snd) < capacity)
+        return kIOReturnSuccess;
     return ret;
 #else
     if (ifq_is_oactive(&ifp->if_snd))

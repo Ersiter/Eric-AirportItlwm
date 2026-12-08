@@ -196,14 +196,41 @@ getMainWorkLoop()
 void ItlHalService::
 wakeupOn(void *ident)
 {
-//    XYLog("%s\n", __FUNCTION__);
+    lck_mtx_lock(this->inner_lock);
     wakeup(ident);
+    lck_mtx_unlock(this->inner_lock);
+    if (this->mainCommandGate && this->mainWorkLoop) {
+        if (this->mainWorkLoop->inGate()) {
+            this->mainCommandGate->commandWakeup(ident);
+        } else {
+            this->mainCommandGate->runAction(
+                [](OSObject *, void *gate, void *id, void *, void *) -> IOReturn {
+                    static_cast<IOCommandGate *>(gate)->commandWakeup(id);
+                    return kIOReturnSuccess;
+                }, this->mainCommandGate, ident);
+        }
+    }
 }
 
 int ItlHalService::
 tsleep_nsec(void *ident, int priority, const char *wmesg, uint64_t nsecs)
 {
-//    XYLog("%s %s\n", __FUNCTION__, wmesg);
+    if (this->mainWorkLoop && this->mainWorkLoop->inGate() && this->mainCommandGate) {
+        const uint32_t inter = (priority & PCATCH) ? THREAD_INTERRUPTIBLE : THREAD_UNINT;
+        int res;
+        if (nsecs == UINT64_MAX) {
+            res = this->mainCommandGate->commandSleep(ident, inter);
+        } else {
+            AbsoluteTime deadline = 0;
+            uint64_t absDelta = 0;
+            nanoseconds_to_absolutetime(nsecs, &absDelta);
+            clock_absolutetime_interval_to_deadline(absDelta,
+                reinterpret_cast<uint64_t *>(&deadline));
+            res = this->mainCommandGate->commandSleep(ident, deadline, inter);
+        }
+        return res == THREAD_AWAKENED ? 0 :
+            (res == THREAD_TIMED_OUT ? EWOULDBLOCK : EINTR);
+    }
     struct timespec ts;
     int err;
     lck_mtx_lock(this->inner_lock);

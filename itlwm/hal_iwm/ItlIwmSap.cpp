@@ -1000,14 +1000,29 @@ fail_stack:
 IOReturn
 ItlIwm::stopSoftAP()
 {
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwm *>(owner)->stopSoftAP();
+            });
+    }
     return sapIOReturn(iwm_sap_teardown(&com));
 }
 
 IOReturn
 ItlIwm::configureSoftAP(ItlSapAction action, const void *data)
 {
-    if (!data || !com.sc_sap.stack)
-        return data ? kIOReturnNotReady : kIOReturnBadArgument;
+    if (!data)
+        return kIOReturnBadArgument;
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *owner, void *act, void *d, void *, void *) -> IOReturn {
+                return static_cast<ItlIwm *>(owner)->configureSoftAP(
+                    *static_cast<ItlSapAction *>(act), d);
+            }, &action, const_cast<void *>(data));
+    }
+    if (!com.sc_sap.stack)
+        return kIOReturnNotReady;
     auto &sap = com.sc_sap;
     switch (action) {
     case ItlSapSetSsid: {

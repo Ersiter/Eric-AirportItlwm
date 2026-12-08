@@ -79,11 +79,9 @@ taskq_next_work(struct taskq *tq, struct task *work)
     *work = *next; /* copy to caller to avoid races */
 
     next = TAILQ_FIRST(&tq->tq_worklist);
-    IORecursiveLockUnlock(tq->tq_mtx);
-//    IOLog("itlwm: taskq %s unlock\n", __FUNCTION__);
-
     if (next != NULL && tq->tq_nthreads > 1)
         IORecursiveLockWakeup(tq->tq_mtx, tq, true);
+    IORecursiveLockUnlock(tq->tq_mtx);
 
     return (1);
 }
@@ -276,27 +274,17 @@ int
 task_add(struct taskq *tq, struct task *w)
 {
     int rv = 0;
-//    IOLog("itlwm: taskq task_add %s thread: %lld\n", w->name, thread_tid(current_thread()));
-    
-    if (ISSET(w->t_flags, TASK_ONQUEUE))
-        return (0);
 
     IORecursiveLockLock(tq->tq_mtx);
     if (ISSET(w->t_flags, TASK_ONQUEUE)) {
-//        IOLog("itlwm: taskq task_add %s is already on queue thread: %lld\n", w->name, thread_tid(current_thread()));
         IORecursiveLockUnlock(tq->tq_mtx);
         return (0);
     }
-    if (!ISSET(w->t_flags, TASK_ONQUEUE)) {
-//        IOLog("itlwm: taskq task_add %s add to queue thread: %lld\n", w->name, thread_tid(current_thread()));
-        rv = 1;
-        SET(w->t_flags, TASK_ONQUEUE);
-        TAILQ_INSERT_TAIL(&tq->tq_worklist, w, t_entry);
-    }
+    rv = 1;
+    SET(w->t_flags, TASK_ONQUEUE);
+    TAILQ_INSERT_TAIL(&tq->tq_worklist, w, t_entry);
+    IORecursiveLockWakeup(tq->tq_mtx, tq, true);
     IORecursiveLockUnlock(tq->tq_mtx);
-
-    if (rv)
-        IORecursiveLockWakeup(tq->tq_mtx, tq, true);
 
     return (rv);
 }
@@ -305,10 +293,6 @@ int
 task_del(struct taskq *tq, struct task *w)
 {
     int rv = 0;
-//    IOLog("itlwm: taskq task_del %s thread: %lld\n", w->name, thread_tid(current_thread()));
-    
-    if (!ISSET(w->t_flags, TASK_ONQUEUE))
-        return (0);
 
     IORecursiveLockLock(tq->tq_mtx);
     if (ISSET(w->t_flags, TASK_ONQUEUE)) {

@@ -3984,7 +3984,9 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 result = transmit(ic, fTxChan, frame, frameLength);
             frameRetryAt = (result == EINPROGRESS && ic->ic_awdl_listener_tx_chan &&
                 fTxChan == ic->ic_awdl_listener_tx_chan) ? fTxEndUs : txUs + 1024;
-            backpressure = result == EAGAIN || result == EBUSY || result == ENOBUFS;
+            backpressure = result == EAGAIN || result == EBUSY || result == ENOBUFS ||
+                (result == EINPROGRESS &&
+                 !(ic->ic_awdl_listener_tx_chan && fTxChan == ic->ic_awdl_listener_tx_chan));
             if (result == EINPROGRESS) {
                 if (auto *entry = rememberPeer())
                     entry->hardwareRetryAt = frameRetryAt;
@@ -5188,6 +5190,16 @@ setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *d)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        return _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmAWDLInterface *>(owner)->setAWDL_SYNC_ENABLED(
+                    static_cast<apple80211_awdl_sync_enabled *>(arg));
+            }, this, d);
+    }
     fCallCount++;
     fSyncEnabled = d->enabled != 0;
     AWDL_LOG("enabled %u", d->enabled);
@@ -5244,6 +5256,16 @@ setAWDL_SYNC_STATE(apple80211_awdl_sync_state *d)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_BSSID(apple80211_awdl_bssid *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        return _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmAWDLInterface *>(owner)->setAWDL_BSSID(
+                    static_cast<apple80211_awdl_bssid *>(arg));
+            }, this, d);
+    }
     fCallCount++;
     AWDL_LOG("bssid %s", ether_sprintf(d->bssid));
     if (!awTimelineAllowed())
@@ -5630,6 +5652,16 @@ static void awdlHex(const uint8_t *b, size_t len, char *out, size_t outLen)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        return _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmAWDLInterface *>(owner)->setAWDL_SYNC_FRAME_TEMPLATE(
+                    static_cast<apple80211_awdl_sync_frame_template *>(arg));
+            }, this, d);
+    }
     fCallCount++;
     const uint8_t *raw = (const uint8_t *)d;
     uint32_t len = 0;
@@ -5834,6 +5866,16 @@ setAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *d)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *d)
 {
+    if (!d)
+        return kIOReturnBadArgument;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        return _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmAWDLInterface *>(owner)->setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
+                    static_cast<apple80211_awdl_sync_channel_sequence *>(arg));
+            }, this, d);
+    }
     fCallCount++;
     if (!awTimelineAllowed())
         return kIOReturnSuccess;
@@ -6208,9 +6250,17 @@ AWDL_SET_STUB(AWDL_TXCAL_PERIOD, apple80211_awdl_txcal_period)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add *d)
 {
-    fCallCount++;
     if (!d)
         return kIOReturnBadArgument;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+    if (_fCommandGate && (!loop || !loop->inGate())) {
+        return _fCommandGate->runAction(
+            [](OSObject *, void *owner, void *arg, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmAWDLInterface *>(owner)->setAWDL_AWDL_ADVERTISERS(
+                    static_cast<awdl_peer_advert_add *>(arg));
+            }, this, d);
+    }
+    fCallCount++;
     if (!awTimelineAllowed())
         return kIOReturnSuccess;
     /*

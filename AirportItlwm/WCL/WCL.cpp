@@ -1942,25 +1942,46 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
         // Native byte 6 is association; byte 7/linkState waits for authorization.
         const auto bytes = reinterpret_cast<const uint8_t *>(data);
         const bool isAssociated = bytes[6] != 0;
-        if (instance->bsdInterface) {
-            if (isAssociated)
+        bool doStart = false;
+        bool doStop = false;
+        const auto updateState = [&]() {
+            if (wclStopping)
+                return;
+            if (!isAssociated) {
+                setWCLNativeLinkReady(false);
+                if (instance && instance->bsdInterface &&
+                    !(instance->currentStatus & kIONetworkLinkActive))
+                    doStop = true;
+            } else if (instance && instance->bsdInterface) {
+                doStart = true;
+                auto ic = fHalService->get80211Controller();
+                // Native association can be reported before net80211 enters RUN.
+                if (ic && ic->ic_bss && ic->ic_wcl_enterprise &&
+                    ic->ic_state >= IEEE80211_S_ASSOC &&
+                    IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, joinBSSID) &&
+                    (!bytes[8] || IEEE80211_ADDR_EQ(bytes, joinBSSID))) {
+                    setWCLNativeLinkReady(true);
+                    if (wclEapolSource)
+                        wclEapolSource->setTimeoutMS(0);
+                }
+            }
+        };
+        IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() : nullptr;
+        if (_fCommandGate && (!loop || !loop->inGate())) {
+            _fCommandGate->runAction(
+                [](OSObject *, void *fn, void *, void *, void *) -> IOReturn {
+                    (*static_cast<decltype(updateState) *>(fn))();
+                    return kIOReturnSuccess;
+                }, &updateState);
+        } else {
+            updateState();
+        }
+        if (instance && instance->bsdInterface) {
+            if (doStart) {
                 instance->bsdInterface->startOutputThread();
-            else {
+            } else if (doStop) {
                 instance->bsdInterface->stopOutputThread();
                 instance->bsdInterface->flushOutputQueue();
-            }
-        }
-        if (!isAssociated) {
-            setWCLNativeLinkReady(false);
-        } else if (instance->bsdInterface) {
-            auto ic = fHalService->get80211Controller();
-            // Native association can be reported before net80211 enters RUN.
-            if (ic->ic_wcl_enterprise && ic->ic_state >= IEEE80211_S_ASSOC &&
-                IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, joinBSSID) &&
-                (!bytes[8] || IEEE80211_ADDR_EQ(bytes, joinBSSID))) {
-                setWCLNativeLinkReady(true);
-                if (wclEapolSource)
-                    wclEapolSource->setTimeoutMS(0);
             }
         }
     }

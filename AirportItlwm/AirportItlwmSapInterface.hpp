@@ -85,6 +85,8 @@ private:
     bool applyMulticastFilter();
     IOReturn startHostAP(apple80211_network_data *);
     void stopHostAP();
+    template <typename Fn>
+    IOReturn withGate(Fn &&fn);
 
     AirportItlwm *fController;
     AirportItlwmAWDLPlane *fPlane;
