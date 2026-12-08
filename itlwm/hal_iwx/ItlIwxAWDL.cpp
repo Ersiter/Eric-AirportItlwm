@@ -3578,10 +3578,13 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     }
 
     mbuf_adj(m, hdrlen);
-    int nsegs = bus_dmamap_packet(data->map, m, &segs[0], IWX_TFH_NUM_TBS - 2, false);
-    if (nsegs == 0) {
-        mbuf_freem(m);
-        return ENOMEM;
+    int nsegs = 0;
+    if (mbuf_pkthdr_len(m) > 0) {
+        nsegs = bus_dmamap_packet(data->map, m, &segs[0], IWX_TFH_NUM_TBS - 2, false);
+        if (nsegs == 0) {
+            mbuf_freem(m);
+            return ENOMEM;
+        }
     }
     data->m = m;
     /* iwx_txd_done releases it. */

@@ -690,7 +690,7 @@ nospace:
 	}
 	if (n0 != NULL)
 		mbuf_freem(n0);
-	else if (m0 != NULL)
+	if (m0 != NULL)
 		mbuf_freem(m0);
 	ic->ic_stats.is_tx_nombuf++;
 	return NULL;
@@ -768,7 +768,7 @@ drop:
 	}
 	if (n0 != NULL)
 		mbuf_freem(n0);
-	else if (m0 != NULL)
+	if (m0 != NULL)
 		mbuf_freem(m0);
 	return NULL;
 }

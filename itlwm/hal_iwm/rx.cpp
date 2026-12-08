@@ -443,6 +443,8 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     rxi.rxi_rssi = rssi;
     rxi.rxi_tstamp = device_timestamp;
     rxi.rxi_chan = chanidx;
+    rxi.rxi_band = chanidx > 14 ? IEEE80211_CHAN_5GHZ :
+        IEEE80211_CHAN_2GHZ;
     rxi.rxi_band = (phy_flags & IWM_RX_RES_PHY_FLAGS_BAND_24) ?
         IEEE80211_CHAN_2GHZ : IEEE80211_CHAN_5GHZ;
     if (sc->nvm_type == IWM_NVM_SDP && (sc->sc_flags & IWM_FLAG_SCANNING))
@@ -714,9 +716,6 @@ iwm_rx_reorder(struct iwm_softc *sc, mbuf_t m, int chanidx,
     if (rxba->timeout != 0)
         getmicrouptime(&rxba->last_rx);
     
-    /* Bypass A-MPDU re-ordering in net80211. */
-    rxi->rxi_flags |= IEEE80211_RXI_AMPDU_DONE;
-    
     nssn = reorder_data & IWM_RX_MPDU_REORDER_NSSN_MASK;
     sn = (reorder_data & IWM_RX_MPDU_REORDER_SN_MASK) >>
     IWM_RX_MPDU_REORDER_SN_SHIFT;
@@ -729,6 +728,9 @@ iwm_rx_reorder(struct iwm_softc *sc, mbuf_t m, int chanidx,
             return 0;
         buffer->valid = 1;
     }
+
+    /* Bypass A-MPDU re-ordering in net80211. */
+    rxi->rxi_flags |= IEEE80211_RXI_AMPDU_DONE;
     
     ni = awdl ? ieee80211_ref_node(&sc->sc_awdl_node->in_ni) : ieee80211_find_rxnode(ic, wh);
     if (type == IEEE80211_FC0_TYPE_CTL &&
@@ -1016,6 +1018,8 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     if (!(phy_info & IWM_RX_MPDU_PHY_TSF_OVERLOAD))
         rxi.rxi_tstamp = (uint32_t)le64toh(desc->v1.tsf_on_air_rise);
     rxi.rxi_chan = chanidx;
+    rxi.rxi_band = chanidx > 14 ? IEEE80211_CHAN_5GHZ :
+        IEEE80211_CHAN_2GHZ;
     
     if (!sapFrame && iwm_rx_reorder(sc, m, chanidx, desc,
                        (phy_info & IWM_RX_MPDU_PHY_SHORT_PREAMBLE),
@@ -1063,7 +1067,23 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
     
     //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, IWM_RBUF_SIZE,
     //        BUS_DMASYNC_POSTREAD);
-    if (!bus_dmamap_read(data->map, data->m, IWM_RBUF_SIZE)) {
+    const uint8_t *rxbuf = (const uint8_t *)bus_dmamap_rx_data(data->map, IWM_RBUF_SIZE);
+    if (rxbuf) {
+        size_t used = 0;
+        while (used + minsz < IWM_RBUF_SIZE) {
+            const struct iwm_rx_packet *rp = (const struct iwm_rx_packet *)(rxbuf + used);
+            if (!iwm_rx_pkt_valid(const_cast<struct iwm_rx_packet *>(rp)))
+                break;
+            size_t rlen = sizeof(rp->len_n_flags) + iwm_rx_packet_len(rp);
+            if (rlen < minsz || rlen > (IWM_RBUF_SIZE - used))
+                break;
+            used += roundup(rlen, IWM_FH_RSCSR_FRAME_ALIGN);
+        }
+        if (!bus_dmamap_read_used(data->map, data->m, MIN(used, (size_t)IWM_RBUF_SIZE), IWM_RBUF_SIZE)) {
+            ifp->netStat->inputErrors++;
+            return;
+        }
+    } else if (!bus_dmamap_read(data->map, data->m, IWM_RBUF_SIZE)) {
         ifp->netStat->inputErrors++;
         return;
     }

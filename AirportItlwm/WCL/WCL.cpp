@@ -1944,7 +1944,7 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
         const bool isAssociated = bytes[6] != 0;
         bool doStart = false;
         bool doStop = false;
-        const auto updateState = [&]() {
+        auto updateState = [&]() {
             if (wclStopping)
                 return;
             if (!isAssociated) {

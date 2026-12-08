@@ -1547,12 +1547,15 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
     }
     mbuf_adj(m, headerLength);
     IOPhysicalSegment segments[IWX_TFH_NUM_TBS - 2];
-    const int segmentCount = bus_dmamap_packet(data->map, m, segments,
-        nitems(segments), false);
-    if (!segmentCount) {
-        mbuf_freem(m);
-        ieee80211_release_node(ic, ni);
-        return ENOMEM;
+    int segmentCount = 0;
+    if (mbuf_pkthdr_len(m) > 0) {
+        segmentCount = bus_dmamap_packet(data->map, m, segments,
+            nitems(segments), false);
+        if (!segmentCount) {
+            mbuf_freem(m);
+            ieee80211_release_node(ic, ni);
+            return ENOMEM;
+        }
     }
     struct iwx_tfh_tfd *descriptor = &ring->desc[idx];
     memset(descriptor, 0, sizeof(*descriptor));

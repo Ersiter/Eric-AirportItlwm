@@ -736,7 +736,7 @@ getRATE(struct apple80211_rate_data *rd)
             index += 2 * (nss - 1);
             rd->rate[0] = ieee80211_std_ratesets_11n[index].rates[ni->ni_txmcs % 8] / 2;
         } else
-            rd->rate[0] = ni->ni_rates.rs_rates[ni->ni_txrate];
+            rd->rate[0] = (ni->ni_rates.rs_rates[ni->ni_txrate] & IEEE80211_RATE_VAL) / 2;
         return kIOReturnSuccess;
     }
     return 6;

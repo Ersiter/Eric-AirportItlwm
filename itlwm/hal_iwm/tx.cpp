@@ -287,7 +287,7 @@ iwm_alloc_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring, int qid)
             mapsize = (sizeof(struct iwm_cmd_header) + IWM_MAX_CMD_PAYLOAD_SIZE);
             nsegments = 1;
         } else {
-            mapsize = MCLBYTES;
+            mapsize = IWM_RBUF_SIZE;
             nsegments = IWM_NUM_OF_TBS - 2;
         }
         err = bus_dmamap_create(sc->sc_dmat, mapsize,

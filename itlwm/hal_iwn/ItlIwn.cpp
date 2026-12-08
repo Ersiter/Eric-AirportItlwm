@@ -2528,6 +2528,7 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     /* Send the frame to the 802.11 layer. */
     rxi.rxi_rssi = rssi;
     rxi.rxi_chan = chan;
+    rxi.rxi_band = chan > 14 ? IEEE80211_CHAN_5GHZ : IEEE80211_CHAN_2GHZ;
     if (panFrame)
         rxi.rxi_tstamp = (uint32_t)letoh64(stat->tstamp);
     ieee80211_inputm(ifp, m, ni, &rxi, ml);
@@ -3799,18 +3800,17 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     }
 #endif
     ring = &sc->txq[qid];
-#ifdef AIRPORT_VTD
     if (!ring->desc || ring->data[ring->cur].m || ring->queued >= IWN_TX_RING_COUNT - 1) {
         mbuf_freem(m);
         return ENOBUFS;
     }
-#endif
     desc = &ring->desc[ring->cur];
     data = &ring->data[ring->cur];
 
     /* Choose a TX rate index. */
     if (awdl)
-        ridx = IWN_RIDX_OFDM;
+        ridx = (type == IEEE80211_FC0_TYPE_DATA && !IEEE80211_IS_MULTICAST(wh->i_addr1)) ?
+            11 : IWN_RIDX_OFDM; /* 54 Mbps for AWDL unicast data, 6 Mbps otherwise */
     else if (IEEE80211_IS_MULTICAST(wh->i_addr1) ||
         type != IEEE80211_FC0_TYPE_DATA)
         ridx = iwn_rval2ridx(ieee80211_min_basic_rate(ic));
@@ -4106,11 +4106,7 @@ iwn_start(struct _ifnet *ifp)
 {
     struct iwn_softc *sc = (struct iwn_softc*)ifp->if_softc;
     ItlIwn *that = container_of(sc, ItlIwn, com);
-#ifdef AIRPORT_WCL
     that->getMainCommandGate()->runAction(_iwn_start_task, &that->com.sc_ic.ic_ac.ac_if);
-#else
-    that->getMainCommandGate()->attemptAction(_iwn_start_task, &that->com.sc_ic.ic_ac.ac_if);
-#endif
 }
 
 IOReturn ItlIwn::
@@ -4127,17 +4123,16 @@ _iwn_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
         return kIOReturnError;
 
     for (;;) {
-        if (sc->qfullmsk != 0) {
-            ifq_set_oactive(&ifp->if_snd);
-            break;
-        }
-
         /* Send pending management frames first. */
         m = mq_dequeue(&ic->ic_mgtq);
         if (m != NULL) {
 //            ni = m->m_pkthdr.ph_cookie;
             ni = (struct ieee80211_node *)mbuf_pkthdr_rcvif(m);
             goto sendit;
+        }
+        if (sc->qfullmsk != 0) {
+            ifq_set_oactive(&ifp->if_snd);
+            break;
         }
         if (
 #ifndef AIRPORT

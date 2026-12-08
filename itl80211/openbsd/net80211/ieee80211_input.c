@@ -492,8 +492,10 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
    int hdrlen;
 
    k = ieee80211_get_rxkey(ic, m, ni);
-   if (k == NULL)
+   if (k == NULL) {
+       mbuf_freem(m);
        return NULL;
+   }
 
    wh = mtod(m, struct ieee80211_frame *);
    hdrlen = ieee80211_get_hdrlen(wh);
@@ -521,15 +523,19 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
        }
            if ((k->k_cipher == IEEE80211_CIPHER_CCMP ?
                ieee80211_ccmp_get_pn(&pn, &prsc, m, k) :
-               ieee80211_gcmp_get_pn(&pn, &prsc, m, k)) != 0)
+               ieee80211_gcmp_get_pn(&pn, &prsc, m, k)) != 0) {
+               mbuf_freem(m);
                return NULL;
+           }
            if (rxi->rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN) {
                if (pn < *prsc) {
                    ic->ic_stats.is_ccmp_replays++;
+                   mbuf_freem(m);
                    return NULL;
                }
            } else if (pn <= *prsc) {
                ic->ic_stats.is_ccmp_replays++;
+               mbuf_freem(m);
                return NULL;
            }
 
@@ -550,8 +556,10 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
         * host-side replay update and removal performed by the driver.
         */
        size_t mmie_len = ieee80211_cipher_mmie_len(k->k_cipher);
-       if (mmie_len == 0 || mbuf_len(m) < hdrlen + mmie_len)
+       if (mmie_len == 0 || mbuf_len(m) < hdrlen + mmie_len) {
+           mbuf_freem(m);
            return NULL;
+       }
        wh->i_fc[1] &= ~IEEE80211_FC1_PROTECTED;
        mbuf_adj(m, -mmie_len);
        break;
@@ -565,16 +573,20 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
             */
            break;
        }
-       if (ieee80211_tkip_get_tsc(&pn, &prsc, m, k) != 0)
+       if (ieee80211_tkip_get_tsc(&pn, &prsc, m, k) != 0) {
+           mbuf_freem(m);
            return NULL;
+       }
 
        if (rxi->rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN) {
            if (pn < *prsc) {
                ic->ic_stats.is_tkip_replays++;
+               mbuf_freem(m);
                return NULL;
                }
            } else if (pn <= *prsc) {
            ic->ic_stats.is_tkip_replays++;
+           mbuf_freem(m);
            return NULL;
        }
 
@@ -1264,7 +1276,8 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             break;
     }
 err:
-    ifp->netStat->inputErrors++;
+    if (ifp->netStat)
+        ifp->netStat->inputErrors++;
 out:
     if (m != NULL) {
 #if NBPFILTER > 0
@@ -1773,6 +1786,7 @@ ieee80211_decap(struct ieee80211com *ic, mbuf_t m,
         mbuf_adj(m, hdrlen - ETHER_HDR_LEN);
     }
     memcpy(mtod(m, caddr_t), &eh, ETHER_HDR_LEN);
+#if !defined(__x86_64__) && !defined(__amd64__)
     if (!ALIGNED_POINTER(mtod(m, caddr_t) + ETHER_HDR_LEN, u_int32_t)) {
         mbuf_t m0 = m;
         m = m_dup_pkt(m0, ETHER_ALIGN, M_NOWAIT);
@@ -1782,6 +1796,7 @@ ieee80211_decap(struct ieee80211com *ic, mbuf_t m,
             return;
         }
     }
+#endif
     ieee80211_enqueue_data(ic, m, ni, mcast, ml);
 }
 
@@ -1817,8 +1832,9 @@ ieee80211_amsdu_decap_validate(struct ieee80211com *ic, mbuf_t m,
             break;
 #endif
         case IEEE80211_M_STA:
-            /* Subframes must be addressed to me. */
-            if (!ETHER_IS_EQ(ic->ic_myaddr, eh->ether_dhost))
+            /* Subframes must be addressed to me or multicast/broadcast. */
+            if (!IEEE80211_IS_MULTICAST(eh->ether_dhost) &&
+                !ETHER_IS_EQ(ic->ic_myaddr, eh->ether_dhost))
                 return 1;
             break;
         default:
@@ -1902,6 +1918,11 @@ ieee80211_amsdu_decap(struct ieee80211com *ic, mbuf_t m,
             return;
         }
         
+        if (len == mbuf_pkthdr_len(m)) {
+            ml_enqueue(&subframes, m);
+            break;
+        }
+
         /* "detach" our A-MSDU subframe from the others */
         mbuf_split(m, len, MBUF_DONTWAIT, &n);
         if (n == NULL) {

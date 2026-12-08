@@ -482,10 +482,12 @@ ieee80211_classify(struct ieee80211com *ic, mbuf_t m)
 	if (m->m_flags & M_VLANTAG)	/* use VLAN 802.1D user-priority */
 		return EVL_PRIOFTAG(m->m_pkthdr.ether_vtag);
 #endif
-    mbuf_copydata(m, 0, sizeof(eh), (caddr_t)&eh);
+    if (mbuf_copydata(m, 0, sizeof(eh), (caddr_t)&eh) != 0)
+        return 0;
     if (eh.ether_type == htons(ETHERTYPE_IP)) {
         struct ip ip;
-        mbuf_copydata(m, sizeof(eh), sizeof(ip), (caddr_t)&ip);
+        if (mbuf_copydata(m, sizeof(eh), sizeof(ip), (caddr_t)&ip) != 0)
+            return 0;
         if (ip.ip_v != 4)
             return 0;
         ds_field = ip.ip_tos;
@@ -494,7 +496,8 @@ ieee80211_classify(struct ieee80211com *ic, mbuf_t m)
     else if (eh.ether_type == htons(ETHERTYPE_IPV6)) {
         struct ip6_hdr ip6;
         u_int32_t flowlabel;
-        mbuf_copydata(m, sizeof(eh), sizeof(ip6), (caddr_t)&ip6);
+        if (mbuf_copydata(m, sizeof(eh), sizeof(ip6), (caddr_t)&ip6) != 0)
+            return 0;
         flowlabel = ntohl(ip6.ip6_flow);
         if ((flowlabel >> 28) != 6)
             return 0;
@@ -505,22 +508,22 @@ ieee80211_classify(struct ieee80211com *ic, mbuf_t m)
         return 0;
 
     /*
-     * Map Differentiated Services Codepoint field (see RFC2474).
+     * Map Differentiated Services Codepoint field (see RFC2474) to 802.1D UP/TID.
      * Preserves backward compatibility with IP Precedence field.
      */
     switch (ds_field & 0xfc) {
         case IPTOS_PREC_PRIORITY:
-            return EDCA_AC_VI;
+            return 5; /* EDCA_AC_VI */
         case IPTOS_PREC_IMMEDIATE:
-            return EDCA_AC_BK;
+            return 1; /* EDCA_AC_BK */
         case IPTOS_PREC_FLASH:
         case IPTOS_PREC_FLASHOVERRIDE:
         case IPTOS_PREC_CRITIC_ECP:
         case IPTOS_PREC_INTERNETCONTROL:
         case IPTOS_PREC_NETCONTROL:
-            return EDCA_AC_VO;
+            return 6; /* EDCA_AC_VO */
         default:
-            return EDCA_AC_BE;
+            return 0; /* EDCA_AC_BE */
     }
 }
 

@@ -7,6 +7,7 @@
 //
 
 #include <sys/_ifq.h>
+#include <sys/errno.h>
 
 void ifq_init(struct _ifqueue *ifq, struct _ifnet *ifp, unsigned int maxLen)
 {
@@ -68,6 +69,9 @@ mbuf_t ifq_dequeue(struct _ifqueue *ifq)
 
 int ifq_enqueue(struct _ifqueue *ifq, mbuf_t m)
 {
-    ifq->queue->lockEnqueueWithDrop(m);
+    if (!ifq->queue->lockEnqueue(m)) {
+        mbuf_freem(m);
+        return ENOBUFS;
+    }
     return 0;
 }

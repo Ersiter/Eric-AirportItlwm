@@ -1710,10 +1710,12 @@ iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
         ridx = min_ridx;
         tx->data_retry_limit = IWM_MGMT_DFAULT_RETRY_LIMIT;
     } else if (ic->ic_fixed_mcs != -1) {
-        if (ni->ni_flags & IEEE80211_NODE_VHT)
-            ridx = IWL_FIRST_OFDM_RATE;
-        else
-            ridx = sc->sc_fixed_ridx;
+        if (ni->ni_flags & IEEE80211_NODE_HT) {
+            tx->initial_rate_index = 0;
+            tx->tx_flags |= htole32(IWM_TX_CMD_FLG_STA_RATE);
+            return 0;
+        }
+        ridx = sc->sc_fixed_ridx;
     } else if (ic->ic_fixed_rate != -1) {
         ridx = sc->sc_fixed_ridx;
      } else {
@@ -1794,6 +1796,12 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
      * client mode; the firmware's station table contains only one entry
      * which represents our access point.
      */
+    if (hasqos && !awdl && !sap) {
+        uint16_t qos = ieee80211_get_qos(wh);
+        int qostid = qos & IEEE80211_QOS_TID;
+        ac = ieee80211_up_to_ac(ic, qostid);
+    }
+
     if (sap)
         qid = container_of(sc, ItlIwm, com)->iwm_sap_queue(sc, wh);
     else if (awdl)
@@ -1823,7 +1831,6 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
             ba->ba_state == IEEE80211_BA_AGREED) {
             qid = agg_qid;
             tid = qostid;
-            ac = ieee80211_up_to_ac(ic, qostid);
         }
     }
     
@@ -1834,16 +1841,10 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     }
 #endif
     ring = &sc->txq[qid];
-    if (awdl && ring->queued >= IWM_TX_RING_COUNT - 1) {
-        mbuf_freem(m);
-        return ENOBUFS;
-    }
-#ifdef AIRPORT_VTD
     if (!ring->desc || ring->data[ring->cur].m || ring->queued >= IWM_TX_RING_COUNT - 1) {
         mbuf_freem(m);
         return ENOBUFS;
     }
-#endif
     desc = &ring->desc[ring->cur];
     memset(desc, 0, sizeof(*desc));
     data = &ring->data[ring->cur];
@@ -1870,13 +1871,16 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         if (ic->ic_curmode != IEEE80211_MODE_11N)
             chan_flags &= ~IEEE80211_CHAN_HT;
         tap->wt_chan_flags = htole16(chan_flags);
-        if ((ni->ni_flags & IEEE80211_NODE_HT) &&
+        if (rinfo != NULL &&
+            (ni->ni_flags & IEEE80211_NODE_HT) &&
             !IEEE80211_IS_MULTICAST(wh->i_addr1) &&
             type == IEEE80211_FC0_TYPE_DATA &&
             rinfo->ht_plcp != IWM_RATE_HT_SISO_MCS_INV_PLCP) {
             tap->wt_rate = (0x80 | rinfo->ht_plcp);
-        } else
+        } else if (rinfo != NULL)
             tap->wt_rate = rinfo->rate;
+        else
+            tap->wt_rate = 0;
         if ((ic->ic_flags & IEEE80211_F_WEPON) &&
             (wh->i_fc[1] & IEEE80211_FC1_PROTECTED))
             tap->wt_flags |= IEEE80211_RADIOTAP_F_WEP;
@@ -2099,7 +2103,7 @@ iwm_update_sched(struct iwm_softc *sc, int qid, int cur, uint8_t sta_id, uint16_
     uint8_t sec_ctl = 0;
     uint16_t bc_ent;
     struct iwm_tx_ring *txq = &sc->txq[qid];
-    iwm_tx_cmd *tx = (struct iwm_tx_cmd *)txq->cmd;
+    iwm_tx_cmd *tx = (struct iwm_tx_cmd *)txq->cmd[cur].data;
     sec_ctl = tx->sec_ctl;
 
     scd_bc_tbl = (struct iwm_agn_scd_bc_tbl *)sc->sched_dma.vaddr;
@@ -5079,17 +5083,17 @@ _iwm_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
     }
     
     for (;;) {
-        /* why isn't this done per-queue? */
-        if (sc->qfullmsk != 0) {
-            ifq_set_oactive(&ifp->if_snd);
-            break;
-        }
-        
         /* need to send management frames even if we're not RUNning */
         m = mq_dequeue(&ic->ic_mgtq);
         if (m) {
             ni = (struct ieee80211_node *)mbuf_pkthdr_rcvif(m);
             goto sendit;
+        }
+
+        /* why isn't this done per-queue? */
+        if (sc->qfullmsk != 0) {
+            ifq_set_oactive(&ifp->if_snd);
+            break;
         }
         
         if (
@@ -5150,11 +5154,7 @@ iwm_start(struct _ifnet *ifp)
 //        if (that->outputThreadSignal) {
 //            semaphore_signal(that->outputThreadSignal);
 //        }
-#ifdef AIRPORT_WCL
     that->getMainCommandGate()->runAction(_iwm_start_task, &that->com.sc_ic.ic_ac.ac_if);
-#else
-    that->getMainCommandGate()->attemptAction(_iwm_start_task, &that->com.sc_ic.ic_ac.ac_if);
-#endif
 //    _iwm_start_task(that, &that->com.sc_ic.ic_ac.ac_if, NULL, NULL, NULL);
 }
 
@@ -6961,6 +6961,9 @@ iwm_ba_task(void *arg)
                 iwl_mvm_rs_set_agg_limit(sc, LINK_QUAL_AGG_FRAME_LIMIT_DEF);
             } else {
             out:
+                sc->agg_tid_disable |= (1 << tid);
+                sc->agg_queue_mask &= ~(1 << qid);
+                sc->sc_tx_ba[tid].wn = NULL;
                 if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0 &&
                     generation == sc->sc_generation)
                     ieee80211_addba_resp_refuse(ic, ni, tid,

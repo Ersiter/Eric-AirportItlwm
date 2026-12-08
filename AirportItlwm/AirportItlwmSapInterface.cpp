@@ -1044,6 +1044,9 @@ AirportItlwmSapInterface::bridgeEthernet(mbuf_t m, bool &handled,
         }
     }
 
+    if (!multicast)
+        return fController->transmitSoftAP(m) == kIOReturnSuccess;
+
     mbuf_t copy = nullptr;
     if (mbuf_copym(m, 0, MBUF_COPYALL, MBUF_DONTWAIT, &copy) != 0 || !copy)
         return false;
@@ -1056,12 +1059,8 @@ AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
     bool handled = false;
     bool multicast = false;
     const bool forwarded = bridgeEthernet(m, handled, multicast);
-    if (handled && !multicast) {
-        if (!forwarded)
-            return false;
-        mbuf_freem(m);
-        return true;
-    }
+    if (handled && !multicast)
+        return forwarded;
 
     if (!fPlane) {
         mbuf_freem(m);
