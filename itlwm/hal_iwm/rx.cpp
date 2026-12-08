@@ -392,6 +392,8 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     }
     
     if (phy_info->cfg_phy_cnt > 20) {
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
         return;
     }
@@ -399,6 +401,8 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     rx_pkt_status = le32toh(*(uint32_t *)((uint8_t*)pktdata + sizeof(*rx_res) + len));
     if (!(rx_pkt_status & IWM_RX_MPDU_RES_STATUS_CRC_OK) ||
         !(rx_pkt_status & IWM_RX_MPDU_RES_STATUS_OVERRUN_OK)) {
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
         return; /* drop */
     }
@@ -873,6 +877,8 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     
     if (!(desc->status & htole16(IWM_RX_MPDU_RES_STATUS_CRC_OK)) ||
         !(desc->status & htole16(IWM_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
+        if (IC2IFP(ic)->netStat)
+            IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
         return; /* drop */
     }

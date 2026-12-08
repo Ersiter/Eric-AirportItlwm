@@ -2267,6 +2267,8 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         /* Check for prior RX_PHY notification. */
         if (!sc->last_rx_valid) {
             DPRINTF(("missing RX_PHY\n"));
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
             return;
         }
         sc->last_rx_valid &= ~IWN_LAST_RX_VALID;
@@ -2274,11 +2276,15 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         if ((sc->last_rx_valid & IWN_LAST_RX_AMPDU) &&
             (stat->flags & htole16(IWN_STAT_FLAG_AGG)) == 0) {
             DPRINTF(("missing RX_PHY (expecting A-MPDU)\n"));
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
             return;
         }
         if ((sc->last_rx_valid & IWN_LAST_RX_AMPDU) == 0 &&
             (stat->flags & htole16(IWN_STAT_FLAG_AGG))) {
             DPRINTF(("missing RX_PHY (unexpected A-MPDU)\n"));
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
             return;
         }
     } else
@@ -4140,8 +4146,11 @@ _iwn_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
         if (ifp->if_bpf != NULL)
             bpf_mtap(ifp->if_bpf, m, BPF_DIRECTION_OUT);
 #endif
-        if ((m = ieee80211_encap(ifp, m, &ni)) == NULL)
+        if ((m = ieee80211_encap(ifp, m, &ni)) == NULL) {
+            if (ifp->netStat)
+                ifp->netStat->outputErrors++;
             continue;
+        }
 sendit:
 #if NBPFILTER > 0
         if (ic->ic_rawbpf != NULL)
@@ -6300,7 +6309,9 @@ void ItlIwn::
 iwn_scan_abort(struct iwn_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);
-    iwn_cmd(sc, IWN_CMD_SCAN_ABORT, NULL, 0, 1);
+    int err = iwn_cmd(sc, IWN_CMD_SCAN_ABORT, NULL, 0, 1);
+    if (err)
+        XYLogE("%s: scan abort cmd failed err=%d\n", __FUNCTION__, err);
 
     /* XXX Cannot wait for status response in interrupt context. */
     DELAY(100);

@@ -260,8 +260,7 @@ setLink(bool up)
 {
     if (!fActive || !fInterface)
         return false;
-    itlSkywalkSetRunningState(static_cast<IOSkywalkNetworkInterface *>(fInterface), up);
-    return true;
+    return itlSkywalkSetRunningState(static_cast<IOSkywalkNetworkInterface *>(fInterface), up) == kIOReturnSuccess;
 }
 
 UInt32 AirportItlwmAWDLPlane::

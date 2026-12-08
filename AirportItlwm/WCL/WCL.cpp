@@ -94,9 +94,11 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
                 return kIOReturnSuccess;
             }
             if (self->wclUserEapolCount >= 32) {
+                XYLogE("%s: EAPOL defer queue full (%u), dropping packet\n",
+                    __FUNCTION__, self->wclUserEapolCount);
                 mbuf_freem(packet);
                 *consumed = true;
-                return kIOReturnSuccess;
+                return kIOReturnNoSpace;
             }
             mbuf_setnextpkt(packet, nullptr);
             if (self->wclUserEapolTail)
@@ -169,6 +171,7 @@ bool AirportItlwmSkywalkInterface::deferWCLUserEapol(
         reinterpret_cast<void *>(WCL_USER_EAPOL_DEFER), packet, &consumed) : kIOReturnNotReady;
     if (status == kIOReturnSuccess)
         return consumed;
+    XYLogE("%s: defer EAPOL gate failed status=0x%x\n", __FUNCTION__, status);
     mbuf_freem(packet);
     return true;
 }
@@ -198,8 +201,11 @@ void AirportItlwmSkywalkInterface::releaseWCLUserEapol()
             ml_enqueue(&packets, batch);
             batch = next;
         }
-        if (if_input(&fHalService->get80211Controller()->ic_if, &packets) != 0)
+        int inErr = if_input(&fHalService->get80211Controller()->ic_if, &packets);
+        if (inErr != 0) {
+            XYLogE("%s: if_input failed err=%d\n", __FUNCTION__, inErr);
             ml_purge(&packets);
+        }
     }
 }
 

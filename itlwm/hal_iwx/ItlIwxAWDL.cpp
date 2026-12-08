@@ -6364,7 +6364,9 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     if (iwx_awdl_roc_busy(sc)) {
         if (++sc->sc_p2p_wait > kP2pRocWaitLimit) {
             if (sc->sc_use_mld_api) {
-                iwx_awdl_listen_abort(sc);
+                int abortErr = iwx_awdl_listen_abort(sc);
+                if (abortErr)
+                    XYLogE("%s: ROC recovery abort failed err=%d\n", __FUNCTION__, abortErr);
             } else {
                 iwx_awdl_roc_reset(sc);
                 sc->sc_aux_roc_resp_err++;

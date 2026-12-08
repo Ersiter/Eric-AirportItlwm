@@ -5244,8 +5244,10 @@ IOReturn AirportItlwmAWDLInterface::
 setPEER_CACHE_CONTROL(apple80211_peer_cache_control *d)
 {
     fCallCount++;
-    if (!awTimelineAllowed() || !d)
+    if (!awTimelineAllowed())
         return kIOReturnSuccess;
+    if (!d)
+        return kIOReturnBadArgument;
     const uint8_t *r = (const uint8_t *)d;
     uint32_t op = *(const uint32_t *)(r + 4);
     fPeerCacheOps++;
@@ -5291,7 +5293,7 @@ setPEER_CACHE_CONTROL(apple80211_peer_cache_control *d)
             }
             return kIOReturnSuccess;
         }, this, (void *)(r + 8), (void *)(uintptr_t)op);
-        if (fNativePeerCache)
+        if (fNativePeerCache || result != kIOReturnSuccess)
             return result;
     }
     return kIOReturnSuccess;
@@ -5595,8 +5597,10 @@ setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *d)
     uint32_t len = *(const uint32_t *)(raw + 4);
     const uint8_t *p = *(const uint8_t * const *)(raw + 8);
     AWDL_LOG("version %u len %u", d->version, len);
-    if (!awTimelineAllowed() || !len || len > sizeof(fSyncTmpl) || !awdlKernelPtr(p))
+    if (!awTimelineAllowed())
         return kIOReturnSuccess;
+    if (!len || len > sizeof(fSyncTmpl) || !awdlKernelPtr(p))
+        return kIOReturnBadArgument;
     memcpy(fSyncTmpl, p, len);
     fSyncTmplLen = (uint16_t)len;
     fSyncTmplSets++;

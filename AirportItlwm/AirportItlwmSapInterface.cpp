@@ -1035,17 +1035,28 @@ AirportItlwmSapInterface::transmitFrame(OSObject *context,
 {
     auto *self = OSDynamicCast(AirportItlwmSapInterface, context);
     if (!self || !self->fActive || !frame || length < sizeof(ether_header) ||
-        length > AirportItlwmAWDLPlane::kTxFrameMax)
+        length > AirportItlwmAWDLPlane::kTxFrameMax) {
+        XYLogE("SoftAP transmitFrame rejected active=%d len=%zu\n",
+            self ? self->fActive : 0, length);
         return false;
+    }
     mbuf_t m = nullptr;
     unsigned maxChunks = 1;
-    if (mbuf_allocpacket(MBUF_DONTWAIT, length, &maxChunks, &m) != 0 || !m)
+    if (mbuf_allocpacket(MBUF_DONTWAIT, length, &maxChunks, &m) != 0 || !m) {
+        XYLogE("SoftAP transmitFrame mbuf_allocpacket failed len=%zu\n", length);
         return false;
+    }
     if (mbuf_copyback(m, 0, length, frame, MBUF_DONTWAIT) != 0) {
+        XYLogE("SoftAP transmitFrame mbuf_copyback failed len=%zu\n", length);
         mbuf_freem(m);
         return false;
     }
-    return self->fController->transmitSoftAP(m) == kIOReturnSuccess;
+    const IOReturn txRet = self->fController->transmitSoftAP(m);
+    if (txRet != kIOReturnSuccess) {
+        XYLogE("SoftAP transmitFrame transmitSoftAP failed ret=0x%x\n", txRet);
+        return false;
+    }
+    return true;
 }
 
 #endif

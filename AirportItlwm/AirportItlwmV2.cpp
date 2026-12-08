@@ -1284,16 +1284,20 @@ IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits o
     const uint32_t count = MIN(32U, capacity - queued);
     if (interface->dequeueOutputPackets(count, &m) != kIOReturnSuccess || !m)
         return kIOReturnSuccess;
+    IOReturn ret = kIOReturnSuccess;
     while (m) {
         mbuf_t next = mbuf_nextpkt(m);
         mbuf_setnextpkt(m, NULL);
-        enqueuePacket(m);
+        if (enqueuePacket(m) != kIOReturnOutputSuccess) {
+            XYLogE("%s: enqueuePacket dropped\n", __FUNCTION__);
+            ret = kIOReturnNoResources;
+        }
         m = next;
     }
     (*ifp->if_start)(ifp);
     if (ifq_is_oactive(&ifp->if_snd))
         return kIOReturnNoResources;
-    return kIOReturnSuccess;
+    return ret;
 #else
     if (ifq_is_oactive(&ifp->if_snd))
         return kIOReturnNoResources;
@@ -1371,6 +1375,8 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     
     if (fHalService->get80211Controller()->ic_state != IEEE80211_S_RUN || ifp->if_snd.queue == NULL) {
+        if (ifp->netStat)
+            ifp->netStat->outputErrors++;
         if (m && mbuf_type(m) != MBUF_TYPE_FREE)
             freePacket(m);
         return kIOReturnOutputDropped;
@@ -1400,6 +1406,8 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
             IOFree((void*)dump, 3 * len + 1);
     }
     if (!ifp->if_snd.queue->lockEnqueue(m)) {
+        if (ifp->netStat)
+            ifp->netStat->outputErrors++;
         freePacket(m);
         ret = kIOReturnOutputDropped;
     }

@@ -1031,8 +1031,11 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
         mbuf_t packet;
         while ((packet = ml_dequeue(&sapml)) != nullptr)
             if (!sc->sc_sap.config.receiveFrame(
-                    sc->sc_sap.config.receiveTarget, packet))
+                    sc->sc_sap.config.receiveTarget, packet)) {
+                if (IC2IFP(ic)->netStat)
+                    IC2IFP(ic)->netStat->inputErrors++;
                 mbuf_freem(packet);
+            }
     } else {
         ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
     }
@@ -2506,8 +2509,11 @@ iwm_awdl_phy_context_set(struct iwm_softc *sc, struct ieee80211_channel *chan)
         if (!err)
             return 0;
         phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation)
-            iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
+        if (sc->sc_awdl_generation == sc->sc_generation) {
+            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
+            if (rbErr)
+                XYLogE("%s: rollback MODIFY failed err=%d\n", __FUNCTION__, rbErr);
+        }
         return err;
     }
     /* Only a firmware with CDB bindings takes REMOVE + ADD for a band change; the others MODIFY across bands. */
@@ -2517,8 +2523,11 @@ iwm_awdl_phy_context_set(struct iwm_softc *sc, struct ieee80211_channel *chan)
         if (!err)
             return 0;
         phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation)
-            iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
+        if (sc->sc_awdl_generation == sc->sc_generation) {
+            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
+            if (rbErr)
+                XYLogE("%s: rollback MODIFY failed err=%d\n", __FUNCTION__, rbErr);
+        }
         return err;
     }
     err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
@@ -2528,8 +2537,13 @@ iwm_awdl_phy_context_set(struct iwm_softc *sc, struct ieee80211_channel *chan)
     err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_ADD, 0);
     if (err) {
         phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation)
-            iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_ADD, 0);
+        if (sc->sc_awdl_generation == sc->sc_generation) {
+            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_ADD, 0);
+            if (rbErr) {
+                XYLogE("%s: rollback ADD failed err=%d\n", __FUNCTION__, rbErr);
+                phy->channel = NULL;
+            }
+        }
     }
     return err;
 }
@@ -2937,8 +2951,11 @@ iwm_awdl_ba_task(void *arg)
     for (uint8_t tid = 0; tid < IWM_MAX_TID_COUNT; tid++) {
         if (!(stops & (1U << tid)))
             continue;
-        if (iwm_awdl_find_rxba(sc, tid))
-            that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+        if (iwm_awdl_find_rxba(sc, tid)) {
+            int stopErr = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+            if (stopErr)
+                XYLogE("%s: awdl ba_rx_stop tid=%u err=%d\n", __FUNCTION__, tid, stopErr);
+        }
     }
     if (sc->sc_awdl_ba_pending) {
         uint8_t peer[ETHER_ADDR_LEN], reply[sizeof(sc->sc_awdl_ba_reply)];
@@ -2956,7 +2973,9 @@ iwm_awdl_ba_task(void *arg)
                 if (rxba) {
                     IEEE80211_ADDR_COPY(rxba->peer_addr, peer);
                 } else {
-                    that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+                    int rbErr = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+                    if (rbErr)
+                        XYLogE("%s: awdl ba_rx rollback tid=%u err=%d\n", __FUNCTION__, tid, rbErr);
                     err = EIO;
                 }
             }
@@ -6794,16 +6813,20 @@ iwm_ba_task(void *arg)
             break;
         if (sc->ba_rx.start_tidmask & (1 << tid)) {
             struct ieee80211_rx_ba *ba = &ni->ni_rx_ba[tid];
-            err = that->iwm_sta_rx_agg(sc, ni, tid, ba->ba_winstart,
+            int tidErr = that->iwm_sta_rx_agg(sc, ni, tid, ba->ba_winstart,
                            ba->ba_winsize, ba->ba_timeout_val, 1, 1);
+            if (tidErr)
+                XYLogE("%s ba_rx_start tid=%d err=%d\n", __FUNCTION__, tid, tidErr);
             sc->ba_rx.start_tidmask &= ~(1 << tid);
         } else if (sc->ba_rx.stop_tidmask & (1 << tid)) {
-            err = that->iwm_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0, 1);
+            int tidErr = that->iwm_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0, 1);
+            if (tidErr)
+                XYLogE("%s ba_rx_stop tid=%d err=%d\n", __FUNCTION__, tid, tidErr);
             sc->ba_rx.stop_tidmask &= ~(1 << tid);
         }
     }
     
-    for (tid = 0; tid < IWM_MAX_TID_COUNT && !err; tid++) {
+    for (tid = 0; tid < IWM_MAX_TID_COUNT; tid++) {
         if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
             break;
         struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];

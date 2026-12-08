@@ -808,8 +808,11 @@ setRSN_IE(struct apple80211_rsn_ie_data *data)
         return kIOReturnError;
     static_assert(sizeof(ic->ic_rsn_ie_override) == APPLE80211_MAX_RSN_IE_LEN, "Max RSN IE length mismatch");
     memcpy(ic->ic_rsn_ie_override, data->ie, APPLE80211_MAX_RSN_IE_LEN);
-    if (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != nullptr)
-        ieee80211_save_ie(data->ie, &ic->ic_bss->ni_rsnie);
+    if (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != nullptr) {
+        int saveErr = ieee80211_save_ie(data->ie, &ic->ic_bss->ni_rsnie);
+        if (saveErr != 0)
+            return kIOReturnNoMemory;
+    }
     return kIOReturnSuccess;
 #else
     return kIOReturnUnsupported;
@@ -1153,7 +1156,9 @@ setSCAN_REQ(struct apple80211_scan_data *sd)
         }
         return kIOReturnSuccess;
     }
-    ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+    int bgErr = ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+    if (bgErr != 0)
+        return bgErr == EBUSY ? kIOReturnBusy : kIOReturnError;
     if (scanSource) {
         scanSource->setTimeoutMS(100);
         scanSource->enable();
@@ -1526,8 +1531,12 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
         fRanging.enabled = false;
         const auto cookie = fRanging.cookie;
         ItlRangingApple::Start discarded;
-        if (fRanging.complete(cookie, discarded) && fHalService)
-            fHalService->cancelFtm(cookie);
+        if (fRanging.complete(cookie, discarded) && fHalService) {
+            IOReturn cancelRet = fHalService->cancelFtm(cookie);
+            if (cancelRet != kIOReturnSuccess)
+                XYLogE("%s: cancelFtm failed ret=0x%x\n", __FUNCTION__, cancelRet);
+            return cancelRet;
+        }
         return kIOReturnSuccess;
     }
     if (fRanging.stopping || !fHalService || !instance)

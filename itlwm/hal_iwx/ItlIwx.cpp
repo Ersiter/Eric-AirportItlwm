@@ -7979,8 +7979,11 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
         mbuf_t packet;
         while ((packet = ml_dequeue(&sapml)) != nullptr)
             if (!sc->sc_sap.config.receiveFrame(sc->sc_sap.config.receiveTarget,
-                    packet))
+                    packet)) {
+                if (IC2IFP(ic)->netStat)
+                    IC2IFP(ic)->netStat->inputErrors++;
                 mbuf_freem(packet);
+            }
     } else {
         ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
     }
