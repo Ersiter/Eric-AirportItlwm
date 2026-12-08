@@ -2057,9 +2057,10 @@ static const uint64_t kPeerReplaceUs = 10000000;
 // Data goes out when the peer is on the channel and there is time to finish, not at the first instant a prediction
 // says so: a frame from the peer in the last 4 TU shows it is here, 12 TU must remain before it (or our dwell)
 // leaves, and a predicted slot start is trusted only after 3 TU.
-// Aligned with ForbiddenItlwm (kPeerPauseEarlyUS=3ms, kPeerResumeLateUS=1ms) and RTLAirLink (3 TU guard):
+// Aligned with ForbiddenItlwm (kPeerPauseEarlyUS=3ms, kPeerResumeLateUS=1ms) and RTLAirLink (3 TU guard, 16 TU active RX):
 // 6 TU leaves room for bulk A-MSDU/BA completion without starving 128 TU windows; 3 TU for short ACKs/control.
 static const uint64_t kPeerHeardUs = 4 * 1024;
+static const uint64_t kPeerDataHeardUs = 16 * 1024;
 static const uint64_t kDataMarginUs = 6 * 1024;
 static const uint64_t kPeerLeadUs = 2 * 1024;
 static const uint64_t kShortDataMarginUs = 3 * 1024;
@@ -2222,8 +2223,18 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
     if (!group) {
-        // A recently received frame can bridge a missing or stale schedule, but must not
-        // launch a packet when a fresh peer schedule shows the peer leaving within marginUs.
+        // Align with RTLAirLink (owly_native_link.c:405-408): if the peer just sent us
+        // unicast data/ACKs on this channel within the current AW (16 TU), it is actively
+        // staying on this channel (e.g. CN iPhone extending ch 44 past slot 9); keep
+        // unicast TX/ACKs flowing instead of stalling 700-1000 ms on a stale schedule.
+        for (const auto &peer : fPeers) {
+            if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
+                peer.lastDataRxUs && peer.lastDataRxUs <= now &&
+                now - peer.lastDataRxUs <= kPeerDataHeardUs)
+                return now;
+        }
+        // A recently received non-data frame (Action/MIF) can bridge a missing or stale
+        // schedule, but must not launch a packet when a fresh schedule shows the peer leaving.
         const auto *sched = findPeerSchedule(address, now);
         const bool leavingSoon = sched && sched->slotUs && sched->pm &&
             peerChannelAt(*sched, now + marginUs) != chan;
@@ -3242,7 +3253,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         }
         const int err = that->sendAWDLFrame(true, that->fTxChan, nullptr, that->fMITmpl, that->fMITmplLen);
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
-            that->fTxMIRetryUs = txUs + 1024;
+            that->fTxMIRetryUs = txUs + 4 * 1024;
             return;
         }
         if (!err) {
@@ -3268,7 +3279,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         else if (that->fSyncTmplLen)
             err = that->sendAWDLFrame(false, that->fTxChan, nullptr, that->fSyncTmpl, that->fSyncTmplLen);
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
-            that->fPsfRetryUs = psfNow + 1024;
+            that->fPsfRetryUs = psfNow + 4 * 1024;
         } else if (that->fTxPeriodicSync) {
             const int64_t slot = int64_t(that->slotUs());
             const int64_t curK = floorDiv(int64_t(psfNow) - that->fRefUs, slot);
