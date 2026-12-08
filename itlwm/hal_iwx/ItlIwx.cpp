@@ -9322,9 +9322,32 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 if (tid == 0 && done && unicastSta)
                     sc->sc_ic.ic_awdl_tx_uc_data +=
                         MIN(done, static_cast<uint32_t>(queued - ring->queued));
-                if ((qid == sc->sc_awdl_peer_qid && sc->sc_awdl_peer_rate_ready) ||
-                    (qid == sc->sc_awdl_peer_llw_qid && sc->sc_awdl_peer_llw_rate_ready))
+                if (done) {
+                    if (qid == sc->sc_awdl_peer_qid)
+                        sc->sc_awdl_peer_rate_ready = true;
+                    else if (qid == sc->sc_awdl_peer_llw_qid)
+                        sc->sc_awdl_peer_llw_rate_ready = true;
+                    else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
+                             sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
+                        auto &peer = sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID];
+                        if (qid == peer.data_qid)
+                            peer.rate_ready = 1;
+                        else if (qid == peer.llw_qid)
+                            peer.llw_rate_ready = 1;
+                    }
                     sc->sc_listener_last_data_us = iwx_uptime_us();
+                    if (sc->sc_pcitag && unicastSta) {
+                        static uint64_t mldBaNotifs, mldBaFrames;
+                        mldBaNotifs++;
+                        mldBaFrames += done;
+                        if (mldBaNotifs == 1 || !(mldBaNotifs % 64)) {
+                            char baState[64];
+                            snprintf(baState, sizeof(baState), "notifs=%llu frames=%llu last_done=%u",
+                                (unsigned long long)mldBaNotifs, (unsigned long long)mldBaFrames, done);
+                            sc->sc_pcitag->setProperty("AWDLMldTxBa", baState);
+                        }
+                    }
+                }
             } else if (done && legacyPeer) {
                 sc->sc_listener_last_data_us = iwx_uptime_us();
             }

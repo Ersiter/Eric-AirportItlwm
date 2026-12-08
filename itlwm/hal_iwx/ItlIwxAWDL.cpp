@@ -2490,17 +2490,17 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         uint16_t vhtRates = static_cast<uint16_t>((1U << (8 + mcs)) - 1);
         if (width == IWX_TLC_MNG_CH_WIDTH_20MHZ)
             vhtRates &= 0x01ff;
-        // High-MCS floor (MCS 4..8/9, matching ForbiddenItlwm) keeps TLC from collapsing on away-slot loss.
-        if (vhtRates & 0x03f0)
-            vhtRates &= 0x03f0;
         tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(vhtRates);
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
             tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(vhtRates);
     }
+    // 5 GHz IBSS supports HE MCS 0..11 (1024-QAM with LDPC) across 20/40/80/160 MHz,
+    // matching Link layer tryHeLink (5 GHz) so Overlap-1 20 MHz can reach HE20 MCS 11
+    // instead of capping at VHT20 MCS 8. Three-layer auto-fallback protects firmware.
     const bool tryHe = sc->sc_use_mld_api && sc->sc_listener_ibss && peerHe &&
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
-        width >= IWX_TLC_MNG_CH_WIDTH_40MHZ;
+        phy->channel && !IEEE80211_IS_CHAN_2GHZ(phy->channel);
     if (version == 4) {
         if (tryHe) {
             struct iwx_tlc_config_cmd_v4 heTlc = tlc;
@@ -3002,8 +3002,12 @@ iwx_awdl_peer_task(void *arg)
                 cmd.ack_enabled = htole32(1);
                 memset(&cmd.pkt_ext, 7, sizeof(cmd.pkt_ext));
             }
-        } else if (sc->sc_listener_go && canMimo) {
-            cmd.mimo = htole32(1);
+        } else if (sc->sc_listener_go) {
+            // Seed a safe 64 KB A-MPDU ceiling before peer cache capabilities arrive
+            // so FW TX_AMPDU_SETUP_IN_HW does not lock to an 8 KB (0) window.
+            cmd.tx_ampdu_max_size = htole32(3);
+            if (canMimo)
+                cmd.mimo = htole32(1);
         }
         sc->sc_awdl_peer_sta_config_dirty = false;
         iwx_record_sta_config(sc, "awdl-peer", &cmd);
@@ -4263,6 +4267,10 @@ iwx_awdl_sta_coex_task(void *arg)
         sc->sc_awdl_sta_data_paused = false;
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     }
+    // Re-evaluate Overlap-1 width (20 MHz <-> 80 MHz) when -itlawdlcoex toggles STA link suspension.
+    if (iwx_awdl_listener_is_up(sc) && sc->sc_listener_go && sc->sc_listener_chan &&
+        !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))
+        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
 }
 
 void
