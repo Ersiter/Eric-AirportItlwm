@@ -299,6 +299,7 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     };
 
     const uint64_t minLeadUs = kGateLeadUs > kPeerResumeLateUs ? kGateLeadUs : kPeerResumeLateUs;
+    const bool dozing = isPeerDozing(peer, chan, nowUs);
     SendGateReason reasonAtNow = SendGateReason::Away;
     bool reasonSet = false;
 
@@ -314,6 +315,19 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
             const uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
 
             if (at + tailMargin <= re) {
+                if (dozing) {
+                    const int64_t curSlot = slotIndexAt(peer, at);
+                    const uint64_t curSlotStart = static_cast<uint64_t>(ref + curSlot * slotUs);
+                    const uint64_t activeEnd = curSlotStart + kAwActiveWindowUs;
+                    if (at + guardUs > activeEnd) {
+                        if (!reasonSet) {
+                            reasonAtNow = SendGateReason::Doze;
+                            reasonSet = true;
+                        }
+                        candidate = boundaryAfter(at);
+                        continue;
+                    }
+                }
                 if (at == nowUs)
                     return { SendGateReason::Open, nowUs };
                 if (!reasonSet)

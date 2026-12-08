@@ -1467,8 +1467,7 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         bool pause = false;
         for (unsigned i = 0; i < count; i++)
             pause |= IEEE80211_ADDR_EQ(peer, away[i]);
-        const auto queued = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
-        if (pause == paused || (sc->sc_use_mld_api && pause && !queued(dataQ) && !queued(mgmtQ) && !queued(llwQ)))
+        if (pause == paused)
             return 0;
 
         int error;
@@ -2466,13 +2465,21 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     const unsigned streams = MIN((unsigned)iwx_num_of_ant(txAnt), (unsigned)IWX_TLC_NSS_MAX);
     const uint16_t rxMcs = peerVht ? le16toh(vht->supp_mcs.rx_mcs_map) : 0;
     const uint16_t txMcs = le16toh(sc->sc_ic.ic_vht_tx_mcs_map);
+    const bool peerVht2ss = peerVht && (((rxMcs >> 2) & 3) != IEEE80211_VHT_MCS_NOT_SUPPORTED);
+    const bool peerHt2ss = ht && ht->hc_mcsset[1] != 0;
     for (unsigned nss = 0; nss < streams; nss++) {
-        if (nss && ht && !(htCaps & IEEE80211_HTCAP_SMPS_MASK))
+        // Peer cache often leaves HT SMPS bits zero even for 2x2 Apple peers;
+        // match ForbiddenItlwm by enabling NSS=2 whenever peer VHT/HT advertises 2 streams.
+        if (nss && !peerVht2ss && !peerHt2ss && ht && !(htCaps & IEEE80211_HTCAP_SMPS_MASK))
             break;
         if (!peerVht) {
-            if (ht)
-                tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] =
-                    htole16(ht->hc_mcsset[nss] & sc->sc_ic.ic_sup_mcs[nss]);
+            if (ht) {
+                uint8_t htMask = ht->hc_mcsset[nss] & sc->sc_ic.ic_sup_mcs[nss];
+                // High-MCS floor (MCS 4..7, matching ForbiddenItlwm) avoids away-slot drops dragging TLC to MCS 0.
+                if (htMask & 0xf0)
+                    htMask &= 0xf0;
+                tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(htMask);
+            }
             continue;
         }
         const unsigned rx = (rxMcs >> (2 * nss)) & 3;
@@ -2480,12 +2487,15 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         if (MAX(rx, tx) == IEEE80211_VHT_MCS_NOT_SUPPORTED)
             continue;
         const unsigned mcs = MIN(rx, tx);
-        const auto rates = htole16((1U << (8 + mcs)) - 1);
-        tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] =
-            width == IWX_TLC_MNG_CH_WIDTH_20MHZ ?
-            htole16(le16toh(rates) & 0x01ff) : rates;
+        uint16_t vhtRates = static_cast<uint16_t>((1U << (8 + mcs)) - 1);
+        if (width == IWX_TLC_MNG_CH_WIDTH_20MHZ)
+            vhtRates &= 0x01ff;
+        // High-MCS floor (MCS 4..8/9, matching ForbiddenItlwm) keeps TLC from collapsing on away-slot loss.
+        if (vhtRates & 0x03f0)
+            vhtRates &= 0x03f0;
+        tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(vhtRates);
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
-            tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = rates;
+            tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(vhtRates);
     }
     const bool tryHe = sc->sc_use_mld_api && sc->sc_listener_ibss && peerHe &&
         !sc->sc_awdl_he_disabled && peerVht &&
@@ -2984,7 +2994,9 @@ iwx_awdl_peer_task(void *arg)
             cmd.tx_ampdu_max_size = htole32(vht.ie ?
                 (le32toh(vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK) >>
                     IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT : ampdu & IEEE80211_AMPDU_PARAM_LE);
-            if (canMimo && (htCaps & IEEE80211_HTCAP_SMPS_MASK))
+            const bool peer2ss = (vht.ie && (((le16toh(vht.supp_mcs.rx_mcs_map) >> 2) & 3) != IEEE80211_VHT_MCS_NOT_SUPPORTED)) ||
+                sc->sc_awdl_peer_ht.hc_mcsset[1] != 0;
+            if (canMimo && (peer2ss || (htCaps & IEEE80211_HTCAP_SMPS_MASK)))
                 cmd.mimo = htole32(1);
             if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled) {
                 cmd.ack_enabled = htole32(1);

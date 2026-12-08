@@ -9630,9 +9630,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 if (slot == statusFrame && !iwx_tx_status_is_acked(txStatus)) {
                     sc->sc_ic.ic_awdl_tx_fail++;
                     sc->sc_ic.ic_awdl_tx_last_status = st;
-                    if (currentChannel && (st == IWX_TX_STATUS_FAIL_LONG_LIMIT ||
-                        st == IWX_TX_STATUS_FAIL_SHORT_LIMIT ||
-                        st == IWX_TX_STATUS_FAIL_STA_INVALID ||
+                    if (currentChannel && (st == IWX_TX_STATUS_FAIL_STA_INVALID ||
                         st == IWX_TX_STATUS_FAIL_TID_DISABLE)) {
                         if (primaryDataQueue)
                             sc->sc_awdl_peer_rate_ready = false;

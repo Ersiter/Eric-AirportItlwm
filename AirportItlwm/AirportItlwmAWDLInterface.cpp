@@ -2223,21 +2223,25 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
     if (!group) {
-        // Align with RTLAirLink (owly_native_link.c:405-408): if the peer just sent us
-        // unicast data/ACKs on this channel within the current AW (16 TU), it is actively
-        // staying on this channel (e.g. CN iPhone extending ch 44 past slot 9); keep
-        // unicast TX/ACKs flowing instead of stalling 700-1000 ms on a stale schedule.
-        for (const auto &peer : fPeers) {
-            if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
-                peer.lastDataRxUs && peer.lastDataRxUs <= now &&
-                now - peer.lastDataRxUs <= kPeerDataHeardUs)
-                return now;
-        }
-        // A recently received non-data frame (Action/MIF) can bridge a missing or stale
-        // schedule, but must not launch a packet when a fresh schedule shows the peer leaving.
         const auto *sched = findPeerSchedule(address, now);
         const bool leavingSoon = sched && sched->slotUs && sched->pm &&
             peerChannelAt(*sched, now + marginUs) != chan;
+        const bool unspecifiedSlot = sched && sched->slotUs && sched->pm &&
+            peerChannelAt(*sched, now) == 0;
+        // Align with RTLAirLink (owly_native_link.c:405-408): if the peer just sent us
+        // unicast data/ACKs on this channel within the current AW (16 TU), allow TX
+        // while staying on this channel or in an unspecified (0) slot, but never leak
+        // frames into a slot where the peer explicitly advertises another channel (149/6).
+        if (!leavingSoon || unspecifiedSlot) {
+            for (const auto &peer : fPeers) {
+                if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
+                    peer.lastDataRxUs && peer.lastDataRxUs <= now &&
+                    now - peer.lastDataRxUs <= kPeerDataHeardUs)
+                    return now;
+            }
+        }
+        // A recently received non-data frame (Action/MIF) can bridge a missing or stale
+        // schedule, but must not launch a packet when a fresh schedule shows the peer leaving.
         if (!leavingSoon) {
             for (const auto &peer : fPeers) {
                 if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
@@ -2260,11 +2264,13 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             haveSchedule = true;
             if (!record.slotUs || !record.pm)
                 continue;
+            const bool dozing = ItlAWDL::isPeerDozing(toScheduleView(record), chan, now);
             for (uint64_t at = now; at <= end - guardUs;) {
                 const int64_t slot = floorDiv(static_cast<int64_t>(at) - record.refUs, record.slotUs);
                 const uint64_t start = static_cast<uint64_t>(record.refUs + slot * record.slotUs);
                 const uint64_t candidate = MAX(at, start + kPeerLeadUs);
-                if (candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
+                const bool awakeOk = !dozing || (candidate + guardUs <= start + ItlAWDL::kAwActiveWindowUs);
+                if (awakeOk && candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
                     peerChannelAt(record, candidate + guardUs) == chan) {
                     common = MIN(common, candidate);
                     break;
