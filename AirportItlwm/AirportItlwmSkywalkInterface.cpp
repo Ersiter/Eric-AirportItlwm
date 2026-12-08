@@ -186,7 +186,7 @@ void AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_le
     }
 }
 
-void AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
+IOReturn AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
     struct ieee80211com *ic = fHalService->get80211Controller();
     struct ieee80211_node    * ni = ic->ic_bss;
     struct ieee80211_key *k;
@@ -201,7 +201,7 @@ void AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
         keylen = ieee80211_cipher_keylen(ni->ni_rsncipher);
         if (key_len != keylen) {
             XYLog("PTK length mismatch. expected %d, got %zu\n", keylen, key_len);
-            return;
+            return kIOReturnBadArgument;
         }
         prsc = /*(gtk == NULL) ? LE_READ_6(key->rsc) :*/ 0;
         
@@ -215,7 +215,7 @@ void AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
         /* install the PTK */
         if ((*ic->ic_set_key)(ic, ni, k) != 0) {
             XYLogE("setting PTK failed\n");
-            return;
+            return kIOReturnError;
         }
         else
             XYLog("setting PTK successfully\n");
@@ -225,9 +225,10 @@ void AirportItlwmSkywalkInterface::setPTK(const u_int8_t *key, size_t key_len) {
     } else if (ni->ni_rsncipher != IEEE80211_CIPHER_USEGROUP)
         XYLog("%s: unexpected pairwise key update received from %s\n",
               ic->ic_if.if_xname, ether_sprintf(ni->ni_macaddr));
+    return kIOReturnSuccess;
 }
 
-void AirportItlwmSkywalkInterface::setGTK(const u_int8_t *gtk, size_t key_len, u_int8_t kid, u_int8_t *rsc) {
+IOReturn AirportItlwmSkywalkInterface::setGTK(const u_int8_t *gtk, size_t key_len, u_int8_t kid, u_int8_t *rsc) {
     struct ieee80211com *ic = fHalService->get80211Controller();
     struct ieee80211_node    * ni = ic->ic_bss;
     struct ieee80211_key *k;
@@ -238,7 +239,7 @@ void AirportItlwmSkywalkInterface::setGTK(const u_int8_t *gtk, size_t key_len, u
         keylen = ieee80211_cipher_keylen(ni->ni_rsngroupcipher);
         if (key_len != keylen) {
             XYLog("GTK length mismatch. expected %d, got %zu\n", keylen, key_len);
-            return;
+            return kIOReturnBadArgument;
         }
         /* map GTK to 802.11 key */
         k = &ic->ic_nw_keys[kid];
@@ -255,7 +256,7 @@ void AirportItlwmSkywalkInterface::setGTK(const u_int8_t *gtk, size_t key_len, u
             /* install the GTK */
             if ((*ic->ic_set_key)(ic, ni, k) != 0) {
                 XYLogE("setting GTK failed\n");
-                return;
+                return kIOReturnError;
             }
             else
                 XYLog("setting GTK successfully\n");
@@ -278,6 +279,7 @@ void AirportItlwmSkywalkInterface::setGTK(const u_int8_t *gtk, size_t key_len, u
                 ic->ic_rsngroupcipher = ni->ni_rsngroupcipher;
         }
     }
+    return kIOReturnSuccess;
 }
 
 bool AirportItlwmSkywalkInterface::
@@ -435,17 +437,15 @@ setCIPHER_KEY(struct apple80211_key *key)
         case APPLE80211_CIPHER_WEP_40:
         case APPLE80211_CIPHER_WEP_104:
             XYLog("Setting WEP key %d is not supported\n", key->key_index);
-            break;
+            return kIOReturnUnsupported;
         case APPLE80211_CIPHER_TKIP:
         case APPLE80211_CIPHER_AES_OCB:
         case APPLE80211_CIPHER_AES_CCM:
             switch (key->key_flags) {
                 case 4: // PTK
-                    setPTK(key->key, key->key_len);
-                    break;
+                    return setPTK(key->key, key->key_len);
                 case 0: // GTK
-                    setGTK(key->key, key->key_len, key->key_index, key->key_rsc);
-                    break;
+                    return setGTK(key->key, key->key_len, key->key_index, key->key_rsc);
             }
             break;
         case APPLE80211_CIPHER_PMK:
@@ -883,21 +883,25 @@ setASSOCIATE(struct apple80211_assoc_data *ad)
         return kIOReturnError;
     
     if (ic->ic_state < IEEE80211_S_SCAN)
-        return kIOReturnSuccess;
+        return kIOReturnNotReady;
     
     if (ic->ic_state == IEEE80211_S_ASSOC || ic->ic_state == IEEE80211_S_AUTH)
-        return kIOReturnSuccess;
+        return kIOReturnBusy;
 
     if (ad->ad_mode != APPLE80211_AP_MODE_IBSS) {
         disassocIsVoluntary = false;
         auth_type_data.version = APPLE80211_VERSION;
         auth_type_data.authtype_upper = ad->ad_auth_upper;
         auth_type_data.authtype_lower = ad->ad_auth_lower;
-        setAUTH_TYPE(&auth_type_data);
+        IOReturn authRet = setAUTH_TYPE(&auth_type_data);
+        if (authRet != kIOReturnSuccess)
+            return authRet;
         rsn_ie_data.version = APPLE80211_VERSION;
         rsn_ie_data.len = ad->ad_rsn_ie[1] + 2;
         memcpy(rsn_ie_data.ie, ad->ad_rsn_ie, rsn_ie_data.len);
-        setRSN_IE(&rsn_ie_data);
+        IOReturn rsnRet = setRSN_IE(&rsn_ie_data);
+        if (rsnRet != kIOReturnSuccess)
+            return rsnRet;
 
         associateSSID(ad->ad_ssid, ad->ad_ssid_len, ad->ad_bssid, ad->ad_auth_lower, ad->ad_auth_upper, ad->ad_key.key, ad->ad_key.key_len, ad->ad_key.key_index);
     }
@@ -915,9 +919,6 @@ setDISASSOCIATE(struct apple80211_disassoc_data *ad)
     
     if (ic->ic_state > IEEE80211_S_AUTH && ic->ic_bss != NULL)
         IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
-    
-    if (ic->ic_state == IEEE80211_S_ASSOC || ic->ic_state == IEEE80211_S_AUTH)
-        return kIOReturnSuccess;
     
     disassocIsVoluntary = true;
 

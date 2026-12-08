@@ -1507,8 +1507,14 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
     const bool restartForMac = fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT;
 #endif
     if (restartForMac) {
-        fHalService->disable(bsdInterface);
-        fHalService->enable(bsdInterface);
+        IOReturn disRet = fHalService->disable(bsdInterface);
+        if (disRet != kIOReturnSuccess)
+            XYLogE("%s: disable failed ret=0x%x\n", __FUNCTION__, disRet);
+        IOReturn enRet = fHalService->enable(bsdInterface);
+        if (enRet != kIOReturnSuccess) {
+            XYLogE("%s: enable failed ret=0x%x\n", __FUNCTION__, enRet);
+            return enRet;
+        }
     }
     return kIOReturnSuccess;
 }

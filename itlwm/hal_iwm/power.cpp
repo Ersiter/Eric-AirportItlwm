@@ -494,7 +494,9 @@ iwm_rm_sta_cmd(struct iwm_softc *sc, struct iwm_node *in)
         }
         for (qid = IWM_FIRST_AGG_TX_QUEUE; qid <= IWM_LAST_AGG_TX_QUEUE; qid++) {
             if (sc->agg_queue_mask & (1 << qid)) {
-                iwm_disable_txq(sc, qid, 0, 0);
+                int dqErr = iwm_disable_txq(sc, qid, 0, 0);
+                if (dqErr)
+                    XYLogE("%s: disable_txq qid=%d err=%d\n", __FUNCTION__, qid, dqErr);
             }
         }
     }
@@ -507,10 +509,14 @@ iwm_rm_sta_cmd(struct iwm_softc *sc, struct iwm_node *in)
     err = iwm_send_cmd_pdu(sc, IWM_REMOVE_STA, 0, sizeof(rm_sta_cmd),
                            &rm_sta_cmd);
 done:
-    sc->agg_queue_mask = 0;
-    sc->agg_tid_disable = 0xffff;
-    
-    sc->sc_flags &= ~IWM_FLAG_STA_ACTIVE;
+    if (err)
+        XYLogE("%s: rm_sta failed err=%d\n", __FUNCTION__, err);
+    if (!err || (sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
+        sc->agg_queue_mask = 0;
+        sc->agg_tid_disable = 0xffff;
+
+        sc->sc_flags &= ~IWM_FLAG_STA_ACTIVE;
+    }
 
     return err;
 }

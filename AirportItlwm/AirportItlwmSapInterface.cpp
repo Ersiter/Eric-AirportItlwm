@@ -1020,10 +1020,13 @@ AirportItlwmSapInterface::receiveEthernet(mbuf_t m)
         return true;
     }
 
-    if (fPlane)
-        fPlane->deliverRx(m);
+    if (!fPlane) {
+        mbuf_freem(m);
+        return false;
+    }
+    const bool delivered = fPlane->deliverRx(m);
     mbuf_freem(m);
-    return true;
+    return delivered;
 }
 
 bool

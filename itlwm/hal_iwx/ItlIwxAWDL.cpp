@@ -6099,6 +6099,8 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
                 if (!err) {
                     ic->ic_awdl_listener_rx_chan = 6;
                     err = iwx_awdl_ch6_tx_setup(sc);
+                    if (err)
+                        ic->ic_awdl_listener_rx_chan = 0;
                 }
             }
         }
@@ -6774,10 +6776,13 @@ iwx_awdl_listen_abort(struct iwx_softc *sc)
         return 0;
     struct iwx_umac_scan_abort cmd = { 0 };
     cmd.uid = htole32(IWX_AWDL_LISTEN_UID);
-    iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
-                     0, sizeof(cmd), &cmd);
-    sc->sc_awdl_v14_scan_active = false;
-    return 0;
+    int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
+                               0, sizeof(cmd), &cmd);
+    if (err)
+        XYLogE("%s: v14 scan abort failed err=%d\n", DEVNAME(sc), err);
+    if (!err || (sc->sc_flags & IWX_FLAG_SHUTDOWN))
+        sc->sc_awdl_v14_scan_active = false;
+    return err;
 }
 
 int ItlIwx::

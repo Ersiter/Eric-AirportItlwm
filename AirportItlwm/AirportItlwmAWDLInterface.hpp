@@ -427,7 +427,7 @@ public:
     void publishDataState();
     void notePeerChannel(const uint8_t *address, uint8_t channel);
     void flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt);
-    void enqueueLowLatencyData(mbuf_t m);
+    bool enqueueLowLatencyData(mbuf_t m);
     void clearLowLatencyData();
     // Skywalk data plane for awdl0.
     bool beginDataPlane(const ether_addr &mac);

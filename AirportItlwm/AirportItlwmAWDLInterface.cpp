@@ -297,8 +297,8 @@ outputLowLatency(mbuf_t packet, void *)
                 !llw->bsdRegistrationComplete() ||
                 llw->bsdRegistrationResult() != kIOReturnSuccess)
                 return kIOReturnNotReady;
-            driver->fAWDLIf->enqueueLowLatencyData((mbuf_t)pkt);
-            return kIOReturnSuccess;
+            return driver->fAWDLIf->enqueueLowLatencyData((mbuf_t)pkt) ?
+                kIOReturnSuccess : kIOReturnNoSpace;
         }, packet, this);
     if (result != kIOReturnSuccess)
         mbuf_freem(packet);
@@ -3991,7 +3991,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (!lowLatency)
                 fDataTxErr++;
             else if (ifp)
-                ifnet_stat_increment_out(ifp, 0, 1, 0);
+                ifnet_stat_increment_out(ifp, 0, 0, 1);
         } else {
             if (qos && lowLatency)
                 fLowLatencySeq++;
@@ -4038,20 +4038,19 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         fLowLatencyDataQCount = kept;
 }
 
-void AirportItlwmAWDLInterface::
+bool AirportItlwmAWDLInterface::
 enqueueLowLatencyData(mbuf_t m)
 {
     if (!m)
-        return;
+        return false;
     if (fLowLatencyDataQCount >= kLowLatencyQueueLen) {
 #ifdef AIRPORT_WCL
         auto *llw = fController ? fController->fLLWBsdIf : nullptr;
         ifnet_t llwIfp = llw ? llw->getIfnet() : nullptr;
         if (llwIfp)
-            ifnet_stat_increment_out(llwIfp, 0, 1, 0);
+            ifnet_stat_increment_out(llwIfp, 0, 0, 1);
 #endif
-        mbuf_freem(m);
-        return;
+        return false;
     }
     const auto index = (fLowLatencyDataQHead + fLowLatencyDataQCount) % kLowLatencyQueueLen;
     const auto now = hostUs();
@@ -4061,6 +4060,7 @@ enqueueLowLatencyData(mbuf_t m)
     uint8_t destination[IEEE80211_ADDR_LEN];
     if (!mbuf_copydata(m, 0, sizeof(destination), destination))
         kickDataTx(now, destination, mbuf_pkthdr_len(m), true);
+    return true;
 }
 
 void AirportItlwmAWDLInterface::

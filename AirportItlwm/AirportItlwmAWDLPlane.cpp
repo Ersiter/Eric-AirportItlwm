@@ -280,10 +280,13 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         const UInt32 length = packet ? itlSkywalkPacketGetDataLength(packet) : 0;
         const UInt32 offset = packet ? itlSkywalkPacketGetDataOffset(packet) : 0;
         const uint8_t *bytes = packet ? (const uint8_t *)itlSkywalkPacketGetDataAddress(packet) : nullptr;
-        const bool acceptedFrame = bytes && length >= 14 && length <= kTxFrameMax &&
-            (self->fTxHandler ?
-                self->fTxHandler(self->fTxContext, bytes + offset, length) :
-                self->pushTx(bytes + offset, length, now));
+        if (!bytes || length < 14 || length > kTxFrameMax) {
+            self->fTxDropFull++;
+            continue;
+        }
+        const bool acceptedFrame = self->fTxHandler ?
+            self->fTxHandler(self->fTxContext, bytes + offset, length) :
+            self->pushTx(bytes + offset, length, now);
         if (!acceptedFrame)
             break;
         if (!accepted)

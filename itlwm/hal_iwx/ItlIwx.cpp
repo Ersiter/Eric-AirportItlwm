@@ -6916,19 +6916,26 @@ iwx_ba_task(void *arg)
         if (sc->ba_rx.start_tidmask & (1 << tid)) {
             struct ieee80211_rx_ba *ba = &ni->ni_rx_ba[tid];
             XYLog("%s ba_rx_start tid=%d, ssn=%d\n", __FUNCTION__, tid, ba->ba_winstart);
-            that->iwx_sta_rx_agg(sc, ni, tid, ba->ba_winstart,
-                                 ba->ba_winsize, ba->ba_timeout_val, 1);
+            int err = that->iwx_sta_rx_agg(sc, ni, tid, ba->ba_winstart,
+                                           ba->ba_winsize, ba->ba_timeout_val, 1);
             if (generation != sc->sc_generation) {
                 splx(s);
                 return;
+            }
+            if (err) {
+                XYLogE("%s ba_rx_start tid=%d err=%d\n", __FUNCTION__, tid, err);
+                if (ba->ba_state == IEEE80211_BA_REQUESTED)
+                    ieee80211_addba_req_refuse(ic, ni, tid);
             }
             sc->ba_rx.start_tidmask &= ~(1 << tid);
         } else if (sc->ba_rx.stop_tidmask & (1 << tid)) {
-            that->iwx_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0);
+            int err = that->iwx_sta_rx_agg(sc, ni, tid, 0, 0, 0, 0);
             if (generation != sc->sc_generation) {
                 splx(s);
                 return;
             }
+            if (err)
+                XYLogE("%s ba_rx_stop tid=%d err=%d\n", __FUNCTION__, tid, err);
             sc->ba_rx.stop_tidmask &= ~(1 << tid);
         }
     }
@@ -8822,6 +8829,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
             default:
                 if (scanManagement)
                     sc->sc_scan_rx_bad_channel++;
+                if (ic->ic_if.netStat)
+                    ic->ic_if.netStat->inputErrors++;
                 mbuf_freem(m);
                 return;
             }
@@ -8830,6 +8839,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         if (chanidx == 0) {
             if (scanManagement)
                 sc->sc_scan_rx_bad_channel++;
+            if (ic->ic_if.netStat)
+                ic->ic_if.netStat->inputErrors++;
             mbuf_freem(m);
             return;
         }

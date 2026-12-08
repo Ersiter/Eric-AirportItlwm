@@ -1148,7 +1148,12 @@ iwm_scan_abort_task(void *arg)
         return;
     }
 #endif
-    that->iwm_scan_abort(sc);
+    int err = that->iwm_scan_abort(sc);
+    if (err) {
+        XYLogE("%s: iwm_scan_abort failed err=%d\n", DEVNAME(sc), err);
+        iwm_record_diagnostic(sc, "scan-abort-error", __FUNCTION__, __LINE__,
+                              err, sc->sc_flags, 0, 0);
+    }
     if (!(sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
         if (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))
             that->iwm_endscan(sc);
