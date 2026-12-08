@@ -331,8 +331,11 @@ iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *
         if (link_id >= 32)
             return EINVAL;
         struct iwx_mld_sta_cfg_cmd_v3 v3 = {};
-        /* v2 and v3 share the 96-byte prefix; v3 inserts dps_enabled at byte 100. */
+        /* v2 and v3 share the 96-byte prefix, except offset 52 is trig_rnd_alloc in v2. */
         memcpy(&v3, cmd, offsetof(struct iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw));
+        v3.cip_defer = 0;
+        v3.epp_robust = 0;
+        v3.reserved1 = 0;
         v3.link_mask = htole32(1U << link_id);
         v3.use_ldpc_x2_cw = cmd->use_ldpc_x2_cw;
         v3.use_icf = cmd->use_icf;
@@ -1547,8 +1550,10 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
     }
     const int link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
         IWX_MLD_LINK_CONFIG_CMD);
+    const bool knownLinkVer = link_ver != IWX_FW_CMD_VER_UNKNOWN;
     // EHT puncture moved out of LINK in v3; PHY v6 owns it from core 102 on.
-    if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) && link_ver < 3)
+    if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) &&
+        (!knownLinkVer || link_ver < 3))
         cmd->puncture_mask = htole16(ni->ni_eht_puncture);
 
     cmd->bi = htole32(ni->ni_intval);
@@ -1557,7 +1562,7 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
     cmd->modify_mask = htole32(changes);
     cmd->flags = htole32(flags);
     // flags_mask was removed in LINK v6; keep it zero on core 102+.
-    cmd->flags_mask = htole32(link_ver >= 6 ? 0 : flags);
+    cmd->flags_mask = htole32(knownLinkVer && link_ver >= 6 ? 0 : flags);
     cmd->spec_link_id = ni->ni_mld_valid ? ni->ni_mld_link_id : 0;
     cmd->listen_lmac = 0;
     cmd->action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
@@ -1816,7 +1821,8 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
     if (in->in_ni.ni_flags & IEEE80211_NODE_EHTOP)
         changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
     // LINK v3 removed puncture from this command; do not ask for a dead field.
-    if (iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) >= 3)
+    const uint8_t linkVer = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
+    if (linkVer != IWX_FW_CMD_VER_UNKNOWN && linkVer >= 3)
         changes &= ~IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
 
     memset(&link_cmd, 0, sizeof(link_cmd));

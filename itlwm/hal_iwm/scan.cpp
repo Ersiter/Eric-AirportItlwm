@@ -789,7 +789,7 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
     /* tail v1 layout differs in preq and direct_scan member fields. */
     tailv1 = (struct iwm_scan_req_umac_tail_v1*)((uint8_t*)tail_data);
     
-    req->general_flags = htole32(IWM_UMAC_SCAN_GEN_FLAGS_PASS_ALL |
+    req->general_flags = htole16(IWM_UMAC_SCAN_GEN_FLAGS_PASS_ALL |
                                  IWM_UMAC_SCAN_GEN_FLAGS_ITER_COMPLETE);
     if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_ADAPTIVE_DWELL_V2)) {
         req->v8.general_flags2 =
@@ -810,9 +810,9 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
                    scanSSIDLength);
         }
         if (scanSSIDLength != 0)
-            req->general_flags |= htole32(IWM_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT);
+            req->general_flags |= htole16(IWM_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT);
     } else
-        req->general_flags |= htole32(IWM_UMAC_SCAN_GEN_FLAGS_PASSIVE);
+        req->general_flags |= htole16(IWM_UMAC_SCAN_GEN_FLAGS_PASSIVE);
     
     if (isset(sc->sc_enabled_capa,
               IWM_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT) &&

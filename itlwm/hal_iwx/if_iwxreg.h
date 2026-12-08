@@ -3858,9 +3858,16 @@ struct iwx_rx_mpdu_desc_v3 {
      */
     __be16 raw_xsum;
     /**
-     * @reserved_xsum: reserved high bits in the raw checksum
+     * @reserved_xsum: reserved high bits in the raw checksum (v1..v9)
+     * @mac_context_v10: MAC context mask in RX_MPDU API v10+
      */
-    __le16 reserved_xsum;
+    union {
+        __le16 reserved_xsum;
+        struct {
+            u8 reserved_xsum_v10;
+            u8 mac_context_v10;
+        } __packed;
+    };
     /* DW11 */
     /**
      * @rate_n_flags: RX rate/flags encoding
@@ -3880,9 +3887,12 @@ struct iwx_rx_mpdu_desc_v3 {
      */
     u8 channel;
     /**
-     * @mac_context: MAC context mask
+     * @mac_context: MAC context mask (v1..v9), @ru in API v10+
      */
-    u8 mac_context;
+    union {
+        u8 mac_context;
+        u8 ru;
+    };
     /* DW13 */
     /**
      * @gp2_on_air_rise: GP2 timer value on air rise (INA)

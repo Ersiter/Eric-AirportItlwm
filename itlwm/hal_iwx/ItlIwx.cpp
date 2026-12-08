@@ -1475,9 +1475,10 @@ rsc_done:
             iwx_cmd_opcode(IWX_WOWLAN_KEK_KCK_MATERIAL));
         const bool unknownVersion =
             firmwareVersion == IWX_FW_CMD_VER_UNKNOWN;
-        const bool useV4 = firmwareVersion >= 4 ||
+        const bool useV4 = (!unknownVersion && firmwareVersion >= 4) ||
             (unknownVersion && com.sc_use_mld_api);
-        const bool useV3 = !useV4 && (firmwareVersion >= 3 || unknownVersion);
+        const bool useV3 = !useV4 &&
+            ((!unknownVersion && firmwareVersion >= 3) || unknownVersion);
         if (useV4) {
             iwx_wowlan_kek_kck_v4 cmd = {};
             cmd.sta_id = htole32(staId);
@@ -1526,7 +1527,7 @@ rsc_done:
             iwx_cmd_groupid(IWX_WOWLAN_PATTERNS),
             iwx_cmd_opcode(IWX_WOWLAN_PATTERNS));
         const bool usePatternV3 = com.sc_use_mld_api ||
-            patternVersion >= 3 ||
+            (patternVersion != IWX_FW_CMD_VER_UNKNOWN && patternVersion >= 3) ||
             isset(com.sc_ucode_api,
                 IWX_UCODE_TLV_API_WOWLAN_TCP_SYN_WAKE);
         if (usePatternV3) {
@@ -1606,7 +1607,7 @@ rsc_done:
         const uint8_t firmwareVersion = iwx_lookup_cmd_ver(&com,
             iwx_cmd_groupid(IWX_WOWLAN_CONFIGURATION),
             iwx_cmd_opcode(IWX_WOWLAN_CONFIGURATION));
-        if (firmwareVersion > 6 ||
+        if ((firmwareVersion != IWX_FW_CMD_VER_UNKNOWN && firmwareVersion > 6) ||
             (firmwareVersion == IWX_FW_CMD_VER_UNKNOWN &&
                 com.sc_use_mld_api)) {
             iwx_wowlan_config_cmd cmd = {};
@@ -8441,9 +8442,9 @@ iwx_trace_hotspot_rx(struct iwx_softc *sc, struct iwx_rx_mpdu_desc *desc,
         records->release();
     }
     char key[40];
-    snprintf(key, sizeof(key), "%02x%02x%02x%02x%02x%02x-%02x-%04x",
+    snprintf(key, sizeof(key), "%02x%02x%02x%02x%02x%02x-%02x-%08x",
         wh->i_addr3[0], wh->i_addr3[1], wh->i_addr3[2], wh->i_addr3[3],
-        wh->i_addr3[4], wh->i_addr3[5], subtype, le16toh(desc->status));
+        wh->i_addr3[4], wh->i_addr3[5], subtype, le32toh(desc->status));
     // Preserve the first frame of each BSSID/subtype/status across firmware recovery.
     if (records->getObject(key) || records->getCount() >= 128)
         return;
@@ -8465,7 +8466,7 @@ iwx_trace_hotspot_rx(struct iwx_softc *sc, struct iwx_rx_mpdu_desc *desc,
     char state[144];
     snprintf(state, sizeof(state), "uptime_us=%llu gen=%d channel=149 subtype=0x%x status=0x%x",
         (unsigned long long)now.tv_sec * 1000000 + now.tv_usec, sc->sc_generation, subtype,
-        le16toh(desc->status));
+        le32toh(desc->status));
     auto text = OSString::withCString(state);
     if (text) {
         record->setObject("State", text);
@@ -8565,7 +8566,7 @@ iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len)
             ic->ic_awdl_fw_uc_mgmt++;
         ic->ic_awdl_fw_uc_last_fc = (uint16_t)(awh->i_fc[0] | (awh->i_fc[1] << 8));
         ic->ic_awdl_fw_uc_last_chan = channel;
-        if (!(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_CRC_OK)))
+        if (!(desc->status & htole32(IWX_RX_MPDU_RES_STATUS_CRC_OK)))
             ic->ic_awdl_fw_uc_badcrc++;
     } else if (IEEE80211_IS_MULTICAST(awh->i_addr1) &&
                (awh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_MGT) {
@@ -8627,8 +8628,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     const bool awdlUc = awdl_flags & IWX_AWDL_RX_UNICAST;
     const bool awdlGroup = awdl_flags & IWX_AWDL_RX_GROUP_DATA;
 
-    if (!(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_CRC_OK)) ||
-        !(desc->status & htole16(IWX_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
+    if (!(desc->status & htole32(IWX_RX_MPDU_RES_STATUS_CRC_OK)) ||
+        !(desc->status & htole32(IWX_RX_MPDU_RES_STATUS_OVERRUN_OK))) {
         if (scanManagement)
             sc->sc_scan_rx_drop[0]++;
         const bool offHomeCrcNoise = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
@@ -8718,7 +8719,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         } else
             hdrlen = ieee80211_get_hdrlen(wh);
         
-        if ((le16toh(desc->status) &
+        if ((le32toh(desc->status) &
              IWX_RX_MPDU_RES_STATUS_SEC_ENC_MSK) ==
             IWX_RX_MPDU_RES_STATUS_SEC_CCM_ENC) {
             /* Padding is inserted after the IV. */
@@ -8781,7 +8782,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
      * verified as part of the CCMP nonce.
      */
     // AWDL discovery uses unprotected vendor actions outside the AP's PMF context.
-    const uint32_t rxStatus = le16toh(desc->status);
+    const uint32_t rxStatus = le32toh(desc->status);
     if ((!sapFrame && !awdlUc && !awdlGroup &&
             !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
             iwx_rx_hwdecrypt(sc, m, rxStatus, &rxi)) ||
@@ -8849,7 +8850,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         }
         rxi.rxi_chan = channel_number;
         rxi.rxi_band = band;
-        device_timestamp = desc->v3.gp2_on_air_rise;
+        device_timestamp = le32toh(desc->v3.gp2_on_air_rise);
         if (!(phy_info & IWX_RX_MPDU_PHY_TSF_OVERLOAD))
             rxi.rxi_tstamp = (uint32_t)le64toh(desc->v3.tsf_on_air_rise);
     } else {
@@ -8858,7 +8859,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         rxi.rxi_chan = chanidx;
         rxi.rxi_band = chanidx > 14 ? IEEE80211_CHAN_5GHZ :
             IEEE80211_CHAN_2GHZ;
-        device_timestamp = desc->v1.gp2_on_air_rise;
+        device_timestamp = le32toh(desc->v1.gp2_on_air_rise);
         if (!(phy_info & IWX_RX_MPDU_PHY_TSF_OVERLOAD))
             rxi.rxi_tstamp = (uint32_t)le64toh(desc->v1.tsf_on_air_rise);
     }
@@ -8904,7 +8905,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
                        rate_n_flags, device_timestamp, &rxi, ml))
         return;
     
-    iwx_rx_frame(sc, m, chanidx, le16toh(desc->status),
+    iwx_rx_frame(sc, m, chanidx, le32toh(desc->status),
                  (phy_info & IWX_RX_MPDU_PHY_SHORT_PREAMBLE),
                  rate_n_flags, device_timestamp, &rxi, ml, ic);
 }
@@ -11048,7 +11049,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     desc->tbs[0].tb_len = htole16(IWX_FIRST_TB_SIZE);
     paddr = htole64(data->cmd_paddr);
     memcpy(&desc->tbs[0].addr, &paddr, sizeof(paddr));
-    if (data->cmd_paddr >> 32 != (data->cmd_paddr + le32toh(desc->tbs[0].tb_len)) >> 32)
+    if (data->cmd_paddr >> 32 != (data->cmd_paddr + le16toh(desc->tbs[0].tb_len)) >> 32)
         DPRINTF(("%s: TB0 crosses 32bit boundary\n", __func__));
     /* Linux iwl_txq_gen2_build_tx() pads TB1 only when the frame is not an A-MSDU. */
     tb1_len = sizeof(struct iwx_cmd_header) + cmd_size + hdrlen - IWX_FIRST_TB_SIZE;
@@ -11058,7 +11059,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     paddr = htole64(data->cmd_paddr + IWX_FIRST_TB_SIZE);
     memcpy(&desc->tbs[1].addr, &paddr, sizeof(paddr));
     
-    if (data->cmd_paddr >> 32 != (data->cmd_paddr + le32toh(desc->tbs[1].tb_len)) >> 32)
+    if (data->cmd_paddr >> 32 != (data->cmd_paddr + le16toh(desc->tbs[1].tb_len)) >> 32)
         DPRINTF(("%s: TB1 crosses 32bit boundary\n", __func__));
     
     /* Other DMA segments are for data payload. */
@@ -12037,10 +12038,13 @@ iwx_config_umac_scan(struct iwx_softc *sc)
             scan_config->bcast_sta_id = 0xFF;
     } else {
         cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_ADD_STA);
-        if (cmdver == IWX_FW_CMD_VER_UNKNOWN || cmdver < 12)
+        if (cmdver == IWX_FW_CMD_VER_UNKNOWN || cmdver < 12) {
             scan_config->bcast_sta_id = IWX_AUX_STA_ID;
-        else if (cmdver == IWX_FW_CMD_VER_UNKNOWN || cmdver < 5)
-            scan_config->bcast_sta_id = 0xFF;
+        } else {
+            const uint8_t cfgver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_CFG_CMD);
+            if (cfgver == IWX_FW_CMD_VER_UNKNOWN || cfgver < 5)
+                scan_config->bcast_sta_id = 0xFF;
+        }
     }
     
     hcmd.data[0] = scan_config;
@@ -12410,7 +12414,7 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     /* tail v1 layout differs in preq and direct_scan member fields. */
     tailv1 = (struct iwx_scan_req_umac_tail_v1 *)tail_data;
     
-    req->general_flags = htole32(IWX_UMAC_SCAN_GEN_FLAGS_PASS_ALL |
+    req->general_flags = htole16(IWX_UMAC_SCAN_GEN_FLAGS_PASS_ALL |
                                  IWX_UMAC_SCAN_GEN_FLAGS_ITER_COMPLETE);
     if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_ADAPTIVE_DWELL_V2)) {
         req->v8.general_flags2 =
@@ -12431,14 +12435,14 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
                    scanSSIDLength);
         }
         if (scanSSIDLength != 0)
-            req->general_flags |= htole32(IWX_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT);
+            req->general_flags |= htole16(IWX_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT);
     } else
-        req->general_flags |= htole32(IWX_UMAC_SCAN_GEN_FLAGS_PASSIVE);
+        req->general_flags |= htole16(IWX_UMAC_SCAN_GEN_FLAGS_PASSIVE);
     
     if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT) &&
         isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_WFA_TPC_REP_IE_SUPPORT))
         req->general_flags |=
-        htole32(IWX_UMAC_SCAN_GEN_FLAGS_RRM_ENABLED);
+        htole16(IWX_UMAC_SCAN_GEN_FLAGS_RRM_ENABLED);
     
     if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_ADAPTIVE_DWELL)) {
         req->general_flags |=
@@ -16190,11 +16194,14 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc)
     struct iwx_lari_config_change_cmd cmd{};
     cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
     cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
-    cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
+    if (lariVer >= 12)
+        cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
+    const size_t cmdLen = lariVer >= 12 ? sizeof(cmd) :
+        offsetof(struct iwx_lari_config_change_cmd, oem_11be_allow_bitmap);
 
     const int err = iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
-        0, sizeof(cmd), &cmd);
+        0, cmdLen, &cmd);
     if (err)
         XYLogE("%s: LARI_CONFIG_CHANGE (ver=%u) failed (error %d)\n",
             DEVNAME(sc), lariVer, err);

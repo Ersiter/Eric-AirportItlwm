@@ -225,8 +225,8 @@ sapSendLink(struct ItlIwx *that, struct iwx_softc *sc, uint32_t action,
             const int tx = fifo[i];
             cmd.ac[tx].cw_min = htole16((1U << edca[i].ac_ecwmin) - 1);
             cmd.ac[tx].cw_max = htole16((1U << edca[i].ac_ecwmax) - 1);
-            cmd.ac[tx].aifsn = htole16(edca[i].ac_aifsn);
-            cmd.ac[tx].fifos_mask = htole16(1U << tx);
+            cmd.ac[tx].aifsn = edca[i].ac_aifsn;
+            cmd.ac[tx].fifos_mask = 1U << tx;
             cmd.ac[tx].edca_txop = htole16(edca[i].ac_txoplimit * 32);
             if (i == EDCA_AC_VO)
                 cmd.ac[tx].fifos_mask |= 1U << IWX_TX_FIFO_MCAST;

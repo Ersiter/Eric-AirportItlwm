@@ -6239,7 +6239,8 @@ iwx_mld_roc_cmd(struct iwx_softc *sc, uint32_t action, uint32_t duration_tu,
     struct iwx_mld_roc_req_v6 req;
     int version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_ROC_CMD);
     /* iwl_mvm_roc_add_cmd(): firmware older than ROC_CMD v6 takes the v5 layout (this one reports v4). */
-    size_t size = version < 6 ? sizeof(struct iwx_mld_roc_req_v5) : sizeof(req);
+    size_t size = (version == IWX_FW_CMD_VER_UNKNOWN || version < 6) ?
+        sizeof(struct iwx_mld_roc_req_v5) : sizeof(req);
 
     memset(&req, 0, sizeof(req));
     req.action = htole32(action);

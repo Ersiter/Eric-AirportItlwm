@@ -1004,7 +1004,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     phy_info = le16toh(desc->phy_info);
     rate_n_flags = le32toh(desc->v1.rate_n_flags);
     chanidx = desc->v1.channel;
-    device_timestamp = desc->v1.gp2_on_air_rise;
+    device_timestamp = le32toh(desc->v1.gp2_on_air_rise);
     
     rssi = iwm_rxmq_get_signal_strength(sc, &rx_status, rate_n_flags, desc);
     if (!sapFrame && !iwm_awdl_is_frame(sc, m))
