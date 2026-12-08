@@ -2002,7 +2002,9 @@ tsleepHandler(OSObject* owner, void* arg0, void* arg1, void* arg2, void* arg3)
             return kIOReturnTimeout;
     } else {
         AbsoluteTime deadline;
-        clock_interval_to_deadline((*(int*)arg1), kNanosecondScale, reinterpret_cast<uint64_t*> (&deadline));
+        uint64_t absDelta = 0;
+        nanoseconds_to_absolutetime(*(uint64_t *)arg1, &absDelta);
+        clock_absolutetime_interval_to_deadline(absDelta, reinterpret_cast<uint64_t *>(&deadline));
         if (_fCommandGate->commandSleep(arg0, deadline, THREAD_INTERRUPTIBLE) == THREAD_AWAKENED)
             return kIOReturnSuccess;
         else

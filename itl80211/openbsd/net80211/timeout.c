@@ -55,7 +55,7 @@ int timeout_add_sec(CTimeout **to, int secs)
 
 int timeout_add_usec(CTimeout **to, int usecs)
 {
-    return timeout_add_msec(to, (int) usecs / 1000);
+    return _fCommandGate->runAction(&CTimeout::timeout_add_usec, to, _fWorkloop, &usecs) == kIOReturnSuccess ? 1 : 0;
 }
 
 int timeout_del(CTimeout **to)

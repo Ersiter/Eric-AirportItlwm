@@ -3497,7 +3497,8 @@ struct iwx_hs20_roc_res {
     uint32_t event_unique_id;
     uint32_t status;
 } __packed;
-/* GP2 timer for AX210 family (Linux cfg/ax210.c gp2_reg_addr). */
+/* GP2 timer for 9000/22000/AX200 vs AX210+ families (Linux cfg/ gp2_reg_addr). */
+#define IWX_DEVICE_SYSTEM_TIME_REG 0xa0206c
 #define IWX_AX210_GP2_REG   0xd02c68
 
 #define IWX_PHY_RX_CHAIN_DRIVER_FORCE_POS    (0)

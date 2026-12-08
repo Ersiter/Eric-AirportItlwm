@@ -201,15 +201,19 @@ wakeupOn(void *ident)
 }
 
 int ItlHalService::
-tsleep_nsec(void *ident, int priority, const char *wmesg, int timo)
+tsleep_nsec(void *ident, int priority, const char *wmesg, uint64_t nsecs)
 {
 //    XYLog("%s %s\n", __FUNCTION__, wmesg);
     struct timespec ts;
     int err;
-    memset(&ts, 0, sizeof(struct timespec));
-    ts.tv_nsec = timo;
     lck_mtx_lock(this->inner_lock);
-    err = msleep(ident, this->inner_lock, priority, wmesg, &ts);
+    if (nsecs == UINT64_MAX) {
+        err = msleep(ident, this->inner_lock, priority, wmesg, NULL);
+    } else {
+        ts.tv_sec = nsecs / 1000000000ULL;
+        ts.tv_nsec = nsecs % 1000000000ULL;
+        err = msleep(ident, this->inner_lock, priority, wmesg, &ts);
+    }
     lck_mtx_unlock(this->inner_lock);
     return err;
 }

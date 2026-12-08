@@ -56,7 +56,30 @@ IOReturn CTimeout::timeout_add_msec(OSObject *target, void *arg0, void *arg1, vo
         cto->tm->enable();
         wl->addEventSource(cto->tm);
     }
-    cto->tm->setTimeoutMS(msecs);
+    cto->tm->setTimeoutMS(msecs > 0 ? (UInt32)msecs : 0);
+    cto->isPending = true;
+    return kIOReturnSuccess;
+}
+
+IOReturn CTimeout::timeout_add_usec(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3)
+{
+    IOWorkLoop *wl = (IOWorkLoop*)arg1;
+    int usecs = *(int*)arg2;
+    CTimeout **ccto = (CTimeout **)arg0;
+
+    if (ccto == NULL || *ccto == NULL) {
+        return kIOReturnError;
+    }
+    CTimeout *cto = *ccto;
+    if (cto->tm == NULL) {
+        cto->tm = IOTimerEventSource::timerEventSource(cto, &CTimeout::timeoutOccurred);
+        if (cto->tm == NULL) {
+            return kIOReturnError;
+        }
+        cto->tm->enable();
+        wl->addEventSource(cto->tm);
+    }
+    cto->tm->setTimeoutUS(usecs > 0 ? (UInt32)usecs : 0);
     cto->isPending = true;
     return kIOReturnSuccess;
 }

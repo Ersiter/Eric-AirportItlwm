@@ -4609,6 +4609,7 @@ iwn_add_broadcast_node(struct iwn_softc *sc, int async, int ridx, bool pan)
 int ItlIwn::
 iwn_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t)
 {
+    /* Standing home-channel listener ignores dwell_tu; stopped via ic_awdl_stop. */
     auto *sc = (struct iwn_softc *)IC2IFP(ic)->if_softc;
     if (ic->ic_state != IEEE80211_S_RUN || ic->ic_opmode != IEEE80211_M_STA ||
         !ic->ic_awdl_addr_gen || chan != ic->ic_awdl_home_chan ||
@@ -6466,8 +6467,10 @@ iwn_auth(struct iwn_softc *sc, int arg)
      * just faked the reception of a deauth frame from our old AP, so it
      * is safe to delay in that case.
      */
-    if ((arg == -1 || bss_switch) && ic->ic_mgt_timer == 0)
-        DELAY(ni->ni_intval * 3 * IEEE80211_DUR_TU);
+    if ((arg == -1 || bss_switch) && ic->ic_mgt_timer == 0) {
+        uint32_t intval = ni->ni_intval ? MIN((uint32_t)ni->ni_intval, 300U) : 100U;
+        DELAY(intval * 3 * IEEE80211_DUR_TU);
+    }
 
     /* We can now clear the cached address of our previous AP. */
     memset(sc->bss_node_addr, 0, sizeof(sc->bss_node_addr));

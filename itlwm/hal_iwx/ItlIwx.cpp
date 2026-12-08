@@ -6273,7 +6273,7 @@ iwx_rx_ba_session_expired(void *arg)
         ic->ic_state == IEEE80211_S_RUN &&
         rxba->baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
         getmicrouptime(&now);
-        USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
+        USEC_TO_TIMEVAL(rxba->timeout, &timeout);
         timeradd(&rxba->last_rx, &timeout, &expiry);
         if (timercmp(&now, &expiry, <)) {
             timeout_add_usec(&rxba->session_timer, rxba->timeout);
@@ -6344,7 +6344,10 @@ iwx_reorder_timer_expired(void *arg)
          * accordingly.
          */
         timersub(&expiry, &now, &timeout);
-        timeout_add_msec(&buf->reorder_timer, (timeout.tv_usec + 999) / 1000);
+        int rem_ms = timeout.tv_sec > 0 ?
+            (int)(timeout.tv_sec * 1000 + (timeout.tv_usec + 999) / 1000) :
+            (int)((timeout.tv_usec + 999) / 1000);
+        timeout_add_msec(&buf->reorder_timer, rem_ms > 0 ? rem_ms : 1);
     }
     
     splx(s);
@@ -11360,7 +11363,8 @@ iwx_power_build_cmd(struct iwx_softc *sc, struct iwx_node *in,
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = &in->in_ni;
-    int dtim_period, dtim_msec, keep_alive;
+    int dtim_period;
+    uint64_t dtim_msec, keep_alive;
     
     cmd->id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id,
                                                         in->in_color));
@@ -11375,10 +11379,10 @@ iwx_power_build_cmd(struct iwx_softc *sc, struct iwx_node *in,
      * immediately after association. Check that keep alive period
      * is at least 3 * DTIM.
      */
-    dtim_msec = dtim_period * ni->ni_intval;
-    keep_alive = MAX(3 * dtim_msec, 1000 * IWX_POWER_KEEP_ALIVE_PERIOD_SEC);
+    dtim_msec = ((uint64_t)dtim_period * ni->ni_intval * IEEE80211_DUR_TU + 999) / 1000;
+    keep_alive = MAX(3 * dtim_msec, 1000ULL * IWX_POWER_KEEP_ALIVE_PERIOD_SEC);
     keep_alive = roundup(keep_alive, 1000) / 1000;
-    cmd->keep_alive_seconds = htole16(keep_alive);
+    cmd->keep_alive_seconds = htole16((uint16_t)MIN(keep_alive, (uint64_t)UINT16_MAX));
     
     /*
      * Power save stays off unless the interface asked for it. Dozing between
@@ -13035,15 +13039,15 @@ iwx_mac_ctxt_cmd_fill_sta(struct iwx_softc *sc, struct iwx_node *in,
                           struct iwx_mac_data_sta *sta, int assoc)
 {
     struct ieee80211_node *ni = &in->in_ni;
-    uint32_t dtim_off;
+    uint64_t dtim_off;
     uint64_t tsf;
     
-    dtim_off = ni->ni_dtimcount * ni->ni_intval * IEEE80211_DUR_TU;
+    dtim_off = (uint64_t)ni->ni_dtimcount * ni->ni_intval * IEEE80211_DUR_TU;
     memcpy(&tsf, ni->ni_tstamp, sizeof(tsf));
     tsf = letoh64(tsf);
     
     sta->is_assoc = htole32(assoc);
-    sta->dtim_time = htole32(ni->ni_rstamp + dtim_off);
+    sta->dtim_time = htole32((uint32_t)(ni->ni_rstamp + dtim_off));
     sta->dtim_tsf = htole64(tsf + dtim_off);
     sta->bi = htole32(ni->ni_intval);
     sta->bi_reciprocal = htole32(iwx_reciprocal(ni->ni_intval));
@@ -21052,9 +21056,7 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     if (generation != sc->sc_generation) return ENXIO;
     if (const int result = session.submitted(generation, token, error, status))
         return result;
-    struct timeval elapsed;
-    getmicrouptime(&elapsed);
-    const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
+    const uint64_t afterCommand = iwx_uptime_us();
     if (session.matches(generation, token) && session.ending == ItlFtm::End::None) {
         if (!timeout_add_msec(&sc->sc_ftm_timer, session.remainingMs(afterCommand))) {
             abortFtm(request.cookie, ItlFtm::End::Failed);

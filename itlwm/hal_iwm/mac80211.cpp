@@ -367,7 +367,7 @@ iwm_rx_ba_session_expired(void *arg)
         ic->ic_state == IEEE80211_S_RUN &&
         rxba->baid != IWM_RX_REORDER_DATA_INVALID_BAID) {
         getmicrouptime(&now);
-        USEC_TO_TIMEVAL(RX_REORDER_BUF_TIMEOUT_MQ_USEC, &timeout);
+        USEC_TO_TIMEVAL(rxba->timeout, &timeout);
         timeradd(&rxba->last_rx, &timeout, &expiry);
         if (timercmp(&now, &expiry, <)) {
             timeout_add_usec(&rxba->session_timer, rxba->timeout);
@@ -440,7 +440,10 @@ iwm_reorder_timer_expired(void *arg)
          * accordingly.
          */
         timersub(&expiry, &now, &timeout);
-        timeout_add_msec(&buf->reorder_timer, (timeout.tv_usec + 999) / 1000);
+        int rem_ms = timeout.tv_sec > 0 ?
+            (int)(timeout.tv_sec * 1000 + (timeout.tv_usec + 999) / 1000) :
+            (int)((timeout.tv_usec + 999) / 1000);
+        timeout_add_msec(&buf->reorder_timer, rem_ms > 0 ? rem_ms : 1);
     }
     
     splx(s);
@@ -2264,15 +2267,15 @@ iwm_mac_ctxt_cmd_fill_sta(struct iwm_softc *sc, struct iwm_node *in,
                           struct iwm_mac_data_sta *sta, int assoc)
 {
     struct ieee80211_node *ni = &in->in_ni;
-    uint32_t dtim_off;
+    uint64_t dtim_off;
     uint64_t tsf;
     
-    dtim_off = ni->ni_dtimcount * ni->ni_intval * IEEE80211_DUR_TU;
+    dtim_off = (uint64_t)ni->ni_dtimcount * ni->ni_intval * IEEE80211_DUR_TU;
     memcpy(&tsf, ni->ni_tstamp, sizeof(tsf));
     tsf = letoh64(tsf);
     
     sta->is_assoc = htole32(assoc);
-    sta->dtim_time = htole32(ni->ni_rstamp + dtim_off);
+    sta->dtim_time = htole32((uint32_t)(ni->ni_rstamp + dtim_off));
     sta->dtim_tsf = htole64(tsf + dtim_off);
     sta->bi = htole32(ni->ni_intval);
     sta->bi_reciprocal = htole32(iwm_reciprocal(ni->ni_intval));
@@ -3329,6 +3332,7 @@ iwm_awdl_stop_task(void *arg)
 int ItlIwm::
 iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
+    /* Standing home-channel listener ignores dwell_tu; stopped via ic_awdl_stop. */
     (void)dwell_tu;
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = container_of(sc, ItlIwm, com);

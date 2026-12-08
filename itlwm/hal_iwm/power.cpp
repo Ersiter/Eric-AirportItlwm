@@ -168,7 +168,8 @@ iwm_power_build_cmd(struct iwm_softc *sc, struct iwm_node *in,
                     struct iwm_mac_power_cmd *cmd)
 {
     struct ieee80211_node *ni = &in->in_ni;
-    int dtim_period, dtim_msec, keep_alive;
+    int dtim_period;
+    uint64_t dtim_msec, keep_alive;
     
     cmd->id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(in->in_id,
                                                         in->in_color));
@@ -183,10 +184,10 @@ iwm_power_build_cmd(struct iwm_softc *sc, struct iwm_node *in,
      * immediately after association. Check that keep alive period
      * is at least 3 * DTIM.
      */
-    dtim_msec = dtim_period * ni->ni_intval;
-    keep_alive = MAX(3 * dtim_msec, 1000 * IWM_POWER_KEEP_ALIVE_PERIOD_SEC);
+    dtim_msec = ((uint64_t)dtim_period * ni->ni_intval * IEEE80211_DUR_TU + 999) / 1000;
+    keep_alive = MAX(3 * dtim_msec, 1000ULL * IWM_POWER_KEEP_ALIVE_PERIOD_SEC);
     keep_alive = roundup(keep_alive, 1000) / 1000;
-    cmd->keep_alive_seconds = htole16(keep_alive);
+    cmd->keep_alive_seconds = htole16((uint16_t)MIN(keep_alive, (uint64_t)UINT16_MAX));
     
     if (iwm_power_save_allowed(sc))
         cmd->flags = htole16(IWM_POWER_FLAGS_POWER_SAVE_ENA_MSK);

@@ -1064,7 +1064,7 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     meta.rssi = rxi->rxi_rssi - 100;
     // Same clock as the AW start times we report: the peer manager subtracts
     // one from the other (IO80211AWDLPeer::calculatePeerTimeDiff).
-    meta.tsf = timeline ? (uint32_t)rxUs : rxi->rxi_tstamp;
+    meta.tsf = (uint32_t)(timeline ? rxUs : hostUs());
 
     if (fRxAF <= 8 || (fRxAF & 0xff) == 0) {
         // Fixed header bytes 5..7 (version, subtype, reserved) of real frames.
@@ -1138,7 +1138,8 @@ uint64_t AirportItlwmAWDLInterface::
 hostRxUs(const ieee80211_rxinfo *rxi)
 {
     uint64_t now = hostUs();
-    if (!rxi->rxi_tstamp)
+    if (!rxi->rxi_tstamp &&
+        (!fTsfValid || (uint32_t)((int32_t)((uint32_t)now - fTsfOffset) + 1000000) > 2000000U))
         return now;
     // The NIC TSF and the host clock drift slowly and the TSF can jump when it
     // follows the AP. Track the smallest host-minus-TSF offset (least rx
@@ -3190,7 +3191,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         else
             that->fTxPending &= ~kTxPendingBA;
     }
-    uint64_t elapsed = now - that->fTxSlotUs;
+    uint64_t elapsed = now >= that->fTxSlotUs ? now - that->fTxSlotUs : 0;
     // An announcement whose content changed (or any ch 6 discovery window) goes
     // out at the start of the window before PSF; otherwise inside the AW after PSF.
     const bool discoveryChan = ic && ic->ic_awdl_listener_tx_chan &&
@@ -3502,7 +3503,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     put16(v + 9, 0x1800);                   // flags, as OWL
     put16(v + 11, (uint16_t)period);        // aw_ext_length (16, else "Zero AWExt")
     put16(v + 13, (uint16_t)period);        // aw_com_length
-    int64_t rem = (int64_t)period - (int64_t)((nowUs - start) / 1024);
+    int64_t rem = (int64_t)period - (((int64_t)nowUs - start) / 1024);
     put16(v + 15, (uint16_t)(rem > 0 ? rem : 0));
     v[17] = v[18] = v[19] = v[20] = (uint8_t)(pm - 1);
     memcpy(v + 21, &master, 6);

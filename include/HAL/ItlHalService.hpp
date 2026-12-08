@@ -123,7 +123,7 @@ protected:
     
     void enableEapolWorker(struct taskq *queue);
     void enableEapolWorker(struct ieee80211com *ic, struct taskq *queue);
-    int tsleep_nsec(void *ident, int priority, const char *wmesg, int timo);
+    int tsleep_nsec(void *ident, int priority, const char *wmesg, uint64_t nsecs);
     
     void wakeupOn(void* ident);
     

@@ -6571,7 +6571,9 @@ iwx_aux_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu)
         iwx_awdl_roc_reset(sc);
         return EBUSY;
     }
-    gp2 = iwx_read_prph(sc, IWX_AX210_GP2_REG);
+    const uint32_t gp2Reg = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+        IWX_AX210_GP2_REG : IWX_DEVICE_SYSTEM_TIME_REG;
+    gp2 = iwx_read_prph(sc, gp2Reg);
     iwx_nic_unlock(sc);
 
     memset(&req, 0, sizeof(req));

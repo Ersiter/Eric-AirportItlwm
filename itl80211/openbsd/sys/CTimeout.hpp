@@ -33,6 +33,8 @@ public:
     static void timeoutOccurred(OSObject* owner, IOTimerEventSource* timer);
     
     static IOReturn timeout_add_msec(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
+
+    static IOReturn timeout_add_usec(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
     
     static IOReturn timeout_del(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
     
