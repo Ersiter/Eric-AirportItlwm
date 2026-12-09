@@ -28,6 +28,15 @@ OSDefineMetaClassAndStructors(CTimeout, OSObject)
 IO80211WorkQueue *_fWorkloop;
 IOCommandGate *_fCommandGate;
 
+// A torn-down HAL must never be handed to the next controller candidate: the wrapper drops its reference so
+// probe() rejects the retry instead of attaching a HAL whose rings and 802.11 state are already gone.
+static void dropWrapperHAL(IOService *provider)
+{
+    IOPCIEDeviceWrapper *wrapper = OSDynamicCast(IOPCIEDeviceWrapper, provider);
+    if (wrapper)
+        wrapper->dropHAL();
+}
+
 void AirportItlwm::releaseAll()
 {
     if (fWatchdogWorkLoop) {
@@ -85,8 +94,6 @@ void AirportItlwm::releaseAll()
             scanSource->release();
             scanSource = NULL;
         }
-        _fWorkloop->release();
-        _fWorkloop = NULL;
     }
     unregistPM();
 }
@@ -191,7 +198,10 @@ IOService* AirportItlwm::probe(IOService *provider, SInt32 *score)
         return NULL;
     }
     pciNub = wrapper->pciNub;
+    OSSafeReleaseNULL(fHalService);
     fHalService = wrapper->fHalService;
+    if (fHalService)
+        fHalService->retain();
     if (!pciNub || !fHalService) {
         XYLog("%s Not a valid IOPCIEDeviceWrapper instance\n", __FUNCTION__);
         return NULL;
@@ -441,6 +451,7 @@ bool AirportItlwm::start(IOService *provider)
     if (!fHalService->attach(pciNub)) {
         XYLogF("attach fail\n");
         super::stop(pciNub);
+        dropWrapperHAL(provider);
         releaseAll();
         return false;
     }
@@ -490,6 +501,7 @@ bool AirportItlwm::start(IOService *provider)
         if (fHalAttached) {
             fHalAttached = false;
             fHalService->detach(pciNub);
+            dropWrapperHAL(provider);
         }
         super::stop(provider);
         releaseAll();
@@ -1024,6 +1036,7 @@ void AirportItlwm::stop(IOService *provider)
         fHalAttached = false;
         if (pciNub)
             fHalService->detach(pciNub);
+        dropWrapperHAL(provider);
     }
     ether_ifdetach(ifp);
     if (bsdInterface) {
