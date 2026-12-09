@@ -23,7 +23,7 @@ constexpr uint64_t kGateHoldMaxUs = 1500000;      // Max send-gate hold (~1 full
 constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
 constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
 constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
-constexpr uint64_t kAwActiveWindowUs = 8 * 1024;  // Idle peers listen reliably in first half of each 16 TU AW.
+constexpr uint64_t kAwActiveWindowUs = 16 * 1024; // Idle peers listen across the full 16 TU AW.
 constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
 
 enum class SendGateReason : uint8_t {

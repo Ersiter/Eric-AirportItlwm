@@ -2483,13 +2483,17 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         uint16_t vhtRates = static_cast<uint16_t>((1U << (8 + mcs)) - 1);
         if (width == IWX_TLC_MNG_CH_WIDTH_20MHZ)
             vhtRates &= 0x01ff;
+        // Align with ForbiddenItlwm: keep a high-MCS floor (MCS 4+) so brief peer
+        // channel departures do not drag firmware TLC down to MCS 0..3; OFDM fallback stays enabled.
+        if (vhtRates & ~0x000fu)
+            vhtRates &= ~0x000fu;
         tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_80] = htole16(vhtRates);
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
             tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(vhtRates);
     }
-    // 5 GHz IBSS supports HE MCS 0..11 (1024-QAM with LDPC) across 20/40/80/160 MHz,
-    // matching Link layer tryHeLink (5 GHz) so Overlap-1 20 MHz can reach HE20 MCS 11
-    // instead of capping at VHT20 MCS 8. Three-layer auto-fallback protects firmware.
+    // 5 GHz IBSS supports HE MCS 4..11 (1024-QAM with LDPC) across 20/40/80/160 MHz,
+    // matching Link layer tryHeLink (5 GHz). Unverified HE auto-demotes to VHT on
+    // unacked TX failures or low-rate/narrow-BW TLC updates.
     const bool tryHe = sc->sc_use_mld_api && sc->sc_listener_ibss && peerHe &&
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
@@ -2498,10 +2502,13 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         const uint16_t map = le16toh(bw160 ? sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_160 :
             sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_80);
         const unsigned code = (map >> (2 * nss)) & 3;
-        if (code == IEEE80211_HE_MCS_SUPPORT_0_7) return 0x00ff;
-        if (code == IEEE80211_HE_MCS_SUPPORT_0_9) return 0x03ff;
-        if (code == IEEE80211_HE_MCS_SUPPORT_0_11) return 0x0fff;
-        return bw160 ? 0 : 0x0fff;
+        uint16_t mask = bw160 ? 0 : 0x0fff;
+        if (code == IEEE80211_HE_MCS_SUPPORT_0_7) mask = 0x00ff;
+        else if (code == IEEE80211_HE_MCS_SUPPORT_0_9) mask = 0x03ff;
+        else if (code == IEEE80211_HE_MCS_SUPPORT_0_11) mask = 0x0fff;
+        if (mask & ~0x000fu)
+            mask &= ~0x000fu;
+        return mask;
     };
     const auto recordTlcReq = [&](uint8_t ver, const void *buf, size_t sz) {
         sc->sc_tlc_req_len = static_cast<uint8_t>(MIN(sz, sizeof(sc->sc_tlc_req)));
@@ -3073,6 +3080,7 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_tlc_rate_kbps = 0;
         sc->sc_awdl_he_verified = false;
         sc->sc_awdl_he_low_streak = 0;
+        sc->sc_awdl_he_tx_fails = 0;
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
@@ -4208,9 +4216,17 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
 {
     if (sc->sc_awdl_low_latency != 0 || sc->sc_awdl_sta_data_paused)
         return true;
-    if (!sc->sc_use_mld_api || !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_go ||
-        sc->sc_listener_chan == iwx_awdl_go_home_channel(sc) ||
-        !iwx_awdl_mld_has_peer(sc))
+    if (!sc->sc_use_mld_api || !sc->sc_listener_go ||
+        (!iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_setting_up(sc)))
+        return false;
+    const uint8_t activeChan = sc->sc_listener_chan ? sc->sc_listener_chan :
+        (sc->sc_listener_phy.channel ? ieee80211_chan2number(&sc->sc_ic, sc->sc_listener_phy.channel) : 0);
+    // An off-home standing IBSS/GO competes in single-radio MCC against the STA link.
+    // Request firmware low-latency priority while AWDL is up off-home so discovery MIFs,
+    // PSF sync timing, and mDNS queries are not starved by 40-50 ms MCC switch stalls.
+    if (activeChan && activeChan != iwx_awdl_go_home_channel(sc))
+        return true;
+    if (!iwx_awdl_mld_has_peer(sc))
         return false;
     const bool recentAck = sc->sc_listener_last_data_us &&
         nowUs >= sc->sc_listener_last_data_us &&
@@ -4501,8 +4517,7 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
         }
         cmd.modify_mask = htole32(changes);
     }
-    if (active && (changes & IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE) &&
-        !sc->sc_pcitag->getProperty("AWDLActivationLink")) {
+    if (active && (changes & IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE)) {
         char state[768];
         auto phy = &sc->sc_listener_phy;
         auto ni = ic->ic_bss;
@@ -5671,6 +5686,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_awdl_he_active = false;
     sc->sc_awdl_he_verified = false;
     sc->sc_awdl_he_low_streak = 0;
+    sc->sc_awdl_he_tx_fails = 0;
     sc->sc_awdl_tlc_notif_count = 0;
     sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_awdl_tlc_amsdu_size = 0;

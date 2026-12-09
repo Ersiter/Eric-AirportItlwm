@@ -9362,11 +9362,13 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                     const bool onRateChannel = sc->sc_listener_chan &&
                         sc->sc_listener_chan == sc->sc_awdl_peer_rate_chan;
                     if (onRateChannel) {
-                        if (qid == sc->sc_awdl_peer_qid)
+                        if (qid == sc->sc_awdl_peer_qid) {
                             sc->sc_awdl_peer_rate_ready = true;
-                        else if (qid == sc->sc_awdl_peer_llw_qid)
+                            sc->sc_awdl_he_tx_fails = 0;
+                        } else if (qid == sc->sc_awdl_peer_llw_qid) {
                             sc->sc_awdl_peer_llw_rate_ready = true;
-                        else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
+                            sc->sc_awdl_he_tx_fails = 0;
+                        } else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
                                  sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
                             auto &peer = sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID];
                             if (qid == peer.data_qid)
@@ -9705,6 +9707,23 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                             auto &peer = sc->sc_awdl_secondary[secondary];
                             (qid == peer.llw_qid ? peer.llw_rate_ready : peer.rate_ready) = 0;
                         }
+                    } else if (mld && currentChannel && (primaryDataQueue || llwDataQueue) &&
+                        sc->sc_awdl_he_active && !sc->sc_awdl_he_verified &&
+                        !sc->sc_awdl_he_disabled &&
+                        (st == IWX_TX_STATUS_FAIL_LONG_LIMIT || st == IWX_TX_STATUS_FAIL_SHORT_LIMIT)) {
+                        // Fast tx-unacked HE fallback (aligned with RTLAirLink owly_awdl_peer.inc):
+                        // if unverified HE fails 6 unicast completions in a row, immediately fall back to VHT.
+                        if (++sc->sc_awdl_he_tx_fails >= 6) {
+                            sc->sc_awdl_he_disabled = true;
+                            sc->sc_awdl_he_active = false;
+                            sc->sc_awdl_peer_tlc_configured = 0;
+                            sc->sc_awdl_peer_sta_config_dirty = true;
+                            if (sc->sc_pcitag)
+                                sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-txfail");
+                            XYLog("AWDL HE auto-demoted to VHT after %u unacked TX fails (status=0x%x)\n",
+                                (unsigned)sc->sc_awdl_he_tx_fails, st);
+                            iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
+                        }
                     }
                     continue;
                 }
@@ -9727,6 +9746,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                         sc->sc_awdl_peer_rate_ready = true;
                     if (llwDataQueue)
                         sc->sc_awdl_peer_llw_rate_ready = true;
+                    sc->sc_awdl_he_tx_fails = 0;
                     sc->sc_listener_last_data_us = iwx_uptime_us();
                 }
                 if (secondary >= 0) {
@@ -14354,21 +14374,33 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             if (sc->sc_awdl_he_active && !sc->sc_awdl_he_disabled) {
                 const uint32_t fmt = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_MOD_TYPE_MSK;
                 const uint32_t mcs = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_CODE_MSK;
+                const uint32_t bw = sc->sc_awdl_tlc_rate & IWX_RATE_MCS_CHAN_WIDTH_MSK;
+                const bool widePhy = sc->sc_awdl_peer_rate_width == IEEE80211_CHAN_WIDTH_80 ||
+                    sc->sc_awdl_peer_rate_width == IEEE80211_CHAN_WIDTH_160;
+                const bool narrowCollapse = widePhy && sc->sc_awdl_tlc_notif_count >= 3 &&
+                    fmt == IWX_RATE_MCS_HE_MSK && bw == IWX_RATE_MCS_CHAN_WIDTH_20;
                 const bool lowRate = fmt == IWX_RATE_MCS_LEGACY_OFDM_MSK ||
-                    fmt == IWX_RATE_MCS_CCK_MSK || (fmt == IWX_RATE_MCS_HE_MSK && mcs == 0);
-                if (fmt == IWX_RATE_MCS_HE_MSK && mcs >= 2)
+                    fmt == IWX_RATE_MCS_CCK_MSK ||
+                    (fmt == IWX_RATE_MCS_HE_MSK && mcs <= 3) ||
+                    narrowCollapse;
+                // Never latch verified on the initial seed TLC notification (cnt==1); require
+                // real ACKed unicast traffic and a non-collapsed HE rate (MCS >= 4).
+                if (sc->sc_awdl_tlc_notif_count >= 2 && sc->sc_ic.ic_awdl_tx_uc_data >= 8 &&
+                    fmt == IWX_RATE_MCS_HE_MSK && mcs >= 4 && !narrowCollapse) {
                     sc->sc_awdl_he_verified = true;
-                if (!lowRate || sc->sc_awdl_he_verified || sc->sc_awdl_tlc_notif_count < 5 ||
-                    sc->sc_ic.ic_awdl_tx_uc_data < 32 ||
-                    !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
+                    sc->sc_awdl_he_tx_fails = 0;
+                }
+                if (!lowRate || sc->sc_awdl_he_verified || sc->sc_awdl_tlc_notif_count < 2) {
                     sc->sc_awdl_he_low_streak = 0;
-                } else if (++sc->sc_awdl_he_low_streak >= 5) {
+                } else if (++sc->sc_awdl_he_low_streak >= 2) {
                     sc->sc_awdl_he_disabled = true;
                     sc->sc_awdl_he_active = false;
                     sc->sc_awdl_peer_tlc_configured = 0;
                     sc->sc_awdl_peer_sta_config_dirty = true;
                     if (sc->sc_pcitag)
                         sc->sc_pcitag->setProperty("AWDLHeState", "auto-demoted-vht");
+                    XYLog("AWDL HE auto-demoted to VHT on TLC cnt=%u rate=0x%x\n",
+                        sc->sc_awdl_tlc_notif_count, sc->sc_awdl_tlc_rate);
                     iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
                 }
             }
@@ -17104,6 +17136,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_awdl_he_verified = false;
     sc->sc_awdl_he_low_streak = 0;
+    sc->sc_awdl_he_tx_fails = 0;
     sc->sc_awdl_mld_tx_ba_notifs = 0;
     sc->sc_awdl_mld_tx_ba_frames = 0;
     sc->sc_listener_addr_gen = 0;

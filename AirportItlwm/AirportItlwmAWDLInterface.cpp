@@ -2268,25 +2268,12 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             haveSchedule = true;
             if (!record.slotUs || !record.pm)
                 continue;
-            const bool dozing = ItlAWDL::isPeerDozing(toScheduleView(record), chan, now);
-            const uint64_t awUs = (record.pm > 0 && record.slotUs >= record.pm) ?
-                (record.slotUs / record.pm) : record.slotUs;
             for (uint64_t at = now; at <= end - guardUs;) {
                 const int64_t slot = floorDiv(static_cast<int64_t>(at) - record.refUs, record.slotUs);
                 const uint64_t start = static_cast<uint64_t>(record.refUs + slot * record.slotUs);
                 const uint64_t candidate = MAX(at, start + kPeerLeadUs);
                 if (candidate <= end - guardUs && peerChannelAt(record, candidate) == chan &&
                     peerChannelAt(record, candidate + guardUs) == chan) {
-                    if (dozing && awUs) {
-                        const uint64_t intoSlot = candidate >= start ? (candidate - start) : 0;
-                        const uint64_t intoAw = intoSlot % awUs;
-                        const uint64_t activeWindow = ItlAWDL::kAwActiveWindowUs < awUs ?
-                            ItlAWDL::kAwActiveWindowUs : awUs;
-                        if (intoAw + guardUs > activeWindow) {
-                            at = candidate - intoAw + awUs;
-                            continue;
-                        }
-                    }
                     common = MIN(common, candidate);
                     break;
                 }
@@ -2708,14 +2695,12 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
     bool activeListenerTransfer = false;
+    bool freshPeerOnListener = false;
     if (listener && rxChannel && rxChannel != listener) {
         bool anyActiveOnListener = false;
         bool anyActiveOffListener = false;
         for (const auto &p : fPeers) {
             if (!p.seenUs && !p.observedUs)
-                continue;
-            const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
-            if (!lastData || lastData > now || now - lastData > 2000000ULL)
                 continue;
             bool onListener = false;
             if (peerScheduleFresh(p, now)) {
@@ -2725,7 +2710,12 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                         break;
                     }
                 }
+                if (onListener)
+                    freshPeerOnListener = true;
             }
+            const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
+            if (!lastData || lastData > now || now - lastData > 2000000ULL)
+                continue;
             if (onListener)
                 anyActiveOnListener = true;
             else
@@ -2733,9 +2723,13 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         }
         activeListenerTransfer = anyActiveOnListener && !anyActiveOffListener;
     }
-    // While actively transferring with all peers on the 5 GHz standing listener,
-    // do not preempt it every 2.8 s for an off-channel ch 6 ROC.
-    const bool skipRxChannel = activeListenerTransfer;
+    // While actively transferring on the 5 GHz standing listener, skip ch 6 ROCs.
+    // Once a peer is already tracked on our 5 GHz standing channel, throttle ch 6
+    // coex ROCs to once every 5 s so single-radio MCC does not drop peer MIFs on ch 44.
+    constexpr uint64_t kCoexCh6KnownPeerIntervalUs = 5000000ULL;
+    const bool ch6RecentlyVisited = fLastRxChanListenUs && now >= fLastRxChanListenUs &&
+        (now - fLastRxChanListenUs) < kCoexCh6KnownPeerIntervalUs;
+    const bool skipRxChannel = activeListenerTransfer || (freshPeerOnListener && ch6RecentlyVisited);
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
