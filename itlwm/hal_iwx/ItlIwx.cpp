@@ -14344,6 +14344,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
     if (sc->sc_use_mld_api && notif->sta_id == IWX_AWDL_PEER_STA_ID) {
         sc->sc_awdl_tlc_notif_count++;
         if (flags & IWX_TLC_NOTIF_FLAG_AMSDU) {
+            sc->sc_awdl_tlc_amsdu_notifs++;
             sc->sc_awdl_tlc_amsdu_size = le32toh(notif->amsdu_size);
             sc->sc_awdl_tlc_amsdu_enabled = le32toh(notif->amsdu_enabled);
             sc->sc_awdl_tlc_amsdu_valid = true;
@@ -14363,6 +14364,16 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
                 sc->sc_awdl_tlc_amsdu_enabled, sc->sc_awdl_tlc_amsdu_size,
                 sc->sc_awdl_tlc_rate, rateStr[0] ? rateStr : "-");
             sc->sc_pcitag->setProperty("AWDLTlcNotif", info);
+            // A RATE-only notification leaves the stored A-MSDU fields untouched, so
+            // AWDLTlcNotif alone cannot separate "FW never reported A-MSDU" from
+            // "FW reported it disabled". Publish the raw per-notification values.
+            char raw[160];
+            snprintf(raw, sizeof(raw),
+                "cnt=%u amsduNotifs=%u flags=0x%x size=%u enabled=0x%x valid=%d rate=0x%x",
+                sc->sc_awdl_tlc_notif_count, sc->sc_awdl_tlc_amsdu_notifs, flags,
+                le32toh(notif->amsdu_size), le32toh(notif->amsdu_enabled),
+                sc->sc_awdl_tlc_amsdu_valid ? 1 : 0, le32toh(notif->rate));
+            sc->sc_pcitag->setProperty("AWDLTlcNotifRaw", raw);
         }
         return;
     }
@@ -17081,6 +17092,11 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_rate = 0;
     sc->sc_awdl_tlc_rate_kbps = 0;
     sc->sc_awdl_tlc_amsdu_valid = false;
+    sc->sc_awdl_tlc_amsdu_notifs = 0;
+    sc->sc_awdl_amsdu_gate_fw = 0;
+    sc->sc_awdl_amsdu_gate_host = 0;
+    sc->sc_awdl_amsdu_gate_notready = 0;
+    sc->sc_awdl_peer_cache_wipes = 0;
     sc->sc_awdl_mld_tx_ba_notifs = 0;
     sc->sc_awdl_mld_tx_ba_frames = 0;
     sc->sc_listener_addr_gen = 0;

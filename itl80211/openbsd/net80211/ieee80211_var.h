@@ -704,7 +704,8 @@ struct ieee80211com {
     int             (*ic_awdl_peer_pause)(struct ieee80211com *,
                         const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     uint32_t        ic_awdl_peer_pauses;
-    size_t          (*ic_awdl_tx_amsdu_limit)(struct ieee80211com *, const uint8_t *);
+    size_t          (*ic_awdl_tx_amsdu_limit)(struct ieee80211com *, const uint8_t *,
+                        uint8_t tid);
     uint8_t         ic_awdl_tx_qos;    /* backend has a peer TID 0 aggregation queue */
     uint8_t         ic_awdl_llw_qos;    /* the firmware uses a dedicated LLW TID */
     void            (*ic_awdl_peer_cache)(struct ieee80211com *, uint32_t,

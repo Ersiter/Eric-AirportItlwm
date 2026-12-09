@@ -1652,8 +1652,13 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
         }
         if (primaryActive)
             return;
-        if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer))
+        if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer)) {
             memset(sc->sc_awdl_peer_ampdu_addr, 0, IEEE80211_ADDR_LEN);
+            sc->sc_awdl_peer_cache_wipes++;
+            if (sc->sc_pcitag)
+                sc->sc_pcitag->setProperty("AWDLPeerCacheCapsWipes",
+                    sc->sc_awdl_peer_cache_wipes, 32);
+        }
         if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, peer))
             memset(sc->sc_awdl_peer_target, 0, IEEE80211_ADDR_LEN);
         if (IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, peer)) {
@@ -2509,6 +2514,17 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
         phy->channel && !IEEE80211_IS_CHAN_2GHZ(phy->channel);
+    if (sc->sc_pcitag) {
+        // What this TLC configuration was actually built from. A peer-cache op 2
+        // clears sc_awdl_peer_ampdu_addr, which silently turns every later call
+        // into a capability-less NON_HT configuration.
+        char caps[160];
+        snprintf(caps, sizeof(caps),
+            "sta=%u ver=%d ht=%d vht=%d he=%d max_mpdu=%u width=%u flags=0x%x tryHe=%d",
+            staId, version, ht ? 1 : 0, peerVht ? 1 : 0, peerHe ? 1 : 0, maxMpduLen,
+            width, le16toh(tlc.flags), tryHe ? 1 : 0);
+        sc->sc_pcitag->setProperty("AWDLTlcCaps", caps);
+    }
     const auto localHeMcsMask = [&](unsigned nss, bool bw160) -> uint16_t {
         const uint16_t map = le16toh(bw160 ? sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_160 :
             sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_80);
@@ -3089,6 +3105,20 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_tlc_rate = 0;
         sc->sc_awdl_tlc_rate_kbps = 0;
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
+        if (sc->sc_pcitag) {
+            char state[96];
+            snprintf(state, sizeof(state),
+                "haveCaps=%d ht=%d vht=%d he=%d tlc=%d dirty=%d ampdu=%02x:%02x:%02x:%02x:%02x:%02x",
+                haveCaps ? 1 : 0,
+                sc->sc_awdl_peer_ht.hc_id == IEEE80211_ELEMID_HTCAPS ? 1 : 0,
+                sc->sc_awdl_peer_vht.ie == IEEE80211_ELEMID_VHT_CAP ? 1 : 0,
+                sc->sc_awdl_peer_he ? 1 : 0, sc->sc_awdl_peer_tlc_configured,
+                sc->sc_awdl_peer_sta_config_dirty ? 1 : 0,
+                sc->sc_awdl_peer_ampdu_addr[0], sc->sc_awdl_peer_ampdu_addr[1],
+                sc->sc_awdl_peer_ampdu_addr[2], sc->sc_awdl_peer_ampdu_addr[3],
+                sc->sc_awdl_peer_ampdu_addr[4], sc->sc_awdl_peer_ampdu_addr[5]);
+            sc->sc_pcitag->setProperty("AWDLPeerCapsState", state);
+        }
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
@@ -3204,24 +3234,45 @@ failed:
 }
 
 size_t ItlIwx::
-iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer)
+iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid)
 {
     auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
     const size_t overhead = IEEE80211_CRC_LEN +
         (sc->sc_awdl_encryption_type ? IEEE80211_CCMP_HDRLEN + IEEE80211_CCMP_MICLEN : 0);
     if (sc->sc_use_mld_api) {
+        static uint32_t gateCalls;
+        if (sc->sc_pcitag && (++gateCalls % 64) == 0) {
+            char gate[96];
+            snprintf(gate, sizeof(gate), "fw=%u host=%u notready=%u",
+                sc->sc_awdl_amsdu_gate_fw, sc->sc_awdl_amsdu_gate_host,
+                sc->sc_awdl_amsdu_gate_notready);
+            sc->sc_pcitag->setProperty("AWDLAmsduGate", gate);
+        }
         if (!iwx_awdl_listener_is_up(sc) || !sc->sc_awdl_peer_added || !sc->sc_awdl_peer_tlc_configured ||
             !sc->sc_awdl_peer_rate_ready || sc->sc_awdl_peer_paused || sc->sc_awdl_peer_busy ||
-            sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
+            sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr)) {
+            sc->sc_awdl_amsdu_gate_notready++;
             return 0;
-        if (!sc->sc_awdl_tlc_amsdu_valid ||
-            !(sc->sc_awdl_tlc_amsdu_enabled & 1) ||
-            sc->sc_awdl_tlc_amsdu_size < 2000)
-            return 0;
-        size_t limit = kAwdlAmsduMaxMpdu;
-        if (sc->sc_awdl_tlc_amsdu_size < limit)
-            limit = sc->sc_awdl_tlc_amsdu_size;
-        return limit > overhead ? limit - overhead : 0;
+        }
+        /*
+         * FW92 reports amsdu_enabled as a per-TID bitmap. Honour it only when the
+         * notification actually enables this TID and carries a size above the
+         * per-frame overhead; anything else (no AMSDU-flagged notification since
+         * the last TLC config, a stale value, or the 1500 B "no aggregation"
+         * sentinel) falls back to the host 2-subframe 3839 B A-MSDU verified at
+         * 46 MB/s average / 52 MB/s peak on this firmware in e78167bd.
+         */
+        const uint32_t tidBit = 1U << (tid & 0x1f);
+        if (sc->sc_awdl_tlc_amsdu_valid && (sc->sc_awdl_tlc_amsdu_enabled & tidBit) &&
+            sc->sc_awdl_tlc_amsdu_size > overhead) {
+            size_t limit = kAwdlAmsduMaxMpdu;
+            if (sc->sc_awdl_tlc_amsdu_size < limit)
+                limit = sc->sc_awdl_tlc_amsdu_size;
+            sc->sc_awdl_amsdu_gate_fw++;
+            return limit > overhead ? limit - overhead : 0;
+        }
+        sc->sc_awdl_amsdu_gate_host++;
+        return kAwdlAmsduMaxMpdu > overhead ? kAwdlAmsduMaxMpdu - overhead : 0;
     }
     const auto *p = iwx_legacy_peer_find(sc, peer);
     if (!p || p->legacy_tx_ba != LegacyTxBa::Active || p->legacy_ba_remove || p->paused ||
@@ -3403,7 +3454,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr);
     if ((qos & IEEE80211_QOS_AMSDU) &&
         ((!mldAmsduOk && (!legacy || qid != legacy->qid)) ||
-         len > iwx_awdl_tx_amsdu_limit(ic, wh->i_addr1)))
+         len > iwx_awdl_tx_amsdu_limit(ic, wh->i_addr1, qos & IEEE80211_QOS_TID)))
         return ENOTSUP;
     int err = that->iwx_awdl_tx_frame(sc, frame, len, qid, chan);
     if (err == ENOBUFS) {

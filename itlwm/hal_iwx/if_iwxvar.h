@@ -1221,6 +1221,11 @@ struct iwx_softc {
 	uint32_t sc_awdl_tlc_rate;
 	uint32_t sc_awdl_tlc_rate_kbps;
 	bool sc_awdl_tlc_amsdu_valid;
+	uint32_t sc_awdl_tlc_amsdu_notifs; /* notifications that carried the AMSDU flag */
+	uint32_t sc_awdl_amsdu_gate_fw;    /* limit taken from a usable FW TLC notification */
+	uint32_t sc_awdl_amsdu_gate_host;  /* limit taken from the host 3839B fallback */
+	uint32_t sc_awdl_amsdu_gate_notready; /* limit refused: link/peer not ready */
+	uint32_t sc_awdl_peer_cache_wipes; /* op-2 peer-cache flushes that dropped the caps */
 	uint64_t sc_awdl_mld_tx_ba_notifs;
 	uint64_t sc_awdl_mld_tx_ba_frames;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */

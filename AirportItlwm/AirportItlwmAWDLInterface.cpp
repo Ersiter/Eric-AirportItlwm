@@ -3843,7 +3843,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                                   size_t frameLength, unsigned &packedOut) -> int {
         packedOut = 1;
         const auto *snap = frame + hdr + 2;
-        const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh);
+        const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh, lowLatency ? 6 : 0);
         static uint8_t aggregate[3839]; // work loop only
         const size_t maxLen = MIN(limit, sizeof(aggregate));
         const size_t outer = hdr + 2;
