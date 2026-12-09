@@ -134,7 +134,8 @@ protected:
     IOWorkLoop *getMainWorkLoop();
 
 #ifdef AIRPORT_VTD
-    bool prepareDma(IOPCIDevice *device, uint8_t addressBits);
+    bool prepareDma(IOPCIDevice *device, uint8_t addressBits, uint32_t blockCount = 32,
+                    bool enforce4GiBBoundary = false);
     ItlDmaArena *dmaArena;
     uint64_t dmaEpoch;
     bool dmaDetaching;

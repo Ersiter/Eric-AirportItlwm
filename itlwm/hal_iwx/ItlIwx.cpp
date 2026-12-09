@@ -314,7 +314,9 @@ bool ItlIwx::attach(IOPCIDevice *device)
         kPCIPMCPMESupportFromD3Hot) ||
         device->hasPCIPowerManagement(kPCIPMCPMESupportFromD3Cold);
 #ifdef AIRPORT_VTD
-    if (!prepareDma(device, 36))
+    // GL/BZ/SC are the MLD families: they need the larger arena and cannot cross a 4 GiB boundary.
+    const bool mldFamily = IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None;
+    if (!prepareDma(device, 36, mldFamily ? 64 : 32, mldFamily))
         return false;
     pci.pa_dmat = dmaArena;
 #endif

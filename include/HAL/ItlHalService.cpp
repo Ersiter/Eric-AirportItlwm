@@ -278,22 +278,19 @@ free()
 }
 
 #ifdef AIRPORT_VTD
-bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits)
+bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits, uint32_t blockCount,
+                               bool enforce4GiBBoundary)
 {
     if (dmaArena || !mainWorkLoop || mainWorkLoop->inGate()) {
         IOLog("AirportItlwm: DMA prepare refused (stage=%s)\n",
             dmaArena ? "already-created" : !mainWorkLoop ? "no-workloop" : "in-gate");
         return false;
     }
-    const uint16_t deviceId = device->configRead16(kIOPCIConfigDeviceID);
-    const bool wifi7Family = device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
-        (deviceId == 0x272b || deviceId == 0xa840 || deviceId == 0x7740 || deviceId == 0x4d40 ||
-         deviceId == 0xe440 || deviceId == 0xe340 || deviceId == 0xd340 || deviceId == 0x6e70 ||
-         deviceId == 0xd240 || deviceId == 0x9327);
-    dmaArena = ItlDmaArena::create(device, controller, addressBits,
-        wifi7Family ? 64 : 32);
+    dmaArena = ItlDmaArena::create(device, controller, addressBits, blockCount,
+        enforce4GiBBoundary);
     if (!dmaArena)
-        IOLog("AirportItlwm: DMA arena create failed (stage=arena bits=%u)\n", addressBits);
+        IOLog("AirportItlwm: DMA arena create failed (stage=arena bits=%u blocks=%u boundary4g=%d)\n",
+            addressBits, blockCount, enforce4GiBBoundary ? 1 : 0);
     return dmaArena != nullptr;
 }
 #endif

@@ -30,7 +30,7 @@ struct ItlDmaBuffer {
 class ItlDmaArena {
 public:
     static ItlDmaArena *create(IOPCIDevice *device, IOService *owner, uint8_t bits,
-                               uint32_t blockCount = 32);
+                               uint32_t blockCount = 32, bool enforce4GiBBoundary = false);
     bool allocate(uint32_t size, uint32_t alignment, ItlDmaBuffer &buffer);
     void deallocate(ItlDmaBuffer &buffer);
     void deferRecycling();
@@ -57,7 +57,7 @@ private:
     };
 
     bool initialize(IOPCIDevice *device, IOService *owner, uint8_t bits,
-                    uint32_t requestedBlockCount);
+                    uint32_t requestedBlockCount, bool enforce4GiBBoundary);
     Block blocks[MaxBlockCount];
     uint32_t blockCount;
     IOSimpleLock *lock;
@@ -69,6 +69,7 @@ private:
     uint32_t failures;
     bool opened;
     bool recyclingDeferred;
+    bool enforce4GiBBoundary;
 };
 
 #endif
