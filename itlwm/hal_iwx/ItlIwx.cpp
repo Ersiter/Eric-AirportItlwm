@@ -314,9 +314,10 @@ bool ItlIwx::attach(IOPCIDevice *device)
         kPCIPMCPMESupportFromD3Hot) ||
         device->hasPCIPowerManagement(kPCIPMCPMESupportFromD3Cold);
 #ifdef AIRPORT_VTD
-    // GL/BZ/SC are the MLD families: they need the larger arena and cannot cross a 4 GiB boundary.
+    // GL/BZ/SC are the MLD families and need the larger arena. Every iwx card is gen2 and upstream applies the
+    // TB 4 GiB workaround to all of them, so the boundary is enforced for AX as well.
     const bool mldFamily = IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None;
-    if (!prepareDma(device, 36, mldFamily ? 64 : 32, mldFamily))
+    if (!prepareDma(device, 36, mldFamily ? 64 : 32, true))
         return false;
     pci.pa_dmat = dmaArena;
 #endif
