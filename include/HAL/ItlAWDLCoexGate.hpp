@@ -176,7 +176,7 @@ inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
      * reaches home again within the pause ceiling. Otherwise keep the normal
      * hold: releasing early would transmit to a peer that is not there.
      */
-    if (homeChan && homeChan != 6 &&
+    if (homeChan && homeChan == chan && homeChan != 6 &&
         countChannelEntries(peer, 6) && countChannelEntries(peer, homeChan)) {
         int64_t slot = slotIndexAt(peer, nowUs);
         for (unsigned step = 0; step < kPeerSeqEntries; ++step, ++slot) {

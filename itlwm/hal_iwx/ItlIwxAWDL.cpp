@@ -786,13 +786,11 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (sc->sc_use_mld_api && discovery == 44 &&
         !iwx_awdl_go_channel_usable(sc, 149) &&
         iwx_awdl_go_channel_usable(sc, 6)) {
-        const bool hasPeer = ic.ic_awdl_peer_channel_slots[0] != 0 ||
-            ic.ic_awdl_peer_channel_slots[1] != 0 ||
-            ic.ic_awdl_peer_channel_slots[2] != 0;
+        const bool peerOn44 = ic.ic_awdl_peer_channel_slots[1] != 0;
         const bool recent5gData = sc->sc_listener_chan == 44 &&
             sc->sc_listener_last_data_us &&
             iwx_uptime_us() - sc->sc_listener_last_data_us < 6000000ULL;
-        if (!hasPeer && !recent5gData)
+        if (!peerOn44 && !recent5gData)
             return 6;
     }
     if (best && best != 6 && currentUsable && currentSlots && sc->sc_listener_chan != 6) {
@@ -3507,6 +3505,25 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     if (((sc->sc_use_mld_api && sc->sc_listener_go && qid == sc->sc_aux_roc_qid) ||
          qid == sc->sc_awdl_ch6_qid) && ring->queued)
         return EAGAIN;
+    // Bound in-flight hardware backlog on MLD AWDL peer data queues so queued MPDUs
+    // drain inside kDataMarginUs (~6 ms) before the peer hops to its home/social channel
+    // (MLD FW92 lacks STA_DISABLE_TX_CMD; uncapped 1024-slot queues spill into away slots
+    // and collapse TLC to VHT MCS1 + amsdu_en=0). Returning ENOBUFS arms awdl_tx_backpressure
+    // so BA_NOTIF / TX_RESP immediately wakes drainData() to keep the A-MPDU pipeline full.
+    if (sc->sc_use_mld_api && (qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid)) {
+        const uint32_t rateKbps = sc->sc_awdl_tlc_rate_kbps;
+        const unsigned peerCap = rateKbps >= 400000 ? 64U : (rateKbps >= 150000 ? 32U : 16U);
+        if (ring->queued >= static_cast<int>(MIN(peerCap, ring->hi_mark)))
+            return ENOBUFS;
+    } else if (sc->sc_use_mld_api) {
+        for (const auto &peer : sc->sc_awdl_secondary) {
+            if (peer.added && (qid == peer.data_qid || qid == peer.llw_qid)) {
+                if (ring->queued >= static_cast<int>(MIN(32U, ring->hi_mark)))
+                    return ENOBUFS;
+                break;
+            }
+        }
+    }
     if (ring->queued >= ring->hi_mark)
         return ENOBUFS;
     int idx = ring->cur & (ring->ring_count - 1);
@@ -5878,13 +5895,12 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     if (chan && sc->sc_listener_chan && (go || iwx_awdl_listener_pick(sc, sc->sc_listener_chan))) {
         const bool ch6To44 = sc->sc_listener_chan == 6 && chan == 44;
         const bool ch44To6 = sc->sc_listener_chan == 44 && chan == 6;
-        // Once a peer already advertises ch 44, hand over immediately from ch 6 IBSS;
-        // otherwise hold ch 6 IBSS for 1.2 s (~1 superframe) so our synced ch 6 MIF
-        // advertising ch 44 reaches the peer on slot 8 before switching.
-        // Returning 44 -> 6 waits 6 s of peer/data silence so brief gaps never bounce.
-        const uint64_t settleUs = ch6To44 ?
-            (ic->ic_awdl_peer_channel_slots[1] ? 0ULL : 1200000ULL) :
-            (ch44To6 ? 6000000ULL : 1000000ULL);
+        // Once a peer advertises ch 44, hand over immediately from ch 6 IBSS (0 ms).
+        // Returning 44 -> 6 waits 6 s when ch 44 had recent data, or 2 s when ch 44 is empty.
+        const uint64_t settleUs = ch6To44 ? 0ULL :
+            (ch44To6 ? (sc->sc_listener_last_data_us &&
+                now - sc->sc_listener_last_data_us < 6000000ULL ? 6000000ULL : 2000000ULL) :
+                1000000ULL);
         const uint64_t dataQuietUs = ch44To6 ? 6000000ULL : 1000000ULL;
         if (settleUs > 0) {
             if (sc->sc_listener_candidate != chan) {

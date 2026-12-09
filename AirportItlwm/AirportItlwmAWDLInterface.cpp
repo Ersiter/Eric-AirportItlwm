@@ -4031,7 +4031,9 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             for (auto &peer : fPeers) {
                 if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
                     continue;
-                peerHere = ItlAWDL::peerChannelAt(toScheduleView(peer), txUs) == fTxChan;
+                const auto view = toScheduleView(peer);
+                peerHere = ItlAWDL::peerChannelAt(view, txUs) == fTxChan &&
+                    ItlAWDL::peerChannelAt(view, txUs + kDataMarginUs) == fTxChan;
                 break;
             }
             // Aggregate only while the peer is on our slot and the frame is not

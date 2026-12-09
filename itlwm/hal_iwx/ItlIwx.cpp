@@ -9709,11 +9709,12 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                         }
                     } else if (mld && currentChannel && (primaryDataQueue || llwDataQueue) &&
                         sc->sc_awdl_he_active && !sc->sc_awdl_he_verified &&
-                        !sc->sc_awdl_he_disabled &&
+                        !sc->sc_awdl_he_disabled && !sc->sc_awdl_peer_rate_ready &&
                         (st == IWX_TX_STATUS_FAIL_LONG_LIMIT || st == IWX_TX_STATUS_FAIL_SHORT_LIMIT)) {
-                        // Fast tx-unacked HE fallback (aligned with RTLAirLink owly_awdl_peer.inc):
-                        // if unverified HE fails 6 unicast completions in a row, immediately fall back to VHT.
-                        if (++sc->sc_awdl_he_tx_fails >= 6) {
+                        // Only demote HE on TX retry limit if the peer has NEVER ACKed a single
+                        // unicast frame in this session; transient slot-boundary 0x83 misses after
+                        // peer departure must not permanently disable HE80.
+                        if (++sc->sc_awdl_he_tx_fails >= 24) {
                             sc->sc_awdl_he_disabled = true;
                             sc->sc_awdl_he_active = false;
                             sc->sc_awdl_peer_tlc_configured = 0;
@@ -14390,9 +14391,9 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
                     sc->sc_awdl_he_verified = true;
                     sc->sc_awdl_he_tx_fails = 0;
                 }
-                if (!lowRate || sc->sc_awdl_he_verified || sc->sc_awdl_tlc_notif_count < 2) {
+                if (!lowRate || sc->sc_awdl_he_verified || sc->sc_awdl_tlc_notif_count < 4) {
                     sc->sc_awdl_he_low_streak = 0;
-                } else if (++sc->sc_awdl_he_low_streak >= 2) {
+                } else if (++sc->sc_awdl_he_low_streak >= 4) {
                     sc->sc_awdl_he_disabled = true;
                     sc->sc_awdl_he_active = false;
                     sc->sc_awdl_peer_tlc_configured = 0;
