@@ -63,13 +63,25 @@ itlDmaParseFlag(const char *name, const char *legacy, int *value)
     return PE_parse_boot_argn(legacy, value, sizeof(*value)) != 0;
 }
 
+static inline bool
+itlDmaCandidateFits(uint64_t address, uint32_t size, bool noCross4GiB)
+{
+    if (!size || address > UINT64_MAX - size)
+        return false;
+    /*
+     * A TB that ends on a 4 GiB boundary makes the device fetch the next TB with a wrong address, so the end
+     * pointer is compared, not the last byte. Same rule as upstream iwl_txq_crosses_4g_boundary().
+     */
+    return !noCross4GiB || (address >> 32) == ((address + size) >> 32);
+}
+
 ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
-                                 uint32_t blockCount)
+                                 uint32_t blockCount, bool enforce4GiBBoundary)
 {
     auto arena = new ItlDmaArena();
     if (!arena)
         return nullptr;
-    if (!arena->initialize(device, owner, bits, blockCount)) {
+    if (!arena->initialize(device, owner, bits, blockCount, enforce4GiBBoundary)) {
         arena->destroy();
         return nullptr;
     }
@@ -77,12 +89,13 @@ ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t 
 }
 
 bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bits,
-                             uint32_t requestedBlockCount)
+                             uint32_t requestedBlockCount, bool enforce4GiBBoundary)
 {
     if (!pci || !controller || (bits != 36 && bits != 64) ||
         !requestedBlockCount || requestedBlockCount > MaxBlockCount)
         return false;
     blockCount = requestedBlockCount;
+    this->enforce4GiBBoundary = enforce4GiBBoundary;
     device = pci;
     device->retain();
     owner = controller;
@@ -94,6 +107,7 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     static const char *const staleProps[] = {
         "ItlwmDMAMapper", "ItlwmDMAMode", "ItlwmDMAReason", "ItlwmDMADirect",
         "ItlwmDMAAddressBits", "ItlwmDMAPoolBytes", "ItlwmDMARevision",
+        "ItlwmDMA4GiBBoundary",
     };
     for (const char *prop : staleProps) {
         owner->removeProperty(prop);
@@ -167,6 +181,11 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     if (!lock)
         return false;
 
+    /*
+     * The 4 GiB rule is per allocation, not a ceiling on the pool. Clamping the mask to 32 bits would demand
+     * the whole pool as low physically contiguous memory and fail on hosts that cannot provide it, so the pool
+     * keeps its address width and allocate() skips the few candidates that straddle a boundary instead.
+     */
     const uint64_t mask = (bits == 64 ? UINT64_MAX : ((1ULL << bits) - 1)) & ~(uint64_t(PageSize) - 1);
     for (uint32_t i = 0; i < blockCount; i++) {
         auto &block = blocks[i];
@@ -229,8 +248,11 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     device->setProperty("ItlwmDMAPoolBytes", blockCount * BlockSize, 32);
     if (!mapper)
         device->setProperty("ItlwmDMADirect", kOSBooleanTrue);
-    IOLog("AirportItlwm: DMA mode=%s mapper=%s reason=%s bits=%u pool=%u MiB\n",
-        modeName, mode, reason, bits, blockCount);
+    const OSObject *boundary = enforce4GiBBoundary ? kOSBooleanTrue : kOSBooleanFalse;
+    owner->setProperty("ItlwmDMA4GiBBoundary", boundary);
+    device->setProperty("ItlwmDMA4GiBBoundary", boundary);
+    IOLog("AirportItlwm: DMA mode=%s mapper=%s reason=%s bits=%u pool=%u MiB boundary4g=%d\n",
+        modeName, mode, reason, bits, blockCount, enforce4GiBBoundary ? 1 : 0);
     return true;
 }
 
@@ -247,7 +269,9 @@ bool ItlDmaArena::allocate(uint32_t size, uint32_t alignment, ItlDmaBuffer &buff
     for (uint32_t b = 0; b < blockCount; b++) {
         auto &block = blocks[b];
         for (uint32_t p = 0; p + pages <= PagesPerBlock; p++) {
-            if (block.runs[p] || ((block.address + uint64_t(p) * PageSize) & (alignment - 1)))
+            const uint64_t candidate = block.address + uint64_t(p) * PageSize;
+            if (block.runs[p] || (candidate & (alignment - 1)) ||
+                !itlDmaCandidateFits(candidate, size, enforce4GiBBoundary))
                 continue;
             uint32_t n = 1;
             while (n < pages && !block.runs[p + n])
@@ -294,44 +318,11 @@ void ItlDmaArena::deallocate(ItlDmaBuffer &buffer)
         panic("AirportItlwm: invalid DMA pool release");
     }
     auto &block = blocks[buffer.block];
-    if (recyclingDeferred) {
-        block.runs[buffer.page] |= Retired;
-    } else {
-        for (uint32_t n = 0; n < buffer.pages; n++)
-            block.runs[buffer.page + n] = 0;
-        usedPages -= buffer.pages;
-    }
+    for (uint32_t n = 0; n < buffer.pages; n++)
+        block.runs[buffer.page + n] = 0;
+    usedPages -= buffer.pages;
     IOSimpleLockUnlock(lock);
     bzero(&buffer, sizeof(buffer));
-}
-
-void ItlDmaArena::deferRecycling()
-{
-    IOSimpleLockLock(lock);
-    recyclingDeferred = true;
-    IOSimpleLockUnlock(lock);
-}
-
-void ItlDmaArena::reclaim()
-{
-    if (device->configRead16(kIOPCIConfigCommand) & kIOPCICommandBusMaster)
-        return;
-    IOSimpleLockLock(lock);
-    for (uint32_t b = 0; b < blockCount; b++) {
-        auto &block = blocks[b];
-        for (uint32_t p = 0; p < PagesPerBlock; p++) {
-            uint16_t run = block.runs[p];
-            if (!(run & Retired) || run == Occupied)
-                continue;
-            uint32_t count = run & ~Retired;
-            for (uint32_t n = 0; n < count; n++)
-                block.runs[p + n] = 0;
-            usedPages -= count;
-            p += count - 1;
-        }
-    }
-    recyclingDeferred = false;
-    IOSimpleLockUnlock(lock);
 }
 
 void ItlDmaArena::destroy()

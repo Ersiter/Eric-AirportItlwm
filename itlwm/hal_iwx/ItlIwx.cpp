@@ -314,7 +314,10 @@ bool ItlIwx::attach(IOPCIDevice *device)
         kPCIPMCPMESupportFromD3Hot) ||
         device->hasPCIPowerManagement(kPCIPMCPMESupportFromD3Cold);
 #ifdef AIRPORT_VTD
-    if (!prepareDma(device, 36))
+    // GL/BZ/SC are the MLD families and need the larger arena. Every iwx card is gen2 and upstream applies the
+    // TB 4 GiB workaround to all of them, so the boundary is enforced for AX as well.
+    const bool mldFamily = IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None;
+    if (!prepareDma(device, 36, mldFamily ? 64 : 32, true))
         return false;
     pci.pa_dmat = dmaArena;
 #endif
@@ -4425,6 +4428,10 @@ iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
         
         data->cmd_paddr = paddr;
         paddr += sizeof(struct iwx_device_cmd);
+#ifndef AIRPORT_VTD
+        memset(&data->bounce, 0, sizeof(data->bounce));
+        data->bounce_used = 0;
+#endif
         
         /* FW commands may require more mapped space than packets. */
         if (qid == IWX_DQA_CMD_QUEUE)
@@ -4471,6 +4478,9 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
             mbuf_freem(data->m);
             data->m = NULL;
         }
+#ifndef AIRPORT_VTD
+        iwx_tx_bounce_free(data);
+#endif
     }
 
     if (ring->qid == IWX_INVALID_QUEUE || !ring->desc) {
@@ -4597,6 +4607,9 @@ iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
                 bus_dmamap_destroy(sc->sc_dmat, data->map);
             data->map = NULL;
         }
+#ifndef AIRPORT_VTD
+        iwx_tx_bounce_free(data);
+#endif
     }
 
     if (pooled) {
@@ -5340,10 +5353,6 @@ iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc, bool free_fw_mon)
     sc->sc_mld_txq_tidmask = 0;
     if (free_fw_mon)
         iwx_dma_contig_free(&sc->fw_mon);
-#ifdef AIRPORT_VTD
-    if (sc->sc_dmat)
-        sc->sc_dmat->reclaim();
-#endif
 }
 
 void ItlIwx::
@@ -5583,9 +5592,6 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     if (!ownerCurrent())
         return -ECANCELED;
     int err = -1;
-#ifdef AIRPORT_VTD
-    bool submitted = false;
-#endif
     int i = 0;
     bus_addr_t paddr;
     int fwqid;
@@ -5702,9 +5708,6 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     }
     if (sc->sc_use_mld_api) {
         uint16_t assigned, pointer;
-#ifdef AIRPORT_VTD
-        submitted = true;
-#endif
         err = iwx_mld_queue_cmd(sc, sta_id == IWX_STATION_ID ? sc->sc_mld_active_sta_mask :
             1U << sta_id, tid, 0, ring->ring_count,
             ring->desc_dma.paddr, ring->bc_tbl.paddr, &assigned, &pointer);
@@ -5728,9 +5731,6 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     hcmd.data[0] = &cmd;
     hcmd.len[0] = sizeof(cmd);
 
-#ifdef AIRPORT_VTD
-    submitted = true;
-#endif
     if (!ownerCurrent()) {
         err = -ECANCELED;
         goto fail;
@@ -5807,10 +5807,8 @@ queue_assigned:
     iwx_free_resp(sc, &hcmd);
     return fwqid;
 fail:
-#ifdef AIRPORT_VTD
-    if (submitted)
-        sc->sc_dmat->deferRecycling();
-#endif
+    // The queue never came up, so the ring memory is unmapped right away like upstream
+    // iwl_txq_dyn_alloc() -> iwl_txq_gen2_free_memory().
     iwx_free_resp(sc, &hcmd);
 #ifndef AIRPORT_VTD
     iwx_reset_tx_ring(sc, ring);
@@ -7372,9 +7370,9 @@ iwx_load_firmware(struct iwx_softc *sc)
     if (!err && !sc->sc_uc.uc_ok)
         err = EIO;
     if (err || !sc->sc_uc.uc_ok) {
-#ifdef AIRPORT_VTD
-        sc->sc_dmat->deferRecycling();
-#endif
+        // Upstream stops bus master before the firmware DMA memory is released, and the buffers below are
+        // freed right after this block.
+        iwx_apm_stop(sc);
         if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
             iwx_bz_boot_snapshot(sc, "wait-alive-fail");
         if (iwx_nic_lock(sc)) {
@@ -9055,6 +9053,9 @@ iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
     ieee80211_m4_tx_drop(ic, &txd->in->in_ni, ieee80211_m4_tx_cookie(txd->m));
     mbuf_freem(txd->m);
     txd->m = NULL;
+#ifndef AIRPORT_VTD
+    iwx_tx_bounce_free(txd);
+#endif
     
     KASSERT(txd->in, "txd->in");
     ieee80211_release_node(ic, &txd->in->in_ni);
@@ -10905,6 +10906,59 @@ iwx_tx_amsdu(struct iwx_softc *sc, mbuf_t packet, struct ieee80211_node *ni,
     return aggregate;
 }
 
+#ifndef AIRPORT_VTD
+// Upstream iwl_txq_crosses_4g_boundary(): a TB that ends on a 4 GiB boundary makes the device fetch the next
+// TB with a wrong address.
+static inline bool
+iwx_tb_crosses_4g_boundary(uint64_t addr, uint32_t len)
+{
+    return (addr >> 32) != ((addr + len) >> 32);
+}
+
+/*
+ * Upstream iwl_txq_gen2_set_tb_with_wa() copies such a TB elsewhere and points the descriptor at the new
+ * mapping. The copies land in one page-aligned buffer per ring entry, because a page-aligned start with a
+ * length below a page can never end on a 4 GiB boundary. Without AIRPORT_VTD the payload TBs are raw mbuf
+ * segments, so nothing else keeps them from crossing.
+ */
+bool ItlIwx::
+iwx_tx_bounce_tbs(struct iwx_softc *sc, struct iwx_tx_data *data, mbuf_t m,
+                  IOPhysicalSegment *segs, int nsegs)
+{
+    uint32_t offset = 0;
+    for (int i = 0; i < nsegs; i++) {
+        const uint32_t length = static_cast<uint32_t>(segs[i].length);
+        if (iwx_tb_crosses_4g_boundary(segs[i].location, length)) {
+            if (!length || data->bounce_used + length >= 4096)
+                return false;
+            if (!data->bounce.vaddr) {
+                if (iwx_dma_contig_alloc(sc->sc_dmat, &data->bounce, 4096, 4096))
+                    return false;
+                if (data->bounce.paddr & 4095) {
+                    iwx_dma_contig_free(&data->bounce);
+                    return false;
+                }
+                data->bounce_used = 0;
+            }
+            if (mbuf_copydata(m, offset, length,
+                              static_cast<uint8_t *>(data->bounce.vaddr) + data->bounce_used) != 0)
+                return false;
+            segs[i].location = data->bounce.paddr + data->bounce_used;
+            data->bounce_used += length;
+        }
+        offset += length;
+    }
+    return true;
+}
+
+void ItlIwx::
+iwx_tx_bounce_free(struct iwx_tx_data *data)
+{
+    iwx_dma_contig_free(&data->bounce);
+    data->bounce_used = 0;
+}
+#endif
+
 int ItlIwx::
 iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
 {
@@ -11167,6 +11221,14 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     } else {
         nsegs = 0;
     }
+#ifndef AIRPORT_VTD
+    if (nsegs && !iwx_tx_bounce_tbs(sc, data, m, segs, nsegs)) {
+        XYLogE("%s: cannot work around a TB crossing the 4 GiB boundary\n", DEVNAME(sc));
+        iwx_tx_bounce_free(data);
+        mbuf_freem(m);
+        return ENOMEM;
+    }
+#endif
     data->m = m;
     data->in = in;
     data->ic = ic;

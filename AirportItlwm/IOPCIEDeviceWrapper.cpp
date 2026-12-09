@@ -68,6 +68,7 @@ probe(IOService *provider, SInt32 *score)
     IOPCIDevice* device = OSDynamicCast(IOPCIDevice, provider);
     if (!device)
         return NULL;
+    OSSafeReleaseNULL(fHalService);
     if (ItlIwx::iwx_match(device)) {
         isMatch = true;
         ItlIwx *iwx = new ItlIwx;
@@ -127,6 +128,7 @@ start(IOService *provider)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     _fWorkloop = IO80211WorkQueue::workQueue();
+    fOwnsWorkloop = _fWorkloop != NULL;
     if (!super::start(provider)) {
         return false;
     }
@@ -152,4 +154,22 @@ IOReturn IOPCIEDeviceWrapper::
 setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice)
 {
     return IOPMAckImplied;
+}
+
+void IOPCIEDeviceWrapper::
+dropHAL()
+{
+    OSSafeReleaseNULL(fHalService);
+}
+
+void IOPCIEDeviceWrapper::
+free()
+{
+    dropHAL();
+    if (fOwnsWorkloop && _fWorkloop) {
+        _fWorkloop->release();
+        _fWorkloop = NULL;
+    }
+    fOwnsWorkloop = false;
+    super::free();
 }

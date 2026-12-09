@@ -72,6 +72,8 @@ IOService* AirportItlwm::probe(IOService *provider, SInt32 *score)
     IOPCIDevice* device = OSDynamicCast(IOPCIDevice, provider);
     if (!device)
         return NULL;
+    // A retry on the same instance must not leak the HAL the previous probe created.
+    OSSafeReleaseNULL(fHalService);
     if (ItlIwx::iwx_match(device)) {
         isMatch = true;
         ItlIwx *iwx = new ItlIwx;

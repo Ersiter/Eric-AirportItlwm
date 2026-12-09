@@ -448,6 +448,11 @@ public:
     void    iwx_rx_tx_cmd_single(struct iwx_softc *, struct iwx_rx_packet *,
             struct iwx_tx_data *, bool);
     void iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd);
+#ifndef AIRPORT_VTD
+    bool iwx_tx_bounce_tbs(struct iwx_softc *sc, struct iwx_tx_data *data, mbuf_t m,
+                           struct IOPhysicalSegment *segs, int nsegs);
+    void iwx_tx_bounce_free(struct iwx_tx_data *data);
+#endif
     void iwx_clear_oactive(struct iwx_softc *sc, struct iwx_tx_ring *ring);
     void iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx);
     void iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_rx_data *data);

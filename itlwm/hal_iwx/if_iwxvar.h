@@ -378,6 +378,11 @@ struct iwx_tx_data {
     uint8_t awdl_channel;
     uint8_t awdl_fc0;
     uint8_t awdl_fc1;
+#ifndef AIRPORT_VTD
+    /* Copy of the payload TBs that had to avoid a 4 GiB boundary; see iwx_tx_bounce_tbs(). */
+    struct iwx_dma_info bounce;
+    uint32_t bounce_used;
+#endif
 };
 
 #define IWX_TX_CMD_SLOTS_PER_PAGE 8
