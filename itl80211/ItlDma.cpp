@@ -318,44 +318,11 @@ void ItlDmaArena::deallocate(ItlDmaBuffer &buffer)
         panic("AirportItlwm: invalid DMA pool release");
     }
     auto &block = blocks[buffer.block];
-    if (recyclingDeferred) {
-        block.runs[buffer.page] |= Retired;
-    } else {
-        for (uint32_t n = 0; n < buffer.pages; n++)
-            block.runs[buffer.page + n] = 0;
-        usedPages -= buffer.pages;
-    }
+    for (uint32_t n = 0; n < buffer.pages; n++)
+        block.runs[buffer.page + n] = 0;
+    usedPages -= buffer.pages;
     IOSimpleLockUnlock(lock);
     bzero(&buffer, sizeof(buffer));
-}
-
-void ItlDmaArena::deferRecycling()
-{
-    IOSimpleLockLock(lock);
-    recyclingDeferred = true;
-    IOSimpleLockUnlock(lock);
-}
-
-void ItlDmaArena::reclaim()
-{
-    if (device->configRead16(kIOPCIConfigCommand) & kIOPCICommandBusMaster)
-        return;
-    IOSimpleLockLock(lock);
-    for (uint32_t b = 0; b < blockCount; b++) {
-        auto &block = blocks[b];
-        for (uint32_t p = 0; p < PagesPerBlock; p++) {
-            uint16_t run = block.runs[p];
-            if (!(run & Retired) || run == Occupied)
-                continue;
-            uint32_t count = run & ~Retired;
-            for (uint32_t n = 0; n < count; n++)
-                block.runs[p + n] = 0;
-            usedPages -= count;
-            p += count - 1;
-        }
-    }
-    recyclingDeferred = false;
-    IOSimpleLockUnlock(lock);
 }
 
 void ItlDmaArena::destroy()
