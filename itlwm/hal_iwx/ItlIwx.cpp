@@ -4428,6 +4428,10 @@ iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
         
         data->cmd_paddr = paddr;
         paddr += sizeof(struct iwx_device_cmd);
+#ifndef AIRPORT_VTD
+        memset(&data->bounce, 0, sizeof(data->bounce));
+        data->bounce_used = 0;
+#endif
         
         /* FW commands may require more mapped space than packets. */
         if (qid == IWX_DQA_CMD_QUEUE)
@@ -4474,6 +4478,9 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
             mbuf_freem(data->m);
             data->m = NULL;
         }
+#ifndef AIRPORT_VTD
+        iwx_tx_bounce_free(data);
+#endif
     }
 
     if (ring->qid == IWX_INVALID_QUEUE || !ring->desc) {
@@ -4600,6 +4607,9 @@ iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
                 bus_dmamap_destroy(sc->sc_dmat, data->map);
             data->map = NULL;
         }
+#ifndef AIRPORT_VTD
+        iwx_tx_bounce_free(data);
+#endif
     }
 
     if (pooled) {
@@ -9043,6 +9053,9 @@ iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
     ieee80211_m4_tx_drop(ic, &txd->in->in_ni, ieee80211_m4_tx_cookie(txd->m));
     mbuf_freem(txd->m);
     txd->m = NULL;
+#ifndef AIRPORT_VTD
+    iwx_tx_bounce_free(txd);
+#endif
     
     KASSERT(txd->in, "txd->in");
     ieee80211_release_node(ic, &txd->in->in_ni);
@@ -10893,6 +10906,59 @@ iwx_tx_amsdu(struct iwx_softc *sc, mbuf_t packet, struct ieee80211_node *ni,
     return aggregate;
 }
 
+#ifndef AIRPORT_VTD
+// Upstream iwl_txq_crosses_4g_boundary(): a TB that ends on a 4 GiB boundary makes the device fetch the next
+// TB with a wrong address.
+static inline bool
+iwx_tb_crosses_4g_boundary(uint64_t addr, uint32_t len)
+{
+    return (addr >> 32) != ((addr + len) >> 32);
+}
+
+/*
+ * Upstream iwl_txq_gen2_set_tb_with_wa() copies such a TB elsewhere and points the descriptor at the new
+ * mapping. The copies land in one page-aligned buffer per ring entry, because a page-aligned start with a
+ * length below a page can never end on a 4 GiB boundary. Without AIRPORT_VTD the payload TBs are raw mbuf
+ * segments, so nothing else keeps them from crossing.
+ */
+bool ItlIwx::
+iwx_tx_bounce_tbs(struct iwx_softc *sc, struct iwx_tx_data *data, mbuf_t m,
+                  IOPhysicalSegment *segs, int nsegs)
+{
+    uint32_t offset = 0;
+    for (int i = 0; i < nsegs; i++) {
+        const uint32_t length = static_cast<uint32_t>(segs[i].length);
+        if (iwx_tb_crosses_4g_boundary(segs[i].location, length)) {
+            if (!length || data->bounce_used + length >= 4096)
+                return false;
+            if (!data->bounce.vaddr) {
+                if (iwx_dma_contig_alloc(sc->sc_dmat, &data->bounce, 4096, 4096))
+                    return false;
+                if (data->bounce.paddr & 4095) {
+                    iwx_dma_contig_free(&data->bounce);
+                    return false;
+                }
+                data->bounce_used = 0;
+            }
+            if (mbuf_copydata(m, offset, length,
+                              static_cast<uint8_t *>(data->bounce.vaddr) + data->bounce_used) != 0)
+                return false;
+            segs[i].location = data->bounce.paddr + data->bounce_used;
+            data->bounce_used += length;
+        }
+        offset += length;
+    }
+    return true;
+}
+
+void ItlIwx::
+iwx_tx_bounce_free(struct iwx_tx_data *data)
+{
+    iwx_dma_contig_free(&data->bounce);
+    data->bounce_used = 0;
+}
+#endif
+
 int ItlIwx::
 iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
 {
@@ -11155,6 +11221,14 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     } else {
         nsegs = 0;
     }
+#ifndef AIRPORT_VTD
+    if (nsegs && !iwx_tx_bounce_tbs(sc, data, m, segs, nsegs)) {
+        XYLogE("%s: cannot work around a TB crossing the 4 GiB boundary\n", DEVNAME(sc));
+        iwx_tx_bounce_free(data);
+        mbuf_freem(m);
+        return ENOMEM;
+    }
+#endif
     data->m = m;
     data->in = in;
     data->ic = ic;
