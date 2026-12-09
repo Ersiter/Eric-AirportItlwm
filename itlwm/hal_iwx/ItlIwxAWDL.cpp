@@ -4173,12 +4173,12 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
 }
 
 /*
- * The MLD GO owns awdl0's MAC. Promiscuous receive is needed while no peer
- * station exists, so shared-BSSID discovery frames can be heard. Once a peer
- * is installed at that MAC, the firmware cannot acknowledge the peer's
- * unicast frames with PROMISC enabled (the same firmware rule handled by the
- * legacy LISTENER path). Keep management and group acceptance on throughout,
- * so MI, mDNS and shared-BSSID group data continue to arrive.
+ * The MLD MAC that owns awdl0. On the GO type promiscuous receive is needed while no peer
+ * station exists, so shared-BSSID discovery frames can be heard; once a peer is installed at
+ * that MAC the firmware cannot acknowledge its unicast frames with PROMISC enabled. On the IBSS
+ * type the bit is never set: that is the MAC type AWDL is native to and it acknowledges unicast
+ * in hardware. Management and group acceptance stay on throughout, so MI, mDNS and shared-BSSID
+ * group data continue to arrive.
  */
 static int
 iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool allowHe)
@@ -4195,7 +4195,10 @@ iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON |
         IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ;
-    if (promisc)
+    // IBSS is the MAC type AWDL is native to: it acknowledges unicast in hardware, and PROMISC on
+    // it takes that away. The bit is never mentioned for IBSS, whatever the caller asks for.
+    const bool setPromisc = promisc && !sc->sc_listener_ibss;
+    if (setPromisc)
         filter |= IWX_MLD_MAC_CFG_FILTER_PROMISC;
     cmd.mac_type = htole32(sc->sc_listener_ibss ? IWX_FW_MAC_TYPE_IBSS : IWX_FW_MAC_TYPE_GO);
     if (ic->ic_awdl_addr_gen) {
@@ -4222,7 +4225,7 @@ iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool
         error = that->iwx_mld_send_mac_cfg(sc, &cmd);
     }
     if (!error)
-        sc->sc_pcitag->setProperty("AWDLGoPromisc", promisc);
+        sc->sc_pcitag->setProperty("AWDLGoPromisc", setPromisc);
     return error;
 }
 
@@ -4433,23 +4436,13 @@ iwx_cdb_separate_lmac(struct iwx_softc *sc, struct ieee80211_channel *a,
     return that->iwx_lmac_id(sc, a) != that->iwx_lmac_id(sc, b);
 }
 
-static bool iwx_awdl_mld_peer_station_installed(const struct iwx_softc *sc)
-{
-    if (sc->sc_awdl_peer_added)
-        return true;
-    for (const auto &peer : sc->sc_awdl_secondary)
-        if (peer.added)
-            return true;
-    return false;
-}
-
 static int
 iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
 {
     if (!sc->sc_use_mld_api || !sc->sc_listener_go)
         return 0;
     const int generation = sc->sc_generation;
-    const bool wantGoPromisc = !iwx_awdl_mld_peer_station_installed(sc);
+    const bool wantGoPromisc = !iwx_awdl_mld_has_peer(sc);
     const bool allowHe = sc->sc_listener_phy.channel &&
         !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel);
     int err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_MODIFY, wantGoPromisc, allowHe);
@@ -5104,7 +5097,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         if (go) {
             const bool allowHe = !IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[chan]);
             err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD,
-                !iwx_awdl_mld_peer_station_installed(sc), allowHe);
+                !iwx_awdl_mld_has_peer(sc), allowHe);
             if (err)
                 goto fail;
         } else {

@@ -28,6 +28,7 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <HAL/ItlAWDLServiceMerge.hpp>
 #include <HAL/ItlAWDLCoexGate.hpp>
+#include <HAL/AWDLChannelMix.hpp>
 
 class AirportItlwm;
 class AirportItlwmAWDLPlane;
@@ -478,6 +479,9 @@ private:
     uint8_t fChanSeq[400];     // raw apple80211_awdl_sync_channel_sequence
     bool fChanSeqValid;
     bool fHighDutyChanSeq;
+    ItlAWDL::PlanMix fPlanMix;               // how often macOS's plan names two 5 GHz channels at once
+    ItlAWDL::PeerChannelMix fPeerMix;        // nearby devices on 44 and on 149
+    ItlAWDL::PlanSubstitution fPlanSubst;    // #122: macOS's unusable AirDrop channel run on the listener's
 
     uint64_t fRxAF;
     uint64_t fRxAFDropped;

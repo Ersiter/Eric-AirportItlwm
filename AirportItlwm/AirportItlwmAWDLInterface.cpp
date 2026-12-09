@@ -14,6 +14,7 @@
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
 #include <HAL/ItlAWDLPeerCounts.hpp>
+#include <HAL/AWDLChannelMix.hpp>
 #include <netinet/in.h>
 
 #ifdef ITL_AWDL_TARGET
@@ -1900,6 +1901,26 @@ publishListenState()
             n += snprintf(seq + n, sizeof(seq) - n, " %u", fPeers[fListenPeer].channels[i]);
         setProperty("AWDLPeerChanSeq", seq);
     }
+    if (fChanSeqValid) {
+        // What our TLVs actually carry, which is not macOS's raw plan (AWDLChanSeq).
+        const uint64_t now = hostUs();
+        const unsigned step = fChanSeq[kChanSeqStep] + 1;
+        char adv[16 * 4 + 1] = {};
+        for (unsigned i = 0, n = 0; i < 16; i++)
+            n += snprintf(adv + n, sizeof(adv) - n, " %u",
+                advertisedChannelAt((uint16_t)(i * step), now));
+        setProperty("AWDLAdvertisedChanSeq", adv);
+    }
+    {
+        char mix[160];
+        const auto counts = fPeerMix.counts(hostUs(), kPeerStaleUs);
+        snprintf(mix, sizeof(mix), "plans=%u withSecond=%u home=%u second=%u secondMask=0x%04x "
+            "peer44=%u peer149=%u peerOther=%u mixed=%d mixedSeen=%u",
+            fPlanMix.plans, fPlanMix.withSecond, fPlanMix.now.home, fPlanMix.now.second,
+            fPlanMix.now.secondMask, counts.on44, counts.on149, counts.other,
+            fPeerMix.mixed ? 1 : 0, fPeerMix.mixedSeen);
+        setProperty("AWDLChannelMix", mix);
+    }
     ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     if (!ic)
         return;
@@ -2451,6 +2472,21 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     IEEE80211_ADDR_COPY(&peer.mac, src);
     peer.seenUs = rxUs;
     fPeers[index] = peer;
+    {
+        // The 5 GHz channel this peer's own sequence names most: 44, 149, or neither.
+        uint8_t counts[256] = {};
+        uint8_t mostNamed = 0, mostCount = 0;
+        for (unsigned i = 0; i < 16; i++) {
+            const uint8_t c = peer.channels[i];
+            if (!ItlAWDL::isFiveGHz(c))
+                continue;
+            if (++counts[c] > mostCount) {
+                mostNamed = c;
+                mostCount = counts[c];
+            }
+        }
+        fPeerMix.note(src, mostNamed, now, kPeerStaleUs);
+    }
     if (!hadReference && peerScheduleFresh(peer, now))
         fListenPeer = index;
     if (ic && peerScheduleFresh(peer, now)) {
@@ -2560,6 +2596,11 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
             ch = ic->ic_awdl_announce_home_chan;
     }
 
+    // An entry the peer cannot encode (a DFS channel, say) makes it drop the whole action frame.
+    if (ch && ic && ch < nitems(ic->ic_channels) &&
+        !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ch]) && !ItlAWDL::fixedScheduleChannel(ch))
+        ch = 0;
+
     // Apple IO80211 updateAwdlChanSeq drops the entire action frame if entry 0 is 0.
     // Prefer the standing channel we actually listen on over an unusable macOS channel.
     if (idx == 0 && !ch) {
@@ -2569,6 +2610,9 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
             ch = ic->ic_awdl_listener_chan;
         else if (c->channel && !(c->flags & APPLE80211_C_FLAG_6GHZ))
             ch = (uint8_t)c->channel;
+        if (!ch)
+            ch = ItlAWDL::advertisedEntryZero(0, (uint8_t)c->channel,
+                ic ? ic->ic_awdl_listener_chan : 0);
     }
     return ch;
 }
@@ -5970,6 +6014,15 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
     char hdr[32];
     snprintf(hdr, sizeof(hdr), "enc %u step %u dup %u fill %u", raw[6], raw[kChanSeqStep], raw[8], raw[9]);
     setProperty("AWDLChanSeqHdr", hdr);
+    {
+        uint8_t plan[16] = {};
+        for (unsigned i = 0; i < 16 && i < raw[kChanSeqCount]; i++)
+            plan[i] = ((const apple80211_channel *)(raw + kChanSeqEntries))[i].channel;
+        auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+        const unsigned station = ic && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+            ic->ic_bss->ni_chan ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
+        fPlanMix.note(plan, unsigned(fSecondaryMasterChannel), station, hostUs());
+    }
     if (awDataAllowed() && awListenAllowed() && fAWRunning)
         scheduleAlignedListen(hostUs());
     return kIOReturnSuccess;
