@@ -2490,10 +2490,13 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
             tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(vhtRates);
     }
-    // Upstream linux-iwlwifi/mld only supports HT_IBSS and VHT_IBSS (802.11ax does not define
-    // HE IBSS). On BE200 FW92, IWX_TLC_MNG_MODE_HE on IBSS freezes at cnt=1 (HE 20MHz MCS 0/3
-    // 1SS) whereas VHT80 2x2 scales cleanly across TLC updates up to MCS 9 (866.7 Mbps).
-    const bool tryHe = false;
+    // 5 GHz MLD IBSS supports full 4-layer HE (MCS 0..11 with LDPC, unmasked 0x0fff as verified
+    // on BE200 FW92 at 52 MB/s in e78167bd). Unverified HE auto-demotes to VHT on repeated
+    // unacked TX failures or low-rate/narrow-BW TLC updates.
+    const bool tryHe = sc->sc_use_mld_api && sc->sc_listener_ibss && peerHe &&
+        !sc->sc_awdl_he_disabled && peerVht &&
+        (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
+        phy->channel && !IEEE80211_IS_CHAN_2GHZ(phy->channel);
     const auto localHeMcsMask = [&](unsigned nss, bool bw160) -> uint16_t {
         const uint16_t map = le16toh(bw160 ? sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_160 :
             sc->sc_ic.ic_he_mcs_nss_supp.tx_mcs_80);
@@ -2508,11 +2511,8 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         sc->sc_tlc_req_ver = ver;
         memcpy(sc->sc_tlc_req, buf, sc->sc_tlc_req_len);
     };
-    if (staId == IWX_AWDL_PEER_STA_ID && !tryHe) {
+    if (staId == IWX_AWDL_PEER_STA_ID && !tryHe)
         sc->sc_awdl_he_active = false;
-        if (sc->sc_pcitag)
-            sc->sc_pcitag->setProperty("AWDLHeState", "vht-ibss");
-    }
     if (version == 4) {
         if (tryHe) {
             struct iwx_tlc_config_cmd_v4 heTlc = tlc;
@@ -3024,8 +3024,10 @@ iwx_awdl_peer_task(void *arg)
                 sc->sc_awdl_peer_ht.hc_mcsset[1] != 0;
             if (canMimo && peer2ss)
                 cmd.mimo = htole32(1);
-            // Keep IBSS peer in VHT mode (no HE ack_enabled/pkt_ext); BE200 FW92 does not
-            // support HE IBSS TLC scaling.
+            if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled) {
+                cmd.ack_enabled = htole32(1);
+                memset(&cmd.pkt_ext, 7, sizeof(cmd.pkt_ext));
+            }
         } else if (sc->sc_listener_go) {
             // Seed a safe 64 KB A-MPDU ceiling before peer cache capabilities arrive
             // so FW TX_AMPDU_SETUP_IN_HW does not lock to an 8 KB (0) window.
@@ -4119,9 +4121,7 @@ iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool
         cmd.local_mld_addr[0] ^= 0x02;
     }
     cmd.filter_flags = htole32(filter);
-    // Keep MLD IBSS in VHT mode (linux-iwlwifi only registers HT_IBSS/VHT_IBSS).
-    const bool tryMacHe = false;
-    (void)allowHe;
+    const bool tryMacHe = allowHe && sc->sc_listener_ibss && !sc->sc_awdl_he_disabled;
     if (tryMacHe) {
         cmd.he_support = htole16(1);
         sc->sc_awdl_he_active = true;
@@ -5160,7 +5160,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             IWX_MLD_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
             IWX_MLD_LINK_CONTEXT_MODIFY_QOS_PARAMS |
             IWX_MLD_LINK_CONTEXT_MODIFY_BEACON_TIMING;
-        const bool tryHeLink = false;
+        const bool tryHeLink = ibss && !sc->sc_awdl_he_disabled &&
+            sc->sc_listener_phy.channel &&
+            !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel);
         const uint32_t full = baseFull | (tryHeLink ? IWX_MLD_LINK_CONTEXT_MODIFY_HE_PARAMS : 0);
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, full, 1);
         if (generation != sc->sc_generation)
