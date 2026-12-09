@@ -303,6 +303,7 @@ private:
     uint64_t fHuntNextUs;
     uint64_t fListenNextHuntGapUs;
     uint64_t fLastRxChanListenUs = 0;
+    uint8_t fCh6SweepSlot = 0;
     struct PeerSchedule {
         ether_addr mac;
         uint64_t seenUs;

@@ -1295,6 +1295,7 @@ stopAWTimeline(bool stopRadio)
         fListenTimer->cancelTimeout();
     fTxPending = 0;
     fTxEndUs = fPeerPauseUs = fNextPsfUs = fPsfRetryUs = fTxMIRetryUs = fLastRxChanListenUs = 0;
+    fCh6SweepSlot = 0;
     fTxPeriodicSync = false;
     fNextMiSlotK = 0;
     if (fTxTimer)
@@ -2021,8 +2022,12 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
         fListenBusy++;
     } else {
         fListenStarted++;
-        if (fAWRunning && chan == ic->ic_awdl_listener_rx_chan)
-            fLastRxChanListenUs = hostUs();
+        if (fAWRunning && chan == ic->ic_awdl_listener_rx_chan) {
+            const uint64_t nowUs = hostUs();
+            fLastRxChanListenUs = nowUs;
+            if (!preferredPeerSchedule(nowUs))
+                fCh6SweepSlot = (fCh6SweepSlot + 7) & 0x0f;
+        }
         if (aligned)
             fListenAligned++;
         int idx = chan == 6 ? 0 : chan == 44 ? 1 : chan == 149 ? 2 : chan == 161 ? 3 : -1;
@@ -2726,10 +2731,14 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // While actively transferring on the 5 GHz standing listener, skip ch 6 ROCs.
     // Once a peer is already tracked on our 5 GHz standing channel, throttle ch 6
     // coex ROCs to once every 5 s so single-radio MCC does not drop peer MIFs on ch 44.
+    // Conversely, when no peer is known yet (cold discovery), sweep ch 6 across all
+    // 16 slots (step +7 mod 16, gcd=1) with ~100 TU dwells so unsynced peers whose
+    // 1.048 s superframe is out of phase are guaranteed to intersect within ~4 s.
     constexpr uint64_t kCoexCh6KnownPeerIntervalUs = 5000000ULL;
     const bool ch6RecentlyVisited = fLastRxChanListenUs && now >= fLastRxChanListenUs &&
         (now - fLastRxChanListenUs) < kCoexCh6KnownPeerIntervalUs;
     const bool skipRxChannel = activeListenerTransfer || (freshPeerOnListener && ch6RecentlyVisited);
+    const bool coldCh6Sweep = listener && rxChannel == 6 && !peer && !freshPeerOnListener && !skipRxChannel;
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
@@ -2744,9 +2753,18 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             uint8_t chan = ownChannelAt(seq);
             const int64_t slotStart = fRefUs + k * slot;
             int64_t listenStart = slotStart, listenEnd = slotStart + slot;
-            const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
-            const bool observedWindow = !chan && observedTrafficChannel;
-            if (observedWindow) {
+            const unsigned seqIdx = channelSequenceIndex(seq);
+            const bool sweepSlot = coldCh6Sweep && seqIdx == (fCh6SweepSlot & 0x0fu);
+            const bool peerWindow = !sweepSlot && usePeer && (homeOnly || !chan || (chan == home && !allowHome));
+            const bool observedWindow = !sweepSlot && !chan && observedTrafficChannel;
+            if (sweepSlot) {
+                chan = rxChannel;
+                listenEnd = slotStart + 2 * slot;
+            } else if (coldCh6Sweep && chan == rxChannel) {
+                // During cold ch 6 phase-sweep, only fire ch 6 on the sweeping slot so
+                // fixed slot 8 does not double-fire or keep the phase locked.
+                chan = listener;
+            } else if (observedWindow) {
                 // ADDBA can reveal the peer's channel before we have its AW sequence.
                 chan = observedTrafficChannel;
             } else if (peerWindow) {
@@ -2769,9 +2787,11 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 (skipRxChannel && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
-            if (!peerWindow && !observedWindow) {
+            if (!peerWindow && !observedWindow && !sweepSlot) {
                 unsigned run = 1;
-                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm)) == chan)
+                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm)) == chan &&
+                       !(coldCh6Sweep &&
+                         channelSequenceIndex((uint16_t)(seq + run * pm)) == (fCh6SweepSlot & 0x0fu)))
                     run++;
                 listenEnd = slotStart + run * slot;
             }
@@ -2781,10 +2801,10 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             // Standing listeners without a firmware dwell cap (e.g. BE200 IBSS/GO) do not need
             // artificial 160 TU (163.8 ms) splits that trigger mid-run kDataMarginUs TX stalls.
-            // Conversely, an off-channel ch 6 coex ROC beside a 5 GHz standing listener only
-            // needs the 16 TU AW + margin (<= 32 TU) so it finishes well before slot 9 (ch 44).
+            // An off-channel ch 6 coex ROC uses <= 32 TU once a peer is known (so it finishes
+            // well before slot 9 ch 44), or up to 100 TU during cold phase-sweep discovery.
             const bool coexAuxRoc = listener && rxChannel && rxChannel != listener && chan == rxChannel;
-            const uint32_t maxDwellTU = coexAuxRoc ? 32U :
+            const uint32_t maxDwellTU = coexAuxRoc ? (coldCh6Sweep ? 100U : 32U) :
                 (listener && chan == listener && !standingLimit) ?
                 MAX(fListenDwellTU, 512U) : fListenDwellTU;
             uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), maxDwellTU);
@@ -3076,7 +3096,11 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
     fTxPending = kTxPendingData;
     if (ic->ic_awdl_service_ba)
         fTxPending |= kTxPendingBA;
-    fTxPeriodicSync = chan == ic->ic_awdl_listener_chan && !ic->ic_awdl_listener_dwell_limit_tu;
+    const bool longDiscoverySweep = ic->ic_awdl_listener_tx_chan &&
+        chan == ic->ic_awdl_listener_tx_chan &&
+        windowEndUs > slotStartUs + 64ULL * 1024ULL;
+    fTxPeriodicSync = (chan == ic->ic_awdl_listener_chan && !ic->ic_awdl_listener_dwell_limit_tu) ||
+        longDiscoverySweep;
     if (fTxPeriodicSync) {
         const int64_t slot = int64_t(slotUs());
         const int64_t k = floorDiv(int64_t(slotStartUs) - fRefUs, slot);
