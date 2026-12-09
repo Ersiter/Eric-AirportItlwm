@@ -1988,6 +1988,11 @@ iwx_legacy_ba_publish(struct iwx_softc *sc, struct iwx_legacy_peer &p)
 
 // ForbiddenItlwm: negotiate TID 0 on the listener before enabling its peer queue.
 static constexpr unsigned kLegacyTxBaWindow = 64;
+// ForbiddenItlwm awdlPeerTxCap: a peer whose ADDBA answer names a window under 64 gets
+// at most that many frames outstanding, anything else gets kAwdlCoexBaTxQueuedMax. On MLD
+// the firmware owns the TX ADDBA, so the answer's window never reaches us and the default
+// is what applies.
+static constexpr unsigned kAwdlCoexBaTxQueuedMax = 128;
 
 void ItlIwx::
 iwx_legacy_tx_ba_request(struct iwx_softc *sc, struct iwx_legacy_peer &p)
@@ -3553,8 +3558,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     if (((sc->sc_use_mld_api && sc->sc_listener_go && qid == sc->sc_aux_roc_qid) ||
          qid == sc->sc_awdl_ch6_qid) && ring->queued)
         return EAGAIN;
-    // Match IEEE 802.11 Block Ack window (kLegacyTxBaWindow = 64, same cap as legacy IWX
-    // and ForbiddenItlwm awdlPeerTxCap) on MLD AWDL peer data queues. FW92 lacks
+    // Cap MLD AWDL peer data queues at ForbiddenItlwm's awdlPeerTxCap default. FW92 lacks
     // STA_DISABLE_TX_CMD, so leaving a 1024-slot Gen3 ring uncapped spills hundreds of
     // frames into peer-away slots. Returning ENOBUFS arms awdl_tx_backpressure so
     // BA_NOTIF / TX_RESP immediately wakes drainData() to keep the BA window full.
@@ -3568,7 +3572,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
                 }
             }
         }
-        if (peerDataQ && ring->queued >= static_cast<int>(MIN(kLegacyTxBaWindow, ring->hi_mark)))
+        if (peerDataQ && ring->queued >= static_cast<int>(MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark)))
             return ENOBUFS;
     }
     if (ring->queued >= ring->hi_mark)
