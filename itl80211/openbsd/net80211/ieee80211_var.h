@@ -778,6 +778,7 @@ struct ieee80211com {
     uint8_t         ic_awdl_listener_tx_chan; /* management TX on the separate channel */
     uint8_t         ic_awdl_home_chan;      /* required infrastructure channel, 0 = unrestricted */
     uint8_t         ic_awdl_announce_home_chan; /* MLD 5 GHz data home for slot announcements, 0 = none */
+    uint8_t         ic_awdl_target_5g_chan; /* MLD 5 GHz target advertised while parked on ch 6 IBSS */
     uint8_t         ic_awdl_listen_home;    /* backend can schedule a window on the infrastructure channel */
     void            (*ic_awdl_stop)(struct ieee80211com *);
     /* Why each of the listener's candidates (149, 44, 6) was left out, as bits: 1 no channel entry, 2 not in the

@@ -778,6 +778,23 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
         iwx_awdl_go_channel_usable(sc, preferred))
         discovery = preferred;
     const bool have5g = discovery == 149 || discovery == 44;
+    // Two-stage MLD cold discovery (CN/world LAR where ch 149 is blocked and only ch 44
+    // is IBSS-usable): MLD ROC_CMD (P2P_DEVICE) drops broadcast AWDL Action frames (0 RX
+    // across >2,500 ROCs), whereas standing IBSS ch 6 receives Action frames immediately.
+    // Park standing IBSS on ch 6 (advertising ch 44 in 5 GHz slots + socialMap 0x3) until
+    // a peer is heard and synced, then hand over to IBSS ch 44 (HE80 2x2) in ~9 ms.
+    if (sc->sc_use_mld_api && discovery == 44 &&
+        !iwx_awdl_go_channel_usable(sc, 149) &&
+        iwx_awdl_go_channel_usable(sc, 6)) {
+        const bool hasPeer = ic.ic_awdl_peer_channel_slots[0] != 0 ||
+            ic.ic_awdl_peer_channel_slots[1] != 0 ||
+            ic.ic_awdl_peer_channel_slots[2] != 0;
+        const bool recent5gData = sc->sc_listener_chan == 44 &&
+            sc->sc_listener_last_data_us &&
+            iwx_uptime_us() - sc->sc_listener_last_data_us < 6000000ULL;
+        if (!hasPeer && !recent5gData)
+            return 6;
+    }
     if (best && best != 6 && currentUsable && currentSlots && sc->sc_listener_chan != 6) {
         if (bestSlots <= currentSlots)
             return sc->sc_listener_chan;
@@ -954,10 +971,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
         }
         const int generation = sc->sc_generation;
-        const bool hasFreshPeer = ic->ic_awdl_peer_channel_slots[0] != 0 ||
-            ic->ic_awdl_peer_channel_slots[1] != 0 ||
-            ic->ic_awdl_peer_channel_slots[2] != 0;
-        const uint16_t ch6Dwell = MIN(dwell_tu, (uint16_t)(hasFreshPeer ? 32 : 100));
+        const uint16_t ch6Dwell = MIN(dwell_tu, (uint16_t)32);
         err = that->iwx_p2p_roc(sc, chan, ch6Dwell, IWX_AWDL_ROC_CH6_COEX);
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -3024,7 +3038,9 @@ iwx_awdl_peer_task(void *arg)
                 sc->sc_awdl_peer_ht.hc_mcsset[1] != 0;
             if (canMimo && peer2ss)
                 cmd.mimo = htole32(1);
-            if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled) {
+            if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled &&
+                sc->sc_listener_phy.channel &&
+                !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel)) {
                 cmd.ack_enabled = htole32(1);
                 memset(&cmd.pkt_ext, 7, sizeof(cmd.pkt_ext));
             }
@@ -5340,6 +5356,12 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     if (go && chan != 6) {
         // AUX ROC covers discovery on 6; GO retains every data station and queue.
         ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 6;
+        ic->ic_awdl_target_5g_chan = 0;
+    } else {
+        ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 0;
+        ic->ic_awdl_target_5g_chan = (go && chan == 6 &&
+            !iwx_awdl_go_channel_usable(sc, 149) &&
+            iwx_awdl_go_channel_usable(sc, 44)) ? 44 : 0;
     }
     if (go)
         XYLog("AWDL %s primary=%u center=%u mode=%u phy=%u(%s)\n",
@@ -5656,6 +5678,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_ic.ic_awdl_roc_qid = -1;
     sc->sc_ic.ic_awdl_listener_rx_chan = sc->sc_ic.ic_awdl_listener_tx_chan = 0;
     sc->sc_ic.ic_awdl_announce_home_chan = 0;
+    sc->sc_ic.ic_awdl_target_5g_chan = 0;
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_chan = 0;
@@ -5853,15 +5876,28 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     // Wait for a peer's preference to settle. A channel that became unusable must move immediately.
     const auto pending = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
     if (chan && sc->sc_listener_chan && (go || iwx_awdl_listener_pick(sc, sc->sc_listener_chan))) {
-        if (sc->sc_listener_candidate != chan) {
-            sc->sc_listener_candidate = chan;
-            sc->sc_listener_candidate_us = now;
-            return;
+        const bool ch6To44 = sc->sc_listener_chan == 6 && chan == 44;
+        const bool ch44To6 = sc->sc_listener_chan == 44 && chan == 6;
+        // Once a peer already advertises ch 44, hand over immediately from ch 6 IBSS;
+        // otherwise hold ch 6 IBSS for 1.2 s (~1 superframe) so our synced ch 6 MIF
+        // advertising ch 44 reaches the peer on slot 8 before switching.
+        // Returning 44 -> 6 waits 6 s of peer/data silence so brief gaps never bounce.
+        const uint64_t settleUs = ch6To44 ?
+            (ic->ic_awdl_peer_channel_slots[1] ? 0ULL : 1200000ULL) :
+            (ch44To6 ? 6000000ULL : 1000000ULL);
+        const uint64_t dataQuietUs = ch44To6 ? 6000000ULL : 1000000ULL;
+        if (settleUs > 0) {
+            if (sc->sc_listener_candidate != chan) {
+                sc->sc_listener_candidate = chan;
+                sc->sc_listener_candidate_us = now;
+                return;
+            }
+            if (now - sc->sc_listener_candidate_us < settleUs)
+                return;
         }
         // Never let unacked TCP SYN retries on ch 6 trap the GO away from a 5 GHz target.
-        if (now - sc->sc_listener_candidate_us < 1000000 ||
-            (sc->sc_listener_chan != 6 && sc->sc_listener_last_data_us &&
-             now - sc->sc_listener_last_data_us < 1000000))
+        if (sc->sc_listener_chan != 6 && sc->sc_listener_last_data_us &&
+            now - sc->sc_listener_last_data_us < dataQuietUs)
             return;
     }
     if (go || sc->sc_awdl_discovery_stage) {

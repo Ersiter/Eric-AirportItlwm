@@ -17189,6 +17189,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_rx_chan = 0;
     sc->sc_ic.ic_awdl_listener_tx_chan = 0;
+    sc->sc_ic.ic_awdl_target_5g_chan = 0;
     sc->sc_awdl_ch6_qid = -1;
     sc->sc_ic.ic_awdl_listener_dwell_limit_tu = 0;
     sc->sc_flags &= ~IWX_FLAG_MAC_ACTIVE;
