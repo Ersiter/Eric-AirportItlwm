@@ -9,3 +9,7 @@ MacKernelSDK
 
 # Local repository instructions
 /AGENTS.md
+
+# Local tooling
+/.qoder/
+/.git-rewrite/
