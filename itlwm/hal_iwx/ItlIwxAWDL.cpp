@@ -786,11 +786,22 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (sc->sc_use_mld_api && discovery == 44 &&
         !iwx_awdl_go_channel_usable(sc, 149) &&
         iwx_awdl_go_channel_usable(sc, 6)) {
-        const bool peerOn44 = ic.ic_awdl_peer_channel_slots[1] != 0;
+        /*
+         * The park ends with the first peer schedule, not with the first schedule that names 44. On 2026-12-09
+         * the phone opened AirDrop with a sequence of 149 and 6 only, so the stricter gate kept us on 6 at
+         * 20 MHz for the whole first attempt: one slot in sixteen overlapped, 866 ms RTT, four
+         * retransmissions, RST at 13:29:49. ForbiddenItlwm ends its own channel 6 search the same way
+         * (ItlIwx.cpp:18996, search6 requires !peerFresh: "once a schedule is heard, the rules below take
+         * over at once (moves from 6 aren't held)"). On 44 the ch 6 AUX ROC still hears discovery and sync
+         * (iwx_mld_listener_setup), and the phone adopts the 44 we advertise within one exchange
+         * (13:31:16: 44 in its slot 9, HE80 2x2, 3.2 MB then 21.4 MB).
+         */
+        const bool peerHeard = (ic.ic_awdl_peer_channel_slots[0] |
+            ic.ic_awdl_peer_channel_slots[1] | ic.ic_awdl_peer_channel_slots[2]) != 0;
         const bool recent5gData = sc->sc_listener_chan == 44 &&
             sc->sc_listener_last_data_us &&
             iwx_uptime_us() - sc->sc_listener_last_data_us < 1000000ULL;
-        if (!peerOn44 && !recent5gData)
+        if (!peerHeard && !recent5gData)
             return 6;
     }
     if (best && best != 6 && currentUsable && currentSlots && sc->sc_listener_chan != 6) {
