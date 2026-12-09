@@ -4433,13 +4433,23 @@ iwx_cdb_separate_lmac(struct iwx_softc *sc, struct ieee80211_channel *a,
     return that->iwx_lmac_id(sc, a) != that->iwx_lmac_id(sc, b);
 }
 
+static bool iwx_awdl_mld_peer_station_installed(const struct iwx_softc *sc)
+{
+    if (sc->sc_awdl_peer_added)
+        return true;
+    for (const auto &peer : sc->sc_awdl_secondary)
+        if (peer.added)
+            return true;
+    return false;
+}
+
 static int
 iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
 {
     if (!sc->sc_use_mld_api || !sc->sc_listener_go)
         return 0;
     const int generation = sc->sc_generation;
-    const bool wantGoPromisc = !sc->sc_listener_ibss;
+    const bool wantGoPromisc = !iwx_awdl_mld_peer_station_installed(sc);
     const bool allowHe = sc->sc_listener_phy.channel &&
         !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel);
     int err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_MODIFY, wantGoPromisc, allowHe);
@@ -5093,7 +5103,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         if (go) {
             const bool allowHe = !IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[chan]);
-            err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD, !ibss, allowHe);
+            err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD,
+                !iwx_awdl_mld_peer_station_installed(sc), allowHe);
             if (err)
                 goto fail;
         } else {
