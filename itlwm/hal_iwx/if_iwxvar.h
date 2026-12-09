@@ -1221,9 +1221,6 @@ struct iwx_softc {
 	uint32_t sc_awdl_tlc_rate;
 	uint32_t sc_awdl_tlc_rate_kbps;
 	bool sc_awdl_tlc_amsdu_valid;
-	bool sc_awdl_he_verified;
-	uint8_t sc_awdl_he_low_streak;
-	uint16_t sc_awdl_he_tx_fails;
 	uint64_t sc_awdl_mld_tx_ba_notifs;
 	uint64_t sc_awdl_mld_tx_ba_frames;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
