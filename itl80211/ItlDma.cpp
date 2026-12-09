@@ -69,8 +69,8 @@ itlDmaCandidateFits(uint64_t address, uint32_t size, bool noCross4GiB)
     if (!size || address > UINT64_MAX - size)
         return false;
     /*
-     * Intel's ctxt-info allocation checks the end pointer, not the final byte, so an allocation ending
-     * exactly at 4 GiB is rejected as well. Same rule as iwl_txq_crosses_4g_boundary() upstream.
+     * A TB that ends on a 4 GiB boundary makes the device fetch the next TB with a wrong address, so the end
+     * pointer is compared, not the last byte. Same rule as upstream iwl_txq_crosses_4g_boundary().
      */
     return !noCross4GiB || (address >> 32) == ((address + size) >> 32);
 }
@@ -181,11 +181,12 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
     if (!lock)
         return false;
 
-    const uint64_t addressMask = (bits == 64 ? UINT64_MAX : ((1ULL << bits) - 1)) & ~(uint64_t(PageSize) - 1);
-    // GL/BZ/SC ctxt-info and gen2 TXQ must not cross a 4 GiB boundary, so the pool itself has to live below it;
-    // with a mapper the IOVA still decides, and allocate() enforces the boundary per allocation.
-    const uint64_t mask = enforce4GiBBoundary ?
-        (UINT64_C(0xffffffff) & ~(uint64_t(PageSize) - 1)) : addressMask;
+    /*
+     * The 4 GiB rule is per allocation, not a ceiling on the pool. Clamping the mask to 32 bits would demand
+     * the whole pool as low physically contiguous memory and fail on hosts that cannot provide it, so the pool
+     * keeps its address width and allocate() skips the few candidates that straddle a boundary instead.
+     */
+    const uint64_t mask = (bits == 64 ? UINT64_MAX : ((1ULL << bits) - 1)) & ~(uint64_t(PageSize) - 1);
     for (uint32_t i = 0; i < blockCount; i++) {
         auto &block = blocks[i];
         block.memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
