@@ -4331,6 +4331,33 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
     return recentAck || recentAttempt;
 }
 
+/*
+ * The Overlap rule keeps an off-home 80 MHz standing listener at 20 MHz for as long as the STA
+ * link sits in the same 80 MHz block. Suspending the STA link lifts that rule, but nothing
+ * re-evaluates the width on its own, so the switch only pays for the suspension unless the
+ * listener is rebuilt afterwards.
+ */
+static constexpr uint64_t kCoexRewidthWindowUs = 4000000ULL;
+static constexpr uint8_t kCoexRewidthRetries = 2;
+/* Let a burst end before handing the link back, so the next burst does not rebuild it again. */
+static constexpr uint64_t kCoexResumeGapUs = 5000000ULL;
+
+static bool
+iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc)
+{
+    if (!sc->sc_listener_go || !iwx_awdl_listener_is_up(sc))
+        return false;
+    const uint8_t chan = sc->sc_listener_chan;
+    if (!chan || chan == iwx_awdl_go_home_channel(sc))
+        return false;
+    uint8_t width;
+    uint16_t center;
+    iwx_awdl_go_standalone_width(sc, chan, width, center);
+    return width == IEEE80211_CHAN_WIDTH_80 &&
+        (sc->sc_listener_phy.mld_width != width ||
+            sc->sc_listener_phy.mld_center_freq != center);
+}
+
 void ItlIwx::
 iwx_awdl_sta_coex_task(void *arg)
 {
@@ -4391,20 +4418,46 @@ iwx_awdl_sta_coex_task(void *arg)
     }
 
     sc->sc_awdl_sta_link_suspended = want;
-    if (want)
+    bool rewidth = false;
+    if (want) {
         sc->sc_awdl_sta_link_suspend_cnt++;
+        /*
+         * Rebuild the standing listener now that the STA link is out of the block. The rebuild
+         * tears the standing link down, so iwx_awdl_sync_sta_data_pause() would otherwise see
+         * an idle AWDL and hand the STA link straight back - which is the 20<->80 MHz flapping
+         * the previous comment here was trying to avoid, at the price of the switch doing
+         * nothing at all (2026-12-10 22:37: 28 suspensions, listener still 20 MHz).
+         */
+        rewidth = iwx_awdl_coex_rewidth_pending(sc);
+        if (rewidth) {
+            sc->sc_awdl_coex_rewidth_us = iwx_uptime_us() + kCoexRewidthWindowUs;
+            sc->sc_awdl_coex_rewidth_retries = 0;
+            sc->sc_awdl_coex_rewidth_cnt++;
+        }
+    } else {
+        sc->sc_awdl_coex_rewidth_us = 0;
+        sc->sc_awdl_coex_rewidth_retries = 0;
+        sc->sc_awdl_coex_active_us = 0;
+    }
     if (sc->sc_pcitag) {
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", want);
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspendCount",
             sc->sc_awdl_sta_link_suspend_cnt, 32);
+        if (sc->sc_awdl_coex_rewidth_cnt)
+            sc->sc_pcitag->setProperty("AWDLCoexRewidthCount",
+                sc->sc_awdl_coex_rewidth_cnt, 32);
     }
     if (!want) {
         sc->sc_awdl_sta_data_paused = false;
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     }
-    // Do not trigger iwx_awdl_listener_refit() here: GO/IBSS refit tears down the
-    // standing link (which clears STA suspension via iwx_awdl_sync_sta_data_pause)
-    // and would cause a 20<->80 MHz teardown oscillation loop mid-transfer.
+    /*
+     * One rebuild in each direction: wider once the STA link is suspended, and back to the
+     * 20 MHz default when the transfer ends and the two links share the block again.
+     */
+    if (rewidth || (!want && sc->sc_listener_go && sc->sc_listener_chan &&
+        !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan)))
+        that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
 }
 
 void
@@ -4413,10 +4466,37 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     const uint32_t mode = itlAWDLCoexMode();
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    const bool wantPause = sc->sc_use_mld_api && awdlActive &&
-        mode == kItlAWDLCoexDedicated &&
-        iwx_awdl_listener_is_up(sc) && sc->sc_listener_ibss &&
+    if (awdlActive)
+        sc->sc_awdl_coex_active_us = nowUs;
+    const bool dedicated = sc->sc_use_mld_api && mode == kItlAWDLCoexDedicated &&
         sc->sc_ic.ic_state == IEEE80211_S_RUN;
+    const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;
+    bool wantPause = dedicated && awdlActive &&
+        iwx_awdl_listener_is_up(sc) && sc->sc_listener_ibss;
+    /*
+     * iwx_awdl_transfer_active() is false while the standing link is torn down, so the request
+     * would drop in the middle of the rebuild the suspension itself asked for and the listener
+     * would come back at 20 MHz. iwx_awdl_sta_coex_task sets this window when it suspends.
+     */
+    if (dedicated && wider)
+        wantPause = true;
+    /*
+     * Do not hand the link back in the gap between two bursts: the listener would shrink to
+     * 20 MHz for the next one, and every burst would pay for a teardown in both directions.
+     */
+    if (!wantPause && sc->sc_awdl_sta_link_suspended && sc->sc_awdl_coex_active_us &&
+        nowUs - sc->sc_awdl_coex_active_us < kCoexResumeGapUs)
+        wantPause = true;
+    if (sc->sc_awdl_coex_rewidth_us) {
+        if (!dedicated || !wider ||
+            sc->sc_listener_phy.mld_width == IEEE80211_CHAN_WIDTH_80)
+            sc->sc_awdl_coex_rewidth_us = 0;
+        else if (awdlActive && iwx_awdl_listener_is_up(sc) &&
+            sc->sc_awdl_coex_rewidth_retries < kCoexRewidthRetries) {
+            sc->sc_awdl_coex_rewidth_retries++;
+            sc->sc_awdl_coex_rewidth_us = nowUs + kCoexRewidthWindowUs;
+        }
+    }
     ItlIwx *that = container_of(sc, ItlIwx, com);
     const bool pauseChanged = sc->sc_awdl_sta_data_paused != wantPause;
     if (pauseChanged) {

@@ -17184,6 +17184,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_sta_data_paused = false;
     sc->sc_awdl_sta_link_suspended = false;
     sc->sc_awdl_sta_link_want_suspend = false;
+    sc->sc_awdl_coex_rewidth_us = 0;
+    sc->sc_awdl_coex_active_us = 0;
+    sc->sc_awdl_coex_rewidth_cnt = 0;
+    sc->sc_awdl_coex_rewidth_retries = 0;
     sc->sc_awdl_cdb_separate_lmac = false;
     sc->sc_awdl_peer_added = sc->sc_awdl_peer_busy = 0;
     sc->sc_awdl_peer_paused = false;

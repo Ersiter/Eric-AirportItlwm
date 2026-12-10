@@ -480,6 +480,9 @@ private:
     bool fChanSeqValid;
     bool fHighDutyChanSeq;
     uint64_t fChanSeqGets;         // getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE calls
+    uint64_t fChannelGets;         // getCHANNEL calls on this interface
+    uint8_t fChannelLastChan;      // channel number last handed to the family
+    uint32_t fChannelLastFlags;    // apple80211_channel_flag vector handed back with it
     ItlAWDL::PlanMix fPlanMix;               // how often macOS's plan names two 5 GHz channels at once
     ItlAWDL::PeerChannelMix fPeerMix;        // nearby devices on 44 and on 149
     ItlAWDL::PlanSubstitution fPlanSubst;    // #122: macOS's unusable AirDrop channel run on the listener's

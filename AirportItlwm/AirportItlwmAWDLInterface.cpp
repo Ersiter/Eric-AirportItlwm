@@ -5054,6 +5054,9 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fChanSeqValid = false;
     fHighDutyChanSeq = false;
     fChanSeqGets = 0;
+    fChannelGets = 0;
+    fChannelLastChan = 0;
+    fChannelLastFlags = 0;
     fInAW = false;
     fTsfOffset = 0;
     fTsfValid = false;
@@ -5252,6 +5255,17 @@ getCHANNEL(apple80211_channel_data *d)
     d->channel.flags = (six ? APPLE80211_C_FLAG_6GHZ :
         chan <= 14 ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ) |
         APPLE80211_C_FLAG_20MHZ;
+    /*
+     * The family validates what this getter returns against the band set it expects and logs
+     * "isValidChannel flags (x) not match properties (y)" when they disagree. Record both
+     * halves so a capture can tell whether that value is ours at all.
+     */
+    fChannelGets++;
+    fChannelLastChan = chan;
+    fChannelLastFlags = d->channel.flags;
+    setProperty("AWDLChannelGets", fChannelGets, 64);
+    setProperty("AWDLReportedChan", (uint64_t)chan, 32);
+    setProperty("AWDLReportedFlags", (uint64_t)fChannelLastFlags, 32);
     return kIOReturnSuccess;
 }
 
