@@ -18110,6 +18110,26 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             case IWX_TX_CMD:
                 iwx_rx_tx_cmd(sc, pkt, data);
                 break;
+
+            case IWX_BT_PROFILE_NOTIFICATION: {
+                /*
+                 * uCode reports its Bluetooth coexistence profile whenever it changes, and that
+                 * profile decides how it arbitrates AWDL against BT traffic. No reference in
+                 * this tree acts on it and its layout is not published, so record the head of
+                 * the payload instead of leaving it in the "unhandled" bucket.
+                 */
+                static uint32_t btProfileSeen;
+                const uint32_t plen = iwx_rx_packet_payload_len(pkt);
+                const uint8_t *pl = pkt->data;
+                btProfileSeen++;
+                if (btProfileSeen == 1 || (btProfileSeen % 8) == 0)
+                    XYLog("%s: BT profile notification len=%u %02x %02x %02x %02x %02x %02x\n",
+                        DEVNAME(sc), plen,
+                        plen > 0 ? pl[0] : 0, plen > 1 ? pl[1] : 0,
+                        plen > 2 ? pl[2] : 0, plen > 3 ? pl[3] : 0,
+                        plen > 4 ? pl[4] : 0, plen > 5 ? pl[5] : 0);
+                break;
+            }
                 
             case IWX_MISSED_BEACONS_NOTIFICATION:
             case IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_MISSED_BEACONS_NOTIF):
