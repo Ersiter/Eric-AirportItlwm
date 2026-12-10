@@ -479,6 +479,8 @@ private:
     uint8_t fChanSeq[400];     // raw apple80211_awdl_sync_channel_sequence
     bool fChanSeqValid;
     bool fHighDutyChanSeq;
+    uint64_t fChanSeqGets;         // getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE calls
+    uint64_t fChanSeqRewrites;     // entries handed back on a channel other than the programmed one
     ItlAWDL::PlanMix fPlanMix;               // how often macOS's plan names two 5 GHz channels at once
     ItlAWDL::PeerChannelMix fPeerMix;        // nearby devices on 44 and on 149
     ItlAWDL::PlanSubstitution fPlanSubst;    // #122: macOS's unusable AirDrop channel run on the listener's
