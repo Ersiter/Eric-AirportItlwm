@@ -1911,7 +1911,6 @@ publishListenState()
                 advertisedChannelAt((uint16_t)(i * step), now));
         setProperty("AWDLAdvertisedChanSeq", adv);
         setProperty("AWDLChanSeqGets", fChanSeqGets, 64);
-        setProperty("AWDLChanSeqRewrites", fChanSeqRewrites, 64);
     }
     {
         char mix[160];
@@ -5055,7 +5054,6 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fChanSeqValid = false;
     fHighDutyChanSeq = false;
     fChanSeqGets = 0;
-    fChanSeqRewrites = 0;
     fInAW = false;
     fTsfOffset = 0;
     fTsfValid = false;
@@ -6040,44 +6038,16 @@ getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
     if (!fChanSeqValid)
         return kIOReturnUnsupported;
     fChanSeqGets++;
+    // IO80211Family reads back the programmed schedule. The host maps its active
+    // slots to the available RF channel when scheduling and encoding on-air frames.
+    //
+    // Rewriting the 5 GHz entries to the channel we actually advertise was tried
+    // in b7c30071 and does nothing: IO80211Family does read this back
+    // (AWDLChanSeqGets 33 -> 53 on 2026-12-10) but never adopts it, because its
+    // plan comes from configureValidAWDLChannels' country table. It still asked
+    // for ch 149 818 times, ch 36 233 times and ch 6 115 times, and for ch 44
+    // not once, after 182 rewritten entries. Only the call counter is kept.
     memcpy(d, fChanSeq, sizeof(fChanSeq));
-
-    /*
-     * Hand back the schedule the radio actually runs, not the one macOS
-     * programmed. Under a LAR where the firmware's NVM channel profile has no
-     * IBSS bit for the 5 GHz social channel macOS picked (CN: 149), the HAL
-     * refuses every listen on it (EBUSY) and stands on the alternate (44)
-     * instead, while advertising 44 on the air. Echoing macOS's own plan here
-     * left IO80211Family believing the radio follows 149, so it kept filling
-     * all sixteen slots with 149 and never converged on 44: only the slots
-     * where the peer's own plan happens to name 44 carried data (2/16 on
-     * 2026-12-10, 62.1 MB in 4.4 s).
-     *
-     * Only 5 GHz entries are rewritten, and only to the channel we advertise
-     * for that slot. Idle entries stay idle and 2.4 GHz entries stay as
-     * programmed (ch 6 is served by the AUX ROC), so the plan's shape and its
-     * per-entry flags are preserved. Reading back what we run also makes a
-     * later set round-trip stable: macOS re-programming 44 leaves nothing to
-     * rewrite.
-     */
-    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
-    const unsigned count = fChanSeq[kChanSeqCount];
-    if (!ic || !count || count > kChanSeqMax)
-        return kIOReturnSuccess;
-    const unsigned step = fChanSeq[kChanSeqStep] + 1;
-    auto *entries = reinterpret_cast<apple80211_channel *>(
-        reinterpret_cast<uint8_t *>(d) + kChanSeqEntries);
-    const uint64_t now = hostUs();
-    for (unsigned i = 0; i < count; i++) {
-        const uint8_t programmed = (uint8_t)entries[i].channel;
-        if (!programmed || programmed <= 14)
-            continue;
-        const uint8_t actual = advertisedChannelAt((uint16_t)(i * step), now);
-        if (!actual || actual == programmed)
-            continue;
-        entries[i].channel = actual;
-        fChanSeqRewrites++;
-    }
     return kIOReturnSuccess;
 }
 
