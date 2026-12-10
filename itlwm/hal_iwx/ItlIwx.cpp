@@ -280,6 +280,8 @@ bool ItlIwx::init()
 bool ItlIwx::attach(IOPCIDevice *device)
 {
     com.sc_aux_roc_fail_streak = 0;
+    // Commit the kext was built from, so a collected pack names it (scripts/build.sh).
+    device->setProperty("AirportItlwm-Commit", GIT_COMMIT);
 #ifdef AIRPORT_WCL
     com.sc_diagnostic_sequence = 0;
     bzero(com.sc_diagnostics, sizeof(com.sc_diagnostics));

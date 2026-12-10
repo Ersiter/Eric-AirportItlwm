@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(MODULE_VERSION)</string>
 	<key>AirportItlwmBuild</key>
-	<string>$(GIT_COMMIT)</string>
+	<string>$(AIRPORTITLWM_BUILD)</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>NetworkController</key>
