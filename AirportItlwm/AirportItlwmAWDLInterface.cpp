@@ -2152,11 +2152,17 @@ bool AirportItlwmAWDLInterface::
 parsePeerChanSeq(PeerSchedule &peer, const uint8_t *v, size_t len, ieee80211com *ic,
     uint8_t observedPrimary)
 {
-    if (len < 6 || v[0] + 1 != 16)
+    /*
+     * The sequence TLV's header, exactly as ForbiddenItlwm's peerSyncFromAction checks it: the
+     * duplicate count is 15 (16 entries), the layout is one of the two two-byte forms, the step
+     * count is 3 and the fill bytes are 0xff. A sequence that fails any of these is refused rather
+     * than read as a schedule - the single-byte layout (v[1] == 0) this used to accept is one
+     * upstream never reads, and the TLV 4 payload carries the same header at offset 33.
+     */
+    if (len < 6 + 2 * 16 || v[0] != 15 || (v[1] != 1 && v[1] != 3) ||
+        v[2] != 0 || v[3] != 3 || v[4] != 0xff || v[5] != 0xff)
         return false;
-    const size_t size = v[1] == 0 ? 1 : (v[1] == 1 || v[1] == 3) ? 2 : 0;
-    if (!size || len < 6 + 16 * size)
-        return false;
+    const size_t size = 2;
     const size_t at = v[1] == 1 ? 1 : 0;
     const bool observedSix = ic && observedPrimary &&
         IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[observedPrimary]);
@@ -2164,6 +2170,11 @@ parsePeerChanSeq(PeerSchedule &peer, const uint8_t *v, size_t len, ieee80211com 
         ieee80211_chan2number(ic, &ic->ic_channels[observedPrimary]) : 0;
     for (unsigned i = 0; i < 16; i++) {
         const uint8_t *entry = v + 6 + i * size;
+        // An unused entry is two 0xff bytes, which names no channel (upstream leaves it 0 too).
+        if (entry[0] == 0xff && entry[1] == 0xff) {
+            peer.channels[i] = 0;
+            continue;
+        }
         uint8_t chan = entry[at];
         if (v[1] == 1 && (entry[0] & 0x1f) == 0x1d) {
             if (chan == 46) chan = 44;
