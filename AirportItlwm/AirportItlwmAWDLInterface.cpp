@@ -2480,6 +2480,18 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                 peer.pm = pm;
                 peer.slotUs = slot;
                 sync = true;
+                /*
+                 * The reference boundary comes from one frame's down counter, and
+                 * AWDLPeerErrUs read 20645 us against a 65536 us slot on 2026-12-11. Keep the
+                 * inputs that produced it: the next capture then says whether the counter
+                 * itself jitters (down wanders between frames) or the unit is wrong (down
+                 * never near period*pm), instead of guessing at a filter.
+                 */
+                char syncState[144];
+                snprintf(syncState, sizeof(syncState),
+                    "rx_chan=%u down=%u period=%u pm=%u seq=%u slot_us=%u boundary_us=%lld",
+                    rxChan, down, period, pm, nextSeq, slot, (long long)boundary);
+                setProperty("AWDLPeerSync", syncState);
             }
             if (tlen > 33)
                 parsePeerChanSeq(peer, v + 33, tlen - 33, ic, observedPrimary);
