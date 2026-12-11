@@ -25,6 +25,13 @@ constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our chan
 constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
 constexpr uint64_t kAwActiveWindowUs = 16 * 1024; // Idle peers listen across the full 16 TU AW.
 constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
+// Peer sequence calibration, after ForbiddenItlwm's AWDLPeerSchedule.hpp. Which of the 16 entries
+// is current is eaw % 16 plus an offset that is found from the peer's own frames, not assumed:
+// frames heard on our channel can only fall in entries where the peer is on it.
+constexpr uint32_t kPeerCalibrateFrames = 300;      // Frames heard on our channel before an offset is chosen.
+constexpr uint32_t kPeerCalibrateMaxAwayPercent = 3; // The chosen offset must leave this few frames in away entries.
+constexpr uint64_t kPeerEdgeUs = 1500;              // Frames this close to an entry edge are not counted.
+constexpr uint64_t kPeerPhaseJumpUs = 8192;         // An anchor this far from the AW counter is a new phase.
 
 enum class SendGateReason : uint8_t {
     Open = 0,
@@ -45,6 +52,120 @@ struct PeerScheduleView {
     uint8_t channels[kPeerSeqEntries];
     bool hasChannels;
     uint64_t lastDataRxUs;
+    // Rotation from the extended AW number to the entry naming its channel (PeerCalibration).
+    uint8_t offset;
+};
+
+// Where each of the peer's 16 entries falls, learned from the frames it sends (ForbiddenItlwm
+// AWDLPeerSchedule.hpp). Offset 0 is the wire format's own reading - the entry is the extended AW
+// number modulo 16 - and every calibration recorded there found it, so it is used until a
+// calibration or the peer's own frames contradict it.
+struct PeerCalibration {
+    uint32_t bins[kPeerSeqEntries];    // frames heard on our channel, by eaw % 16
+    uint32_t binFrames;
+    uint32_t checkedFrames, awayFrames;
+    uint32_t lastAwayEntry;
+    uint32_t sequenceChanges, calibrations, decalibrations, refutations;
+    uint8_t offset;
+    bool calibrated;
+    bool assumeZero;                   // policy: offset 0 usable before calibration, kept across invalidate()
+    bool refuted;
+    bool multipleAwayEntries;
+
+    uint8_t entryOffset() const { return calibrated ? offset : 0; }
+    bool known() const { return calibrated || (assumeZero && !refuted); }
+
+    void clearEvidence() {
+        for (unsigned i = 0; i < kPeerSeqEntries; ++i)
+            bins[i] = 0;
+        binFrames = checkedFrames = awayFrames = lastAwayEntry = 0;
+        multipleAwayEntries = false;
+    }
+    // A new anchor or a changed sequence: the old evidence does not describe it.
+    void invalidate() {
+        if (calibrated)
+            ++decalibrations;
+        calibrated = false;
+        refuted = false;
+        clearEvidence();
+    }
+    void noteSequenceChange() {
+        ++sequenceChanges;
+        clearEvidence();
+    }
+
+    // One frame heard from the peer in extended AW `eaw`, `intoUs` into it. Feeds calibration while
+    // uncalibrated, then checks the calibration against every further frame.
+    void noteFrame(uint32_t eaw, uint64_t intoUs, uint64_t eawUs, const uint8_t *channels,
+        uint8_t ourChannel)
+    {
+        if (!eawUs || !channels || !ourChannel)
+            return;
+        if (intoUs < kPeerEdgeUs || eawUs - intoUs < kPeerEdgeUs)
+            return;
+        const unsigned entry = eaw % kPeerSeqEntries;
+        if (known()) {
+            ++checkedFrames;
+            if (channels[(entry + entryOffset()) % kPeerSeqEntries] != ourChannel) {
+                multipleAwayEntries |= awayFrames && lastAwayEntry != eaw;
+                lastAwayEntry = eaw;
+                ++awayFrames;
+            }
+            // A single RX burst can distort timing. Require contradictions across entries.
+            if (checkedFrames >= 200 && multipleAwayEntries && awayFrames * 10 > checkedFrames) {
+                if (calibrated)
+                    ++decalibrations;
+                else
+                    ++refutations;
+                calibrated = false;
+                refuted = true;
+                clearEvidence();
+                return;
+            }
+            if (checkedFrames >= 400) {
+                checkedFrames = awayFrames = 0;
+                multipleAwayEntries = false;
+            }
+            return;
+        }
+        if (binFrames >= 4096)
+            clearEvidence();
+        ++bins[entry];
+        if (++binFrames >= kPeerCalibrateFrames)
+            calibrate(channels, ourChannel);
+    }
+
+    // Picks the rotation where the fewest of the peer's frames fall in entries that say it is away,
+    // only when there is an away entry to tell rotations apart and the best one is nearly clean.
+    void calibrate(const uint8_t *channels, uint8_t ourChannel) {
+        unsigned away = 0;
+        for (unsigned i = 0; i < kPeerSeqEntries; ++i)
+            away += channels[i] != ourChannel;
+        if (!away || away == kPeerSeqEntries)
+            return;
+        uint32_t best = 0xffffffff, second = 0xffffffff;
+        uint8_t bestOffset = 0;
+        for (unsigned r = 0; r < kPeerSeqEntries; ++r) {
+            uint32_t inAway = 0;
+            for (unsigned s = 0; s < kPeerSeqEntries; ++s)
+                if (channels[(s + r) % kPeerSeqEntries] != ourChannel)
+                    inAway += bins[s];
+            if (inAway < best) {
+                second = best;
+                best = inAway;
+                bestOffset = uint8_t(r);
+            } else if (inAway < second) {
+                second = inAway;
+            }
+        }
+        if (best * 100 > binFrames * kPeerCalibrateMaxAwayPercent || second <= best)
+            return;
+        offset = bestOffset;
+        calibrated = true;
+        refuted = false;
+        ++calibrations;
+        checkedFrames = awayFrames = 0;
+    }
 };
 
 struct PeerPauseState {
@@ -110,7 +231,7 @@ inline uint8_t peerChannelForSlot(const PeerScheduleView &peer, int64_t slotIdx)
     if (!validSchedule(peer))
         return 0;
     const uint16_t seq = static_cast<uint16_t>(peer.refSeq + slotIdx * peer.pm);
-    return peer.channels[(seq / peer.pm) % kPeerSeqEntries];
+    return peer.channels[((seq / peer.pm) + peer.offset) % kPeerSeqEntries];
 }
 
 inline uint8_t peerChannelAt(const PeerScheduleView &peer, uint64_t us) {

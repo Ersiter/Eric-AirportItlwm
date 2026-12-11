@@ -1931,6 +1931,22 @@ publishListenState()
             setProperty("AWDLPeerSeq44At", at, 64);
         }
     }
+    {
+        /*
+         * Which of the 16 entries is current, and what the peer's own frames said about it. Offset 0
+         * is what the wire format reads and what every calibration recorded in ForbiddenItlwm found;
+         * a non-zero offset means this peer's sequence really is rotated, and a growing jumps count
+         * means the anchor keeps moving under us rather than the clock being wrong.
+         */
+        const auto &calib = fPeers[fListenPeer].calib;
+        char state[176];
+        snprintf(state, sizeof(state),
+            "offset=%u calibrated=%d frames=%u away=%u/%u cal=%u refute=%u decal=%u jumps=%llu",
+            calib.entryOffset(), calib.calibrated ? 1 : 0, calib.binFrames, calib.awayFrames,
+            calib.checkedFrames, calib.calibrations, calib.refutations, calib.decalibrations,
+            (unsigned long long)fPeerPhaseJumps);
+        setProperty("AWDLPeerCalib", state);
+    }
     if (fChanSeqValid) {
         // What our TLVs actually carry, which is not macOS's raw plan (AWDLChanSeq).
         const uint64_t now = hostUs();
@@ -2258,6 +2274,7 @@ toScheduleView(const PeerSchedule &peer)
     memcpy(view.channels, peer.channels, sizeof(view.channels));
     view.hasChannels = peer.hasChannels;
     view.lastDataRxUs = peer.lastDataRxUs;
+    view.offset = peer.calib.entryOffset();
     return view;
 }
 
@@ -2447,6 +2464,8 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     const bool known = samePeer && old.seenUs;
     auto *ic = fController->fHalService->get80211Controller();
     PeerSchedule peer = samePeer ? old : PeerSchedule{};
+    if (!samePeer)
+        peer.calib.assumeZero = true;
     const uint64_t now = hostUs();
     const bool onSix = ic && rxChan && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[rxChan]);
     if (onSix) {
@@ -2457,6 +2476,9 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
         peer.observedChannel : 0;
     size_t off = kAWDLFixedHeaderLen;
     bool sync = false;
+    uint32_t syncEaw = 0;
+    uint64_t syncInto = 0, syncSlot = 0;
+    bool haveSyncTiming = false;
     while (off + 3 <= len) {
         const uint8_t type = af[off];
         const uint16_t tlen = af[off + 1] | (af[off + 2] << 8);
@@ -2471,9 +2493,36 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
             if (period >= 4 && period <= 64 && pm >= 1 && pm <= 16) {
                 const int64_t boundary = (int64_t)rxUs + (int64_t)down * 1024;
                 const uint32_t slot = (uint32_t)period * pm * 1024;
-                if (known && index == fListenPeer && old.slotUs == slot) {
+                // The entry that is current is eaw % 16 plus an offset found from the peer's own
+                // frames; this is the extended AW the frame arrived in and how far into it.
+                syncEaw = (uint32_t)(nextSeq / pm);
+                syncInto = down < period * pm ? (uint64_t)slot - (uint64_t)down * 1024 : 0;
+                syncSlot = slot;
+                haveSyncTiming = true;
+                if (known && index == fListenPeer && old.slotUs == slot && old.hasChannels && old.pm) {
                     const int64_t d = boundary - old.refUs;
+                    const int64_t k = floorDiv(d, (int64_t)slot);
                     fPeerLastErrUs = d - floorDiv(d + slot / 2, slot) * slot;
+                    /*
+                     * AWDLPeerErrUs is the gap between two anchors taken one extended AW apart,
+                     * and it read 20645 us on 2026-12-11 - but the peer's sync frames do not
+                     * arrive one extended AW apart, so that number cannot tell a moved phase from
+                     * a different frame spacing. Check the anchor the way the wire format allows
+                     * instead: the extended AW it names has to be the one the AW counter names,
+                     * give or take kPeerPhaseJumpUs. Otherwise the phase really moved and any
+                     * calibration of it describes the old one.
+                     */
+                    const uint32_t predicted = (uint32_t)(old.refSeq / old.pm + k);
+                    const uint32_t expected = (uint32_t)(nextSeq / pm + 1);
+                    const uint64_t into = (uint64_t)(d - k * (int64_t)slot);
+                    const bool nearBoundary = ((predicted - expected) & 0x3fffU) == 0 &&
+                        into <= ItlAWDL::kPeerPhaseJumpUs;
+                    const bool justBefore = ((predicted + 1 - expected) & 0x3fffU) == 0 &&
+                        slot - into <= ItlAWDL::kPeerPhaseJumpUs;
+                    if (!nearBoundary && !justBefore) {
+                        peer.calib.invalidate();
+                        fPeerPhaseJumps++;
+                    }
                 }
                 peer.refUs = boundary;
                 peer.refSeq = (uint16_t)(nextSeq / pm * pm + pm);
@@ -2502,6 +2551,15 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     }
     if (!sync)
         return;
+    /*
+     * Feed the peer's own frames into the sequence calibration: a frame heard on our channel can
+     * only fall in an entry where the peer is on it, which is what tells rotations apart.
+     */
+    if (known && peer.hasChannels &&
+        memcmp(old.channels, peer.channels, sizeof(peer.channels)))
+        peer.calib.noteSequenceChange();
+    if (haveSyncTiming && peer.hasChannels && rxChan)
+        peer.calib.noteFrame(syncEaw, syncInto, syncSlot, peer.channels, (uint8_t)rxChan);
     if (rxChan && known && peerScheduleFresh(old, rxUs)) {
         if (unsigned predicted = peerChannelAt(old, rxUs)) {
             if (predicted == rxChan)
@@ -5125,6 +5183,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fListenHunt = 0;
     fHuntStartUs = fHuntNextUs = fListenNextHuntGapUs = 0;
     memset(fPeers, 0, sizeof(fPeers));
+    for (auto &peer : fPeers)
+        peer.calib.assumeZero = true;  // offset 0 is the wire format's own reading until frames say otherwise
     fListenPeer = 0;
     fTxPeerUs = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
@@ -5133,6 +5193,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fPeerPredHit = 0;
     fPeerPredMiss = 0;
     fPeerLastErrUs = 0;
+    fPeerPhaseJumps = 0;
     fRxAFChan6 = 0;
     fRxAFChan44 = 0;
     fRxAFChan149 = 0;

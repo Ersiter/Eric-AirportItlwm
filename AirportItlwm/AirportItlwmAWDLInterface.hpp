@@ -321,6 +321,8 @@ private:
         uint8_t channels[16];
         bool hasChannels;
         bool cacheConfirmed;
+        // Which of the 16 entries is current, learned from this peer's own frames.
+        ItlAWDL::PeerCalibration calib;
     };
     PeerSchedule fPeers[8];
     unsigned fListenPeer;
@@ -330,6 +332,7 @@ private:
     uint64_t fPeerPredHit;
     uint64_t fPeerPredMiss;
     int64_t fPeerLastErrUs;
+    uint64_t fPeerPhaseJumps;       // anchors that disagreed with the AW counter: the phase moved
     uint64_t fRxAFChan6;
     uint64_t fRxAFChan44;
     uint64_t fRxAFChan149;
