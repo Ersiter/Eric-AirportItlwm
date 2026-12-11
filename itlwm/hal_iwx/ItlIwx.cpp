@@ -303,6 +303,9 @@ bool ItlIwx::attach(IOPCIDevice *device)
     com.qfullmsk.reset();
     com.sc_awdl_low_latency = 0;
     com.sc_awdl_ch6_qid = -1;
+    com.sc_awdl_aux_end_events = 0;
+    com.sc_awdl_aux_end_queued = 0;
+    com.sc_awdl_aux_end_maxqueued = 0;
     com.sc_listener_state = IWX_AWDL_LISTENER_DOWN;
     iwx_awdl_roc_reset(&com);
     com.sc_awdl_v14_scan_active = false;
@@ -18438,6 +18441,32 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                         if (us > ric->ic_awdl_roc_max_us)
                             ric->ic_awdl_roc_max_us = us;
                         sc->sc_aux_roc_ended++;
+                        /*
+                         * Upstream (iwl_mld_destroy_roc) flushes the aux station's queues at this
+                         * boundary because it tears the station down per remain-on-channel. This
+                         * driver keeps one aux station across windows and admits at most one frame
+                         * per aux queue (iwx_awdl_tx_frame returns EAGAIN while one is in flight),
+                         * so a frame still queued at the bell is the one meant for the next window.
+                         * Dropping it here would break that hand-off; record whether the boundary
+                         * ever holds more than that instead, which is what would matter.
+                         */
+                        {
+                            const int auxQid = iwx_awdl_roc_is_ch6(sc) ?
+                                sc->sc_awdl_ch6_qid : sc->sc_aux_roc_qid;
+                            sc->sc_awdl_aux_end_events++;
+                            if (auxQid > 0 && sc->txq[auxQid].queued > 0) {
+                                sc->sc_awdl_aux_end_queued++;
+                                if ((uint32_t)sc->txq[auxQid].queued > sc->sc_awdl_aux_end_maxqueued)
+                                    sc->sc_awdl_aux_end_maxqueued = sc->txq[auxQid].queued;
+                            }
+                            if (sc->sc_pcitag && (sc->sc_awdl_aux_end_events % 8) == 0) {
+                                char auxEnd[72];
+                                snprintf(auxEnd, sizeof(auxEnd), "events=%u queued=%u max=%u",
+                                    sc->sc_awdl_aux_end_events, sc->sc_awdl_aux_end_queued,
+                                    sc->sc_awdl_aux_end_maxqueued);
+                                sc->sc_pcitag->setProperty("AWDLAuxEndQueue", auxEnd);
+                            }
+                        }
                         iwx_awdl_roc_reset(sc);
                         sc->sc_ic.ic_awdl_listen_done++;
                     } else if ((action & IWX_TE_V2_NOTIF_HOST_EVENT_START) &&

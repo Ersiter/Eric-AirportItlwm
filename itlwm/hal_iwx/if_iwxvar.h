@@ -1276,6 +1276,9 @@ struct iwx_softc {
 	uint32_t sc_awdl_mc_roc_count;
 	uint32_t sc_aux_roc_ended;
 	uint32_t sc_aux_roc_not_sched;
+	uint32_t sc_awdl_aux_end_events;	/* AUX ROC windows that reached their END notification */
+	uint32_t sc_awdl_aux_end_queued;	/* ... of which the aux queue still held a frame at the bell */
+	uint32_t sc_awdl_aux_end_maxqueued;	/* deepest that queue got at END */
 
 	/* phy contexts.  we only use the first one */
 	struct iwx_phy_ctxt sc_phyctxt[IWX_NUM_PHY_CTX];
