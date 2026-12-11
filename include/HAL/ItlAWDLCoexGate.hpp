@@ -129,13 +129,16 @@ struct PeerCalibration {
                 checkedFrames = awayFrames = 0;
                 multipleAwayEntries = false;
             }
-            return;
         }
-        if (binFrames >= 4096)
-            clearEvidence();
-        ++bins[entry];
-        if (++binFrames >= kPeerCalibrateFrames)
-            calibrate(channels, ourChannel);
+        // Assuming offset zero makes the schedule usable, not calibrated. Keep collecting
+        // evidence in parallel with checking that assumption, as the reference does.
+        if (!calibrated) {
+            if (binFrames >= 4096)
+                clearEvidence();
+            ++bins[entry];
+            if (++binFrames >= kPeerCalibrateFrames)
+                calibrate(channels, ourChannel);
+        }
     }
 
     // Picks the rotation where the fewest of the peer's frames fall in entries that say it is away,
