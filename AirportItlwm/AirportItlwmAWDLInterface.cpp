@@ -1916,10 +1916,19 @@ publishListenState()
             fPeerSeq44Max = slot44;
         fPeerSeq44Seen = true;
         if (slot44 != fPeerSeq44Last) {
+            /*
+             * When the peer's plan loses or regains its 44 slots. The value alone cannot be
+             * matched to the stalls in a transfer capture; the timestamp can, and it uses the
+             * same since-boot clock as AWDLActivationState's uptime_us.
+             */
+            const uint64_t at = hostUs();
+            XYLog("AWDL peer 44 slots %u -> %u at %llu us (plan lost/regained the shared window)\n",
+                fPeerSeq44Last, slot44, (unsigned long long)at);
             fPeerSeq44Last = slot44;
             setProperty("AWDLPeerSeq44", (uint64_t)slot44, 32);
             setProperty("AWDLPeerSeq44Min", (uint64_t)fPeerSeq44Min, 32);
             setProperty("AWDLPeerSeq44Max", (uint64_t)fPeerSeq44Max, 32);
+            setProperty("AWDLPeerSeq44At", at, 64);
         }
     }
     if (fChanSeqValid) {
