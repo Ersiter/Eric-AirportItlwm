@@ -2181,6 +2181,22 @@ parsePeerChanSeq(PeerSchedule &peer, const uint8_t *v, size_t len, ieee80211com 
             else if (chan == 151) chan = 149;
         }
         const uint8_t opClass = v[1] == 3 ? entry[1] : 0;
+        /*
+         * Entry-level validity, with the reference's rules extended to the 6 GHz classes this tree
+         * reads: a channel number above 177 names nothing, and when the layout carries an operating
+         * class it has to belong to the band the channel is in (81-84 for 2.4 GHz, 115-130 for
+         * 5 GHz, 131-137 for 6 GHz). An entry that fails names no channel instead of voiding the
+         * whole sequence: the reference returns false there, but it reads no 6 GHz class at all,
+         * and one unusable entry would otherwise cost the pause, the gate and the calibration of
+         * every other entry too.
+         */
+        const bool classMatchesBand = v[1] != 3 ||
+            (opClass >= 131 && opClass <= 137) ||
+            (chan <= 14 ? opClass >= 81 && opClass <= 84 : opClass >= 115 && opClass <= 130);
+        if (!chan || chan > 177 || !classMatchesBand) {
+            peer.channels[i] = 0;
+            continue;
+        }
         if (opClass == 131) {
             peer.channels[i] = awdlChannelIndex(ic, chan, IEEE80211_CHAN_6GHZ);
         } else if (opClass >= 132 && opClass <= 134) {
