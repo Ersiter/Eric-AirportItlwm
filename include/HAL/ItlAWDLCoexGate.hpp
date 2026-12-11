@@ -32,6 +32,9 @@ constexpr uint32_t kPeerCalibrateFrames = 300;      // Frames heard on our chann
 constexpr uint32_t kPeerCalibrateMaxAwayPercent = 3; // The chosen offset must leave this few frames in away entries.
 constexpr uint64_t kPeerEdgeUs = 1500;              // Frames this close to an entry edge are not counted.
 constexpr uint64_t kPeerPhaseJumpUs = 8192;         // An anchor this far from the AW counter is a new phase.
+// An extended AW, the unit one sequence entry covers, is four AWs. TLV 4 byte 27 is the presence
+// mode (a peer with a schedule reports 4), not this multiplier.
+constexpr uint16_t kPeerAwPerEaw = 4;
 
 enum class SendGateReason : uint8_t {
     Open = 0,

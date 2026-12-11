@@ -1775,7 +1775,7 @@ resyncMasterClock(uint64_t nowUs)
     }
     fRefUs = refUs;
     fRefSeq = refSeq;
-    fMasterPresenceMode = clockPeer->pm;
+    fMasterPresenceMode = clockPeer->pm;  // the AW step per extended AW; a peer is only kept at presence 4
     fMasterSlotUs = clockPeer->slotUs;
     fAwaitingMasterSync = false;
     fLastValid = false;
@@ -2488,15 +2488,23 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
         if (type == kAWDLSyncParamsTLV && tlen >= 31) {
             const uint16_t down = v[1] | (v[2] << 8);
             const uint16_t period = v[5] | (v[6] << 8);
-            const uint16_t pm = v[27];
+            const uint16_t presence = v[27];
             const uint16_t nextSeq = v[29] | (v[30] << 8);
-            if (period >= 4 && period <= 64 && pm >= 1 && pm <= 16) {
+            /*
+             * TLV 4 byte 27 is the presence mode, not how many AWs an extended AW holds: that is
+             * the wire format's four (ForbiddenItlwm's AWDLPeerSchedule.hpp accepts a peer only
+             * when the byte reads 4, and derives the extended AW as awPeriod * 4 * 1024). Reading
+             * the byte as the multiplier made the slot length, the sequence step and the entry
+             * index all scale with it, so a peer reporting anything else would have been timed
+             * against a window that was that many times too long or too short.
+             */
+            if (period >= 8 && period <= 64 && presence == 4 && down <= period * ItlAWDL::kPeerAwPerEaw) {
                 const int64_t boundary = (int64_t)rxUs + (int64_t)down * 1024;
-                const uint32_t slot = (uint32_t)period * pm * 1024;
+                const uint32_t slot = (uint32_t)period * ItlAWDL::kPeerAwPerEaw * 1024;
                 // The entry that is current is eaw % 16 plus an offset found from the peer's own
                 // frames; this is the extended AW the frame arrived in and how far into it.
-                syncEaw = (uint32_t)(nextSeq / pm);
-                syncInto = down < period * pm ? (uint64_t)slot - (uint64_t)down * 1024 : 0;
+                syncEaw = (uint32_t)(nextSeq / ItlAWDL::kPeerAwPerEaw);
+                syncInto = (uint64_t)slot - (uint64_t)down * 1024;
                 syncSlot = slot;
                 haveSyncTiming = true;
                 if (known && index == fListenPeer && old.slotUs == slot && old.hasChannels && old.pm) {
@@ -2513,7 +2521,7 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                      * calibration of it describes the old one.
                      */
                     const uint32_t predicted = (uint32_t)(old.refSeq / old.pm + k);
-                    const uint32_t expected = (uint32_t)(nextSeq / pm + 1);
+                    const uint32_t expected = (uint32_t)(nextSeq / ItlAWDL::kPeerAwPerEaw + 1);
                     const uint64_t into = (uint64_t)(d - k * (int64_t)slot);
                     const bool nearBoundary = ((predicted - expected) & 0x3fffU) == 0 &&
                         into <= ItlAWDL::kPeerPhaseJumpUs;
@@ -2525,8 +2533,9 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                     }
                 }
                 peer.refUs = boundary;
-                peer.refSeq = (uint16_t)(nextSeq / pm * pm + pm);
-                peer.pm = pm;
+                peer.refSeq = (uint16_t)(nextSeq / ItlAWDL::kPeerAwPerEaw * ItlAWDL::kPeerAwPerEaw +
+                    ItlAWDL::kPeerAwPerEaw);
+                peer.pm = ItlAWDL::kPeerAwPerEaw;
                 peer.slotUs = slot;
                 sync = true;
                 /*
@@ -2538,8 +2547,8 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                  */
                 char syncState[144];
                 snprintf(syncState, sizeof(syncState),
-                    "rx_chan=%u down=%u period=%u pm=%u seq=%u slot_us=%u boundary_us=%lld",
-                    rxChan, down, period, pm, nextSeq, slot, (long long)boundary);
+                    "rx_chan=%u down=%u period=%u presence=%u seq=%u slot_us=%u boundary_us=%lld",
+                    rxChan, down, period, presence, nextSeq, slot, (long long)boundary);
                 setProperty("AWDLPeerSync", syncState);
             }
             if (tlen > 33)
