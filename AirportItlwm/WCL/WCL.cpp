@@ -10,6 +10,8 @@
 #include "../AirportItlwmV2.hpp"
 #include "../AirportItlwmSkywalkInterface.hpp"
 #include <Airport/WPA2Transition.hpp>
+#include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/ItlAWDLRegdom.hpp>
 #include <pexpert/pexpert.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
@@ -2131,11 +2133,34 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
     bzero(info, sizeof(*info));
     info->version = APPLE80211_VERSION;
     ieee80211com *ic = fHalService->get80211Controller();
+    apple80211_country_code_data country = {};
+    const bool haveCountry =
+        instance->getCOUNTRY_CODE(static_cast<OSObject *>(this), &country) == kIOReturnSuccess;
+    /*
+     * This is the list IO80211AWDLPeerManager::configureValidAWDLChannels() asks for, and the
+     * one isValidChannel(apple80211_channels_info*, ...) scans to decide whether AWDL may use
+     * a social channel. It is reached only through APPLE80211_IOC_CHANNELS_INFO, which the
+     * family issues from the AWDL peer manager and no user client asks en1 for; the STA scan
+     * list is APPLE80211_IOC_SUPPORTED_CHANNELS and is built in getSUPPORTED_CHANNELS(), which
+     * this filter deliberately does not touch.
+     *
+     * Leaving a channel out here makes macOS treat it as unavailable to AWDL and fall back to
+     * the next social channel. Under CN that is what moves AWDL off 149 and onto 44: the
+     * firmware's NVM table has no IBSS bit for 149 there, so a standing GO on it is refused
+     * and forcing one locked the firmware up.
+     */
+    const bool filterForAwdl = haveCountry && !itlAWDL149AllowedFlag();
+    unsigned filtered = 0;
     for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; ++i) {
         const ieee80211_channel *channel = &ic->ic_channels[i];
         if (!isset(ic->ic_chan_active, i) || !channel->ic_freq)
             continue;
-        AirportWCL::appendChannel(*info, ieee80211_chan2number(ic, channel), wclChannelBand(channel),
+        const unsigned number = ieee80211_chan2number(ic, channel);
+        if (filterForAwdl && !ItlAWDLRegdom::awdlChannelAllowed((const char *)country.cc, number)) {
+            filtered++;
+            continue;
+        }
+        AirportWCL::appendChannel(*info, number, wclChannelBand(channel),
             channel->ic_flags & IEEE80211_CHAN_DFS,
             channel->ic_flags & IEEE80211_CHAN_PASSIVE,
             !(channel->ic_reg_flags & IEEE80211_CHAN_NO_40MHZ) &&
@@ -2143,9 +2168,18 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
             !(channel->ic_reg_flags & IEEE80211_CHAN_NO_80MHZ) &&
                 (IEEE80211_IS_CHAN_VHT80(channel) || IEEE80211_IS_CHAN_6GHZ(channel)));
     }
-    apple80211_country_code_data country = {};
-    if (instance->getCOUNTRY_CODE(static_cast<OSObject *>(this), &country) == kIOReturnSuccess)
+    if (haveCountry)
         memcpy(info->country, country.cc, sizeof(country.cc));
+    if (filtered) {
+        // Once per country, so a caller that polls the list does not fill the log.
+        static char loggedCountry[3] = { 0, 0, 0 };
+        if (memcmp(loggedCountry, country.cc, sizeof(loggedCountry))) {
+            memcpy(loggedCountry, country.cc, sizeof(loggedCountry));
+            IOLog("AirportItlwm: AWDL channel list for %c%c dropped %u channel(s) the AWDL "
+                  "regulatory gate refuses; %u channel(s) published\n",
+                  country.cc[0], country.cc[1], filtered, info->count);
+        }
+    }
     return info->count ? kIOReturnSuccess : kIOReturnNotReady;
 }
 

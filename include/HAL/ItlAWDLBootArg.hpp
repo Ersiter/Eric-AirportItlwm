@@ -63,6 +63,19 @@ inline bool itlAWDL149RocFlag()
     return PE_parse_boot_argn("-itlawdl149roc", &value, sizeof(value));
 }
 
+// -itlawdl149ok (optional, off by default): keep channel 149 in the channel capability list
+//   IO80211AWDLPeerManager::configureValidAWDLChannels() reads, even in a regulatory domain
+//   where ItlAWDLRegdom::awdlChannelAllowed() refuses it. Without this boot-arg 149 is left
+//   out of that list under CN (and under the domains RTLAirLink lists), isValidChannel(149)
+//   returns false and macOS schedules AWDL on 44 instead. The STA channel list is a different
+//   ioctl and is never filtered. -itlawdl149roc is only useful together with this flag, since
+//   macOS stops asking for 149 otherwise.
+inline bool itlAWDL149AllowedFlag()
+{
+    int value = 0;
+    return PE_parse_boot_argn("-itlawdl149ok", &value, sizeof(value));
+}
+
 // -itlawdlcoex (optional, off by default):
 //   off (default): normal STA + AWDL concurrent mode (CN/00 uses IBSS-enabled 36/44, US uses 149)
 //   on  (-itlawdlcoex or itlawdlcoex=1): dedicated single-link AWDL during active transfer --
