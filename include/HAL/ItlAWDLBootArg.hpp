@@ -52,6 +52,17 @@ inline bool itlAWDLLegacyBaFlag()
         PE_parse_boot_argn("-itlawdlcoexbatx", &value, sizeof(value));
 }
 
+// -itlawdl149roc (optional, off by default): reach a 5 GHz channel the firmware's NVM
+//   profile has no IBSS bit for (CN: 149) with the same AUX ROC the discovery channel
+//   uses, receive-only. A standing GO there is refused (EBUSY, stage 6) and touching
+//   149 with one tripped four firmware errors on 2026-12-11 09:45, so this keeps to the
+//   control plane: the MAC stays promiscuous on the window and no data station is built.
+inline bool itlAWDL149RocFlag()
+{
+    int value = 0;
+    return PE_parse_boot_argn("-itlawdl149roc", &value, sizeof(value));
+}
+
 // -itlawdlcoex (optional, off by default):
 //   off (default): normal STA + AWDL concurrent mode (CN/00 uses IBSS-enabled 36/44, US uses 149)
 //   on  (-itlawdlcoex or itlawdlcoex=1): dedicated single-link AWDL during active transfer --
