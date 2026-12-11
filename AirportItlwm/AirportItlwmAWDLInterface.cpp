@@ -2749,7 +2749,35 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 }
             }
         }
-        const uint8_t huntChannels[] = { 6, 149, 6, 44, advertisedHome };
+        /*
+         * The peer names its own social channel in its plan, and it is not always one of
+         * 44/149: under JP the iPhone picked 157 while macOS kept naming 149, and the list
+         * below never contained it, so the two ends never met (2026-12-11 09:38: ch 44 was
+         * listened 308 times and heard nothing, ch 157 was never tried). Hunt the 5 GHz
+         * channel the peer's plan actually uses when it is outside that pair.
+         */
+        uint8_t peerSocial = 0;
+        {
+            unsigned best = 0;
+            for (const auto &p : fPeers) {
+                if (!p.hasChannels)
+                    continue;
+                for (unsigned i = 0; i < 16; i++) {
+                    const uint8_t c = p.channels[i];
+                    if (c <= 14 || c == 44 || c == 149)
+                        continue;
+                    unsigned n = 0;
+                    for (unsigned j = 0; j < 16; j++)
+                        if (p.channels[j] == c)
+                            n++;
+                    if (n > best) {
+                        best = n;
+                        peerSocial = c;
+                    }
+                }
+            }
+        }
+        const uint8_t huntChannels[] = { 6, 149, 6, 44, advertisedHome, peerSocial };
         uint8_t list[nitems(huntChannels)];
         unsigned n = 0;
         for (uint8_t ch : huntChannels) {
