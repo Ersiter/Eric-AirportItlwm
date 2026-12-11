@@ -18113,21 +18113,28 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
 
             case IWX_BT_PROFILE_NOTIFICATION: {
                 /*
-                 * uCode reports its Bluetooth coexistence profile whenever it changes, and that
-                 * profile decides how it arbitrates AWDL against BT traffic. No reference in
-                 * this tree acts on it and its layout is not published, so record the head of
-                 * the payload instead of leaving it in the "unhandled" bucket.
+                 * REPLY_BT_COEX_PROFILE_NOTIF (iwl-hcmd.c): struct iwl_bt_coex_profile_notif is
+                 * mbox_msg[4], then bt_ci_compliance, bt_traffic_load, bt_activity_grading,
+                 * ttc_status, rrc_status and - from API v5 - wifi_loss_low_rssi /
+                 * wifi_loss_mid_high_rssi. This firmware's payload is longer than that layout,
+                 * so read what the layout covers and log the size alongside it.
                  */
                 static uint32_t btProfileSeen;
                 const uint32_t plen = iwx_rx_packet_payload_len(pkt);
                 const uint8_t *pl = pkt->data;
+                auto le32At = [pl, plen](uint32_t off) -> uint32_t {
+                    uint32_t v = 0;
+                    if (off + sizeof(v) <= plen)
+                        memcpy(&v, pl + off, sizeof(v));
+                    return le32toh(v);
+                };
                 btProfileSeen++;
                 if (btProfileSeen == 1 || (btProfileSeen % 8) == 0)
-                    XYLog("%s: BT profile notification len=%u %02x %02x %02x %02x %02x %02x\n",
-                        DEVNAME(sc), plen,
-                        plen > 0 ? pl[0] : 0, plen > 1 ? pl[1] : 0,
-                        plen > 2 ? pl[2] : 0, plen > 3 ? pl[3] : 0,
-                        plen > 4 ? pl[4] : 0, plen > 5 ? pl[5] : 0);
+                    XYLog("%s: BT coex profile len=%u ci=%u load=%u grade=%u ttc=%u rrc=%u "
+                        "loss<65=%u loss>65=%u\n",
+                        DEVNAME(sc), plen, le32At(16), le32At(20), le32At(24),
+                        plen > 28 ? pl[28] : 0, plen > 29 ? pl[29] : 0,
+                        plen > 30 ? pl[30] : 0, plen > 31 ? pl[31] : 0);
                 break;
             }
                 

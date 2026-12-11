@@ -1897,9 +1897,30 @@ publishListenState()
     setProperty("AWDLPeerErrUs", (uint64_t)(fPeerLastErrUs < 0 ? -fPeerLastErrUs : fPeerLastErrUs), 32);
     if (fPeers[fListenPeer].hasChannels) {
         char seq[16 * 4 + 1] = {};
-        for (unsigned i = 0, n = 0; i < 16; i++)
+        uint8_t slot44 = 0;
+        for (unsigned i = 0, n = 0; i < 16; i++) {
             n += snprintf(seq + n, sizeof(seq) - n, " %u", fPeers[fListenPeer].channels[i]);
+            if (fPeers[fListenPeer].channels[i] == 44)
+                slot44++;
+        }
         setProperty("AWDLPeerChanSeq", seq);
+        /*
+         * macOS's own plan never names 44 (AWDLChanSeq in every 12-10 capture), so the peer's
+         * 44 slots are the only shared data window there is. When they drop to zero the run has
+         * no meeting point at all: 23:30 had peer44=0, 268 KB/s and not one inbound connection.
+         * A snapshot only shows the last value, so keep the range seen during the session.
+         */
+        if (!fPeerSeq44Seen || slot44 < fPeerSeq44Min)
+            fPeerSeq44Min = slot44;
+        if (slot44 > fPeerSeq44Max)
+            fPeerSeq44Max = slot44;
+        fPeerSeq44Seen = true;
+        if (slot44 != fPeerSeq44Last) {
+            fPeerSeq44Last = slot44;
+            setProperty("AWDLPeerSeq44", (uint64_t)slot44, 32);
+            setProperty("AWDLPeerSeq44Min", (uint64_t)fPeerSeq44Min, 32);
+            setProperty("AWDLPeerSeq44Max", (uint64_t)fPeerSeq44Max, 32);
+        }
     }
     if (fChanSeqValid) {
         // What our TLVs actually carry, which is not macOS's raw plan (AWDLChanSeq).
@@ -5057,6 +5078,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fChannelGets = 0;
     fChannelLastChan = 0;
     fChannelLastFlags = 0;
+    fPeerSeq44Last = fPeerSeq44Min = fPeerSeq44Max = 0;
+    fPeerSeq44Seen = false;
     fInAW = false;
     fTsfOffset = 0;
     fTsfValid = false;
