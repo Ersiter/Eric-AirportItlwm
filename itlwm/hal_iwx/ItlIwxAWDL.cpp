@@ -902,6 +902,14 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     ItlIwx *that = container_of(sc, ItlIwx, com);
 
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
+    /*
+     * A transient HE error used to cost the rest of the session: HE stayed latched off and
+     * every later link came up VHT 20 MHz. Re-arm between transfers only, so a re-arm can
+     * never reconfigure HE in the middle of one, and only after the quiet period inside
+     * iwx_awdl_he_rearm(); a real HE fault still exhausts kAwdlHeRearmMax and stays off.
+     */
+    if (!sc->sc_awdl_peer_added && iwx_awdl_he_rearm(sc, iwx_uptime_us()) && sc->sc_pcitag)
+        sc->sc_pcitag->setProperty("AWDLHeRearms", sc->sc_awdl_he_reattempts, 32);
     iwx_awdl_record_listen(ic, chan, 1, 0, 0);
     const auto failStage = [ic](uint8_t stage, int code) {
         ic->ic_awdl_listener_stage = stage;
@@ -2606,8 +2614,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
                       staId, width, le16toh(heTlc.flags), maxMpduLen);
                 return 0;
             }
-            sc->sc_awdl_he_active = false;
-            sc->sc_awdl_he_disabled = true;
+            iwx_awdl_he_disable(sc, iwx_uptime_us());
             if (staId == IWX_AWDL_PEER_STA_ID) {
                 sc->sc_awdl_peer_sta_config_dirty = true;
                 task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -2658,8 +2665,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
                   staId, width, le16toh(heTlc.flags), maxMpduLen);
             return 0;
         }
-        sc->sc_awdl_he_active = false;
-        sc->sc_awdl_he_disabled = true;
+        iwx_awdl_he_disable(sc, iwx_uptime_us());
         if (staId == IWX_AWDL_PEER_STA_ID) {
             sc->sc_awdl_peer_sta_config_dirty = true;
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -4253,8 +4259,7 @@ iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool
     }
     int error = that->iwx_mld_send_mac_cfg(sc, &cmd);
     if (error && tryMacHe) {
-        sc->sc_awdl_he_active = false;
-        sc->sc_awdl_he_disabled = true;
+        iwx_awdl_he_disable(sc, iwx_uptime_us());
         if (sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLHeState", "fallback-mac");
         cmd.he_support = 0;
@@ -5372,8 +5377,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err && tryHeLink) {
-            sc->sc_awdl_he_active = false;
-            sc->sc_awdl_he_disabled = true;
+            iwx_awdl_he_disable(sc, iwx_uptime_us());
             if (sc->sc_pcitag)
                 sc->sc_pcitag->setProperty("AWDLHeState", "fallback-link");
             err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, baseFull, 1);

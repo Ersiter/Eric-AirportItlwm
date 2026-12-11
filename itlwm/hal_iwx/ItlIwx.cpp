@@ -17732,8 +17732,7 @@ iwx_nic_error(struct iwx_softc *sc)
      * assert into the registry so a later report still has them.
      */
     if (sc->sc_awdl_he_active && !sc->sc_awdl_he_disabled) {
-        sc->sc_awdl_he_active = false;
-        sc->sc_awdl_he_disabled = true;
+        iwx_awdl_he_disable(sc, iwx_uptime_us());
         sc->sc_pcitag->setProperty("AWDLHeState", "tripped-fw-assert");
     }
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorCount",

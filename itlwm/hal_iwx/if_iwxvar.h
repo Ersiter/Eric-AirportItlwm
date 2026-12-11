@@ -1224,6 +1224,8 @@ struct iwx_softc {
 	bool sc_awdl_peer_he;
 	bool sc_awdl_he_active;     /* IBSS HE MAC/Link/TLC currently active */
 	bool sc_awdl_he_disabled;   /* latched after any IBSS HE FW error/assert */
+	uint64_t sc_awdl_he_disabled_us; /* when HE was latched off, 0 = never */
+	uint32_t sc_awdl_he_reattempts;  /* HE re-arms granted after a quiet period */
 	uint32_t sc_awdl_tlc_notif_count;
 	uint32_t sc_awdl_tlc_amsdu_size;
 	uint32_t sc_awdl_tlc_amsdu_enabled;
@@ -1408,6 +1410,36 @@ inline void iwx_awdl_roc_prepare(struct iwx_softc *sc, enum iwx_awdl_roc_kind ki
 {
     sc->sc_awdl_roc_kind = kind;
     sc->sc_awdl_roc_state = IWX_AWDL_ROC_PREPARING;
+}
+
+/*
+ * HE used to be latched off by the first IBSS HE firmware error and stayed off for the
+ * rest of the session. On 2026-12-11 that turned a run at 80 MHz HE (2.7 MB/s) into VHT
+ * 20 MHz (0.72 MB/s) after four asserts, with no way back. Re-arm it after a quiet
+ * period instead, a bounded number of times: a transient error then costs one fallback
+ * rather than the whole session, and a real HE fault still ends up latched after the
+ * last attempt.
+ */
+static constexpr uint64_t kAwdlHeRearmQuietUs = 20ULL * 1000 * 1000;
+static constexpr uint32_t kAwdlHeRearmMax = 2;
+
+inline void iwx_awdl_he_disable(struct iwx_softc *sc, uint64_t now)
+{
+    sc->sc_awdl_he_active = false;
+    sc->sc_awdl_he_disabled = true;
+    sc->sc_awdl_he_disabled_us = now ? now : 1;
+}
+
+inline bool iwx_awdl_he_rearm(struct iwx_softc *sc, uint64_t now)
+{
+    if (!sc->sc_awdl_he_disabled || sc->sc_awdl_he_reattempts >= kAwdlHeRearmMax)
+        return false;
+    if (!sc->sc_awdl_he_disabled_us || now - sc->sc_awdl_he_disabled_us < kAwdlHeRearmQuietUs)
+        return false;
+    sc->sc_awdl_he_reattempts++;
+    sc->sc_awdl_he_disabled = false;
+    sc->sc_awdl_he_disabled_us = 0;
+    return true;
 }
 
 struct iwx_node {
