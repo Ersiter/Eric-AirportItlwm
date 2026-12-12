@@ -1142,6 +1142,9 @@ static const uint8_t kAWDLChanSeqTLV = 18;
 static const int64_t kTimerEarlyUs = 2000;     // timer may fire this much early
 // Recover a listen timer this long after its scheduled work-loop callback.
 static const uint64_t kListenAlignedGraceUs = 24 * 1000;
+// IO80211AWDLPeerManager::sanityCheckAWStart times the wall clock between two
+// AW start messages and wants pm * period * 1.024 +/- 11 ms between them.
+static const int64_t kAWStartGapToleranceUs = 11000;
 
 static uint64_t hostUs()
 {
@@ -1219,6 +1222,8 @@ startAWTimeline()
     fMasterSlotUs = 0;
     fLastValid = false;
     fInAW = false;
+    fLastStartUs = 0;
+    fLastStartWallUs = 0;
     fAWRunning = true;
     setTxReclaimHook(true);
     fMasterResyncPending = false;
@@ -1302,12 +1307,7 @@ stopAWTimeline(bool stopRadio)
         fTxTimer->cancelTimeout();
     // Nothing can leave without the timeline; do not send stale frames later.
     clearLowLatencyData();
-    if (fInAW) {
-        AWDLAWEndEvent end = {};
-        end.endUsBE = OSSwapHostToBigInt32((uint32_t)hostUs());
-        postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
-    }
-    fInAW = false;
+    closeAW();
     AWDL_LOG("starts %llu syncs %llu", fAWStarts, fSyncUpdates);
     publishSyncState();
 }
@@ -1508,6 +1508,29 @@ syncPeerManagerCounts()
     }
 }
 
+/*
+ * IO80211AWDLPeerManager::sanityCheckAWEnd subtracts the AW start time it logged
+ * last (ivars+0xa6ac, from the startUsBE we posted) from the endUsBE of this
+ * event (ivars+0xa6b0) and rejects the pair unless the difference is
+ * pm * period +/- 11 TU. An AW we give up on before its slot runs out - a
+ * master re-sync, a teardown, a slot we cannot report - therefore still has to
+ * be closed at the end of the slot it was scheduled for. Closing it at "now"
+ * makes the pair arbitrarily short (the 2026-12-12 23:40:48 package logged
+ * 0 TU and 1 TU), and leaving it open makes the next end event however many
+ * slots long (192 TU in the same package, after a stretch with no master).
+ */
+void AirportItlwmAWDLInterface::
+closeAW()
+{
+    if (!fInAW)
+        return;
+    AWDLAWEndEvent end = {};
+    const int64_t endUs = fLastStartUs ? fLastStartUs + (int64_t)slotUs() : (int64_t)hostUs();
+    end.endUsBE = OSSwapHostToBigInt32((uint32_t)endUs);
+    postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
+    fInAW = false;
+}
+
 void AirportItlwmAWDLInterface::
 postAWEvents()
 {
@@ -1525,26 +1548,34 @@ postAWEvents()
         publishListenState();
         AWDL_LOG("listen timer recovered %llu us late", lateUs);
     }
-    if (fAwaitingMasterSync)
-        return;
     uint16_t pm = presenceMode();
     const ItlAWDL::TimelineClock clock{ fRefUs, fRefSeq, pm, (uint32_t)slotUs() };
     int64_t start;
     uint16_t seq;
-    if (!ItlAWDL::timelineNow(clock, now + kTimerEarlyUs, &start, &seq))
+    if (fAwaitingMasterSync || !ItlAWDL::timelineNow(clock, now + kTimerEarlyUs, &start, &seq)) {
+        // No slot to report this round. The AW the peer manager still has open
+        // has to be closed here, or its next start is compared against it.
+        closeAW();
         return;
+    }
     // A re-sync can map this boundary to the slot we already reported.
     if (fLastValid && seq == fLastSeq)
+        return;
+    /*
+     * A re-anchored timeline can put a boundary a few milliseconds after the one
+     * we reported last. Posting a second start there is what produced
+     * "Time between AW starts (5 ms)" and an end/start pair at the same instant
+     * in the 2026-12-12 23:40:48 package. Hold the boundary and let the next one
+     * of the new timeline be the one we report; the timer is rescheduled for it
+     * either way, so this cannot stall.
+     */
+    if (fLastStartWallUs && (int64_t)(now - fLastStartWallUs) <
+        (int64_t)slotUs() - kAWStartGapToleranceUs)
         return;
 
     // The peer manager expects end then start (it clears its "in AW" and
     // back-to-back flags on the end event).
-    if (fInAW) {
-        AWDLAWEndEvent end = {};
-        end.endUsBE = OSSwapHostToBigInt32((uint32_t)start);
-        postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
-        fInAW = false;
-    }
+    closeAW();
 
     // Channel 0 in the sequence is an idle slot. The firmware sends no AW start
     // there: sanityCheckAWStart counts the skipped slots and only complains
@@ -1581,6 +1612,8 @@ postAWEvents()
     // The firmware listener's channel is selected separately for radio work.
     ev.chan = slotChannel;
     postMessage(kAWDLMsgAWStart, &ev, sizeof(ev), true);
+    // sanityCheckAWStart measures this against the next start's arrival.
+    fLastStartWallUs = hostUs();
     if (fLastSyncRole != ev.role) {
         fLastSyncRole = ev.role;
         uint8_t rolePayload[16] = {};
@@ -1712,12 +1745,7 @@ resyncMasterClock(uint64_t nowUs)
         fMasterSlotUs = 0;
         fAwaitingMasterSync = false;
         const uint16_t pm = presenceMode();
-        if (fInAW) {
-            AWDLAWEndEvent end = {};
-            end.endUsBE = OSSwapHostToBigInt32((uint32_t)nowUs);
-            postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
-            fInAW = false;
-        }
+        closeAW();
         fRefUs = nowUs;
         fRefSeq = (uint16_t)(((nowUs / 1000) & 0x3fff) / pm * pm + pm);
         fLastValid = false;
@@ -1748,12 +1776,7 @@ resyncMasterClock(uint64_t nowUs)
 
     if (!clockPeer) {
         resetWindow();
-        if (fInAW) {
-            AWDLAWEndEvent end = {};
-            end.endUsBE = OSSwapHostToBigInt32((uint32_t)nowUs);
-            postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
-            fInAW = false;
-        }
+        closeAW();
         fAwaitingMasterSync = true;
         setProperty("AWDLMasterClock", "waiting for the elected parent");
         return;
@@ -1767,12 +1790,7 @@ resyncMasterClock(uint64_t nowUs)
     if (!ItlAWDL::timelineNow(peerClock, nowUs, &refUs, &refSeq))
         return;
 
-    if (fInAW) {
-        AWDLAWEndEvent end = {};
-        end.endUsBE = OSSwapHostToBigInt32((uint32_t)refUs);
-        postMessage(kAWDLMsgAWEnd, &end, sizeof(end), true);
-        fInAW = false;
-    }
+    closeAW();
     fRefUs = refUs;
     fRefSeq = refSeq;
     fMasterPresenceMode = clockPeer->pm;  // the AW step per extended AW; a peer is only kept at presence 4
@@ -5175,6 +5193,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fRefSeq = 0;
     fLastValid = false;
     fLastStartUs = 0;
+    fLastStartWallUs = 0;
     fLastSeq = 0;
     fAWStarts = 0;
     fSyncUpdates = 0;

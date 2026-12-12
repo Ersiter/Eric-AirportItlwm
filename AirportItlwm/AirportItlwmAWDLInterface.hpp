@@ -179,6 +179,9 @@ private:
     void recordRxMIServiceTLVs(const uint8_t *af, size_t len, const uint8_t *src,
         uint8_t channel, uint64_t rxUs);
     void postAWEvents();
+    // End the AW the peer manager still has open, at the end of the slot it was
+    // scheduled for (see sanityCheckAWEnd).
+    void closeAW();
     // The packet counts macOS's peer manager reads to decide that data is flowing (monitorAWDLDataMode).
     void syncPeerManagerCounts();
     uint64_t slotUs() const;
@@ -193,6 +196,7 @@ private:
     uint16_t fRefSeq;          // AW sequence number at fRefUs
     bool fLastValid;
     int64_t fLastStartUs;
+    uint64_t fLastStartWallUs;  // hostUs() when the last AW start was posted
     uint16_t fLastSeq;
     uint64_t fAWStarts;
     uint64_t fSyncUpdates;
