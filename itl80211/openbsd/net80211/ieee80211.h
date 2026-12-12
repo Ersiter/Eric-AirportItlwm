@@ -1024,10 +1024,10 @@ enum ieee80211_edca_ac {
  * Organizationally Unique Identifiers.
  * See http://standards.ieee.org/regauth/oui/oui.txt for a list.
  */
-#define ATHEROS_OUI	((const u_int8_t[]){ 0x00, 0x03, 0x7f })
-#define BROADCOM_OUI	((const u_int8_t[]){ 0x00, 0x90, 0x4c })
-#define IEEE80211_OUI	((const u_int8_t[]){ 0x00, 0x0f, 0xac })
-#define MICROSOFT_OUI	((const u_int8_t[]){ 0x00, 0x50, 0xf2 })
+static const u_int8_t ATHEROS_OUI[3]   = { 0x00, 0x03, 0x7f };
+static const u_int8_t BROADCOM_OUI[3]  = { 0x00, 0x90, 0x4c };
+static const u_int8_t IEEE80211_OUI[3] = { 0x00, 0x0f, 0xac };
+static const u_int8_t MICROSOFT_OUI[3] = { 0x00, 0x50, 0xf2 };
 
 #define	IEEE80211_AUTH_ALGORITHM(auth) \
 	((auth)[0] | ((auth)[1] << 8))
