@@ -2145,9 +2145,9 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
      * this filter deliberately does not touch.
      *
      * Leaving a channel out here makes macOS treat it as unavailable to AWDL and fall back to
-     * the next social channel. Under CN that is what moves AWDL off 149 and onto 44: the
-     * firmware's NVM table has no IBSS bit for 149 there, so a standing GO on it is refused
-     * and forcing one locked the firmware up.
+     * the next social channel. The gate only refuses 149 where the regulatory domain prohibits
+     * U-NII-3 (upstream's IL/JP/TR and ETSI tables); see ItlAWDLRegdom.hpp for why CN, which is
+     * in neither table, must stay out of it.
      */
     const bool filterForAwdl = haveCountry && !itlAWDL149AllowedFlag();
     unsigned filtered = 0;

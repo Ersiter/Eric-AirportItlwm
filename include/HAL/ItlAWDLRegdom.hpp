@@ -57,26 +57,30 @@ inline bool etsiNoCh144(const char *cc)
     return alpha2In(cc, list, sizeof(list) / sizeof(list[0]));
 }
 
-// CN is not in either upstream list, and it is the reason this gate exists on this driver.
-// Intel's NVM regulatory table has no IBSS bit for channel 149 under the CN country code, so
-// iwx_awdl_go_channel_usable() is always false there: a standing GO on 149 is refused with
-// EBUSY, and forcing one with the control-plane ROC tripped four firmware errors and locked
-// the firmware up (2026-12-11 09:45). Channel 44 does carry the bit, so reporting 149 as
-// unavailable to AWDL lets macOS fall back to 44 instead of scheduling a channel the
-// firmware will not let us stand on.
-inline bool cnNoUnii3ForAwdl(const char *cc)
-{
-    static const char *const list[] = { "CN" };
-    return alpha2In(cc, list, sizeof(list) / sizeof(list[0]));
-}
-
 // The AWDL gate, as rtw89_cfg80211_awdl_5g_ok() applies it: only 5745 MHz is refused, and only
 // where the domain prohibits it. Every other channel passes.
+//
+// CN was in this gate until 2026-12-13. It is not in either upstream list, and it was added here
+// on the assumption that telling macOS 149 is unavailable would move AWDL onto 44, where the
+// Intel NVM table does carry the IBSS bit. Measured on this machine, that is wrong:
+//
+//   * Without the CN entry macOS programs a social channel set of {6, 149} and 57.4% of the AW
+//     slots we report are on 149. The radio never goes there - AWDLListenByChan stays
+//     "149:0/0" and the standing interface stays "mode=ibss chan=44" - so naming 149 in the
+//     schedule costs nothing. The HAL already refuses to stand on it under CN.
+//   * With the CN entry the set becomes {6, 44}, and the phone stops converging. On 2026-12-12
+//     it followed our sequence ("149 149 149 149 149 149 36 36 6 44 149 ..."), on 2026-12-13 it
+//     sat on "149 149 149 149 149 149 149 149 6 44 149" with a single 44 slot. Common slots
+//     dropped from three to two, the state machine fell back to Idle after the first transfer,
+//     and awdl0 carried no IPv6 frame at all for the 44 s that the next three HELLO requests
+//     were waiting in (AWDLDataTx fell from +100469 frames to +1969).
+//
+// So the gate keeps upstream's two tables and leaves CN alone.
 inline bool awdlChannelAllowed(const char *cc, unsigned channel)
 {
     if (channel != 149)
         return true;
-    return !(unii3Prohibited(cc) || etsiNoCh144(cc) || cnNoUnii3ForAwdl(cc));
+    return !(unii3Prohibited(cc) || etsiNoCh144(cc));
 }
 
 } // namespace ItlAWDLRegdom
