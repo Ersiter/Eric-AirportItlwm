@@ -521,7 +521,7 @@ iwx_awdl_record_peer(struct ieee80211com *ic, uint8_t event, const uint8_t *addr
     __atomic_store_n(&record->sequence, n, __ATOMIC_RELEASE);
 }
 
-static uint8_t iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only = 0);
+static uint8_t iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only = 0, bool aux6 = false);
 static constexpr uint16_t kAwdlGoBeaconInterval = 100;
 static constexpr unsigned kSmartFifoOffload = 68; // IWL_UCODE_TLV_API_SMART_FIFO_OFFLOAD
 
@@ -5013,17 +5013,16 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
 }
 
 /*
- * The standing listener's channel: pre-MLD prefers 149, then the common discovery channel 6, then 44 when no peer
- * has been heard. A known peer's channel slots take priority. Use only channels where we may transmit: no radar,
- * and not passive unless an AP was heard
- * beaconing there (ic_beacon_hint, Linux's beacon hint). On top of that, per firmware:
+ * Pre-MLD cannot refit across bands. Prefer 44 over 6 when a separate PHY can handle
+ * discovery on 6. Peer slots take priority. Exclude radar channels and passive
+ * channels without a beacon hint. On top of that, per firmware:
  * - MLD (BE): another band than any of the station's links (see iwx_mld_listener_setup); 2.4, 5 and 6 GHz
  *   count as separate bands, as for the driver's EMLSR pairs.
  * - legacy (AX): a station at 160 MHz holds its whole 160 MHz group, and a listener inside it on another
  *   channel got the station disconnected during transfers (ForbiddenItlwm, AX201), so not there.
  */
 static uint8_t
-iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
+iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
@@ -5052,7 +5051,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
     uint8_t selected = 0, bestSlots = 0;
     uint8_t why[nitems(kOrder)] = {};
     for (unsigned rank = 0; rank < nitems(kOrder); rank++) {
-        const unsigned i = sc->sc_use_mld_api ? rank : kLegacyOrder[rank];
+        const unsigned i = (sc->sc_use_mld_api || aux6) ? rank : kLegacyOrder[rank];
         const unsigned c = kOrder[i];
         if (only && c != only)
             continue;
@@ -5096,24 +5095,27 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only)
     return selected;
 }
 
-/*
- * The listener's width on pre-MLD firmware: VHT80 on 149 (centre 155) when 149, 153, 157 and 161 may all be used,
- * where AirDrop peers meet at 80 MHz (AirportIntel, kaixi2004, GPL-2.0, does the same). Anything else stays at
- * 20 MHz here. MLD GO width follows the home channel definition separately.
- */
+// Pre-MLD needs permission on every subchannel, including the secondary 20 MHz channels.
 static uint8_t
 iwx_awdl_listener_width(struct iwx_softc *sc, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    static const uint8_t kBlock[] = { 149, 153, 157, 161 };
-
-    if (sc->sc_use_mld_api || chan != 149 || !(ic->ic_channels[149].ic_flags & IEEE80211_CHAN_VHT80))
+    if (sc->sc_use_mld_api || (chan != 149 && chan != 44) ||
+        !(ic->ic_channels[chan].ic_flags & IEEE80211_CHAN_VHT80))
         return 20;
-    for (unsigned i = 0; i < nitems(kBlock); i++) {
-        const struct ieee80211_channel &ch = ic->ic_channels[kBlock[i]];
-        if (!ch.ic_flags || !isset(ic->ic_chan_active, kBlock[i]) ||
+    if (chan == 44) {
+        uint8_t width;
+        uint16_t center;
+        iwx_awdl_go_standalone_width(sc, chan, width, center);
+        if (width != IEEE80211_CHAN_WIDTH_80)
+            return 20;
+    }
+    const unsigned first = chan == 44 ? 36 : 149;
+    for (unsigned c = first; c <= first + 12; c += 4) {
+        const auto &ch = ic->ic_channels[c];
+        if (!ch.ic_flags || !isset(ic->ic_chan_active, c) ||
             (ch.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
-            ((ch.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic->ic_beacon_hint, kBlock[i])))
+            ((ch.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic->ic_beacon_hint, c)))
             return 20;
     }
     return 80;
@@ -6305,10 +6307,16 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     int err = 0, queue;
     bool sameChannel;
     uint8_t width = 20;
-    const uint8_t chan = iwx_awdl_listener_pick(sc);
-
-    if (!in || !in->in_phyctxt || !chan || sc->sc_capa_num_stations <= IWX_LISTENER_STA_ID ||
+    if (!in || !in->in_phyctxt || sc->sc_capa_num_stations <= IWX_LISTENER_STA_ID ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA) || in->in_phyctxt == phy)
+        return ENOTSUP;
+    const bool protection = !sc->sc_p2p_mac && sc->sc_device_family >= IWX_DEVICE_FAMILY_22000 &&
+        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 1 &&
+        iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) == 2;
+    const bool aux6 = protection && in->in_phyctxt != &sc->sc_phyctxt[IWX_P2P_PHY_IDX] &&
+        isset(ic->ic_chan_active, 6);
+    const uint8_t chan = iwx_awdl_listener_pick(sc, 0, aux6);
+    if (!chan)
         return ENOTSUP;
     sameChannel = ieee80211_chan2ieee(ic, in->in_phyctxt->channel) == chan;
 
@@ -6399,9 +6407,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     sc->sc_listener_width = width;
     sc->sc_awdl_rate_step = 0;
     sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
-    if (!sc->sc_p2p_mac && sc->sc_device_family >= IWX_DEVICE_FAMILY_22000 &&
-        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 1 &&
-        iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) == 2) {
+    if (protection) {
         err = iwx_legacy_awdl_context(sc, phy, IWX_P2P_MAC_ID, true);
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -6414,7 +6420,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
             sc->sc_awdl_legacy_protection = true;
             ic->ic_awdl_listener_dwell_limit_tu = listenerSeparateLmac ? 0 : kIWXAWDLDiscoveryMaxTU;
             struct iwx_phy_ctxt *six = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
-            if (chan != 6 && in->in_phyctxt != six && isset(ic->ic_chan_active, 6)) {
+            if (chan != 6 && aux6) {
                 err = iwx_p2p_set_channel(sc, 6);
                 if (!err && generation == sc->sc_generation)
                     err = iwx_legacy_awdl_context(sc, six, IWX_AWDL_CH6_MAC_ID, false);
