@@ -135,8 +135,24 @@
 #include "ItlIwxAWDLInternal.hpp"
 
 #ifdef AIRPORT_WCL
-// Leave enough airtime for a full 16-slot discovery sequence between automatic scans.
-static constexpr uint64_t kIWXAWDLScanGapUs = 2000000;
+// Cold discovery on 6, handover to 44 and a peer that visits 44 just once per sequence.
+static constexpr uint64_t kIWXAWDLDiscoveryUs = 4ULL * 16 * 64 * IEEE80211_DUR_TU;
+
+static bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
+{
+    if (ic->ic_wcl_scan_ssid_length)
+        return false;
+    if (!ic->ic_wcl_scan_restricted)
+        return true;
+    unsigned channels = 0;
+    for (unsigned i = 0; i < sizeof(ic->ic_wcl_scan_channels); ++i) {
+        channels += __builtin_popcount(ic->ic_wcl_scan_channels[i]);
+        channels += __builtin_popcount(ic->ic_wcl_scan_channels6GHz[i]);
+        if (channels > 1)
+            return true;
+    }
+    return false;
+}
 #endif
 
 static bool iwx_valid_mcc(const char *mcc);
@@ -15361,11 +15377,11 @@ iwx_newstate_task(void *psc)
                 const uint64_t scanNow = iwx_uptime_us();
                 const bool transferHold = !ic->ic_wcl_join_requested &&
                     iwx_awdl_transfer_active(sc, scanNow);
+                const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
+                const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume;
                 if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
-                    (transferHold ||
-                     (!ic->ic_wcl_scan_requested && ic->ic_awdl_want_data &&
-                      scanNow < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)))) {
-                    if (transferHold)
+                    (transferHold || discoveryHold)) {
+                    if (transferHold && !discoveryHold)
                         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
                             scanNow + 1000000ULL, __ATOMIC_RELAXED);
                     IC2IFP(ic)->if_timer = 1;
@@ -15495,8 +15511,21 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         iwx_setkey_queue_reset(sc);
     
 #ifdef AIRPORT_WCL
-    if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested)
+    if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_join_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+    } else if (ic->ic_wcl_scan_requested) {
+        // Only defer the request. A running firmware scan still owns the radio.
+        const bool yield = sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_SCAN &&
+            iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() && ic->ic_awdl_want_data &&
+            iwx_awdl_wildcard_scan(ic);
+        if (!yield) {
+            __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+        } else if (!__atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)) {
+            // A replacement request inherits the deadline. The watchdog retries the task directly.
+            __atomic_store_n(&sc->sc_awdl_scan_resume_us,
+                iwx_uptime_us() + kIWXAWDLDiscoveryUs, __ATOMIC_RELAXED);
+        }
+    }
 #endif
     sc->ns_nstate = nstate;
     sc->ns_arg = arg;
@@ -15859,7 +15888,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         ic->ic_awdl_want_data && !ic->ic_wcl_join_requested &&
         !ic->ic_wcl_scan_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
-            iwx_uptime_us() + kIWXAWDLScanGapUs, __ATOMIC_RELAXED);
+            iwx_uptime_us() + (sc->sc_use_mld_api ? kIWXAWDLDiscoveryUs : 2000000ULL), __ATOMIC_RELAXED);
         iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);
         IC2IFP(ic)->if_timer = 1;
     }
@@ -17271,7 +17300,9 @@ iwx_watchdog(struct _ifnet *ifp)
             }, sc);
 #ifdef AIRPORT_WCL
     const uint64_t scanResumeUs = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
-    if (scanResumeUs && iwx_uptime_us() >= scanResumeUs)
+    if (scanResumeUs && iwx_uptime_us() < scanResumeUs)
+        ifp->if_timer = 1;
+    else if (scanResumeUs)
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
                 auto *sc = static_cast<struct iwx_softc *>(arg);
