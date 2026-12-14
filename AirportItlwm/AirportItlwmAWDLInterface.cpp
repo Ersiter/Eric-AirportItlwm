@@ -1621,7 +1621,7 @@ postAWEvents()
         memcpy(rolePayload, &role, sizeof(role));
         postMessage(46, rolePayload, sizeof(rolePayload), false);
     }
-    maybeListen(ownChannelAt(seq), seq);
+    maybeListen(ownChannelAt(seq, now), seq);
 
     fInAW = true;
     fLastValid = true;
@@ -2401,8 +2401,8 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             const int64_t slot = floorDiv(static_cast<int64_t>(at) - fRefUs, ownSlot);
             const uint16_t seq = static_cast<uint16_t>(fRefSeq + slot * pm);
             const int64_t lastSlot = floorDiv(static_cast<int64_t>(at + guardUs) - fRefUs, ownSlot);
-            if (ownChannelAt(seq) == chan &&
-                ownChannelAt(static_cast<uint16_t>(fRefSeq + lastSlot * pm)) == chan)
+            if (ownChannelAt(seq, now) == chan &&
+                ownChannelAt(static_cast<uint16_t>(fRefSeq + lastSlot * pm), now) == chan)
                 return at;
             at = static_cast<uint64_t>(fRefUs + (slot + 1) * ownSlot);
         }
@@ -2661,8 +2661,33 @@ channelSequenceIndex(uint16_t seq) const
     return (seq / step) % fChanSeq[kChanSeqCount];
 }
 
+bool AirportItlwmAWDLInterface::
+listenerTransfer(const ieee80211com *ic, uint64_t now, bool *freshPeer) const
+{
+    const auto listener = ic->ic_awdl_listener_chan;
+    if (!listener || !ic->ic_awdl_listener_rx_chan || ic->ic_awdl_listener_rx_chan == listener)
+        return false;
+
+    bool active = false, other = false;
+    for (const auto &p : fPeers) {
+        if (!p.seenUs && !p.observedUs)
+            continue;
+        const bool here = peerScheduleFresh(p, now) && memchr(p.channels, listener, sizeof(p.channels));
+        if (here && freshPeer)
+            *freshPeer = true;
+        const uint64_t last = MAX(p.lastDataRxUs, p.lastDataTxUs);
+        if (!last || last > now || now - last > kPeerCacheActiveUs)
+            continue;
+        if (here)
+            active = true;
+        else
+            other = true;
+    }
+    return active && !other;
+}
+
 uint8_t AirportItlwmAWDLInterface::
-ownChannelAt(uint16_t seq) const
+ownChannelAt(uint16_t seq, uint64_t nowUs) const
 {
     if (!fChanSeqValid)
         return 0;
@@ -2677,13 +2702,17 @@ ownChannelAt(uint16_t seq) const
             return 0;
         return awdlChannelIndex(ic, c->channel, IEEE80211_CHAN_6GHZ);
     }
+    // During a transfer we already skip discovery ROC. Advertise and serve that time
+    // on the data channel, with one Wi-Fi break in each half of the 16-entry cycle.
+    if (ic && fChanSeq[kChanSeqCount] == 16 &&
+        (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149) &&
+        (idx == 6 || idx == 14 || c->channel == 6) && listenerTransfer(ic, nowUs))
+        return idx == 7 || idx == 15 ? 0 : ic->ic_awdl_listener_chan;
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
-        // Keep Wi-Fi reserved slots (6, 7, 14, 15) idle and fill all AWDL slots
-        // (0..5 and 8..13) with our standing channel (ch 6 during cold discovery,
-        // or ch 44/149 once a peer is tracked).
+        // Outside transfers, keep both pairs of Wi-Fi slots.
         if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
             return 0;
         return ic->ic_awdl_listener_chan;
@@ -2716,7 +2745,7 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     const auto *c = &channels[idx];
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
 
-    uint8_t ch = ownChannelAt(seq);
+    uint8_t ch = ownChannelAt(seq, nowUs);
     // While temporarily parked on standing ch 6 IBSS for cold discovery, advertise
     // our 5 GHz target (e.g. ch 44) in 5 GHz slots (keeping slot 8 on ch 6) so the
     // discovered peer immediately adds ch 44 to slot 9 before we switch to ch 44 HE80.
@@ -2729,6 +2758,7 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
             ch = ic->ic_awdl_target_5g_chan;
     }
     if (ic && c->channel && ic->ic_awdl_announce_home_chan >= 36 &&
+        ic->ic_awdl_listener_chan != 44 && ic->ic_awdl_listener_chan != 149 &&
         c->channel >= 36 && c->channel != ic->ic_awdl_announce_home_chan) {
         bool peerNamesHome = false;
         for (const auto &peer : fPeers) {
@@ -2902,35 +2932,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
-    bool activeListenerTransfer = false;
     bool freshPeerOnListener = false;
-    if (listener && rxChannel && rxChannel != listener) {
-        bool anyActiveOnListener = false;
-        bool anyActiveOffListener = false;
-        for (const auto &p : fPeers) {
-            if (!p.seenUs && !p.observedUs)
-                continue;
-            bool onListener = false;
-            if (peerScheduleFresh(p, now)) {
-                for (uint8_t c : p.channels) {
-                    if (c == listener) {
-                        onListener = true;
-                        break;
-                    }
-                }
-                if (onListener)
-                    freshPeerOnListener = true;
-            }
-            const uint64_t lastData = MAX(p.lastDataRxUs, p.lastDataTxUs);
-            if (!lastData || lastData > now || now - lastData > 2000000ULL)
-                continue;
-            if (onListener)
-                anyActiveOnListener = true;
-            else
-                anyActiveOffListener = true;
-        }
-        activeListenerTransfer = anyActiveOnListener && !anyActiveOffListener;
-    }
+    const bool activeListenerTransfer = listenerTransfer(ic, now, &freshPeerOnListener);
     // While actively transferring on the 5 GHz standing listener, skip ch 6 ROCs.
     // Once a peer is already tracked on our 5 GHz standing channel, throttle ch 6
     // coex ROCs to once every 5 s so single-radio MCC does not drop peer MIFs on ch 44.
@@ -2949,7 +2952,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             floorDiv((int64_t)searchFrom + lead - fRefUs, slot) + 1;
         for (int i = 0; i < 32; i++, k++) {
             uint16_t seq = (uint16_t)(fRefSeq + k * pm);
-            uint8_t chan = ownChannelAt(seq);
+            uint8_t chan = ownChannelAt(seq, now);
             const int64_t slotStart = fRefUs + k * slot;
             int64_t listenStart = slotStart, listenEnd = slotStart + slot;
             const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
@@ -2979,7 +2982,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             if (!peerWindow && !observedWindow) {
                 unsigned run = 1;
-                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm)) == chan)
+                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm), now) == chan)
                     run++;
                 listenEnd = slotStart + run * slot;
             }
