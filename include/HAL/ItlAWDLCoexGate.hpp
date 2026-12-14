@@ -64,7 +64,7 @@ struct PeerScheduleView {
 // number modulo 16 - and every calibration recorded there found it, so it is used until a
 // calibration or the peer's own frames contradict it.
 struct PeerCalibration {
-    uint32_t bins[kPeerSeqEntries];    // frames heard on our channel, by eaw % 16
+    uint32_t misses[kPeerSeqEntries];  // channel mismatches for each candidate rotation
     uint32_t binFrames;
     uint32_t checkedFrames, awayFrames;
     uint32_t lastAwayEntry;
@@ -80,7 +80,7 @@ struct PeerCalibration {
 
     void clearEvidence() {
         for (unsigned i = 0; i < kPeerSeqEntries; ++i)
-            bins[i] = 0;
+            misses[i] = 0;
         binFrames = checkedFrames = awayFrames = lastAwayEntry = 0;
         multipleAwayEntries = false;
     }
@@ -116,14 +116,15 @@ struct PeerCalibration {
             }
             // A single RX burst can distort timing. Require contradictions across entries.
             if (checkedFrames >= 200 && multipleAwayEntries && awayFrames * 10 > checkedFrames) {
-                if (calibrated)
+                if (calibrated) {
                     ++decalibrations;
-                else
+                    calibrated = false;
+                    clearEvidence();
+                } else {
+                    // Rejecting the zero-offset assumption does not invalidate the samples.
                     ++refutations;
-                calibrated = false;
+                }
                 refuted = true;
-                clearEvidence();
-                return;
             }
             if (checkedFrames >= 400) {
                 checkedFrames = awayFrames = 0;
@@ -135,27 +136,21 @@ struct PeerCalibration {
         if (!calibrated) {
             if (binFrames >= 4096)
                 clearEvidence();
-            ++bins[entry];
+            // A peer can be heard on both the discovery and data channels in one sequence.
+            for (unsigned r = 0; r < kPeerSeqEntries; ++r)
+                misses[r] += channels[(entry + r) % kPeerSeqEntries] != ourChannel;
             if (++binFrames >= kPeerCalibrateFrames)
-                calibrate(channels, ourChannel);
+                calibrate();
         }
     }
 
     // Picks the rotation where the fewest of the peer's frames fall in entries that say it is away,
     // only when there is an away entry to tell rotations apart and the best one is nearly clean.
-    void calibrate(const uint8_t *channels, uint8_t ourChannel) {
-        unsigned away = 0;
-        for (unsigned i = 0; i < kPeerSeqEntries; ++i)
-            away += channels[i] != ourChannel;
-        if (!away || away == kPeerSeqEntries)
-            return;
+    void calibrate() {
         uint32_t best = 0xffffffff, second = 0xffffffff;
         uint8_t bestOffset = 0;
         for (unsigned r = 0; r < kPeerSeqEntries; ++r) {
-            uint32_t inAway = 0;
-            for (unsigned s = 0; s < kPeerSeqEntries; ++s)
-                if (channels[(s + r) % kPeerSeqEntries] != ourChannel)
-                    inAway += bins[s];
+            const uint32_t inAway = misses[r];
             if (inAway < best) {
                 second = best;
                 best = inAway;
@@ -170,6 +165,7 @@ struct PeerCalibration {
         calibrated = true;
         refuted = false;
         ++calibrations;
+        multipleAwayEntries = false;
         checkedFrames = awayFrames = 0;
     }
 };

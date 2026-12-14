@@ -2243,11 +2243,7 @@ peerScheduleFresh(const PeerSchedule &peer, uint64_t us)
 unsigned AirportItlwmAWDLInterface::
 peerChannelAt(const PeerSchedule &peer, uint64_t us)
 {
-    if (!peer.hasChannels || !peer.slotUs || !peer.pm)
-        return 0;
-    const int64_t k = floorDiv((int64_t)us - peer.refUs, peer.slotUs);
-    const uint16_t seq = (uint16_t)(peer.refSeq + k * peer.pm);
-    return peer.channels[(seq / peer.pm) % 16];
+    return ItlAWDL::peerChannelAt(toScheduleView(peer), us);
 }
 
 AirportItlwmAWDLInterface::PeerSchedule &AirportItlwmAWDLInterface::
@@ -3074,17 +3070,17 @@ scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs)
         return;
     unsigned home = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
     unsigned forced = awListenChannelOverride();
+    const auto view = toScheduleView(peer);
     int64_t slot = peer.slotUs;
     uint64_t from = afterUs > now ? afterUs : now;
     int64_t k = floorDiv((int64_t)from + kListenLeadUs - peer.refUs, slot) + 1;
     for (int i = 0; i < 32; i++, k++) {
-        uint16_t seq = (uint16_t)(peer.refSeq + k * peer.pm);
-        unsigned chan = peer.channels[(seq / peer.pm) % 16];
+        unsigned chan = ItlAWDL::peerChannelForSlot(view, k);
         if (!chan || (chan == home && !awCanListenOnHome(ic, home)) || (forced && chan != forced))
             continue;
         // Stay for the whole run of slots on this channel, up to the dwell limit.
         unsigned run = 1;
-        while (run < 16 && peer.channels[((seq / peer.pm) + run) % 16] == chan)
+        while (run < 16 && ItlAWDL::peerChannelForSlot(view, k + run) == chan)
             run++;
         uint32_t dwell = (uint32_t)((run * slot + kListenLeadUs) / 1024);
         if (dwell > fListenDwellTU)
