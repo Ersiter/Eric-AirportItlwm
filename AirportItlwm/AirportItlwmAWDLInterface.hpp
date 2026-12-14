@@ -530,6 +530,13 @@ private:
     template <typename Arg>
     bool withAWDLGate(Arg *d, IOReturn (AirportItlwmAWDLInterface::*method)(Arg *), IOReturn *result);
     uint64_t fCallCount;
+#ifdef DEBUG
+    void sampleTxProgress(const ieee80211com *ic, uint64_t now);
+    struct {
+        uint64_t second, sent;
+        uint32_t acked, received, failed, next;
+    } fTxProgress;
+#endif
 };
 
 #endif /* ITL_AWDL_TARGET */

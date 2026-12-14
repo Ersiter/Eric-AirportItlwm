@@ -92,6 +92,17 @@ def summarize_zip(path, show_timeline=False, window=None):
                 print(f"  {k:28s}: {int(bv):8d} -> {int(av):8d} (d={int(av)-int(bv):+d})")
             else:
                 print(f"  {k:28s}: {av[:120]}")
+        if show_timeline:
+            samples = []
+            for key, value in a.items():
+                if key.startswith("AWDLTxSample") and b.get(key) != value:
+                    match = re.search(r"\bus=(\d+)", value)
+                    if match:
+                        samples.append((int(match[1]), value.strip('"')))
+            if samples:
+                print("  --- AWDL TX samples (uptime us, queue depth and cumulative counters) ---")
+                for _, sample in sorted(samples):
+                    print(f"    {sample}")
         if "live.txt" in names:
             live = z.read("live.txt").decode("utf-8", "replace")
             s00_07, s08_15, all_rows, last_afs, counts = parse_live(live)

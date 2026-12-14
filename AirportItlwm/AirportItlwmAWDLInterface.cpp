@@ -1534,6 +1534,37 @@ closeAW()
     fInAW = false;
 }
 
+#ifdef DEBUG
+// Like ForbiddenItlwm's awdlRxSeconds, retain the last 30 active seconds.
+// Store totals so a gap in sampling never looks like a second with no traffic.
+void AirportItlwmAWDLInterface::
+sampleTxProgress(const ieee80211com *ic, uint64_t now)
+{
+    const uint64_t second = now / 1000000;
+    auto &last = fTxProgress;
+    if (second == last.second || !dataPlaneActive())
+        return;
+    last.second = second;
+    const unsigned pending = fDataPlane->txCount();
+    if (!pending && last.sent == fDataTx && last.acked == ic->ic_awdl_tx_uc_data &&
+        last.received == ic->ic_awdl_rx_uc_data && last.failed == ic->ic_awdl_tx_fail)
+        return;
+    last.sent = fDataTx;
+    last.acked = ic->ic_awdl_tx_uc_data;
+    last.received = ic->ic_awdl_rx_uc_data;
+    last.failed = ic->ic_awdl_tx_fail;
+    constexpr unsigned history = 30;
+    char name[32], sample[256];
+    snprintf(name, sizeof(name), "AWDLTxSample%02u", last.next++ % history);
+    snprintf(sample, sizeof(sample),
+        "us=%llu ch=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu",
+        now, ic->ic_awdl_listener_chan, ic->ic_awdl_peer_channel_slots[1], pending,
+        fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
+        ic->ic_awdl_tx_busy, fCoexGateHolds);
+    setProperty(name, sample);
+}
+#endif
+
 void AirportItlwmAWDLInterface::
 postAWEvents()
 {
@@ -1584,6 +1615,9 @@ postAWEvents()
     // there: sanityCheckAWStart counts the skipped slots and only complains
     // about skipped slots that have a channel.
     const ieee80211com *ic = fController->fHalService->get80211Controller();
+#ifdef DEBUG
+    sampleTxProgress(ic, now);
+#endif
     if (ic->ic_awdl_home_chan && ic->ic_awdl_listener_chan != ic->ic_awdl_home_chan) {
         if (!fListenAlignedActive && awListenAllowed())
             scheduleAlignedListen(now);
@@ -5192,6 +5226,9 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fSyncState = 0;
     fAwdlTrafficMask = 0;
     fCallCount = 0;
+#ifdef DEBUG
+    fTxProgress = {};
+#endif
     fRxAF = 0;
     fRxAFDropped = 0;
     fRxGroupSync = 0;
