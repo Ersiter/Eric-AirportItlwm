@@ -48,7 +48,7 @@ public:
     void txKeep(unsigned index, unsigned to);
     unsigned txRepeatCount(unsigned index) const;
     void txRepeatAfter(unsigned index, uint64_t dueUs);
-    void txResize(unsigned count) { fCount = count; }
+    void txFinishPass(unsigned processed, unsigned kept);
     uint64_t txDropFull() const { return fTxDropFull; }
     uint64_t txQueued() const { return fTxQueued; }
 
@@ -86,7 +86,14 @@ private:
     IOSkywalkPacketQueue *fTxComplete;
     IOSkywalkPacketQueue *fRxSubmit;
     IOSkywalkPacketQueue *fRxComplete;
-    TxFrame *fRing;
+    struct TxRing {
+        uint16_t order[kTxRingLen];
+        TxFrame frames[kTxRingLen];
+    };
+    TxRing *fRing;
+    TxFrame &txSlot(unsigned index) const {
+        return fRing->frames[fRing->order[(fHead + index) % kTxRingLen]];
+    }
     unsigned fHead;
     unsigned fCount;
     uint64_t fTxDropFull;

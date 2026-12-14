@@ -3459,6 +3459,7 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         return;
     }
     that->fTxPollUs = 0;
+    const auto previousMgmt = that->fTxPSF + that->fTxMI + that->fTxRefused;
     if (that->fTxPending & kTxPendingBA) {
         if (ic->ic_awdl_service_ba && ic->ic_awdl_service_ba(ic) &&
             now + 1024 < that->fTxEndUs)
@@ -3560,7 +3561,8 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
             that->fTxPending &= ~kTxPendingData;
     }
     that->scheduleTxTimer();
-    if (((that->fTxPSF + that->fTxMI + that->fTxRefused) & 0x1f) <= 1) {
+    const auto currentMgmt = that->fTxPSF + that->fTxMI + that->fTxRefused;
+    if (currentMgmt != previousMgmt && (currentMgmt & 0x1f) <= 1) {
         that->publishTxState();
         that->publishCoexGateState();
     }
@@ -4280,6 +4282,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         if (awdlDataTransient(err)) {
             // Channel mismatches wait for a window boundary. Queue pressure can clear sooner.
             retryAt = MIN(retryAt, frameRetryAt);
+            if (sky && backpressure) {
+                fDataPlane->txFinishPass(i, kept);
+                return;
+            }
             const unsigned target = kept++;
             keepAt(i, target);
             if (!sky && target != i)
@@ -4334,7 +4340,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         }
     }
     if (sky)
-        fDataPlane->txResize(kept);
+        fDataPlane->txFinishPass(count, kept);
     else
         fLowLatencyDataQCount = kept;
 }

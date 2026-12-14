@@ -249,7 +249,7 @@ stop()
         reinterpret_cast<ItlSkywalkQueueView *>(fTxSubmit)->disable();
     release();
     if (fRing) {
-        IOFree(fRing, sizeof(TxFrame) * kTxRingLen);
+        IOFree(fRing, sizeof(TxRing));
         fRing = nullptr;
     }
     fHead = fCount = 0;
@@ -335,18 +335,20 @@ pushTx(const uint8_t *frame, size_t length, uint64_t nowUs)
     if (!fActive || !frame || length < 14 || length > kTxFrameMax)
         return false;
     if (!fRing) {
-        fRing = (TxFrame *)IOMalloc(sizeof(TxFrame) * kTxRingLen);
+        fRing = static_cast<TxRing *>(IOMalloc(sizeof(TxRing)));
         if (!fRing) {
             snprintf(fReason, sizeof(fReason), "ring allocate");
             return false;
         }
+        for (unsigned i = 0; i < kTxRingLen; ++i)
+            fRing->order[i] = i;
         fHead = fCount = 0;
     }
     if (fCount >= kTxRingLen) {
         fTxDropFull++;
         return false;
     }
-    TxFrame &slot = fRing[(fHead + fCount) % kTxRingLen];
+    TxFrame &slot = txSlot(fCount);
     slot.length = (uint32_t)length;
     slot.repeatCount = 0;
     slot.queuedUs = nowUs;
@@ -361,7 +363,7 @@ txFrameAt(unsigned index, size_t &length, uint64_t &queuedUs) const
 {
     if (!fRing || index >= fCount)
         return nullptr;
-    const TxFrame &slot = fRing[(fHead + index) % kTxRingLen];
+    const TxFrame &slot = txSlot(index);
     length = slot.length;
     queuedUs = slot.queuedUs;
     return slot.data;
@@ -372,13 +374,35 @@ txKeep(unsigned index, unsigned to)
 {
     if (!fRing || index >= fCount || to >= fCount || index == to)
         return;
-    fRing[(fHead + to) % kTxRingLen] = fRing[(fHead + index) % kTxRingLen];
+    auto &src = fRing->order[(fHead + index) % kTxRingLen];
+    auto &dst = fRing->order[(fHead + to) % kTxRingLen];
+    const auto tmp = src;
+    src = dst;
+    dst = tmp;
+}
+
+void AirportItlwmAWDLPlane::
+txFinishPass(unsigned processed, unsigned kept)
+{
+    // Held frames are compacted at the front. On backpressure move only their
+    // indices just before the untouched tail, then advance past consumed slots.
+    const unsigned consumed = processed - kept;
+    if (!consumed)
+        return;
+    if (processed < fCount) {
+        while (kept) {
+            --kept;
+            txKeep(kept, consumed + kept);
+        }
+        fHead = (fHead + consumed) % kTxRingLen;
+    }
+    fCount -= consumed;
 }
 
 unsigned AirportItlwmAWDLPlane::
 txRepeatCount(unsigned index) const
 {
-    return fRing && index < fCount ? fRing[(fHead + index) % kTxRingLen].repeatCount : 0;
+    return fRing && index < fCount ? txSlot(index).repeatCount : 0;
 }
 
 void AirportItlwmAWDLPlane::
@@ -386,7 +410,7 @@ txRepeatAfter(unsigned index, uint64_t dueUs)
 {
     if (!fRing || index >= fCount)
         return;
-    TxFrame &frame = fRing[(fHead + index) % kTxRingLen];
+    TxFrame &frame = txSlot(index);
     frame.repeatCount++;
     frame.queuedUs = dueUs;
 }
