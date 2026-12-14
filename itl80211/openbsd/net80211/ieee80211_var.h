@@ -768,6 +768,8 @@ struct ieee80211com {
     uint32_t        ic_awdl_ba_resp_sent;
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
     uint8_t         ic_awdl_local_channel_slots[3]; /* same channels, in the native sequence */
+    uint16_t        ic_awdl_local_cycle_tu;
+    uint16_t        ic_awdl_peer_cycle_tu; /* zero without a fresh selected schedule */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);
@@ -824,8 +826,8 @@ struct ieee80211com {
     uint32_t        ic_awdl_fw_mc_awdl[4];
     uint32_t        ic_awdl_mc_variant_roc[4];
     /*
-     * Set by the AWDL interface while an AWDL peer is active (seen in the
-     * last 30 s). The P2P MAC only accepts data frames (IN_PROMISC) then,
+     * Also set during initial discovery, before any peer is known.
+     * The P2P MAC only accepts data frames (IN_PROMISC) then,
      * since Intel firmware has no AWDL interface type that filters by BSSID.
      */
     int             ic_awdl_want_data;

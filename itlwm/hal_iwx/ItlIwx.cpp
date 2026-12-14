@@ -135,9 +135,6 @@
 #include "ItlIwxAWDLInternal.hpp"
 
 #ifdef AIRPORT_WCL
-// Cold discovery on 6, handover to 44 and a peer that visits 44 just once per sequence.
-static constexpr uint64_t kIWXAWDLDiscoveryUs = 4ULL * 16 * 64 * IEEE80211_DUR_TU;
-
 static bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
 {
     if (ic->ic_wcl_scan_ssid_length)
@@ -15378,7 +15375,8 @@ iwx_newstate_task(void *psc)
                 const bool transferHold = !ic->ic_wcl_join_requested &&
                     iwx_awdl_transfer_active(sc, scanNow);
                 const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
-                const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume;
+                const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume &&
+                    (!ic->ic_wcl_scan_requested || ic->ic_awdl_peer_cycle_tu);
                 if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
                     (transferHold || discoveryHold)) {
                     if (transferHold && !discoveryHold)
@@ -15514,16 +15512,20 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_join_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     } else if (ic->ic_wcl_scan_requested) {
-        // Only defer the request. A running firmware scan still owns the radio.
-        const bool yield = sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_SCAN &&
+        // A wildcard request can yield one advertised sequence to a known peer.
+        // The initial hunt alone must not delay a user scan.
+        const uint16_t peerCycle = ic->ic_awdl_peer_cycle_tu;
+        const bool protectPeer = peerCycle && sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_SCAN &&
             iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() && ic->ic_awdl_want_data &&
             iwx_awdl_wildcard_scan(ic);
-        if (!yield) {
+        if (!protectPeer) {
             __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
-        } else if (!__atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED)) {
-            // A replacement request inherits the deadline. The watchdog retries the task directly.
-            __atomic_store_n(&sc->sc_awdl_scan_resume_us,
-                iwx_uptime_us() + kIWXAWDLDiscoveryUs, __ATOMIC_RELAXED);
+        } else {
+            // A replacement can shorten a cold-search deadline, never extend it.
+            const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
+            const uint64_t peerEnd = iwx_uptime_us() + peerCycle * IEEE80211_DUR_TU;
+            if (!resume || peerEnd < resume)
+                __atomic_store_n(&sc->sc_awdl_scan_resume_us, peerEnd, __ATOMIC_RELAXED);
         }
     }
 #endif
@@ -15884,11 +15886,13 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         return;
     }
 #ifdef AIRPORT_WCL
-    if (iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
+    // Between automatic scans a cold listener gets one local sequence to find a peer.
+    const uint16_t cycle = ic->ic_awdl_peer_cycle_tu ?: ic->ic_awdl_local_cycle_tu;
+    if (cycle && iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
         ic->ic_awdl_want_data && !ic->ic_wcl_join_requested &&
         !ic->ic_wcl_scan_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
-            iwx_uptime_us() + (sc->sc_use_mld_api ? kIWXAWDLDiscoveryUs : 2000000ULL), __ATOMIC_RELAXED);
+            iwx_uptime_us() + cycle * IEEE80211_DUR_TU, __ATOMIC_RELAXED);
         iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);
         IC2IFP(ic)->if_timer = 1;
     }

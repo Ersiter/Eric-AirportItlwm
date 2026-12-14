@@ -965,7 +965,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (ic->ic_wcl_scan_requested) {
         const uint64_t gateNow = iwx_uptime_us();
         const bool discovery = sc->sc_use_mld_api && !sc->sc_scan_active &&
-            iwx_awdl_standalone_roc(sc) && ic->ic_awdl_want_data &&
+            iwx_awdl_standalone_roc(sc) && ic->ic_awdl_want_data && ic->ic_awdl_peer_cycle_tu &&
             gateNow < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
         const bool active = iwx_awdl_listener_is_up(sc) &&
             (iwx_awdl_transfer_active(sc, gateNow) ||

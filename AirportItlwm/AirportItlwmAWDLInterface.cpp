@@ -1291,6 +1291,7 @@ stopAWTimeline(bool stopRadio)
     if (fController) {
         if (ieee80211com *ic = fController->fHalService->get80211Controller()) {
             ic->ic_awdl_want_data = 0;
+            ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
             if (stopRadio && ic->ic_awdl_stop)
@@ -2473,6 +2474,10 @@ void AirportItlwmAWDLInterface::
 updatePeerChannels(ieee80211com *ic, uint64_t now) const
 {
     const auto *peer = preferredPeerSchedule(now);
+    ic->ic_awdl_peer_cycle_tu = peer ?
+        (peer->slotUs / IEEE80211_DUR_TU) * nitems(peer->channels) : 0;
+    ic->ic_awdl_local_cycle_tu = fChanSeqValid ?
+        (slotUs() / IEEE80211_DUR_TU) * fChanSeq[kChanSeqCount] : 0;
     auto &slots = ic->ic_awdl_peer_channel_slots;
     memset(slots, 0, sizeof(slots));
     const auto count = [](auto &slots, uint8_t channel) {
@@ -3161,8 +3166,10 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                 dwell = MIN(dwell, homeTU);
             const uint64_t dwellEnd = now + (uint64_t)dwell * 1024;
             const uint8_t previousListener = ic->ic_awdl_listener_chan;
+            // A queued offline scan may be yielding to this very listener. Let the
+            // HAL arbitrate it against the firmware scan state, including during refit.
             const bool scanYield = !previousListener &&
-                (ic->ic_wcl_scan_requested || (ic->ic_flags & IEEE80211_F_BGSCAN));
+                ((associated && ic->ic_wcl_scan_requested) || (ic->ic_flags & IEEE80211_F_BGSCAN));
             const int err = scanYield ? EBUSY : that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
                 that->fListenNextEndUs != end || that->fListenNextChan != chan ||
