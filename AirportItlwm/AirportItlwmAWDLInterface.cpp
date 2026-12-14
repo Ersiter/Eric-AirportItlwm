@@ -2458,6 +2458,13 @@ preferredPeerSchedule(uint64_t now) const
         if (observedPeerChannel(now, address))
             return nullptr;
     }
+    // Until there is a directed request, follow the same peer as the AW clock.
+    if (!isSyncMaster()) {
+        if (const auto *parent = findPeerSchedule(fSyncParent.octet, now))
+            return parent;
+        if (const auto *master = findPeerSchedule(fSyncMaster.octet, now))
+            return master;
+    }
     const auto &peer = fPeers[fListenPeer];
     return peerScheduleFresh(peer, now) ? &peer : nullptr;
 }
@@ -2662,7 +2669,7 @@ channelSequenceIndex(uint16_t seq) const
 }
 
 bool AirportItlwmAWDLInterface::
-listenerTransfer(const ieee80211com *ic, uint64_t now, bool *freshPeer) const
+listenerTransfer(const ieee80211com *ic, uint64_t now) const
 {
     const auto listener = ic->ic_awdl_listener_chan;
     if (!listener || !ic->ic_awdl_listener_rx_chan || ic->ic_awdl_listener_rx_chan == listener)
@@ -2672,13 +2679,10 @@ listenerTransfer(const ieee80211com *ic, uint64_t now, bool *freshPeer) const
     for (const auto &p : fPeers) {
         if (!p.seenUs && !p.observedUs)
             continue;
-        const bool here = peerScheduleFresh(p, now) && memchr(p.channels, listener, sizeof(p.channels));
-        if (here && freshPeer)
-            *freshPeer = true;
         const uint64_t last = MAX(p.lastDataRxUs, p.lastDataTxUs);
         if (!last || last > now || now - last > kPeerCacheActiveUs)
             continue;
-        if (here)
+        if (peerScheduleFresh(p, now) && memchr(p.channels, listener, sizeof(p.channels)))
             active = true;
         else
             other = true;
@@ -2932,15 +2936,14 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
-    bool freshPeerOnListener = false;
-    const bool activeListenerTransfer = listenerTransfer(ic, now, &freshPeerOnListener);
-    // While actively transferring on the 5 GHz standing listener, skip ch 6 ROCs.
-    // Once a peer is already tracked on our 5 GHz standing channel, throttle ch 6
-    // coex ROCs to once every 5 s so single-radio MCC does not drop peer MIFs on ch 44.
+    // A bystander listing 44 does not mean the selected phone has followed us there.
+    // Without an infrastructure link, keep every discovery rendezvous until data flows.
+    const bool throttleDiscovery = associated && listener && rxChannel && listener != rxChannel &&
+        peer && memchr(peer->channels, listener, sizeof(peer->channels));
     constexpr uint64_t kCoexCh6KnownPeerIntervalUs = 5000000ULL;
     const bool ch6RecentlyVisited = fLastRxChanListenUs && now >= fLastRxChanListenUs &&
         (now - fLastRxChanListenUs) < kCoexCh6KnownPeerIntervalUs;
-    const bool skipRxChannel = activeListenerTransfer || (freshPeerOnListener && ch6RecentlyVisited);
+    const bool skipRxChannel = listenerTransfer(ic, now) || (throttleDiscovery && ch6RecentlyVisited);
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
