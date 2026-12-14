@@ -539,6 +539,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             if (fNativePeerCache)
                 notePeerCacheData(peerAddr, rxNowUs);
         }
+        // Wake queued replies only after the new unicast observation is visible.
+        notePeer(ethernetHeader + IEEE80211_ADDR_LEN);
         mbuf_freem(frame);
         if (!submitted)
             publishDataState();
@@ -613,8 +615,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
                 mbuf_pkthdr_setlen(sub, sizeof(eh) + payload);
                 if (inputIf)
                     mbuf_pkthdr_setrcvif(sub, inputIf);
-                notePeer(eh + 6);
-                if (!lowLatency) {
+                if (lowLatency) {
+                    notePeer(eh + 6);
+                } else {
                     deliveredAWDL = true;
                     fDataRx++;
                     fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
@@ -699,7 +702,6 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     }
     uint8_t ethType[2] = { ad[6], ad[7] };
     uint8_t dst[6], src[6];
-    notePeer(wh->i_addr2);
     memcpy(dst, wh->i_addr1, 6);
     memcpy(src, wh->i_addr2, 6);
 
@@ -2143,11 +2145,8 @@ static const uint64_t kCoexHuntGapUs = 1000000;
 // until Wi-Fi was restarted (tester report, 2026-11-20).
 static const int64_t kHuntLateGapUs = 1500000;
 static const uint64_t kPeerReplaceUs = 10000000;
-// Data goes out when the peer is on the channel and there is time to finish, not at the first instant a prediction
-// says so: a frame from the peer in the last 4 TU shows it is here, 12 TU must remain before it (or our dwell)
-// leaves, and a predicted slot start is trusted only after 3 TU.
-// Aligned with ForbiddenItlwm (kPeerPauseEarlyUS=3ms, kPeerResumeLateUS=1ms) and RTLAirLink (3 TU guard, 16 TU active RX):
-// 6 TU leaves room for bulk A-MSDU/BA completion without starving 128 TU windows; 3 TU for short ACKs/control.
+// RTLAirLink's OWLY_LINK_RECENT_ACTION_US is 4 TU. A confirmed data slot
+// can use a full AW of RX history, with separate margins for bulk and control.
 static const uint64_t kPeerHeardUs = 4 * 1024;
 static const uint64_t kPeerDataHeardUs = 16 * 1024;
 static const uint64_t kDataMarginUs = 6 * 1024;
@@ -2335,32 +2334,32 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             *reasonOut = ItlAWDL::SendGateReason::Away;
         return end;
     }
+    const auto *peer = group ? nullptr : findPeerSchedule(address, now);
     if (!group) {
-        const auto *sched = findPeerSchedule(address, now);
-        const uint8_t nextChan = sched && sched->slotUs && sched->pm ?
-            peerChannelAt(*sched, now + marginUs) : 0;
-        const bool leavingSoon = sched && sched->slotUs && sched->pm && nextChan != chan;
-        const bool unspecifiedSlot = sched && sched->slotUs && sched->pm &&
-            peerChannelAt(*sched, now) == 0;
-        // Align with RTLAirLink (owly_native_link.c:405-408): if the peer just sent us
-        // unicast data/ACKs on this channel within the current AW (16 TU), allow TX
-        // while staying on this channel or in an unspecified (0) slot, but never leak
-        // frames across a boundary where the peer explicitly advertises another channel (149/6).
-        if (!leavingSoon || (unspecifiedSlot && (nextChan == chan || nextChan == 0))) {
-            for (const auto &peer : fPeers) {
-                const uint8_t dataChan = peer.lastDataRxChan ? peer.lastDataRxChan : peer.observedChannel;
-                if (IEEE80211_ADDR_EQ(&peer.mac, address) && dataChan == chan &&
-                    peer.lastDataRxUs && peer.lastDataRxUs <= now &&
-                    now - peer.lastDataRxUs <= kPeerDataHeardUs)
-                    return now;
-            }
+        const bool clocked = peer && peer->slotUs && peer->pm;
+        const unsigned current = clocked ? peerChannelAt(*peer, now) : 0;
+        const unsigned next = clocked ? peerChannelAt(*peer, now + marginUs) : 0;
+        if (clocked && !current && peer->lastDataRxChan == chan &&
+            peer->lastDataRxUs && peer->lastDataRxUs <= now) {
+            // RTLAirLink shared_slot_open: a tail ACK from the preceding slot cannot
+            // open an unspecified slot. Require fresh unicast inside this slot.
+            const int64_t delta = int64_t(now) - peer->refUs;
+            const uint64_t elapsed = delta - floorDiv(delta, peer->slotUs) * peer->slotUs;
+            const uint64_t age = now - peer->lastDataRxUs;
+            if (age <= kPeerHeardUs && elapsed >= age + kPeerHeardUs &&
+                (elapsed + marginUs < peer->slotUs || next == chan))
+                return now;
         }
-        // A recently received non-data frame (Action/MIF) can bridge a missing or stale
-        // schedule, but must not launch a packet when a fresh schedule shows the peer leaving.
-        if (!leavingSoon) {
-            for (const auto &peer : fPeers) {
-                if (IEEE80211_ADDR_EQ(&peer.mac, address) && peer.observedChannel == chan &&
-                    peer.observedUs && peer.observedUs <= now && now - peer.observedUs <= kPeerHeardUs)
+        if (!clocked || (current == chan && next == chan)) {
+            for (const auto &record : fPeers) {
+                if (!IEEE80211_ADDR_EQ(&record.mac, address))
+                    continue;
+                const uint8_t dataChan = record.lastDataRxChan ? record.lastDataRxChan : record.observedChannel;
+                if (dataChan == chan && record.lastDataRxUs && record.lastDataRxUs <= now &&
+                    now - record.lastDataRxUs <= kPeerDataHeardUs)
+                    return now;
+                if (record.observedChannel == chan && record.observedUs &&
+                    record.observedUs <= now && now - record.observedUs <= kPeerHeardUs)
                     return now;
             }
         }
@@ -2410,7 +2409,6 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
 
-    const auto *peer = findPeerSchedule(address, now);
     if (!peer) {
         if (shortFrame) {
             if (reasonOut)
