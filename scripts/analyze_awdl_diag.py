@@ -29,6 +29,8 @@ KEY_PROPS = [
     "AirportItlwm-TxPoolSlots", "AWDLRtgActive", "AWDLBuildCheck", "AWDLCdbSeparateLmac",
     "SoftAPCreateStatus", "SoftAPState", "SoftAPSetupError", "SoftAPChannel", "SoftAPBandwidth",
     "SoftAPStationCount", "SoftAPPlaneError",
+    "BlueToolReservedStatusEvents", "BlueToolReservedStatusOpcode",
+    "BlueToolScanRequests", "BlueToolScanCompletions",
 ]
 
 
@@ -36,7 +38,7 @@ def parse_props(text):
     out = {}
     for m in re.finditer(r'"([A-Za-z0-9_-]+)" = (.+)$', text, re.M):
         k = m.group(1)
-        if k.startswith(("AWDL", "WCL", "AirportItlwm-", "SoftAP")):
+        if k.startswith(("AWDL", "WCL", "AirportItlwm-", "SoftAP", "BlueTool")):
             out[k] = m.group(2).strip()
     return out
 
@@ -68,6 +70,10 @@ def parse_live(text):
                     elif last_slot == 0:
                         s08_15.append((tx, rx))
     counts = {
+        "ble_scan_started": text.count("Starting passive scan"),
+        "ble_waiting": text.count("Waiting for scan state to settle"),
+        "ble_found_logs": text.count("BLE device found:"),
+        "needs_clink": text.count("NeedsCLink device found:"),
         "quic_pto": len(re.findall(r"quic_migration_pto_event", text)),
         "stop_sending": len(re.findall(r"STOP_SENDING", text)),
         "airdrop_ok": len(re.findall(r"FileTransferSucceeded", text)),
@@ -107,6 +113,13 @@ def summarize_zip(path, show_timeline=False, window=None):
                 print("  --- AWDL TX samples (uptime us, queue depth and cumulative counters) ---")
                 for _, sample in sorted(samples):
                     print(f"    {sample}")
+        if "bluetooth-scan.txt" in names:
+            scan = z.read("bluetooth-scan.txt").decode("utf-8", "replace")
+            for label, pattern in (("last HCI timeout", "HCI expected event.*timedout"),
+                                   ("last BLE transition", "Scan state change:")):
+                rows = [line for line in scan.splitlines() if re.search(pattern, line)]
+                if rows:
+                    print(f"  {label:28s}: {rows[-1]}")
         if "live.txt" in names:
             live = z.read("live.txt").decode("utf-8", "replace")
             s00_07, s08_15, all_rows, last_afs, counts = parse_live(live)

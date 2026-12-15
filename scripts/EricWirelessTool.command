@@ -234,7 +234,7 @@ run_health_check() {
         *" -btlfxoff "*|*" -btlfxnointel "*) printf '  %s BlueToolFixup Intel patches disabled by boot-args\n' "$warn" ;;
     esac
 
-    root_props="$(/usr/sbin/ioreg -rd1 -c IORegistryEntry 2>/dev/null | /usr/bin/grep -E '"BlueTool(AdvAddressHook|LocalKeys|IrkPatches|IrkPipeHooks|IrkAdds)"' | /usr/bin/sed 's/^[[:space:]]*/    /')"
+    root_props="$(/usr/sbin/ioreg -rd1 -c IORegistryEntry 2>/dev/null | /usr/bin/grep -E '"BlueTool(AdvAddressHook|LocalKeys|IrkPatches|IrkPipeHooks|IrkAdds|ReservedStatusEvents|ReservedStatusOpcode|ScanRequests|ScanCompletions)"' | /usr/bin/sed 's/^[[:space:]]*/    /')"
     if [ -n "$root_props" ]; then
         printf '  %s BlueToolFixup runtime counters:\n%s%s%s\n' "$ok" "$C_DIM" "$root_props" "$C_RST"
     fi
@@ -1807,6 +1807,12 @@ if [ "$focus" != bluetooth ]; then
     /usr/sbin/ioreg -p IOService -l -w 0 2>/dev/null |
         /usr/bin/grep -aE '"AirportItlwm-(Hotspot(Tx|Rx149)|AssocTx)"[[:space:]]*=' > "$work/hotspot-frames.txt"
 fi
+
+# A stalled BLE scan can predate recording. Keep the last transition and
+# command errors without collecting advertisements or device identifiers.
+scan_predicate='process == "bluetoothd" AND ((category == "Server.LE.Scan" AND eventMessage CONTAINS "Scan state change:") OR (category == "Stack.HCI" AND (eventMessage CONTAINS "Command Status, orphan event" OR eventMessage CONTAINS "HCI expected event")))'
+deadline 15 /usr/bin/log show --last boot --style compact --predicate "$scan_predicate" 2>&1 |
+    /usr/bin/awk '/Scan state change:/ { last=$0; next } /orphan event|HCI expected event/ { print } END { if (last) print last }' > "$work/bluetooth-scan.txt"
 
 patch_predicate='eventMessage CONTAINS[c] "[advsets]" OR eventMessage CONTAINS[c] "[runtime]" OR eventMessage CONTAINS[c] "[irklist]" OR eventMessage CONTAINS[c] "[localkeys]" OR eventMessage CONTAINS[c] "[spatial]" OR eventMessage CONTAINS[c] "[a2dpcheck]" OR eventMessage CONTAINS[c] "[pagein]" OR eventMessage CONTAINS[c] "BlueToolFixup" OR eventMessage CONTAINS[c] "enableExtendedAdvertising" OR eventMessage CONTAINS[c] "support for extended scans"'
 bounded deadline 15 /usr/bin/log show --last boot --info --style compact --predicate "$patch_predicate" > "$work/patches.txt" 2>&1
