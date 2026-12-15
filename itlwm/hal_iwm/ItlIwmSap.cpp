@@ -269,72 +269,10 @@ ItlIwm::iwm_sap_channel(struct iwm_softc *sc, uint8_t requested)
 int
 ItlIwm::iwm_sap_update_quota(struct iwm_softc *sc)
 {
-    struct iwm_time_quota_cmd_v1 cmd = {};
-    int colors[IWM_MAX_BINDINGS] = {-1, -1, -1, -1};
-    int interfaces[IWM_MAX_BINDINGS] = {};
-
-    auto addPhy = [&](struct iwm_phy_ctxt *phy, bool active) {
-        if (!phy || phy->id >= IWM_MAX_BINDINGS)
-            return;
-        colors[phy->id] = phy->color;
-        if (active)
-            interfaces[phy->id] = 1;
-    };
-    auto *mainBss = reinterpret_cast<struct iwm_node *>(sc->sc_ic.ic_bss);
-    if (mainBss)
-        addPhy(mainBss->in_phyctxt,
-            sc->sc_ic.ic_state == IEEE80211_S_RUN);
-    if (sc->sc_awdl_binding_up && sc->sc_awdl_node)
-        addPhy(sc->sc_awdl_node->in_phyctxt, sc->sc_awdl_listener_up != 0);
-    if (sc->sc_sap.active || sc->sc_sap.stack)
-        addPhy(&sc->sc_sap.phy, sc->sc_sap.active);
-
-    unsigned active = 0;
-    for (unsigned i = 0; i < IWM_MAX_BINDINGS; i++) {
-        cmd.quotas[i].id_and_color = htole32(IWM_FW_CTXT_INVALID);
-        active += interfaces[i];
-    }
-    const unsigned quota = active ? IWM_MAX_QUOTA / active : 0;
-    const unsigned remainder = active ? IWM_MAX_QUOTA % active : 0;
-    unsigned index = 0;
-    for (unsigned i = 0; i < IWM_MAX_BINDINGS; i++) {
-        if (colors[i] < 0)
-            continue;
-        cmd.quotas[index].id_and_color =
-            htole32(IWM_FW_CMD_ID_AND_COLOR(i, colors[i]));
-        cmd.quotas[index].quota =
-            htole32(interfaces[i] ? quota * interfaces[i] : 0);
-        cmd.quotas[index].max_duration = 0;
-        index++;
-    }
-    if (index)
-        cmd.quotas[0].quota =
-            htole32(le32toh(cmd.quotas[0].quota) + remainder);
-
-    if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY)) {
-        struct iwm_time_quota_cmd cmdV2 = {};
-        for (unsigned i = 0; i < IWM_MAX_BINDINGS; i++) {
-            cmdV2.quotas[i].id_and_color = cmd.quotas[i].id_and_color;
-            cmdV2.quotas[i].quota = cmd.quotas[i].quota;
-            cmdV2.quotas[i].max_duration = cmd.quotas[i].max_duration;
-        }
-        if (sc->sc_awdl_low_latency && sc->sc_awdl_listener_up &&
-            sc->sc_awdl_node && sc->sc_awdl_node->in_phyctxt) {
-            const uint32_t binding = htole32(IWM_FW_CMD_ID_AND_COLOR(
-                sc->sc_awdl_node->in_phyctxt->id,
-                sc->sc_awdl_node->in_phyctxt->color));
-            for (auto &quota : cmdV2.quotas) {
-                if (quota.id_and_color == binding) {
-                    quota.low_latency = htole32(IWM_QUOTA_LOW_LATENCY_TX |
-                        IWM_QUOTA_LOW_LATENCY_RX);
-                    break;
-                }
-            }
-        }
-        return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0,
-            sizeof(cmdV2), &cmdV2);
-    }
-    return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0, sizeof(cmd), &cmd);
+    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
+        return 0;
+    return iwm_update_quotas(sc, reinterpret_cast<struct iwm_node *>(sc->sc_ic.ic_bss),
+        sc->sc_ic.ic_state == IEEE80211_S_RUN);
 }
 
 int

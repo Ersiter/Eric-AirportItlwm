@@ -13346,7 +13346,12 @@ iwx_update_quotas(struct iwx_softc *sc, struct iwx_node *in, int running)
         if (running)
             n_ifs[id] = 1;
     }
-    
+    if (sc->sc_sap.stack && sc->sc_sap.phy.channel) {
+        id = sc->sc_sap.phy.id;
+        colors[id] = sc->sc_sap.phy.color;
+        n_ifs[id] = sc->sc_sap.active ? 1 : 0;
+    }
+
     /*
      * The FW's scheduling session consists of
      * IWX_MAX_QUOTA fragments. Divide these fragments

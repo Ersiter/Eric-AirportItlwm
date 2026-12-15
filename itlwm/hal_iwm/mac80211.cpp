@@ -2339,15 +2339,12 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (sc->sc_awdl_listener_up)
             n_ifs[id] = 1;
     }
-    if (sc->sc_sap.active && sc->sc_sap.phy.channel) {
+    if (sc->sc_sap.stack && sc->sc_sap.phy.channel) {
         id = sc->sc_sap.phy.id;
-        if (id < IWM_MAX_BINDINGS) {
-            colors[id] = sc->sc_sap.phy.color;
-            n_ifs[id] = 1;
-        }
+        colors[id] = sc->sc_sap.phy.color;
+        n_ifs[id] = sc->sc_sap.active ? 1 : 0;
     }
 
-    
     /*
      * The FW's scheduling session consists of
      * IWM_MAX_QUOTA fragments. Divide these fragments

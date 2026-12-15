@@ -329,39 +329,10 @@ ItlIwx::iwx_sap_channel(struct iwx_softc *sc, uint8_t requested)
 int
 ItlIwx::iwx_sap_update_quota(struct iwx_softc *sc)
 {
-    struct iwx_time_quota_cmd cmd = {};
-    const uint8_t sapPhy = sc->sc_sap.phy_id;
-    uint8_t phys[IWX_MAX_BINDINGS];
-    bool present[IWX_MAX_BINDINGS] = {};
-    unsigned count = 0;
-    for (uint8_t i = 0; i < nitems(sc->sc_phyctxt); i++) {
-        const auto *mainNode = reinterpret_cast<const struct iwx_node *>(
-            sc->sc_ic.ic_bss);
-        const bool stationPhy = !!(sc->sc_mld_phy_active & (1U << i)) ||
-            (mainNode && mainNode->in_phyctxt == &sc->sc_phyctxt[i] &&
-             sc->sc_ic.ic_state == IEEE80211_S_RUN);
-        const bool awdlPhy = iwx_awdl_listener_is_up(sc) && !sc->sc_sap.awdl_demoted &&
-            &sc->sc_listener_phy == &sc->sc_phyctxt[i];
-        if ((stationPhy || awdlPhy ||
-             (sc->sc_sap.active && i == sapPhy)) && !present[i]) {
-            present[i] = true;
-            phys[count++] = i;
-        }
-    }
-    for (unsigned i = 0; i < nitems(cmd.quotas); i++)
-        cmd.quotas[i].id_and_color = htole32(IWX_FW_CTXT_INVALID);
-    const unsigned split = count ? IWX_MAX_QUOTA / count : 0;
-    for (unsigned i = 0; i < count; i++) {
-        const uint8_t phy = phys[i];
-        const uint8_t color = sc->sc_sap.active && phy == sapPhy ?
-            sc->sc_sap.phy.color :
-            (iwx_awdl_listener_is_up(sc) && &sc->sc_listener_phy == &sc->sc_phyctxt[phy] ?
-             sc->sc_listener_phy.color : sc->sc_phyctxt[phy].color);
-        cmd.quotas[i].id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(phy, color));
-        cmd.quotas[i].quota = htole32(split);
-        cmd.quotas[i].max_duration = htole32(0);
-    }
-    return iwx_send_cmd_pdu(sc, IWX_TIME_QUOTA_CMD, 0, sizeof(cmd), &cmd);
+    if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
+        return 0;
+    return iwx_update_quotas(sc, reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss),
+        sc->sc_ic.ic_state == IEEE80211_S_RUN);
 }
 
 int
@@ -377,9 +348,7 @@ ItlIwx::iwx_sap_demote_awdl(struct iwx_softc *sc)
     sc->sc_listener_stop_pending = 1;
     sc->sc_sap.awdl_demoted = true;
     sc->sc_sap.awdl_color = (sc->sc_sap.awdl_color + 1) & 0xff;
-    int err = iwx_sap_update_quota(sc);
-    if (!err)
-        err = iwx_awdl_mld_standing_stop(sc, true);
+    int err = iwx_awdl_mld_standing_stop(sc, true);
     sc->sc_listener_stop_pending = 0;
     if (generation != sc->sc_generation) {
         sc->sc_sap.awdl_demoted = false;
@@ -1274,9 +1243,6 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
 
     sap.mcast_ready = true;
     sap.active = true;
-    err = iwx_sap_update_quota(sc);
-    if (err)
-        goto fail_active;
     for (auto &key : sap.early_keys)
         if (key.valid && (err = iwx_sap_install_key(sc, key, false)))
             goto fail_active;
@@ -1338,7 +1304,6 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
         return 0;
     sap.active = false;
     sap.config.linkChanged(sap.config.receiveTarget, false);
-    iwx_sap_update_quota(sc);
     sapSendLink(this, sc, IWX_FW_CTXT_ACTION_MODIFY,
         IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
 
