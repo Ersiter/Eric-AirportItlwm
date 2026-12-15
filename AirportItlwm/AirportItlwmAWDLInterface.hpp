@@ -319,14 +319,14 @@ private:
         uint64_t cacheRxGivenUs, cacheTxGivenUs;
         ItlAWDL::PeerPauseState pauseState;
         ItlAWDL::PeerPauseState gateHoldState;
-        uint8_t observedChannel;
-        uint8_t lastDataRxChan;
         int64_t refUs;
         uint16_t refSeq, pm;
         uint32_t slotUs;
         uint8_t channels[16];
         bool hasChannels;
         bool cacheConfirmed;
+        uint8_t observedChannel;
+        uint8_t lastDataRxChan;
         // Which of the 16 entries is current, learned from this peer's own frames.
         ItlAWDL::PeerCalibration calib;
     };

@@ -171,7 +171,6 @@ struct PeerCalibration {
 };
 
 struct PeerPauseState {
-    bool paused;
     uint64_t pausedSinceUs;
     uint64_t pausedTotalUs;
     uint64_t holdOffUntilUs;
@@ -179,6 +178,7 @@ struct PeerPauseState {
     uint32_t pauses;
     uint32_t resumes;
     uint32_t forcedResumes;
+    bool paused;
 
     // Transitions pause state on changes only, enforcing limitUs and post-force holdoff.
     // Returns +1 on pause, -1 on resume, 0 when state is unchanged.
