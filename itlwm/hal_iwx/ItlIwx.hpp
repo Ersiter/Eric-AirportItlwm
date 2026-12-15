@@ -625,7 +625,8 @@ public:
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
     int    iwx_legacy_awdl_queue(struct iwx_softc *, struct iwx_phy_ctxt *, uint8_t, uint8_t, int &);
     int    iwx_legacy_awdl_unbind(struct iwx_softc *, struct iwx_phy_ctxt *, uint8_t, bool);
-    int    iwx_legacy_listener_phy(struct iwx_softc *, uint8_t, uint8_t);
+    enum class LegacyRelease { Retune, Stop, SharePhy };
+    int    iwx_legacy_listener_release(struct iwx_softc *, LegacyRelease);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);

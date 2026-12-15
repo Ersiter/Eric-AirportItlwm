@@ -11414,9 +11414,9 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
         } else if (sc->sc_use_mld_api && sta_id == IWX_AWDL_MCAST_STA_ID) {
             if (qid != sc->sc_awdl_mcast_qid)
                 continue;
-        } else if (sc->sc_use_mld_api && sta_id == IWX_LISTENER_STA_ID) {
-            if (qid != sc->sc_awdl_listener_data_qid &&
-                qid != sc->sc_aux_roc_qid)
+        } else if (sta_id == IWX_LISTENER_STA_ID) {
+            if (qid != sc->sc_aux_roc_qid &&
+                (!sc->sc_use_mld_api || qid != sc->sc_awdl_listener_data_qid))
                 continue;
         } else if (sc->sc_use_mld_api) {
             // MLD flush replies identify the hardware queue independently of the reported TID.

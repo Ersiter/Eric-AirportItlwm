@@ -787,11 +787,12 @@ int
 ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
 {
     auto &sap = sc->sc_sap;
-    if (sc->sc_p2p_bound || sc->sc_awdl_ch6_qid >= 0 ||
-        sc->sc_ic.ic_awdl_listener_rx_chan ||
-        sc->sc_legacy_peers[IWX_SAP_MCAST_STA_ID].used ||
+    if (sc->sc_p2p_bound || sc->sc_legacy_peers[IWX_SAP_MCAST_STA_ID].used ||
         sc->sc_legacy_peers[IWX_SAP_BCAST_STA_ID].used)
         return EBUSY;
+    const int release = iwx_legacy_listener_release(sc, LegacyRelease::SharePhy);
+    if (release)
+        return release;
     const size_t staSize = sizeof(struct iwx_add_sta_cmd);
     auto addInternalSta = [&](uint8_t id, bool multicast) {
         struct iwx_add_sta_cmd cmd = {};

@@ -92,6 +92,26 @@ inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
     return best;
 }
 
+// AC and pre-MLD AX must hear a peer's discovery window before committing
+// their only data context to a 5 GHz channel the peer has not visited yet.
+inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t current,
+    uint8_t data, bool auxiliary, bool discovery)
+{
+    if (!common)
+        return 0;
+    if (!data)
+        return 6;
+    if (!(common & kSocial6) || (data == 149 ? slots[0] : slots[1]))
+        return data;
+    if (slots[2] && (!auxiliary || (!slots[0] && !slots[1])))
+        return 6;
+    if (auxiliary)
+        return data;
+    if (common & socialBit(current))
+        return current;
+    return discovery || !(common & kSocial149) ? 6 : data;
+}
+
 inline bool fixedScheduleChannel(uint8_t channel) {
     if (channel >= 1 && channel <= 13) return true;
     if (channel >= 36 && channel <= 48) return channel % 4 == 0;
