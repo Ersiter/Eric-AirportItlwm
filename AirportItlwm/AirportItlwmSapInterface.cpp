@@ -306,12 +306,14 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     const bool credentialPresent = data->nd_key.key_len != 0;
     const bool wpa2Requested = explicitWpa2 ||
         (!wpa3Requested && credentialPresent);
-    const bool saePasswordAvailable = data->nd_key.key_len >= 8 &&
-        data->nd_key.key_len <= 63;
-    const ItlSapSecurityMode security = ItlSapSelectSecurity(wpa2Requested,
-        wpa3Requested, saePasswordAvailable);
-
-    IOReturn result = fController->startSoftAP(this, data);
+    constexpr size_t storage = offsetof(apple80211_key, key_rsc_len) - offsetof(apple80211_key, key);
+    static_assert(storage <= sizeof(fCredential), "Native AP credential storage");
+    if (data->nd_key.key_len > storage)
+        return kIOReturnBadArgument;
+    if (authUpper && !wpa3Requested && !explicitWpa2)
+        return kIOReturnUnsupported;
+    const auto security = ItlSapSelectSecurity(wpa2Requested, wpa3Requested);
+    IOReturn result = fController->startSoftAP(this, data, security);
     if (result != kIOReturnSuccess)
         return result;
 
@@ -320,12 +322,10 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     fChannel = data->nd_channel.channel;
     fBandwidth = bandwidth;
     fAuthUpper = authUpper;
-    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(fCredential),
-        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
-    fCredentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
+    fCredentialLength = data->nd_key.key_len;
     explicit_bzero(fCredential, sizeof(fCredential));
-    if (fCredentialLength)
-        memcpy(fCredential, data->nd_key.key, fCredentialLength);
+    const auto *credential = reinterpret_cast<const uint8_t *>(&data->nd_key) + offsetof(apple80211_key, key);
+    memcpy(fCredential, credential, fCredentialLength);
     fKeyCipher = data->nd_key.key_cipher_type;
     fKeyFlags = data->nd_key.key_flags;
     fKeyIndex = data->nd_key.key_index;
@@ -338,8 +338,6 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
         "WPA2_PSK" : "OPEN";
     setProperty("SoftAPSecurity", securityName);
     setProperty("SoftAPChecksumOffload", "disabled");
-    if (wpa3Requested && fSecurity == ItlSapSecurityMode::Wpa2Psk)
-        setProperty("SoftAPSecurityFallback", "WPA2_PSK");
     if (!applyMulticastFilter()) {
         stopHostAP();
         explicit_bzero(fCredential, sizeof(fCredential));
@@ -390,10 +388,12 @@ AirportItlwmSapInterface::resumeAfterPowerOff()
     network.nd_key.key_index = fKeyIndex;
     if (fSecurity != ItlSapSecurityMode::Open && fCredentialLength) {
         network.nd_key.key_len = fCredentialLength;
-        memcpy(network.nd_key.key, fCredential, fCredentialLength);
+        memcpy(reinterpret_cast<uint8_t *>(&network.nd_key) + offsetof(apple80211_key, key),
+            fCredential, fCredentialLength);
     }
 
     const IOReturn result = startHostAP(&network);
+    explicit_bzero(&network.nd_key, sizeof(network.nd_key));
     setProperty("SoftAPResumeAfterWake", result);
 }
 
@@ -857,7 +857,11 @@ AirportItlwmSapInterface::setSSID(apple80211_ssid_data *data)
 IOReturn
 AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
 {
-    if (!data || data->key_len > sizeof(data->key))
+    if (!data || data->key_rsc_len > sizeof(data->key_rsc))
+        return kIOReturnBadArgument;
+    if (data->key_cipher_type != APPLE80211_CIPHER_AES_CCM)
+        return kIOReturnUnsupported;
+    if (data->key_len != ieee80211_cipher_keylen(IEEE80211_CIPHER_CCMP))
         return kIOReturnBadArgument;
     return withGate([&]() -> IOReturn {
         if (!fStack)
@@ -896,8 +900,7 @@ AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
         memset(slot, 0, sizeof(*slot));
         slot->k_id = key.index;
         slot->k_len = key.length;
-        slot->k_cipher = key.cipher == APPLE80211_CIPHER_AES_CCM ?
-            IEEE80211_CIPHER_CCMP : IEEE80211_CIPHER_TKIP;
+        slot->k_cipher = IEEE80211_CIPHER_CCMP;
         slot->k_flags = isMulticast ? IEEE80211_KEY_GROUP : 0;
         if (key.flags & APPLE80211_KEY_FLAG_TX)
             slot->k_flags |= IEEE80211_KEY_TX;

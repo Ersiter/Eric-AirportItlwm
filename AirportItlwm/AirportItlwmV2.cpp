@@ -458,8 +458,7 @@ bool AirportItlwm::start(IOService *provider)
     fHalAttached = true;
 #ifdef ITL_AWDL_TARGET
     if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
-        // The card's driver has no AirDrop path (cards older than the 9260). Advertising the capability would make
-        // macOS build an awdl0 that cannot do anything.
+        // Register awdl0 only when this firmware and HAL installed a listener.
         XYLogF("AWDL off: no AirDrop support for this card\n");
         setProperty("AWDLBuildCheck", "blocked: no AirDrop support for this card");
         fAWDLEnabled = false;
@@ -843,7 +842,7 @@ AirportItlwm::destroySapInterface()
 
 IOReturn
 AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
-                          apple80211_network_data *data)
+                          apple80211_network_data *data, ItlSapSecurityMode security)
 {
 #if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
     if (!fHalService || !interface || !data)
@@ -885,23 +884,10 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.key.cipher = data->nd_key.key_cipher_type;
     config.key.flags = data->nd_key.key_flags;
     config.key.index = data->nd_key.key_index;
-    const uint32_t maxKeyStorage = (uint32_t)MIN(sizeof(config.credential),
-        sizeof(data->nd_key.key) + sizeof(data->nd_key.pad));
-    config.credentialLength = MIN(data->nd_key.key_len, maxKeyStorage);
-    memcpy(config.credential, data->nd_key.key, config.credentialLength);
-    config.key.length = MIN(data->nd_key.key_len, (uint32_t)sizeof(config.key.key));
-    memcpy(config.key.key, data->nd_key.key, config.key.length);
-    config.key.valid = config.key.length != 0;
-    const bool wpa3Requested = data->nd_auth_upper &
-        (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
-    const bool explicitWpa2 = data->nd_auth_upper &
-        (APPLE80211_AUTHTYPE_WPA2 | APPLE80211_AUTHTYPE_WPA2_PSK);
-    const bool wpa2Requested = explicitWpa2 ||
-        (!wpa3Requested && config.credentialLength);
-    const bool saePasswordAvailable = config.credentialLength >= 8 &&
-        config.credentialLength <= 63;
-    config.security = ItlSapSelectSecurity(wpa2Requested, wpa3Requested,
-        saePasswordAvailable);
+    config.credentialLength = data->nd_key.key_len;
+    const auto *credential = reinterpret_cast<const uint8_t *>(&data->nd_key) + offsetof(apple80211_key, key);
+    memcpy(config.credential, credential, config.credentialLength);
+    config.security = security;
     config.wpa2 = config.security != ItlSapSecurityMode::Open;
     config.wpa3 = config.security == ItlSapSecurityMode::Wpa3Sae ||
         config.security == ItlSapSecurityMode::Wpa3Transition;
@@ -917,6 +903,7 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
         config.ieLength += length;
     }
     const IOReturn result = fHalService->startSoftAP(config);
+    explicit_bzero(config.credential, sizeof(config.credential));
     if (result == kIOReturnSuccess) {
         interface->setProperty("SoftAPState", "RUN");
         interface->setProperty("SoftAPMac", config.address, sizeof(config.address));

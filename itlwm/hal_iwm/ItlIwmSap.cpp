@@ -9,12 +9,13 @@
 
 #include <Airport/apple80211_var.h>
 #include <Airport/apple80211_ioctl.h>
-#include <crypto/sha1.h>
 #include <net/if_llc.h>
 #include <net80211/ieee80211_crypto.h>
 #include <net80211/ieee80211_node.h>
 #include <net80211/ieee80211_proto.h>
 #include <net80211/ieee80211_priv.h>
+
+#include <HAL/ItlSapSecurity.hpp>
 
 namespace {
 
@@ -93,82 +94,6 @@ sapValidIeList(const uint8_t *bytes, uint32_t length)
         cursor += elementLength;
     }
     return true;
-}
-
-int
-sapConfigureSecurity(struct ieee80211com *ic, const ItlSapConfig &config)
-{
-    if (!ic || config.security == ItlSapSecurityMode::Open)
-        return 0;
-
-    struct ieee80211_wpaparams wpa = {};
-    wpa.i_enabled = 1;
-    wpa.i_protos = IEEE80211_WPA_PROTO_WPA2;
-    wpa.i_ciphers = IEEE80211_WPA_CIPHER_CCMP;
-    wpa.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
-    const bool sae = config.security == ItlSapSecurityMode::Wpa3Sae ||
-        config.security == ItlSapSecurityMode::Wpa3Transition;
-    const bool psk = config.security == ItlSapSecurityMode::Wpa2Psk ||
-        config.security == ItlSapSecurityMode::Wpa3Transition;
-    wpa.i_akms = (psk ? IEEE80211_WPA_AKM_PSK : 0) |
-        (sae ? IEEE80211_WPA_AKM_SAE : 0);
-    if (ieee80211_ioctl_setwpaparms(ic, &wpa) != ENETRESET)
-        return EINVAL;
-
-    ic->ic_sap_sae_mode = config.security == ItlSapSecurityMode::Wpa3Sae ? 2 :
-        config.security == ItlSapSecurityMode::Wpa3Transition ? 1 : 0;
-    if (config.security == ItlSapSecurityMode::Wpa3Sae)
-        ic->ic_flags |= IEEE80211_F_MFPR;
-    else
-        ic->ic_flags &= ~IEEE80211_F_MFPR;
-
-    if (psk) {
-        if (config.credentialLength == 32 &&
-            config.key.cipher == APPLE80211_CIPHER_PMK) {
-            memcpy(ic->ic_psk, config.credential, sizeof(ic->ic_psk));
-        } else if (config.credentialLength >= 8 &&
-                   config.credentialLength <= 64) {
-            char passphrase[65] = {};
-            memcpy(passphrase, config.credential, config.credentialLength);
-            const int error = pbkdf2_sha1(passphrase, config.ssid,
-                config.ssidLength, 4096, ic->ic_psk, sizeof(ic->ic_psk));
-            explicit_bzero(passphrase, sizeof(passphrase));
-            if (error)
-                return error;
-        } else {
-            return EINVAL;
-        }
-        ic->ic_flags |= IEEE80211_F_PSK;
-    }
-
-    if (sae) {
-        if (config.credentialLength < 8 || config.credentialLength > 63)
-            return EINVAL;
-        memcpy(ic->ic_sae_password, config.credential,
-            config.credentialLength);
-        ic->ic_sae_password_len = config.credentialLength;
-        if (ieee80211_sae_password_to_pt(ic->ic_sae_pt, config.credential,
-                config.credentialLength, config.ssid, config.ssidLength) != 0)
-            return EINVAL;
-        ic->ic_sae_pt_valid = 1;
-    } else {
-        explicit_bzero(ic->ic_sae_password, sizeof(ic->ic_sae_password));
-        explicit_bzero(ic->ic_sae_pt, sizeof(ic->ic_sae_pt));
-        ic->ic_sae_password_len = 0;
-        ic->ic_sae_pt_valid = 0;
-    }
-    if (ic->ic_bss) {
-        ic->ic_bss->ni_rsnprotos = ic->ic_rsnprotos;
-        ic->ic_bss->ni_rsnakms = ic->ic_rsnakms;
-        ic->ic_bss->ni_rsnciphers = ic->ic_rsnciphers;
-        ic->ic_bss->ni_rsngroupcipher = ic->ic_rsngroupcipher;
-        ic->ic_bss->ni_rsngroupmgmtcipher = ic->ic_rsngroupmgmtcipher;
-        ic->ic_bss->ni_rsncaps = (ic->ic_caps & IEEE80211_C_MFP) ?
-            IEEE80211_RSNCAP_MFPC : 0;
-        if (ic->ic_flags & IEEE80211_F_MFPR)
-            ic->ic_bss->ni_rsncaps |= IEEE80211_RSNCAP_MFPR;
-    }
-    return 0;
 }
 
 struct iwm_sap_client *
@@ -833,8 +758,8 @@ ItlIwm::iwm_rx_ic(struct iwm_softc *sc, const struct ieee80211_frame *wh)
 IOReturn
 ItlIwm::startSoftAP(const ItlSapConfig &config)
 {
-    if (com.sc_sap.active)
-        return kIOReturnSuccess;
+    if (com.sc_sap.stack)
+        return kIOReturnBusy;
     if (!config.receiveFrame || !config.linkChanged || !config.stationChanged ||
         !config.ssidLength || config.ssidLength > sizeof(config.ssid))
         return kIOReturnBadArgument;
@@ -869,8 +794,6 @@ ItlIwm::startSoftAP(const ItlSapConfig &config)
     ic->ic_ampdu_params = base.ic_ampdu_params;
     ic->ic_max_rssi = base.ic_max_rssi;
     ic->ic_softc = &com;
-    ic->ic_des_chan = &ic->ic_channels[sap.config.channel];
-    ic->ic_ibss_chan = ic->ic_des_chan;
     ic->ic_des_esslen = sap.config.ssidLength;
     ic->ic_lintval = sap.config.beaconInterval;
     memcpy(ic->ic_des_essid, sap.config.ssid, sap.config.ssidLength);
@@ -881,13 +804,16 @@ ItlIwm::startSoftAP(const ItlSapConfig &config)
     ic->ic_if.if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST |
         IFF_RUNNING;
     ic->ic_if.if_start = iwm_sap_start;
+    ic->ic_max_aid = IEEE80211_AID_DEF;
+    ieee80211_ifattach(&ic->ic_if, getController());
+    // ifattach installs defaults. media_init allocates the BSS through the HAL.
+    ic->ic_des_chan = &ic->ic_channels[sap.config.channel];
+    ic->ic_ibss_chan = ic->ic_des_chan;
     ic->ic_node_alloc = iwm_node_alloc;
     ic->ic_newassoc = iwm_sap_newassoc;
     ic->ic_node_leave = iwm_sap_node_leave;
     ic->ic_set_key = iwm_sap_set_key;
     ic->ic_delete_key = iwm_sap_delete_key;
-    ic->ic_max_aid = IEEE80211_AID_DEF;
-    ieee80211_ifattach(&ic->ic_if, getController());
 #ifdef AIRPORT_WCL
     ic->ic_wcl_enterprise = true;
     ic->ic_wcl_defer_user_eapol = ItlSapDeliverUserEapol;
@@ -896,7 +822,7 @@ ItlIwm::startSoftAP(const ItlSapConfig &config)
     enableEapolWorker(ic, com.sc_nswq);
     ieee80211_media_init(&ic->ic_if);
 
-    err = sapConfigureSecurity(ic, sap.config);
+    err = ItlSapConfigureSecurity(ic, sap.config);
     if (err)
         goto fail_stack;
     ieee80211_create_ibss(ic, ic->ic_des_chan);
@@ -987,7 +913,7 @@ ItlIwm::configureSoftAP(ItlSapAction action, const void *data)
         memcpy(sap.config.rsnIe, update->bytes, update->length);
         sap.config.wpa2 = update->length != 0;
         if (sap.config.wpa2) {
-            const int error = sapConfigureSecurity(sap.stack, sap.config);
+            const int error = ItlSapConfigureSecurity(sap.stack, sap.config);
             if (error)
                 return sapIOReturn(error);
         }
@@ -1181,23 +1107,11 @@ ItlIwm::iwm_sap_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
     auto *that = container_of(sc, ItlIwm, com);
-    ItlSapKey converted = {};
-    converted.cipher = key->k_cipher == IEEE80211_CIPHER_CCMP ?
-        APPLE80211_CIPHER_AES_CCM : APPLE80211_CIPHER_TKIP;
-    converted.flags = (key->k_flags & IEEE80211_KEY_GROUP) ?
-        APPLE80211_KEY_FLAG_MULTICAST : APPLE80211_KEY_FLAG_UNICAST;
-    converted.flags |= APPLE80211_KEY_FLAG_RX;
-    if (key->k_flags & IEEE80211_KEY_TX)
-        converted.flags |= APPLE80211_KEY_FLAG_TX;
-    converted.index = key->k_id;
-    converted.length = key->k_len;
-    converted.txSequence = key->k_tsc;
-    converted.rxSequence = key->k_rsc[0];
-    memcpy(converted.key, key->k_key, MIN(key->k_len, (uint32_t)32));
-    if (ni)
-        memcpy(converted.address, ni->ni_macaddr, IEEE80211_ADDR_LEN);
-    converted.valid = true;
-    return that->iwm_sap_install_key(sc, converted, false);
+    if (key->k_cipher != IEEE80211_CIPHER_CCMP)
+        return ieee80211_set_key(ic, ni, key);
+    if (key->k_len != ieee80211_cipher_keylen(IEEE80211_CIPHER_CCMP))
+        return EINVAL;
+    return that->iwm_sap_install_key(sc, ItlSapCcmpKey(ni, key), false);
 }
 
 void
@@ -1207,14 +1121,7 @@ ItlIwm::iwm_sap_delete_key(struct ieee80211com *ic,
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
     auto *that = container_of(sc, ItlIwm, com);
-    ItlSapKey converted = {};
-    converted.cipher = key->k_cipher == IEEE80211_CIPHER_CCMP ?
-        APPLE80211_CIPHER_AES_CCM : APPLE80211_CIPHER_TKIP;
-    converted.flags = (key->k_flags & IEEE80211_KEY_GROUP) ?
-        APPLE80211_KEY_FLAG_MULTICAST : APPLE80211_KEY_FLAG_UNICAST;
-    converted.index = key->k_id;
-    converted.valid = true;
-    if (ni)
-        memcpy(converted.address, ni->ni_macaddr, IEEE80211_ADDR_LEN);
-    that->iwm_sap_install_key(sc, converted, true);
+    if (key->k_cipher == IEEE80211_CIPHER_CCMP && sc->sc_sap.stack == ic)
+        that->iwm_sap_install_key(sc, ItlSapCcmpKey(ni, key), true);
+    ieee80211_delete_key(ic, ni, key);
 }

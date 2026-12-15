@@ -164,7 +164,7 @@ public:
                                         UInt, bool) override;
     virtual bool detachVirtualInterface(IO80211VirtualInterface *, bool) override;
 
-    IOReturn startSoftAP(class AirportItlwmSapInterface *, apple80211_network_data *);
+    IOReturn startSoftAP(class AirportItlwmSapInterface *, apple80211_network_data *, ItlSapSecurityMode);
     IOReturn stopSoftAP();
     IOReturn configureSoftAP(ItlSapAction, const void *);
     IOReturn configureSoftAPMulticast(const ether_addr *, uint32_t, bool);

@@ -87,12 +87,11 @@ struct ItlSapCsaUpdate {
 };
 
 static inline ItlSapSecurityMode
-ItlSapSelectSecurity(bool wpa2Requested, bool wpa3Requested,
-                    bool saePasswordAvailable)
+ItlSapSelectSecurity(bool wpa2Requested, bool wpa3Requested)
 {
     if (!wpa2Requested && !wpa3Requested)
         return ItlSapSecurityMode::Open;
-    if (wpa3Requested && saePasswordAvailable)
+    if (wpa3Requested)
         return wpa2Requested ? ItlSapSecurityMode::Wpa3Transition :
             ItlSapSecurityMode::Wpa3Sae;
     return ItlSapSecurityMode::Wpa2Psk;
