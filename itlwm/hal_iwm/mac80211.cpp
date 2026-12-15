@@ -5957,8 +5957,10 @@ iwm_preinit(struct iwm_softc *sc)
         memset(&ic->ic_sup_rates[IEEE80211_MODE_11A], 0,
                sizeof(ic->ic_sup_rates[IEEE80211_MODE_11A]));
     
-    /* Configure channel information obtained from firmware. */
+    // ifattach ran before NVM populated the channel table. Build the active
+    // channel mask before the first scan and allocate the HAL BSS only once.
     ieee80211_channel_init(ifp);
+    (void)ieee80211_setmode(ic, static_cast<enum ieee80211_phymode>(ic->ic_curmode));
     
     /* Configure MAC address. */
     err = if_setlladdr(ifp, ic->ic_myaddr);
@@ -6390,7 +6392,6 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
     if_attach(ifp);
     ieee80211_ifattach(ifp, getController());
     sc->sc_ifattach_done = true;
-    ieee80211_media_init(ifp);
     
 #if NBPFILTER > 0
     iwm_radiotap_attach(sc);
