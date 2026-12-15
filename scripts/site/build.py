@@ -261,7 +261,8 @@ def page(code, folder, native, hl):
 <h3>{md_(t['hot_h3'])}</h3><p>{md_(t['hot_p'])}</p>
 <h3>{md_(t['awdl_h3'])}</h3><p>{md_(t['awdl_p'])}</p><ul>
 {awdl_li}
-</ul><h3>{md_(t['sap_h3'])}</h3><p>{md_(t['sap_p'])}</p></div></section>
+</ul><h3>{md_(t['mirror_h3'])} · 🧪 {md_(t['dev'])}</h3><p>{md_(t['mirror_p'])}</p>
+<h3>{md_(t['sap_h3'])}</h3><p>{md_(t['sap_p'])}</p></div></section>
 <section id="report"><div class="wrap"><h2>{md_(t['rep_h2'])}</h2><p>{md_(t['record'])}</p><p>{md_(t['rep_p'])}</p><p><a class="btn" href="{URLS['newissue']}">{t['rep_btn']}</a></p></div></section>
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
 <div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
@@ -292,7 +293,7 @@ def page(code, folder, native, hl):
 def readme(code):
     t = S[code]
     targets = {'be': 'docs/Intel-Wi-Fi-7.md', 'tool': 'docs/Eric-Wireless-Tool.md',
-               'enterprise': 'docs/WPA3-Enterprise.md',
+               'rtgd': 'tools/eric-awdl-rtgd', 'enterprise': 'docs/WPA3-Enterprise.md',
                'plist': 'AirportItlwm/WCL/Info.plist', 'license': 'LICENSE',
                'goldengate': 'AirportItlwm/WCL/GoldenGate.md',
                'fwlicense': 'iwlwifi-firmware-license'}
@@ -343,6 +344,7 @@ def readme(code):
     out.append(section('continuity', t['cont_h2'], '✅ ' + t['ok'] + '\n\n### ' + t['hot_h3'] + '\n\n' + link(t['hot_p']) +
                '\n\n### ' + t['awdl_h3'] + '\n\n' + link(t['awdl_p']) + '\n\n' +
                '\n'.join('- ' + link(item) for item in t['awdl_li']) +
+               '\n\n### ' + t['mirror_h3'] + ' · 🧪 ' + t['dev'] + '\n\n' + link(t['mirror_p']) +
                '\n\n### ' + t['sap_h3'] + '\n\n' + link(t['sap_p'])))
     out.append(section('report', t['rep_h2'], link(t['record']) + '\n\n' + link(t['rep_p'])))
     out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p'])))

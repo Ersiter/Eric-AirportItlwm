@@ -111,6 +111,10 @@ Enable Wi-Fi and Bluetooth, add `-itlawdl` and restart. BLE advertising and scan
 - **BE / MLD** · MLD uses a standing IBSS interface with separate management, multicast and unicast queues. By default it reserves Wi-Fi airtime when the peer is away.
 - In CN, some BE firmware profiles allow channel 149 for a Wi-Fi client but omit the IBSS permission required to host the link. The driver can discover on 6 and advertise 44. The phone chooses its slots from the common channels.
 
+### iPhone Mirroring · 🧪 Experimental
+
+Enable `-itlawdl` and Bluetooth. On a Hackintosh, [Mirra](https://github.com/eiyuumiru/Mirra) requires a separate jailbroken bridge iPhone. The iPhone you mirror can stay unmodified. The [optional AWDL helper](tools/eric-awdl-rtgd) requests real-time traffic only after a session starts.
+
 ### Internet Sharing
 
 On macOS 26 or 27, share an uplink over Wi-Fi. Check for `ap1` after enabling sharing, then verify joining and DHCP.
