@@ -674,7 +674,7 @@ AirportItlwmSapInterface::getOP_MODE(apple80211_opmode_data *data)
     if (!data)
         return kIOReturnBadArgument;
     data->version = APPLE80211_VERSION;
-    data->op_mode = APPLE80211_M_HOSTAP;
+    data->op_mode = fActive ? APPLE80211_M_HOSTAP : APPLE80211_M_NONE;
     return kIOReturnSuccess;
 }
 
