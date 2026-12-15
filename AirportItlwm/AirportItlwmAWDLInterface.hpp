@@ -311,6 +311,7 @@ private:
     uint64_t fLastRxChanListenUs = 0;
     struct PeerSchedule {
         ether_addr mac;
+        uint8_t socialMap;
         uint64_t seenUs;
         uint64_t observedUs;
         uint64_t cacheDataUs, cacheAskedUs;

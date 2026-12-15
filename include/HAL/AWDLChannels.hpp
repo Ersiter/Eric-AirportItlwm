@@ -3,8 +3,94 @@
 // still decided at send time from its own channel flags.
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 
 namespace ItlAWDL {
+
+// Data Path State (TLV 12), in the order used by the native common-channel calculation.
+constexpr uint8_t kDataPathTLV = 12;
+constexpr uint8_t kSocialChannels[] = {149, 44, 6};
+enum : uint8_t {
+    kSocial6 = 1U << 0,
+    kSocial44 = 1U << 1,
+    kSocial149 = 1U << 2,
+    kSocialMask = kSocial6 | kSocial44 | kSocial149,
+};
+
+inline uint8_t socialBit(unsigned channel)
+{
+    return channel == 149 ? kSocial149 : channel == 44 ? kSocial44 :
+        channel == 6 ? kSocial6 : 0;
+}
+
+inline uint16_t readChannelWord(const uint8_t *p)
+{
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+}
+
+inline size_t socialMapOffset(const uint8_t *value, size_t size)
+{
+    constexpr uint16_t hasCountry = 1U << 8, hasMap = 1U << 9;
+    if (size < sizeof(uint16_t))
+        return 0;
+    const uint16_t flags = readChannelWord(value);
+    const size_t offset = sizeof(flags) + ((flags & hasCountry) ? 3 : 0);
+    return (flags & hasMap) && size >= offset + sizeof(uint16_t) ? offset : 0;
+}
+
+inline uint8_t peerSocialMap(const uint8_t *value, size_t size)
+{
+    // IO80211AWDLPeer checks the extension bit before using the map.
+    constexpr uint16_t infraInfo = 1U << 0, infraAddress = 1U << 1,
+        awdlAddress = 1U << 2, umi = 1U << 4, unicastOptions = 1U << 12,
+        extensions = 1U << 15, supportsMap = 1U << 3;
+    const size_t map = socialMapOffset(value, size);
+    if (!map)
+        return 0;
+    const uint16_t flags = readChannelWord(value);
+    if (!(flags & extensions))
+        return 0;
+    size_t offset = map + sizeof(uint16_t);
+    if (flags & infraInfo)
+        offset += 6 + sizeof(uint16_t);
+    if (flags & infraAddress)
+        offset += 6;
+    if (flags & awdlAddress)
+        offset += 6;
+    if (flags & umi)
+        offset += sizeof(uint16_t);
+    if (flags & unicastOptions) {
+        if (size < offset + sizeof(uint16_t))
+            return 0;
+        offset += sizeof(uint16_t) + readChannelWord(value + offset);
+    }
+    if (size < offset + sizeof(uint16_t) || !(readChannelWord(value + offset) & supportsMap))
+        return 0;
+    return readChannelWord(value + map) & kSocialMask;
+}
+
+inline uint8_t commonSocialMap(uint8_t local, uint8_t peer)
+{
+    return peer ? local & peer : local;
+}
+
+// Indexed like ic_awdl_peer_channel_slots. Keep a working channel when counts tie.
+inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
+    uint8_t current, uint8_t home)
+{
+    uint8_t best = 0, count = 0;
+    for (unsigned i = 0; i < sizeof(kSocialChannels) / sizeof(kSocialChannels[0]); ++i) {
+        const uint8_t channel = kSocialChannels[i];
+        if (channel == 6 || !(common & socialBit(channel)))
+            continue;
+        if (!best || slots[i] > count || (slots[i] == count &&
+            (channel == current || (best != current && channel == home)))) {
+            best = channel;
+            count = slots[i];
+        }
+    }
+    return best;
+}
 
 inline bool fixedScheduleChannel(uint8_t channel) {
     if (channel >= 1 && channel <= 13) return true;

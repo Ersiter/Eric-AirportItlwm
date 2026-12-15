@@ -1296,6 +1296,7 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_tx_pending = 0;
             ic->ic_awdl_transfer_busy = false;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
+            ic->ic_awdl_peer_social_map = 0;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
             if (stopRadio && ic->ic_awdl_stop)
@@ -1957,27 +1958,25 @@ publishListenState()
     setProperty("AWDLPeerPredHit", fPeerPredHit, 64);
     setProperty("AWDLPeerPredMiss", fPeerPredMiss, 64);
     setProperty("AWDLPeerErrUs", (uint64_t)(fPeerLastErrUs < 0 ? -fPeerLastErrUs : fPeerLastErrUs), 32);
-    if (fPeers[fListenPeer].hasChannels) {
+    const auto *selected = preferredPeerSchedule(hostUs());
+    setProperty("AWDLPeerSocialMap", selected ? selected->socialMap : 0, 32);
+    if (selected) {
         char seq[16 * 4 + 1] = {};
         uint8_t slot44 = 0;
         for (unsigned i = 0, n = 0; i < 16; i++) {
-            n += snprintf(seq + n, sizeof(seq) - n, " %u", fPeers[fListenPeer].channels[i]);
-            if (fPeers[fListenPeer].channels[i] == 44)
+            n += snprintf(seq + n, sizeof(seq) - n, " %u", selected->channels[i]);
+            if (selected->channels[i] == 44)
                 slot44++;
         }
         setProperty("AWDLPeerChanSeq", seq);
-        /*
-         * macOS's own plan never names 44 (AWDLChanSeq in every 12-10 capture), so the peer's
-         * 44 slots are the only shared data window there is. When they drop to zero the run has
-         * no meeting point at all: 23:30 had peer44=0, 268 KB/s and not one inbound connection.
-         * A snapshot only shows the last value, so keep the range seen during the session.
-         */
+        // A zero first sample matters when 44 is our only common 5 GHz channel.
+        const bool changed = !fPeerSeq44Seen || slot44 != fPeerSeq44Last;
         if (!fPeerSeq44Seen || slot44 < fPeerSeq44Min)
             fPeerSeq44Min = slot44;
         if (slot44 > fPeerSeq44Max)
             fPeerSeq44Max = slot44;
         fPeerSeq44Seen = true;
-        if (slot44 != fPeerSeq44Last) {
+        if (changed) {
             /*
              * When the peer's plan loses or regains its 44 slots. The value alone cannot be
              * matched to the stalls in a transfer capture; the timestamp can, and it uses the
@@ -1992,15 +1991,7 @@ publishListenState()
             setProperty("AWDLPeerSeq44Max", (uint64_t)fPeerSeq44Max, 32);
             setProperty("AWDLPeerSeq44At", at, 64);
         }
-    }
-    {
-        /*
-         * Which of the 16 entries is current, and what the peer's own frames said about it. Offset 0
-         * is what the wire format reads and what every calibration recorded in ForbiddenItlwm found;
-         * a non-zero offset means this peer's sequence really is rotated, and a growing jumps count
-         * means the anchor keeps moving under us rather than the clock being wrong.
-         */
-        const auto &calib = fPeers[fListenPeer].calib;
+        const auto &calib = selected->calib;
         char state[176];
         snprintf(state, sizeof(state),
             "offset=%u calibrated=%d frames=%u away=%u/%u cal=%u refute=%u decal=%u jumps=%llu",
@@ -2008,6 +1999,9 @@ publishListenState()
             calib.checkedFrames, calib.calibrations, calib.refutations, calib.decalibrations,
             (unsigned long long)fPeerPhaseJumps);
         setProperty("AWDLPeerCalib", state);
+    } else {
+        removeProperty("AWDLPeerChanSeq");
+        removeProperty("AWDLPeerCalib");
     }
     if (fChanSeqValid) {
         // What our TLVs actually carry, which is not macOS's raw plan (AWDLChanSeq).
@@ -2491,6 +2485,19 @@ preferredPeerSchedule(uint64_t now) const
                 return nullptr;
         }
     }
+    // An incoming transfer can start while an older directed TX peer is still cached.
+    const PeerSchedule *active = nullptr;
+    uint64_t latest = 0;
+    for (const auto &peer : fPeers) {
+        const uint64_t last = MAX(peer.lastDataRxUs, peer.lastDataTxUs);
+        if (last > latest && last <= now && now - last <= kPeerCacheActiveUs &&
+            peerScheduleFresh(peer, now)) {
+            active = &peer;
+            latest = last;
+        }
+    }
+    if (active)
+        return active;
     if (fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs) {
         const auto *address = reinterpret_cast<const uint8_t *>(&fTxPeer);
         if (const auto *peer = findPeerSchedule(address, now))
@@ -2513,6 +2520,7 @@ void AirportItlwmAWDLInterface::
 updatePeerChannels(ieee80211com *ic, uint64_t now) const
 {
     const auto *peer = preferredPeerSchedule(now);
+    ic->ic_awdl_peer_social_map = peer ? peer->socialMap : 0;
     ic->ic_awdl_peer_cycle_tu = peer ?
         (peer->slotUs / IEEE80211_DUR_TU) * nitems(peer->channels) : 0;
     ic->ic_awdl_local_cycle_tu = fChanSeqValid ?
@@ -2559,6 +2567,8 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     if (!samePeer)
         peer.calib.assumeZero = true;
     const uint64_t now = hostUs();
+    if (!peerScheduleFresh(peer, now))
+        peer.socialMap = 0;
     const bool onSix = ic && rxChan && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[rxChan]);
     if (onSix) {
         peer.observedChannel = (uint8_t)rxChan;
@@ -2647,6 +2657,8 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                 parsePeerChanSeq(peer, v + 33, tlen - 33, ic, observedPrimary);
         } else if (type == kAWDLChanSeqTLV) {
             parsePeerChanSeq(peer, v, tlen, ic, observedPrimary);
+        } else if (type == ItlAWDL::kDataPathTLV) {
+            peer.socialMap = ItlAWDL::peerSocialMap(v, tlen);
         }
         off += 3 + tlen;
     }
@@ -3651,7 +3663,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
             break;
         if (t == 5)
             hasElectionV1 = true;
-        else if (t == 12 && tlen >= 2) {
+        else if (t == ItlAWDL::kDataPathTLV && tlen >= 2) {
             hasDataPath = true;
             dataPathOff = off;
             dataPathLen = tlen;
@@ -3749,10 +3761,6 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (c <= 144) return 121;
         return 124;
     };
-    auto legacySlotFlags = [](uint8_t c) -> uint8_t {
-        if (!c) return 0;
-        return c <= 14 ? 0x2b : 0x1b;
-    };
     auto fillVal = [&]() -> uint8_t {
         uint8_t fill = fChanSeqValid ? fChanSeq[9] : 255;
         if (listenerChan && fill && fill != 255) {
@@ -3785,12 +3793,12 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (fill == 255 || (ic && fill && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[fill])))
             put16(q + 4, 0xffff);
         else
-            put16(q + 4, (uint16_t)(legacySlotFlags(fill) | (channelNumber(fill) << 8)));
+            put16(q + 4, (uint16_t)(ItlAWDL::legacySlotFlags(fill) | (channelNumber(fill) << 8)));
         for (unsigned i = 0; i < 16; i++) {
             uint8_t c = chanAt((uint16_t)(i * pm));
             if (ic && c && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[c]))
                 c = 0;
-            q[6 + 2 * i] = legacySlotFlags(c);
+            q[6 + 2 * i] = ItlAWDL::legacySlotFlags(c);
             q[7 + 2 * i] = channelNumber(c);
         }
     };
@@ -3856,21 +3864,12 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
             put32(p + electionV2Off + 3 + 12, selfCounter);
         if (hasDataPath && listenerChan) {
             uint8_t *dv = p + dataPathOff + 3;
-            const uint16_t dpFlags = get16(dv);
-            const size_t mapOff = 2u + ((dpFlags & 0x100u) ? 3u : 0u);
-            if ((dpFlags & 0x200u) && mapOff + 2u <= dataPathLen) {
-                const bool hasCh6 = ic && ic->ic_awdl_listener_rx_chan == 6;
-                uint16_t socialMap = 0;
-                if (listenerChan == 6)
-                    socialMap = (ic && ic->ic_awdl_target_5g_chan == 44) ? 0x0003u :
-                        (ic && ic->ic_awdl_target_5g_chan == 149) ? 0x0005u : 0x0001u;
-                else if (listenerChan == 44)
-                    socialMap = hasCh6 ? 0x0003u : 0x0002u;
-                else if (listenerChan == 149)
-                    socialMap = hasCh6 ? 0x0005u : 0x0004u;
-                if (socialMap)
-                    put16(dv + mapOff, socialMap);
-            }
+            const size_t map = ItlAWDL::socialMapOffset(dv, dataPathLen);
+            const uint8_t advertised = ItlAWDL::socialBit(listenerChan) |
+                ItlAWDL::socialBit(ic->ic_awdl_listener_rx_chan) |
+                ItlAWDL::socialBit(ic->ic_awdl_target_5g_chan);
+            if (map && advertised)
+                put16(dv + map, advertised);
         }
     }
     return need;

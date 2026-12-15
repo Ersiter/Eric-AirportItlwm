@@ -111,6 +111,8 @@
 #endif
 #include "ItlIwx.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/AWDLChannels.hpp>
+#include <HAL/ItlAWDLRegdom.hpp>
 #include <HAL/ItlAWDLRx.hpp>
 #include "if_iwxapi86.h"
 
@@ -124,6 +126,7 @@ static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0x
 
 static void iwx_awdl_listen_kick(struct iwx_softc *);
 static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
+static bool iwx_awdl_recent_data(const struct iwx_softc *, uint64_t);
 static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
     struct ieee80211_channel *);
 static int iwx_awdl_mld_sync_promisc(struct iwx_softc *);
@@ -626,14 +629,23 @@ static uint8_t iwx_5g_unii_band(uint8_t chan)
 static bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
 {
     const ieee80211com &ic = sc->sc_ic;
-    if (chan != 149 && chan != 44 && chan != 6)
+    if (!ItlAWDL::socialBit(chan) || !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, chan))
         return false;
     if (sc->sc_use_mld_api && sc->sc_listener_failed_chan == chan)
         return false;
     if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan))
         return false;
     const auto &c = ic.ic_channels[chan];
-    return c.ic_freq != 0 && c.ic_flags != 0;
+    return c.ic_freq && c.ic_flags && isset(ic.ic_chan_active, chan) &&
+        !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
+        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan));
+}
+
+static uint8_t iwx_awdl_discovery_target(const struct iwx_softc *sc)
+{
+    if (!ItlAWDL::commonSocialMap(ItlAWDL::kSocial44, sc->sc_ic.ic_awdl_peer_social_map))
+        return 0;
+    return !iwx_awdl_go_channel_usable(sc, 149) && iwx_awdl_go_channel_usable(sc, 44) ? 44 : 0;
 }
 
 static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
@@ -757,91 +769,27 @@ uint8_t ItlIwx::
 iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 {
     auto &ic = sc->sc_ic;
-    // Prefer an IBSS-capable 5 GHz channel (149/44 or IBSS-capable 5 GHz STA home).
     const uint8_t home = iwx_awdl_go_home_channel(sc);
-    static constexpr uint8_t social[] = {149, 44, 6};
-    uint8_t best = 0, bestSlots = 0;
-    uint8_t local = 0, localSlots = 0, discovery = 0;
-    uint8_t currentSlots = 0;
-    bool currentUsable = false;
-    for (unsigned i = 0; i < nitems(social); i++) {
-        const uint8_t chan = social[i];
-        if (!iwx_awdl_go_channel_usable(sc, chan))
-            continue;
-        /*
-         * macOS can ask for the first AWDL window before it has published a
-         * channel sequence.  Discovery still needs a legal social channel:
-         * returning zero makes iwx_awdl_listen() fail with EAGAIN and leaves
-         * the first, user-visible discovery attempt without a radio.
-         */
-        if (!discovery)
-            discovery = chan;
-        const uint8_t peerSlots = ic.ic_awdl_peer_channel_slots[i];
-        if (chan == sc->sc_listener_chan) {
-            currentUsable = true;
-            currentSlots = peerSlots;
-        }
-        if (peerSlots && (peerSlots > bestSlots || (peerSlots == bestSlots && chan == home))) {
-            best = chan;
-            bestSlots = peerSlots;
-        }
-        const uint8_t slots = ic.ic_awdl_local_channel_slots[i];
-        if (slots && (!local || (chan != 6 && (slots > localSlots ||
-            (slots == localSlots && chan == home))))) {
-            local = chan;
-            localSlots = slots;
-        }
-    }
-    /*
-     * Never strand the standing link on 2.4 GHz ch 6 when a 5 GHz social
-     * channel (149 or 44) is usable. ch 6 is served by ch 6 AUX ROC for
-     * discovery/sync while the standing link advertises 5 GHz (44 under CN/00
-     * LARI, 149 under US) so Apple peers migrate via min(149, 44) = 44.
-     */
-    if ((preferred == 149 || preferred == 44) &&
-        iwx_awdl_go_channel_usable(sc, preferred))
-        discovery = preferred;
-    const bool have5g = discovery == 149 || discovery == 44;
-    // Two-stage MLD cold discovery (CN/world LAR where ch 149 is blocked and only ch 44
-    // is IBSS-usable): MLD ROC_CMD (P2P_DEVICE) drops broadcast AWDL Action frames (0 RX
-    // across >2,500 ROCs), whereas standing IBSS ch 6 receives Action frames immediately.
-    // Park standing IBSS on ch 6 (advertising ch 44 in 5 GHz slots + socialMap 0x3) until
-    // a peer is heard and synced, then hand over to IBSS ch 44 (HE80 2x2) in ~9 ms.
-    if (sc->sc_use_mld_api && discovery == 44 &&
-        !iwx_awdl_go_channel_usable(sc, 149) &&
-        iwx_awdl_go_channel_usable(sc, 6)) {
-        /*
-         * The park ends with the first peer schedule, not with the first schedule that names 44. On 2026-12-09
-         * the phone opened AirDrop with a sequence of 149 and 6 only, so the stricter gate kept us on 6 at
-         * 20 MHz for the whole first attempt: one slot in sixteen overlapped, 866 ms RTT, four
-         * retransmissions, RST at 13:29:49. ForbiddenItlwm ends its own channel 6 search the same way
-         * (ItlIwx.cpp:18996, search6 requires !peerFresh: "once a schedule is heard, the rules below take
-         * over at once (moves from 6 aren't held)"). On 44 the ch 6 AUX ROC still hears discovery and sync
-         * (iwx_mld_listener_setup), and the phone adopts the 44 we advertise within one exchange
-         * (13:31:16: 44 in its slot 9, HE80 2x2, 3.2 MB then 21.4 MB).
-         */
-        const bool peerHeard = (ic.ic_awdl_peer_channel_slots[0] |
-            ic.ic_awdl_peer_channel_slots[1] | ic.ic_awdl_peer_channel_slots[2]) != 0;
-        const bool recent5gData = sc->sc_listener_chan == 44 &&
-            sc->sc_listener_last_data_us &&
-            iwx_uptime_us() - sc->sc_listener_last_data_us < 1000000ULL;
-        if (!peerHeard && !recent5gData)
-            return 6;
-    }
-    if (best && best != 6 && currentUsable && currentSlots && sc->sc_listener_chan != 6) {
-        if (bestSlots <= currentSlots)
-            return sc->sc_listener_chan;
-    }
-    if (best && best != 6)
-        return best;
-    if (local && local != 6)
-        return local;
-    if (sc->sc_use_mld_api && home && home != 6 &&
-        iwx_awdl_go_channel_usable(sc, home))
-        return home;
-    if (have5g)
-        return discovery;
-    return best ? best : local ? local : discovery;
+    uint8_t local = 0;
+    for (uint8_t channel : ItlAWDL::kSocialChannels)
+        if (iwx_awdl_go_channel_usable(sc, channel))
+            local |= ItlAWDL::socialBit(channel);
+
+    const uint8_t common = ItlAWDL::commonSocialMap(local, ic.ic_awdl_peer_social_map);
+    const auto &slots = ic.ic_awdl_peer_channel_slots;
+    const bool heard = slots[0] || slots[1] || slots[2] || ic.ic_awdl_peer_social_map;
+    const uint8_t data = ItlAWDL::preferred5GHz(common,
+        heard ? slots : ic.ic_awdl_local_channel_slots,
+        sc->sc_listener_chan, home ? home : preferred);
+    if (!data)
+        return (common & ItlAWDL::kSocial6) ? 6 : 0;
+
+    // Where 149 cannot host IBSS, receive the first sync on 6 and announce 44.
+    // Do not wait for the phone to insert a 44 slot before moving there.
+    if (!heard && data == 44 && !(local & ItlAWDL::kSocial149) &&
+        (common & ItlAWDL::kSocial6) && !iwx_awdl_recent_data(sc, iwx_uptime_us()))
+        return 6;
+    return data;
 }
 
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
@@ -1160,6 +1108,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 return EBUSY;
             const uint8_t target = sc->sc_use_mld_api ? that->iwx_awdl_standing_channel(sc) : 0;
             if (sc->sc_use_mld_api && !iwx_awdl_listener_refitting(sc)) {
+                if (sc->sc_listener_go && sc->sc_listener_chan == 6)
+                    ic->ic_awdl_target_5g_chan = iwx_awdl_discovery_target(sc);
                 if (sc->sc_listener_candidate != target)
                     sc->sc_listener_candidate = 0;
                 const bool addrChanged = ic->ic_awdl_addr_gen &&
@@ -4982,7 +4932,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6)
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
     const struct ieee80211_channel *station = ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : nullptr;
-    static const uint8_t kOrder[] = { 149, 44, 6 };
+    const auto &kOrder = ItlAWDL::kSocialChannels;
     static const unsigned kLegacyOrder[] = { 0, 2, 1 };
     auto band = [](const struct ieee80211_channel *c) {
         return IEEE80211_IS_CHAN_2GHZ(c) ? 2 : IEEE80211_IS_CHAN_6GHZ(c) ? 6 : 5;
@@ -5015,13 +4965,14 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6)
             why[i] |= 1;
         if (!isset(ic->ic_chan_active, c))
             why[i] |= 2;
-        if (ch.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC))
+        if ((ch.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
+            !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c))
             why[i] |= 4;
         if ((ch.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic->ic_beacon_hint, c))
             why[i] |= 8;
-        // Diagnostic (-itlawdlstanding): the standing link may share the station's own channel, to tell whether its
-        // transmit stall comes from time-sharing two bands on one radio.
-        const bool sharesStation = itlAWDLStandingFlag() && station && c == (unsigned)ieee80211_chan2ieee(ic, station);
+        if (!ItlAWDL::commonSocialMap(ItlAWDL::socialBit(c), ic->ic_awdl_peer_social_map))
+            why[i] |= 4;
+        const bool sharesStation = station && c == (unsigned)ieee80211_chan2ieee(ic, station);
         if (sc->sc_use_mld_api && ch.ic_flags && (bands & (1U << band(&ch))) && !sharesStation)
             why[i] |= 16;
         if (why[i])
@@ -5031,7 +4982,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6)
             continue;
         }
         const uint8_t slots = ic->ic_awdl_peer_channel_slots[i];
-        if (sharesStation) {
+        if (sharesStation && (slots || !ic->ic_awdl_peer_cycle_tu)) {
             selected = c;
             bestSlots = 0xff;
         } else if (!selected || (bestSlots != 0xff && (slots > bestSlots ||
@@ -5504,13 +5455,12 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_mcast_qid = mcastQueue;
     if (go && chan != 6) {
         // AUX ROC covers discovery on 6; GO retains every data station and queue.
-        ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 6;
+        ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan =
+            isset(ic->ic_chan_active, 6) ? 6 : 0;
         ic->ic_awdl_target_5g_chan = 0;
     } else {
         ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 0;
-        ic->ic_awdl_target_5g_chan = (go && chan == 6 &&
-            !iwx_awdl_go_channel_usable(sc, 149) &&
-            iwx_awdl_go_channel_usable(sc, 44)) ? 44 : 0;
+        ic->ic_awdl_target_5g_chan = go && chan == 6 ? iwx_awdl_discovery_target(sc) : 0;
     }
     if (go)
         XYLog("AWDL %s primary=%u center=%u mode=%u phy=%u(%s)\n",
@@ -5943,7 +5893,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if (sc->sc_awdl_discovery_requested)
             return;
         struct iwx_phy_ctxt *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
-        const uint8_t want = iwx_awdl_listener_pick(sc);
+        const uint8_t want = iwx_awdl_listener_pick(sc, 0,
+            ic->ic_awdl_listener_rx_chan == 6);
         const uint8_t width = want ? iwx_awdl_listener_width(sc, want) : 0;
         if (want && phy->channel && (want != sc->sc_listener_chan || width != sc->sc_listener_width) &&
             iwx_legacy_any(sc) &&

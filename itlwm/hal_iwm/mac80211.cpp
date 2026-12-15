@@ -121,6 +121,8 @@
 
 #include "ItlIwm.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/AWDLChannels.hpp>
+#include <HAL/ItlAWDLRegdom.hpp>
 #include <HAL/ItlCountryBootArg.hpp>
 #include <HAL/ItlAWDLRx.hpp>
 #include <net/ethernet.h>
@@ -2455,8 +2457,7 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
     struct ieee80211_node *ni = ic->ic_bss;
     const struct ieee80211_channel *station = ic->ic_state == IEEE80211_S_RUN &&
         ni && ni->ni_chan != IEEE80211_CHAN_ANYC ? ni->ni_chan : NULL;
-    if ((chan != 6 && chan != 44 && chan != 149) ||
-        (station && IEEE80211_IS_CHAN_2GHZ(station) && chan != 6))
+    if (!ItlAWDL::socialBit(chan) || !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, chan))
         return false;
     auto group160 = [](unsigned c) -> unsigned {
         return c >= 36 && c <= 64 ? 1U :
@@ -2469,9 +2470,6 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
                     ni->ni_chw == IEEE80211_CHAN_WIDTH_80P80) ?
         group160(station_chan) : 0;
 
-    // The channel the station already transmits on is usable by definition: no regulatory question, no hop.
-    if (chan == station_chan)
-        return true;
     const auto *c = &ic->ic_channels[chan];
     return c->ic_flags && isset(ic->ic_chan_active, chan) &&
         !(c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
@@ -3046,6 +3044,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     }
 
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_target_5g_chan = 0;
     ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_roc_qid = -1;
     sc->sc_awdl_listener_chan = 0;
@@ -3286,36 +3285,59 @@ iwm_awdl_stop_task(void *arg)
 int ItlIwm::
 iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
-    /* Standing home-channel listener ignores dwell_tu; stopped via ic_awdl_stop. */
     (void)dwell_tu;
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = container_of(sc, ItlIwm, com);
-    if (!sc->sc_awdl_listener_up) {
-        const auto *bss = ic->ic_bss;
-        ic->ic_awdl_listener_station = bss && bss->ni_chan &&
-            bss->ni_chan != IEEE80211_CHAN_ANYC ? ieee80211_chan2number(ic, bss->ni_chan) : 0;
-    }
     if (sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return EBUSY;
     if (!iwm_awdl_radio_ready(sc))
         return EBUSY;
+    const auto *bss = ic->ic_bss;
+    const uint8_t home = ic->ic_state == IEEE80211_S_RUN && bss && bss->ni_chan &&
+        bss->ni_chan != IEEE80211_CHAN_ANYC ? ieee80211_chan2number(ic, bss->ni_chan) : 0;
+    ic->ic_awdl_listener_station = home;
+    uint8_t local = 0;
+    for (uint8_t c : ItlAWDL::kSocialChannels)
+        if (that->iwm_awdl_listener_allowed(sc, c))
+            local |= ItlAWDL::socialBit(c);
+    const uint8_t common = ItlAWDL::commonSocialMap(local, ic->ic_awdl_peer_social_map);
+    if (!common)
+        return EAGAIN;
+    const uint8_t current = sc->sc_awdl_listener_chan;
+    const auto &slots = ic->ic_awdl_peer_channel_slots;
+    const uint8_t data = ItlAWDL::preferred5GHz(common, slots, current, home);
+    const bool onData = (data == 149 && slots[0]) || (data == 44 && slots[1]);
+    uint8_t target = data ? data : 6;
+    if (!onData && (common & ItlAWDL::kSocial6)) {
+        if (slots[2] || !data)
+            target = 6;
+        else if (common & ItlAWDL::socialBit(current))
+            target = current;
+        else if (chan == 6)
+            target = 6;
+    }
+
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
-    if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)
+    if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != target)
         that->cancelFtm(sc->sc_ftm.request.cookie);
-    if (ftmGeneration != sc->sc_generation) return ENXIO;
-    if (!sc->sc_awdl_listener_up) {
-        if (!that->iwm_awdl_listener_allowed(sc, chan))
-            return EAGAIN;
+    if (ftmGeneration != sc->sc_generation)
+        return ENXIO;
+    if (!sc->sc_awdl_listener_up || target != current) {
+        if (sc->sc_awdl_listener_up && (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_stop_tids ||
+            sc->txq[IWM_AWDL_MGMT_QUEUE].queued || sc->txq[IWM_AWDL_DATA_QUEUE].queued))
+            return EBUSY;
         if (mach_absolute_time() < sc->sc_awdl_listener_retry_at)
             return EAGAIN;
         sc->sc_awdl_listener_tries++;
         ic->ic_awdl_listener_tries = sc->sc_awdl_listener_tries;
         const int generation = sc->sc_generation;
         sc->sc_awdl_setting_up = true;
-        int err = that->iwm_awdl_listener_setup(sc, chan);
+        int err = sc->sc_awdl_listener_up ? that->iwm_awdl_listener_reset(sc) : 0;
+        if (!err && !sc->sc_awdl_stopping && iwm_awdl_radio_ready(sc))
+            err = that->iwm_awdl_listener_setup(sc, target);
         if (generation != sc->sc_generation)
             return ENXIO;
         sc->sc_awdl_setting_up = false;
@@ -3333,8 +3355,9 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         }
         sc->sc_awdl_listener_retry_at = 0;
     }
+    ic->ic_awdl_target_5g_chan = sc->sc_awdl_listener_chan == 6 ? data : 0;
     if (chan != sc->sc_awdl_listener_chan)
-        return EBUSY;
+        return EAGAIN;
     if (sc->sc_awdl_addr_gen != ic->ic_awdl_addr_gen) {
         if (sc->sc_awdl_node) {
             const uint8_t *bssid = ic->ic_awdl_bssid_valid ?

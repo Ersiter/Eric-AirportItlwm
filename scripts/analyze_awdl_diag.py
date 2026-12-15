@@ -14,7 +14,8 @@ import zipfile
 
 KEY_PROPS = [
     "AWDLHeState", "AWDLTlcNotif", "AWDLQueues", "AWDLActivationState",
-    "AWDLPeerChanSeq", "AWDLChanSeq",
+    "AWDLPeerChanSeq", "AWDLPeerSocialMap", "AWDLChanSeq", "AWDLAdvertisedChanSeq",
+    "AWDLCoexMode", "AWDLCoexStaDataPaused", "AWDLCoexStaLinkSuspended",
     "AWDLDataRx", "AWDLDataRxUnicast", "AWDLDataRxAmsdu", "AWDLDataRxBad", "AWDLDataRxSkywalkRejected",
     "AWDLDataTx", "AWDLDataTxUnicast", "AWDLDataTxAmsdu", "AWDLDataTxDropFull",
     "AWDLDataTxHeard", "AWDLDataTxDeferred", "AWDLDataTxNotCommon",
