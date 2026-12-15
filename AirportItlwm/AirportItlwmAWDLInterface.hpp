@@ -535,6 +535,7 @@ private:
     struct {
         uint64_t second, sent;
         uint32_t acked, received, failed, next;
+        bool staRun, suspended;
     } fTxProgress;
 #endif
 };

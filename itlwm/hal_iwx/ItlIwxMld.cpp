@@ -2373,7 +2373,7 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (!err)
         sc->sc_mld_link_active &= ~(1U << link_slot);
-    sc->sc_awdl_sta_link_suspended = false;
+    sc->sc_ic.ic_awdl_sta_link_suspended = false;
     sc->sc_awdl_sta_link_want_suspend = false;
     return err;
 }

@@ -1178,11 +1178,10 @@ struct iwx_softc {
 	bool sc_awdl_legacy_protection;
 	struct task sc_awdl_sta_coex_task;
 	bool sc_awdl_sta_data_paused;
-	bool sc_awdl_sta_link_suspended;
 	bool sc_awdl_sta_link_want_suspend;
 	uint32_t sc_awdl_sta_link_suspend_cnt;
 	uint64_t sc_awdl_coex_rewidth_us;	/* hold the suspension until this uptime (0 = none) */
-	uint64_t sc_awdl_coex_active_us;	/* last time AWDL had data with the link suspended */
+	uint64_t sc_awdl_last_uc_rx_us;	/* last observed AWDL unicast RX progress */
 	uint32_t sc_awdl_coex_rewidth_cnt;	/* rebuilds started to lift the 20 MHz Overlap cap */
 	uint8_t sc_awdl_coex_rewidth_retries;	/* window extensions while the rebuild is still pending */
 	bool sc_awdl_go_low_latency;

@@ -1546,9 +1546,13 @@ sampleTxProgress(const ieee80211com *ic, uint64_t now)
         return;
     last.second = second;
     const unsigned pending = fDataPlane->txCount();
-    if (!pending && last.sent == fDataTx && last.acked == ic->ic_awdl_tx_uc_data &&
+    const bool staRun = ic->ic_state == IEEE80211_S_RUN;
+    if (!pending && last.staRun == staRun && last.suspended == ic->ic_awdl_sta_link_suspended &&
+        last.sent == fDataTx && last.acked == ic->ic_awdl_tx_uc_data &&
         last.received == ic->ic_awdl_rx_uc_data && last.failed == ic->ic_awdl_tx_fail)
         return;
+    last.staRun = staRun;
+    last.suspended = ic->ic_awdl_sta_link_suspended;
     last.sent = fDataTx;
     last.acked = ic->ic_awdl_tx_uc_data;
     last.received = ic->ic_awdl_rx_uc_data;
@@ -1557,8 +1561,9 @@ sampleTxProgress(const ieee80211com *ic, uint64_t now)
     char name[32], sample[256];
     snprintf(name, sizeof(name), "AWDLTxSample%02u", last.next++ % history);
     snprintf(sample, sizeof(sample),
-        "us=%llu ch=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu",
-        now, ic->ic_awdl_listener_chan, ic->ic_awdl_peer_channel_slots[1], pending,
+        "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu",
+        now, ic->ic_awdl_listener_chan, unsigned(last.staRun),
+        unsigned(last.suspended), ic->ic_awdl_peer_channel_slots[1], pending,
         fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
         ic->ic_awdl_tx_busy, fCoexGateHolds);
     setProperty(name, sample);
@@ -2743,18 +2748,19 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             return 0;
         return awdlChannelIndex(ic, c->channel, IEEE80211_CHAN_6GHZ);
     }
-    // During a transfer we already skip discovery ROC. Advertise and serve that time
-    // on the data channel, with one Wi-Fi break in each half of the 16-entry cycle.
+    // A sharing station still needs one break per half-cycle. Only release the
+    // last two breaks once the firmware has actually suspended the STA link.
+    const bool wifiBreak = idx == 7 || idx == 15;
     if (ic && fChanSeq[kChanSeqCount] == 16 &&
         (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149) &&
-        (idx == 6 || idx == 14 || c->channel == 6) && listenerTransfer(ic, nowUs))
-        return idx == 7 || idx == 15 ? 0 : ic->ic_awdl_listener_chan;
+        (idx == 6 || idx == 14 || wifiBreak || c->channel == 6) && listenerTransfer(ic, nowUs))
+        return wifiBreak && !ic->ic_awdl_sta_link_suspended ? 0 : ic->ic_awdl_listener_chan;
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
         // Outside transfers, keep both pairs of Wi-Fi slots.
-        if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
+        if (idx == 6 || idx == 14 || wifiBreak)
             return 0;
         return ic->ic_awdl_listener_chan;
     }
@@ -3034,10 +3040,13 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             // artificial 160 TU (163.8 ms) splits that trigger mid-run kDataMarginUs TX stalls.
             // An off-channel ch 6 coex ROC is capped at 32 TU so it finishes well before slot 9.
             const bool coexAuxRoc = listener && rxChannel && rxChannel != listener && chan == rxChannel;
-            const uint32_t maxDwellTU = coexAuxRoc ? 32U :
-                (listener && chan == listener && !standingLimit) ?
-                MAX(fListenDwellTU, 512U) : fListenDwellTU;
-            uint32_t dwell = MIN((uint32_t)((listenEnd - start) / 1024), maxDwellTU);
+            uint32_t dwell = (uint32_t)((listenEnd - start) / IEEE80211_DUR_TU);
+            if (coexAuxRoc)
+                dwell = MIN(dwell, 32U);
+            else if (!listener || chan != listener || standingLimit)
+                dwell = MIN(dwell, fListenDwellTU);
+            else if (!ic->ic_awdl_sta_link_suspended)
+                dwell = MIN(dwell, MAX(fListenDwellTU, 512U));
             if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
                 const int64_t end = start + (int64_t)dwell * 1024;
                 start = (int64_t)fInfraNextRocUs;

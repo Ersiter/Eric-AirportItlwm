@@ -6805,7 +6805,7 @@ iwx_mac_ctxt_task(void *arg)
             changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
         memset(&cmd, 0, sizeof(cmd));
         that->iwx_mld_modify_link_fill(sc, in, &cmd, changes,
-            !sc->sc_awdl_sta_link_suspended && !!(sc->sc_mld_active_links & 1));
+            !sc->sc_ic.ic_awdl_sta_link_suspended && !!(sc->sc_mld_active_links & 1));
         err = that->iwx_mld_send_link_cfg(sc, &cmd);
     } else
         err = that->iwx_config_he_sta(sc, &in->in_ni);
@@ -9799,7 +9799,7 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         return;
     if ((ic->ic_opmode != IEEE80211_M_STA) ||
         (ic->ic_state != IEEE80211_S_RUN) ||
-        sc->sc_awdl_sta_link_suspended)
+        sc->sc_ic.ic_awdl_sta_link_suspended)
         return;
     
     if (sc->sc_use_mld_api && (pkt->hdr.group_id == IWX_MAC_CONF_GROUP ||
@@ -17218,10 +17218,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_candidate = 0;
     sc->sc_listener_last_data_us = 0;
     sc->sc_awdl_sta_data_paused = false;
-    sc->sc_awdl_sta_link_suspended = false;
+    sc->sc_ic.ic_awdl_sta_link_suspended = false;
     sc->sc_awdl_sta_link_want_suspend = false;
     sc->sc_awdl_coex_rewidth_us = 0;
-    sc->sc_awdl_coex_active_us = 0;
+    sc->sc_awdl_last_uc_rx_us = 0;
     sc->sc_awdl_coex_rewidth_cnt = 0;
     sc->sc_awdl_coex_rewidth_retries = 0;
     sc->sc_awdl_cdb_separate_lmac = false;
@@ -17295,7 +17295,7 @@ iwx_watchdog(struct _ifnet *ifp)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
     ifp->if_timer = 0;
-    if (sc->sc_awdl_sta_data_paused || sc->sc_awdl_sta_link_suspended)
+    if (sc->sc_awdl_sta_data_paused || sc->sc_ic.ic_awdl_sta_link_suspended)
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
                 auto *sc = static_cast<struct iwx_softc *>(arg);

@@ -662,7 +662,7 @@ static void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
      * Keep it steadily at 20 MHz (no dynamic 20<->80 flapping) unless STA link is
      * suspended (-itlawdlcoex), disconnected, on the same primary, or outside the block.
      */
-    if (!sc->sc_awdl_sta_link_suspended &&
+    if (!sc->sc_ic.ic_awdl_sta_link_suspended &&
         ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
         ic.ic_bss->ni_chan && ic.ic_bss->ni_chan != IEEE80211_CHAN_ANYC) {
         const uint8_t staChan = ieee80211_chan2number(&ic, ic.ic_bss->ni_chan);
@@ -4309,6 +4309,22 @@ iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
     return true;
 }
 
+static uint64_t
+iwx_awdl_last_activity_us(const struct iwx_softc *sc)
+{
+    return MAX(sc->sc_awdl_last_uc_rx_us,
+        MAX(sc->sc_listener_last_data_us, sc->sc_awdl_uc_tx_attempt_us));
+}
+
+static bool
+iwx_awdl_recent_data(const struct iwx_softc *sc, uint64_t nowUs)
+{
+    constexpr uint64_t kRecentDataUs = 3000000ULL;
+    const uint64_t last = iwx_awdl_last_activity_us(sc);
+    return sc->sc_awdl_last_uc_rx != sc->sc_ic.ic_awdl_rx_uc_data ||
+        (last && nowUs >= last && nowUs - last < kRecentDataUs);
+}
+
 bool
 iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
 {
@@ -4329,13 +4345,7 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
     }
     if (!hasPeer)
         return false;
-    const bool recentAck = sc->sc_listener_last_data_us &&
-        nowUs >= sc->sc_listener_last_data_us &&
-        (nowUs - sc->sc_listener_last_data_us) < 3000000ULL;
-    const bool recentAttempt = sc->sc_awdl_uc_tx_attempt_us &&
-        nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL;
-    return recentAck || recentAttempt;
+    return iwx_awdl_recent_data(sc, nowUs);
 }
 
 static bool
@@ -4355,13 +4365,7 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
         return true;
     if (!iwx_awdl_mld_has_peer(sc))
         return false;
-    const bool recentAck = sc->sc_listener_last_data_us &&
-        nowUs >= sc->sc_listener_last_data_us &&
-        (nowUs - sc->sc_listener_last_data_us) < 3000000ULL;
-    const bool recentAttempt = sc->sc_awdl_uc_tx_attempt_us &&
-        nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-        (nowUs - sc->sc_awdl_uc_tx_attempt_us) < 3000000ULL;
-    return recentAck || recentAttempt;
+    return iwx_awdl_recent_data(sc, nowUs);
 }
 
 /*
@@ -4406,7 +4410,7 @@ iwx_awdl_sta_coex_task(void *arg)
     }
 
     const bool want = sc->sc_awdl_sta_link_want_suspend;
-    if (want == sc->sc_awdl_sta_link_suspended)
+    if (want == sc->sc_ic.ic_awdl_sta_link_suspended)
         return;
 
     struct ieee80211com *ic = &sc->sc_ic;
@@ -4414,7 +4418,7 @@ iwx_awdl_sta_coex_task(void *arg)
     if (!sc->sc_use_mld_api ||
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
         ic->ic_state != IEEE80211_S_RUN || !in || !in->in_phyctxt) {
-        sc->sc_awdl_sta_link_suspended = false;
+        sc->sc_ic.ic_awdl_sta_link_suspended = false;
         if (sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", false);
         return;
@@ -4422,7 +4426,7 @@ iwx_awdl_sta_coex_task(void *arg)
 
     const int link_slot = sc->sc_mld_primary_link;
     if (!(sc->sc_mld_active_links & (1U << link_slot))) {
-        sc->sc_awdl_sta_link_suspended = false;
+        sc->sc_ic.ic_awdl_sta_link_suspended = false;
         if (sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", false);
         return;
@@ -4450,7 +4454,7 @@ iwx_awdl_sta_coex_task(void *arg)
         return;
     }
 
-    sc->sc_awdl_sta_link_suspended = want;
+    sc->sc_ic.ic_awdl_sta_link_suspended = want;
     bool rewidth = false;
     if (want) {
         sc->sc_awdl_sta_link_suspend_cnt++;
@@ -4470,7 +4474,6 @@ iwx_awdl_sta_coex_task(void *arg)
     } else {
         sc->sc_awdl_coex_rewidth_us = 0;
         sc->sc_awdl_coex_rewidth_retries = 0;
-        sc->sc_awdl_coex_active_us = 0;
     }
     if (sc->sc_pcitag) {
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", want);
@@ -4480,8 +4483,10 @@ iwx_awdl_sta_coex_task(void *arg)
             sc->sc_pcitag->setProperty("AWDLCoexRewidthCount",
                 sc->sc_awdl_coex_rewidth_cnt, 32);
     }
-    if (!want) {
+    if (!want && !sc->sc_awdl_sta_link_want_suspend) {
         sc->sc_awdl_sta_data_paused = false;
+        if (sc->sc_pcitag)
+            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", false);
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     }
     /*
@@ -4497,10 +4502,13 @@ void
 iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
 {
     const uint32_t mode = itlAWDLCoexMode();
+    const uint32_t received = sc->sc_ic.ic_awdl_rx_uc_data;
+    if (received != sc->sc_awdl_last_uc_rx) {
+        sc->sc_awdl_last_uc_rx = received;
+        sc->sc_awdl_last_uc_rx_us = nowUs;
+    }
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    if (awdlActive)
-        sc->sc_awdl_coex_active_us = nowUs;
     const bool dedicated = sc->sc_use_mld_api && mode == kItlAWDLCoexDedicated &&
         sc->sc_ic.ic_state == IEEE80211_S_RUN;
     const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;
@@ -4513,12 +4521,11 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
      */
     if (dedicated && wider)
         wantPause = true;
-    /*
-     * Do not hand the link back in the gap between two bursts: the listener would shrink to
-     * 20 MHz for the next one, and every burst would pay for a teardown in both directions.
-     */
-    if (!wantPause && sc->sc_awdl_sta_link_suspended && sc->sc_awdl_coex_active_us &&
-        nowUs - sc->sc_awdl_coex_active_us < kCoexResumeGapUs)
+    // Count the quiet gap from traffic, not from the last poll that still
+    // classified that traffic as recent.
+    const uint64_t lastData = iwx_awdl_last_activity_us(sc);
+    if (dedicated && sc->sc_ic.ic_awdl_sta_link_suspended && lastData &&
+        nowUs >= lastData && nowUs - lastData < kCoexResumeGapUs)
         wantPause = true;
     if (sc->sc_awdl_coex_rewidth_us) {
         if (!dedicated || !wider ||
@@ -4531,21 +4538,23 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
         }
     }
     ItlIwx *that = container_of(sc, ItlIwx, com);
-    const bool pauseChanged = sc->sc_awdl_sta_data_paused != wantPause;
+    // Resume STA dequeue only after firmware accepts the link activation.
+    const bool pauseData = wantPause || sc->sc_ic.ic_awdl_sta_link_suspended;
+    const bool pauseChanged = sc->sc_awdl_sta_data_paused != pauseData;
     if (pauseChanged) {
-        sc->sc_awdl_sta_data_paused = wantPause;
+        sc->sc_awdl_sta_data_paused = pauseData;
         if (sc->sc_pcitag) {
             sc->sc_pcitag->setProperty("AWDLCoexMode", mode, 32);
-            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", wantPause);
+            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", pauseData);
         }
     }
     sc->sc_awdl_sta_link_want_suspend = wantPause;
-    if (sc->sc_awdl_sta_link_want_suspend != sc->sc_awdl_sta_link_suspended)
+    if (sc->sc_awdl_sta_link_want_suspend != sc->sc_ic.ic_awdl_sta_link_suspended)
         that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && !iwx_awdl_ch6_roc_preparing(sc) &&
         (pauseChanged || sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs)))
         that->iwx_awdl_update_low_latency(sc);
-    if (pauseChanged && !wantPause && !sc->sc_awdl_sta_link_suspended)
+    if (pauseChanged && !pauseData)
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
 }
 
@@ -6990,6 +6999,7 @@ iwx_awdl_stop(struct ieee80211com *ic)
     sc->sc_listener_stop_pending = false;
 
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
+    sc->sc_awdl_last_uc_rx_us = 0;
     const int generation = sc->sc_generation;
     if (ic->ic_awdl_peer_pause)
         ic->ic_awdl_peer_pause(ic, nullptr, 0);
