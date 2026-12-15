@@ -304,9 +304,6 @@ public:
                          struct ieee80211com * = nullptr);
     void    iwm_rx_tx_cmd_single(struct iwm_softc *, struct iwm_tx_resp *,
                                  int, int);
-    void    iwm_ampdu_tx_done(struct iwm_softc *, struct iwm_cmd_header *,
-                              struct iwm_node *, struct iwm_tx_ring *, uint32_t, uint8_t,
-                              uint8_t, uint16_t, int, struct iwm_agg_tx_status *);
     void    iwm_rx_tx_ba_notif(struct iwm_softc *, struct iwm_rx_packet *, struct iwm_rx_data *);
     void    iwm_rx_tx_cmd(struct iwm_softc *, struct iwm_rx_packet *,
                           struct iwm_rx_data *);

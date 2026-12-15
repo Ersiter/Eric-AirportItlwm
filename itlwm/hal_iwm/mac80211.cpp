@@ -1323,53 +1323,18 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
     iwm_clear_oactive(sc, ring);
 }
 
-void ItlIwm::
-iwm_ampdu_tx_done(struct iwm_softc *sc, struct iwm_cmd_header *cmd_hdr,
-    struct iwm_node *in, struct iwm_tx_ring *txq, uint32_t initial_rate,
-    uint8_t nframes, uint8_t failure_frame, uint16_t ssn, int status,
-    struct iwm_agg_tx_status *agg_status)
+static void
+iwm_ampdu_tx_done(struct ieee80211com *ic, struct ieee80211_node *ni,
+    int tid, uint16_t ssn, int status)
 {
-    struct ieee80211com *ic = &sc->sc_ic;
-    int tid = cmd_hdr->qid - IWM_FIRST_AGG_TX_QUEUE;
-    struct iwm_tx_data *txdata = &txq->data[cmd_hdr->idx];
-    struct ieee80211_node *ni = &in->in_ni;
-    int txfail = (status != IWM_TX_STATUS_SUCCESS &&
-                  status != IWM_TX_STATUS_DIRECT_DONE);
-    struct ieee80211_tx_ba *ba;
-    
-    if (ic->ic_state != IEEE80211_S_RUN)
+    struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
+    if (ic->ic_state != IEEE80211_S_RUN || ba->ba_state != IEEE80211_BA_AGREED ||
+        SEQ_LT(ssn, ba->ba_winstart))
         return;
-    
-    if (nframes > 1) {
-        return;
-    }
-    
-    if (ni == NULL)
-        return;
-    
-    ba = &ni->ni_tx_ba[tid];
-    if (ba->ba_state != IEEE80211_BA_AGREED)
-        return;
-    if (SEQ_LT(ssn, ba->ba_winstart)) {
-        DPRINTFN(1, ("%s: stale BA ssn=%u winstart=%u\n", __FUNCTION__, ssn, ba->ba_winstart));
-        return;
-    }
-    
-    /* This is a final single-frame Tx attempt. */
-    DPRINTFN(3, ("%s: final tx status=0x%x qid=%d queued=%d idx=%d ssn=%u "
-                 "bitmap=0x%llx\n", __func__, status, cmd_hdr->qid, txq->queued,
-                 cmd_hdr->idx, ssn, ba->ba_bitmap));
-    
-    if (txfail) {
+
+    // The firmware will no longer retransmit frames before this SSN.
+    if (status != IWM_TX_STATUS_SUCCESS && status != IWM_TX_STATUS_DIRECT_DONE)
         ieee80211_tx_compressed_bar(ic, ni, tid, ssn);
-        XYLog("%s sending bar ssn=%d tid=%d\n", __FUNCTION__, ssn, tid);
-    }
-    
-    /*
-     * SSN corresponds to the first (perhaps not yet transmitted) frame
-     * in firmware's BA window. Firmware is not going to retransmit any
-     * frames before its BA window so mark them all as done.
-     */
     ieee80211_output_ba_move_window(ic, ni, tid, ssn);
 }
 
@@ -1629,23 +1594,20 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
 
     ssn = iwm_get_scd_ssn(tx_resp);
     const int next = IWM_AGG_SSN_TO_TXQ_IDX(ssn);
+    // Reclaim releases the TX node, so account for the last attempt first.
     if (tx_resp->frame_count == 1 && txd->m && txd->in &&
+        txd->ic == &sc->sc_ic && txd->sta_id == IWM_STATION_ID &&
         next == (idx + 1) % IWM_TX_RING_COUNT &&
-        iwm_txq_advance_valid(ring, next) && next != ring->tail)
-        ieee80211_m4_tx_done(&sc->sc_ic, &txd->in->in_ni,
-            ieee80211_m4_tx_cookie(txd->m),
-            (le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) &
-                IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS);
-    iwm_rx_tx_cmd_single(sc, tx_resp, qid, next);
-    if (qid >= IWM_FIRST_AGG_TX_QUEUE) {
-        int status;
-        
-        status = le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) & IWM_TX_STATUS_MSK;
-        iwm_ampdu_tx_done(sc, cmd_hdr, txd->in, ring,
-                          le32toh(tx_resp->initial_rate), tx_resp->frame_count,
-                          tx_resp->failure_frame, ssn, status, iwl_mvm_get_agg_status(sc, tx_resp));
+        iwm_txq_advance_valid(ring, next) && next != ring->tail) {
+        const int status = le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) &
+            IWM_TX_STATUS_MSK;
+        auto *ni = &txd->in->in_ni;
+        if (qid >= IWM_FIRST_AGG_TX_QUEUE)
+            iwm_ampdu_tx_done(&sc->sc_ic, ni, qid - IWM_FIRST_AGG_TX_QUEUE, ssn, status);
+        ieee80211_m4_tx_done(&sc->sc_ic, ni, ieee80211_m4_tx_cookie(txd->m),
+            status == IWM_TX_STATUS_SUCCESS);
     }
-
+    iwm_rx_tx_cmd_single(sc, tx_resp, qid, next);
     iwm_clear_oactive(sc, ring);
 }
 
