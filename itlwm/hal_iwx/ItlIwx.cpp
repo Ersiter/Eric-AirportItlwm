@@ -5267,8 +5267,8 @@ iwx_stop_device(struct iwx_softc *sc)
     for (qid = 0; qid < nitems(sc->txq); qid++)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
+    sc->first_data_qid = IWX_INVALID_QUEUE;
     if (sc->sc_use_mld_api) {
-        sc->first_data_qid = IWX_INVALID_QUEUE;
         for (qid = IWX_DQA_CMD_QUEUE + 1; qid < nitems(sc->txq); qid++) {
             if (sc->txq[qid].qid != IWX_INVALID_QUEUE)
                 iwx_free_tx_ring(sc, &sc->txq[qid]);
@@ -5760,7 +5760,7 @@ queue_assigned:
         goto fail;
     }
 #ifdef AIRPORT_VTD
-    if ((!sc->sc_use_mld_api && fwqid <= sc->first_data_qid) ||
+    if (fwqid == IWX_DQA_CMD_QUEUE || fwqid == sc->first_data_qid ||
         sc->txq[fwqid].queued || wr_idx >= getTxQueueSize()) {
         err = -EIO;
         goto fail;
@@ -7510,8 +7510,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
 
     sc->sc_use_mld_api = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
         iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
-    if (sc->sc_use_mld_api)
-        sc->first_data_qid = IWX_INVALID_QUEUE;
+    sc->first_data_qid = IWX_INVALID_QUEUE;
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_standalone_roc = 1;
     sc->sc_ic.ic_awdl_listen_home = 1;
@@ -11302,6 +11301,22 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     return 0;
 }
 
+static int
+iwx_sap_station_queue(const iwx_softc *sc, int staId)
+{
+    const auto &sap = sc->sc_sap;
+    if (!sap.stack)
+        return -1;
+    if (staId == IWX_SAP_BCAST_STA_ID)
+        return sap.mgmt_qid;
+    if (staId == IWX_SAP_MCAST_STA_ID)
+        return sap.mcast_qid;
+    for (const auto &client : sap.clients)
+        if (client.used && client.sta_id == staId)
+            return client.qid;
+    return -1;
+}
+
 int ItlIwx::
 iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 {
@@ -11368,7 +11383,11 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 
         if (qid == IWX_DQA_CMD_QUEUE || qid >= nitems(sc->txq) || !sc->txq[qid].ring_count)
             continue;
-        if (auto *owner = iwx_legacy_peer_find(sc, nullptr, -1, sta_id)) {
+        const int sapQueue = iwx_sap_station_queue(sc, sta_id);
+        if (sapQueue >= 0) {
+            if (qid != sapQueue)
+                continue;
+        } else if (auto *owner = iwx_legacy_peer_find(sc, nullptr, -1, sta_id)) {
             if (qid != owner->qid || tid != 0)
                 continue;
         } else if (sta_id == IWX_AWDL_PEER_STA_ID) {
@@ -11834,6 +11853,7 @@ iwx_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
     
     if (!err) {
         sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
+        sc->first_data_qid = IWX_INVALID_QUEUE;
         iwx_rs_reset_amsdu(in);
     }
 
@@ -13559,31 +13579,16 @@ iwx_scan_abort_task(void *arg)
 int ItlIwx::
 iwx_enable_mgmt_queue(struct iwx_softc *sc)
 {
-    int err;
-    int cmdver;
-
-    if (sc->sc_use_mld_api) {
-        const int generation = sc->sc_generation;
-        const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0,
-            IWX_MIN_256_BA_QUEUE_SIZE_GEN3, IWX_STATION_ID);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (qid < 0)
-            return -qid;
-        sc->first_data_qid = qid;
-        return 0;
-    }
-
-    cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_ADD_STA);
-    sc->first_data_qid = (cmdver != IWX_FW_CMD_VER_UNKNOWN && cmdver >= 12) ?
-        IWX_DQA_CMD_QUEUE + 1 : IWX_QID_MGMT;
-    err = iwx_enable_txq(sc, IWX_STATION_ID, sc->first_data_qid,
-        IWX_MGMT_TID, sc->txq[sc->first_data_qid].ring_count);
-    if (err) {
-        XYLogE("%s: could not enable MGMT Tx queue %d (error %d)\n",
-              DEVNAME(sc), sc->first_data_qid, err);
-        return err;
-    }
+    // Other interfaces may already own the first data queue when STA joins.
+    const int generation = sc->sc_generation;
+    const uint32_t size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+        IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
+    const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, size, IWX_STATION_ID);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (qid < 0)
+        return -qid;
+    sc->first_data_qid = qid;
     // No completion will clear OACTIVE after the old management ring is reset.
     if (sc->qfullmsk.empty())
         ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);

@@ -253,36 +253,41 @@ sapRemoveStation(struct ItlIwx *that, struct iwx_softc *sc, uint8_t station)
 }
 
 int
-sapRemoveQueue(struct ItlIwx *that, struct iwx_softc *sc, int &qid,
-               uint8_t station, uint8_t tid)
+sapAddQueue(ItlIwx *that, iwx_softc *sc, uint8_t station, uint8_t tid, int &qid)
 {
-    if (qid < 0)
-        return 0;
-    const int err = that->iwx_flush_sta_tids(sc, station, 0xffff);
-    if (err)
-        return err;
-    if (sc->txq[qid].queued)
+    if (!that->iwx_nic_lock(sc))
         return EBUSY;
-    if (!sc->sc_use_mld_api) {
-        struct iwx_tx_queue_cfg_cmd cmd = {};
-        cmd.sta_id = station;
-        cmd.tid = tid;
-        cmd.flags = 0;
-        const int remove = that->iwx_send_cmd_pdu(sc, IWX_SCD_QUEUE_CFG,
-            0, sizeof(cmd), &cmd);
-        if (remove)
-            return remove;
-        that->iwx_reset_tx_ring(sc, &sc->txq[qid]);
-        qid = -1;
-        return 0;
-    }
-    const int remove = that->iwx_mld_queue_cmd(sc, 1U << station, tid,
-        1, 0, 0, 0, nullptr, nullptr);
-    if (remove)
-        return remove;
-    that->iwx_free_tx_ring(sc, &sc->txq[qid]);
-    qid = -1;
+    const int id = that->iwx_tvqm_enable_txq(sc, tid, 0, IWX_DEFAULT_QUEUE_SIZE, station);
+    that->iwx_nic_unlock(sc);
+    if (id < 0)
+        return -id;
+    qid = id;
     return 0;
+}
+
+int
+sapReleaseStation(ItlIwx *that, iwx_softc *sc, int &qid, uint8_t station, uint8_t tid)
+{
+    if (qid >= 0) {
+        int err = that->iwx_flush_sta_tids(sc, station, 0xffff);
+        if (err)
+            return err;
+        if (sc->txq[qid].queued)
+            return EBUSY;
+        // On the older TVQM API REMOVE_STA releases the firmware queue.
+        if (sc->sc_use_mld_api) {
+            err = that->iwx_mld_queue_cmd(sc, 1U << station, tid,
+                1, 0, 0, 0, nullptr, nullptr);
+            if (err)
+                return err;
+        }
+    }
+    int err = sapRemoveStation(that, sc, station);
+    if (!err && qid >= 0) {
+        that->iwx_free_tx_ring(sc, &sc->txq[qid]);
+        qid = -1;
+    }
+    return err;
 }
 
 }
@@ -566,8 +571,6 @@ int
 ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
                            uint16_t aid)
 {
-    if (!sc->sc_use_mld_api)
-        return iwx_sap_add_client_legacy(sc, address, aid);
     struct iwx_sap_client *client = sapClient(sc, address);
     if (client)
         return client->qid >= 0 ? 0 : EAGAIN;
@@ -578,34 +581,42 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     client = sapFreeClient(sc);
     if (!client)
         return ENOSPC;
-    struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
     const uint8_t staId = IWX_SAP_CLIENT_STA_BASE +
         (unsigned)(client - sc->sc_sap.clients);
-    cmd.sta_id = htole32(staId);
-    cmd.link_id = htole32(sc->sc_sap.link_id);
-    cmd.station_type = htole32(IWX_STA_LINK);
-    cmd.assoc_id = htole16(aid);
-    IEEE80211_ADDR_COPY(cmd.peer_mld_address, address);
-    IEEE80211_ADDR_COPY(cmd.peer_link_address, address);
-    iwx_record_sta_config(sc, "sap-client", &cmd);
-    int err = iwx_mld_send_sta_cfg(sc, &cmd);
+    int err;
+    if (sc->sc_use_mld_api) {
+        struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
+        cmd.sta_id = htole32(staId);
+        cmd.link_id = htole32(sc->sc_sap.link_id);
+        cmd.station_type = htole32(IWX_STA_LINK);
+        cmd.assoc_id = htole16(aid);
+        IEEE80211_ADDR_COPY(cmd.peer_mld_address, address);
+        IEEE80211_ADDR_COPY(cmd.peer_link_address, address);
+        iwx_record_sta_config(sc, "sap-client", &cmd);
+        err = iwx_mld_send_sta_cfg(sc, &cmd);
+    } else {
+        struct iwx_add_sta_cmd cmd = {};
+        uint32_t status = IWX_ADD_STA_SUCCESS;
+        cmd.sta_id = staId;
+        cmd.station_type = IWX_STA_LINK;
+        cmd.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
+            sc->sc_sap.mac_id, sc->sc_sap.mac_color));
+        IEEE80211_ADDR_COPY(cmd.addr, address);
+        cmd.assoc_id = htole16(aid);
+        err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd, &status);
+        if (!err && (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
+            err = EIO;
+    }
     if (err)
         return err;
-    if (!iwx_nic_lock(sc)) {
+    err = sapAddQueue(this, sc, staId, kSapDataTid, client->qid);
+    if (err) {
         sapRemoveStation(this, sc, staId);
-        return EBUSY;
-    }
-    const int qid = iwx_tvqm_enable_txq(sc, kSapDataTid, 0,
-        IWX_DEFAULT_QUEUE_SIZE, staId);
-    iwx_nic_unlock(sc);
-    if (qid < 0) {
-        sapRemoveStation(this, sc, staId);
-        return -qid;
+        return err;
     }
     client->used = true;
     client->aid = aid;
     client->sta_id = staId;
-    client->qid = qid;
     memcpy(client->address, address, IEEE80211_ADDR_LEN);
     sc->sc_sap.client_count++;
     sc->sc_sap.config.stationChanged(sc->sc_sap.config.receiveTarget,
@@ -622,10 +633,7 @@ ItlIwx::iwx_sap_remove_client(struct iwx_softc *sc, const uint8_t *address,
     struct iwx_sap_client *client = sapClient(sc, address);
     if (!client)
         return 0;
-    int err = sapRemoveQueue(this, sc, client->qid, client->sta_id,
-        kSapDataTid);
-    if (!err)
-        err = sapRemoveStation(this, sc, client->sta_id);
+    int err = sapReleaseStation(this, sc, client->qid, client->sta_id, kSapDataTid);
     if (err && err != ENOENT)
         return err;
     sc->sc_sap.config.stationChanged(sc->sc_sap.config.receiveTarget,
@@ -699,60 +707,6 @@ ItlIwx::iwx_sap_install_key(struct iwx_softc *sc, const ItlSapKey &key,
 }
 
 int
-ItlIwx::iwx_sap_add_client_legacy(struct iwx_softc *sc,
-                                  const uint8_t *address, uint16_t aid)
-{
-    auto *client = sapClient(sc, address);
-    if (client)
-        return client->qid >= 0 ? 0 : EAGAIN;
-    if (sc->sc_sap.client_count >= MIN(sc->sc_sap.config.maxStations ?:
-        IWX_SAP_CLIENT_MAX, (uint16_t)IWX_SAP_CLIENT_MAX))
-        return ENOSPC;
-    client = sapFreeClient(sc);
-    if (!client)
-        return ENOSPC;
-    const uint8_t index = (uint8_t)(client - sc->sc_sap.clients);
-    const uint8_t staId = IWX_SAP_CLIENT_STA_BASE + index;
-    const int qid = IWX_DQA_MIN_DATA_QUEUE + index;
-    const size_t size = sizeof(struct iwx_add_sta_cmd);
-    struct iwx_add_sta_cmd cmd = {};
-    uint32_t status = IWX_ADD_STA_SUCCESS;
-    cmd.sta_id = staId;
-    cmd.station_type = IWX_STA_LINK;
-    cmd.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
-        sc->sc_sap.mac_id, sc->sc_sap.mac_color));
-    IEEE80211_ADDR_COPY(cmd.addr, address);
-    cmd.assoc_id = htole16(aid);
-    cmd.tfd_queue_msk = htole32(1U << qid);
-    int err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, size, &cmd, &status);
-    if (!err && (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
-        err = EIO;
-    if (err)
-        return err;
-    if (!iwx_nic_lock(sc)) {
-        sapRemoveStation(this, sc, staId);
-        return EBUSY;
-    }
-    err = iwx_enable_txq(sc, staId, qid, 0, IWX_DEFAULT_QUEUE_SIZE);
-    iwx_nic_unlock(sc);
-    if (err) {
-        sapRemoveStation(this, sc, staId);
-        return err;
-    }
-    client->used = true;
-    client->aid = aid;
-    client->sta_id = staId;
-    client->qid = qid;
-    memcpy(client->address, address, IEEE80211_ADDR_LEN);
-    sc->sc_sap.client_count++;
-    sc->sc_sap.config.stationChanged(sc->sc_sap.config.receiveTarget,
-        address, true);
-    sc->sc_pcitag->setProperty("SoftAPStationCount",
-        sc->sc_sap.client_count, 32);
-    return 0;
-}
-
-int
 ItlIwx::iwx_sap_install_key_legacy(struct iwx_softc *sc,
                                    const ItlSapKey &key, bool remove)
 {
@@ -802,7 +756,7 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
 {
     auto &sap = sc->sc_sap;
     const size_t staSize = sizeof(struct iwx_add_sta_cmd);
-    auto addInternalSta = [&](uint8_t id, uint8_t qid, bool multicast) {
+    auto addInternalSta = [&](uint8_t id, bool multicast) {
         struct iwx_add_sta_cmd cmd = {};
         uint32_t status = IWX_ADD_STA_SUCCESS;
         cmd.sta_id = id;
@@ -817,7 +771,6 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
             memset(cmd.addr, 0xff, sizeof(cmd.addr));
         }
         cmd.tid_disable_tx = htole16(0xffff);
-        cmd.tfd_queue_msk = htole32(1U << qid);
         const int error = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA,
             staSize, &cmd, &status);
         return error ? error : ((status & IWX_ADD_STA_STATUS_MASK) ==
@@ -906,26 +859,18 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     }
     if (err)
         goto fail_mac;
-    sap.mgmt_qid = IWX_DQA_MAX_MGMT_QUEUE;
-    sap.mcast_qid = IWX_DQA_GCAST_QUEUE;
-    err = addInternalSta(IWX_SAP_MCAST_STA_ID, sap.mcast_qid, true);
+    sap.mgmt_qid = sap.mcast_qid = -1;
+    err = addInternalSta(IWX_SAP_MCAST_STA_ID, true);
     if (err)
         goto fail_binding;
-    err = addInternalSta(IWX_SAP_BCAST_STA_ID, sap.mgmt_qid, false);
+    err = addInternalSta(IWX_SAP_BCAST_STA_ID, false);
     if (err)
         goto fail_mcast;
-    if (!iwx_nic_lock(sc)) {
-        err = EBUSY;
-        goto fail_bcast;
-    }
-    err = iwx_enable_txq(sc, IWX_SAP_MCAST_STA_ID, sap.mcast_qid,
-        0, IWX_DEFAULT_QUEUE_SIZE);
+    err = sapAddQueue(this, sc, IWX_SAP_BCAST_STA_ID, kSapManagementTid, sap.mgmt_qid);
     if (!err)
-        err = iwx_enable_txq(sc, IWX_SAP_BCAST_STA_ID, sap.mgmt_qid,
-            IWX_MGMT_TID, IWX_DEFAULT_QUEUE_SIZE);
-    iwx_nic_unlock(sc);
+        err = sapAddQueue(this, sc, IWX_SAP_MCAST_STA_ID, kSapDataTid, sap.mcast_qid);
     if (err)
-        goto fail_bcast;
+        goto fail_queues;
     err = iwx_sap_beacon(sc);
     if (err)
         goto fail_queues;
@@ -952,12 +897,9 @@ fail_active:
     sap.legacy = false;
     sap.mcast_ready = false;
 fail_queues:
-    sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
-    sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID);
-fail_bcast:
-    sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID);
+    sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
 fail_mcast:
-    sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID);
+    sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
 fail_binding:
     {
         struct iwx_binding_cmd cmd = {};
@@ -1052,10 +994,8 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
                 firstErr = rc;
         }
     };
-    recordErr(sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0), "remove mcast queue");
-    recordErr(sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID), "remove mgmt queue");
-    recordErr(sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID), "remove mcast sta");
-    recordErr(sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID), "remove bcast sta");
+    recordErr(sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid), "remove mcast sta");
+    recordErr(sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid), "remove bcast sta");
     {
         struct iwx_binding_cmd cmd = {};
         cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(
@@ -1217,20 +1157,11 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     if (err)
         goto fail_bcast;
 
-    if (!iwx_nic_lock(sc)) {
-        err = EBUSY;
-        goto fail_mcast_sta;
-    }
-    sap.mgmt_qid = iwx_tvqm_enable_txq(sc, kSapManagementTid, 0,
-        IWX_DEFAULT_QUEUE_SIZE, IWX_SAP_BCAST_STA_ID);
-    sap.mcast_qid = iwx_tvqm_enable_txq(sc, kSapDataTid, 0,
-        IWX_DEFAULT_QUEUE_SIZE, IWX_SAP_MCAST_STA_ID);
-    iwx_nic_unlock(sc);
-    if (sap.mgmt_qid < 0 || sap.mcast_qid < 0) {
-        err = EIO;
+    err = sapAddQueue(this, sc, IWX_SAP_BCAST_STA_ID, kSapManagementTid, sap.mgmt_qid);
+    if (!err)
+        err = sapAddQueue(this, sc, IWX_SAP_MCAST_STA_ID, kSapDataTid, sap.mcast_qid);
+    if (err)
         goto fail_queues;
-    }
-
     err = iwx_sap_beacon(sc);
     if (err)
         goto fail_queues;
@@ -1264,15 +1195,9 @@ fail_active:
     sap.active = false;
     sap.mcast_ready = false;
 fail_queues:
-    if (sap.mcast_qid >= 0)
-        sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
-    if (sap.mgmt_qid >= 0)
-        sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID,
-            IWX_MGMT_TID);
-fail_mcast_sta:
-    sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID);
+    sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
 fail_bcast:
-    sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID);
+    sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
 fail_link:
     sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
 fail_mac:
@@ -1310,10 +1235,8 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
     for (auto &client : sap.clients)
         if (client.used)
             iwx_sap_remove_client(sc, client.address, IEEE80211_REASON_ASSOC_LEAVE);
-    sapRemoveQueue(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, 0);
-    sapRemoveQueue(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, IWX_MGMT_TID);
-    sapRemoveStation(this, sc, IWX_SAP_MCAST_STA_ID);
-    sapRemoveStation(this, sc, IWX_SAP_BCAST_STA_ID);
+    sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
+    sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
     sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
     struct iwx_mld_mac_config_cmd mac = {};
     mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(sap.mac_id,

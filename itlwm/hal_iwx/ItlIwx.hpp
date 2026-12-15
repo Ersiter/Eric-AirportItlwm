@@ -574,7 +574,6 @@ public:
     int iwx_sap_change_channel(struct iwx_softc *, uint8_t);
     int iwx_sap_update_quota(struct iwx_softc *);
     int iwx_sap_add_client(struct iwx_softc *, const uint8_t *, uint16_t);
-    int iwx_sap_add_client_legacy(struct iwx_softc *, const uint8_t *, uint16_t);
     int iwx_sap_remove_client(struct iwx_softc *, const uint8_t *, uint16_t);
     int iwx_sap_install_key(struct iwx_softc *, const ItlSapKey &, bool);
     int iwx_sap_install_key_legacy(struct iwx_softc *, const ItlSapKey &, bool);
