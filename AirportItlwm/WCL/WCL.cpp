@@ -555,11 +555,9 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
 IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanRequest &scan)
 {
     auto ic = fHalService->get80211Controller();
-    // The newest request replaces the initial or in-flight discovery scan.
-    // Leaving a deferred first scan pending makes later menu requests fail
-    // until Wi-Fi is toggled.
+    // A completion may already be queued on the work loop.
     if (scanPending)
-        finishWCLScan(kIOReturnAborted);
+        finishWCLScan(scanCompleted ? kIOReturnSuccess : kIOReturnAborted);
     if (joinPending) {
         XYLog("WCL scan busy pending scan=%d join=%d state=%d authorized=%d firstBeacon=%d bgscan=%d\n",
             scanPending, joinPending, ic->ic_state, portAuthorized, firstBeaconNotified,
@@ -699,12 +697,11 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     if (!scanPending)
         return;
     const bool firmwareDone = scanCompleted;
+    auto ic = fHalService->get80211Controller();
+    const bool abort = !firmwareDone && !scanDeferred && ic->ic_wcl_scan_requested;
     resetWCLScan();
-    if (!firmwareDone) {
-        auto ic = fHalService->get80211Controller();
-        if (ic && ic->ic_scan_abort)
-            ic->ic_scan_abort(ic);
-    }
+    if (abort && ic->ic_scan_abort)
+        ic->ic_scan_abort(ic);
     unsigned finalBSS = 0, finalFailures = 0;
     // WCL applies result-age limits when it consumes ScanDone.
     if (status == kIOReturnSuccess) {
@@ -743,7 +740,7 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
         deferredScan.ssidLength || deferredScan.channelCount == 1 ||
         (!IEEE80211_ADDR_EQ(deferredScan.bssid, etheranyaddr) &&
          !IEEE80211_ADDR_EQ(deferredScan.bssid, etherbroadcastaddr)) ||
-        !fHalService->get80211Controller()->ic_awdl_action_handler)
+        !ic->ic_awdl_action_handler)
         clearWCLScanResults();
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
     // The legacy scan-complete notification still drives airportd's result
@@ -1310,14 +1307,9 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
         explicit_bzero(&join, sizeof(join));
         return supported ? kIOReturnBusy : kIOReturnUnsupported;
     }
-    /*
-     * A join preempts a scan. The HAL aborts the command, but WCL has to retire
-     * its own bookkeeping first: leaving scanPending set makes this join fail as
-     * "scan-busy" and keeps every later scan refused until the batch timer
-     * fires, which is the empty list that follows a connection.
-     */
-    if (scanPending && (ic->ic_if.if_flags & IFF_RUNNING))
-        finishWCLScan(kIOReturnAborted);
+    // A join also preempts a scan queued before firmware READY.
+    if (supported && scanPending)
+        finishWCLScan(scanCompleted ? kIOReturnSuccess : kIOReturnAborted);
     /*
      * Applying a private MAC restarts firmware asynchronously, and taking the
      * current link down for this very request clears IFF_RUNNING for a moment.
@@ -1722,11 +1714,12 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
             bool ready = code == IEEE80211_EVT_DRIVER_READY;
             if (!ready) {
                 purgeWCLUserEapol();
+                const bool stillWanted = ic->ic_if.if_flags & IFF_UP;
                 if (!scanPending)
                     clearWCLScanResults();
-                finishWCLScan(ic->ic_wcl_mac_reconfig ? kIOReturnAborted : kIOReturnOffline);
-                // Accepted deferred joins wait for READY during firmware startup.
-                if (!joinDeferred || !(ic->ic_if.if_flags & IFF_UP))
+                else if (!scanDeferred || !stillWanted)
+                    finishWCLScan(ic->ic_wcl_mac_reconfig ? kIOReturnAborted : kIOReturnOffline);
+                if (!joinDeferred || !stillWanted)
                     finishWCLJoin(1, 0, kIOReturnOffline);
                 portAuthorized = false;
                 updateWCLLinkQuality(true);
