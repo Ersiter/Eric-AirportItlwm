@@ -148,8 +148,8 @@ iwx_mld_limit_link_resources(struct iwx_softc *sc)
     else if (max_links > sc->sc_capa_num_stations - IWX_MONITOR_STA_ID)
         max_links = sc->sc_capa_num_stations - IWX_MONITOR_STA_ID;
 
-    /* A standing AWDL listener holds the last PHY context (iwx_mld_listener_setup). */
-    if (iwx_awdl_listener_is_up(sc) && max_links > IWX_NUM_PHY_CTX - 1)
+    // Keep the last context available for AWDL or an AP leaving a shared channel.
+    if ((iwx_awdl_listener_is_up(sc) || sc->sc_sap.stack) && max_links > IWX_NUM_PHY_CTX - 1)
         max_links = IWX_NUM_PHY_CTX - 1;
 
     while (ic->ic_mld_link_count > max_links) {
@@ -2782,6 +2782,17 @@ iwx_mld_deauth(struct iwx_softc *sc)
     for (int i = IWX_NUM_PHY_CTX - 1; i >= 0; i--) {
         if (!(sc->sc_mld_phy_active & (1U << i)))
             continue;
+        auto &sap = sc->sc_sap;
+        if (sap.active && !sap.phy_owned && sap.phy_id == i) {
+            if (i == IWX_NUM_PHY_CTX - 1) {
+                sap.phy_owned = true;
+                sc->sc_mld_phy_active &= ~(1U << i);
+                continue;
+            }
+            err = iwx_sap_bind_phy(sc, sap.phy);
+            if (err)
+                return err;
+        }
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1,
             IWX_FW_CTXT_ACTION_REMOVE, 0);
         if (err) {

@@ -39,6 +39,7 @@ static_assert(offsetof(struct iwx_sap_beacon_cmd, frame) == 32,
 
 constexpr uint8_t kSapManagementTid = IWX_MGMT_TID;
 constexpr uint8_t kSapDataTid = 0;
+constexpr uint8_t kSapDedicatedPhy = IWX_NUM_PHY_CTX - 1;
 const uint8_t kSapDefaultRsnIe[] = {
     IEEE80211_ELEMID_RSN, 20,
     1, 0,
@@ -188,12 +189,15 @@ sapClient(struct iwx_softc *sc, const uint8_t *address)
 struct iwx_sap_client *
 sapFreeClient(struct iwx_softc *sc)
 {
-    for (auto &client : sc->sc_sap.clients)
-        if (!client.used) {
-            memset(&client, 0, sizeof(client));
-            client.qid = -1;
-            return &client;
-        }
+    for (unsigned i = 0; i < nitems(sc->sc_sap.clients); ++i) {
+        auto &client = sc->sc_sap.clients[i];
+        if (client.used || (!sc->sc_use_mld_api &&
+            sc->sc_legacy_peers[IWX_SAP_CLIENT_STA_BASE + i].used))
+            continue;
+        client = {};
+        client.qid = -1;
+        return &client;
+    }
     return nullptr;
 }
 
@@ -302,7 +306,7 @@ uint8_t
 ItlIwx::iwx_sap_alloc_tsf(struct iwx_softc *sc)
 {
     // Infrastructure owns TSF A and the AWDL GO owns TSF B.
-    return ItlSapAllocTsf(sc->sc_sap.tsf_bitmap, 2, IWX_NUM_TSF_IDS);
+    return ItlSapAllocTsf(sc->sc_sap.tsf_bitmap, IWX_TSF_ID_C, IWX_NUM_TSF_IDS);
 }
 
 void
@@ -488,6 +492,68 @@ ItlIwx::iwx_sap_update_ies(struct iwx_softc *sc)
     return 0;
 }
 
+static uint8_t
+sapWidth(const ieee80211_channel &channel, uint32_t requested)
+{
+    if (requested >= 80 && IEEE80211_IS_CHAN_VHT80(&channel))
+        return IEEE80211_CHAN_WIDTH_80;
+    if (requested >= 40 && IEEE80211_IS_CHAN_HT40(&channel))
+        return IEEE80211_CHAN_WIDTH_40;
+    return IEEE80211_CHAN_WIDTH_20;
+}
+
+int
+ItlIwx::iwx_sap_program_legacy_phy(iwx_softc *sc, uint8_t channel)
+{
+    auto &sap = sc->sc_sap;
+    auto *target = &sc->sc_ic.ic_channels[channel];
+    auto next = sc->sc_phyctxt[IWX_P2P_PHY_IDX];
+    next.mld_config_valid = 1;
+    next.mld_width = sapWidth(*target, sap.config.bandwidth);
+    next.mld_center_freq = 0;
+    int err = iwx_phy_ctxt_update(sc, &next, target, 1, 1, 0);
+    if (err)
+        return err;
+    sc->sc_phyctxt[IWX_P2P_PHY_IDX].channel = target;
+    sap.phy = next;
+    sap.phy_id = next.id;
+    return 0;
+}
+
+int
+ItlIwx::iwx_sap_bind_phy(iwx_softc *sc, iwx_phy_ctxt next)
+{
+    auto &sap = sc->sc_sap;
+    if (sap.phy_owned) {
+        int err = iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
+        if (!err)
+            sap.phy = next;
+        return err;
+    }
+    if (sc->sc_mld_phy_active & (1U << kSapDedicatedPhy))
+        return EBUSY;
+
+    // Detach a shared AP before the station releases or changes its PHY.
+    next.id = kSapDedicatedPhy;
+    next.color = ++sap.phy_color;
+    int err = iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0);
+    if (err)
+        return err;
+    const auto previous = sap.phy;
+    sap.phy = next;
+    err = sapSendLink(this, sc, IWX_FW_CTXT_ACTION_MODIFY,
+        IWX_MLD_LINK_CONTEXT_MODIFY_ALL &
+            ~(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE | IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS), 1);
+    if (err) {
+        sap.phy = previous;
+        iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        return err;
+    }
+    sap.phy_id = next.id;
+    sap.phy_owned = true;
+    return 0;
+}
+
 int
 ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
 {
@@ -499,54 +565,19 @@ ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
         return 0;
     if (!sap.active || !sap.phy.channel)
         return 0;
-    auto *selectedChannel = &sc->sc_ic.ic_channels[selected];
-    uint8_t width = 20;
-    if (sap.config.bandwidth >= 80 && IEEE80211_IS_CHAN_VHT80(selectedChannel))
-        width = 80;
-    else if (sap.config.bandwidth >= 40 && IEEE80211_IS_CHAN_HT40(selectedChannel))
-        width = 40;
-    const struct iwx_phy_ctxt oldPhy = sap.phy;
-    const bool oldOwned = sap.phy_owned;
-    if (!oldOwned) {
-        uint8_t phyId = UINT8_MAX;
-        for (uint8_t i = 0; i < IWX_NUM_PHY_CTX; i++) {
-            if (!(sc->sc_mld_phy_active & (1U << i)) && i != oldPhy.id) {
-                phyId = i;
-                break;
-            }
-        }
-        if (phyId == UINT8_MAX)
-            return ENOSPC;
-        memset(&sap.phy, 0, sizeof(sap.phy));
-        sap.phy.id = phyId;
-        sap.phy_id = phyId;
-        sap.phy_color = (sap.phy_color + 1) & 0xff;
-        sap.phy.color = sap.phy_color;
-        sap.phy_owned = true;
+    int err;
+    if (sap.legacy) {
+        err = iwx_sap_program_legacy_phy(sc, selected);
+    } else {
+        auto next = sap.phy;
+        next.channel = &sc->sc_ic.ic_channels[selected];
+        next.mld_config_valid = 1;
+        next.mld_width = sapWidth(*next.channel, sap.config.bandwidth);
+        next.mld_center_freq = 0;
+        err = iwx_sap_bind_phy(sc, next);
     }
-    sap.phy.channel = selectedChannel;
-    sap.phy.mld_config_valid = 1;
-    sap.phy.mld_width = width == 80 ? IEEE80211_CHAN_WIDTH_80 :
-        width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_20;
-    sap.phy.mld_center_freq = 0;
-    int err = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
-        oldOwned ? IWX_FW_CTXT_ACTION_MODIFY : IWX_FW_CTXT_ACTION_ADD, 0);
-    if (!err && !oldOwned) {
-        err = sapSendLink(this, sc, IWX_FW_CTXT_ACTION_MODIFY,
-            IWX_MLD_LINK_CONTEXT_MODIFY_ALL &
-                ~(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE |
-                  IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS), 1);
-    }
-    if (err) {
-        if (!oldOwned)
-            iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
-                IWX_FW_CTXT_ACTION_REMOVE, 0);
-        sap.phy = oldPhy;
-        sap.phy_owned = oldOwned;
-        sap.phy_id = oldPhy.id;
+    if (err)
         return err;
-    }
-    sap.width = width;
     sap.channel = selected;
     sap.config.channel = selected;
     if (sap.stack) {
@@ -755,6 +786,11 @@ int
 ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
 {
     auto &sap = sc->sc_sap;
+    if (sc->sc_p2p_bound || sc->sc_awdl_ch6_qid >= 0 ||
+        sc->sc_ic.ic_awdl_listener_rx_chan ||
+        sc->sc_legacy_peers[IWX_SAP_MCAST_STA_ID].used ||
+        sc->sc_legacy_peers[IWX_SAP_BCAST_STA_ID].used)
+        return EBUSY;
     const size_t staSize = sizeof(struct iwx_add_sta_cmd);
     auto addInternalSta = [&](uint8_t id, bool multicast) {
         struct iwx_add_sta_cmd cmd = {};
@@ -788,30 +824,11 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     if (tsf == UINT8_MAX)
         return EUSERS;
     sap.tsf_id = tsf;
-    uint8_t phyId = UINT8_MAX;
-    auto *mainBss = reinterpret_cast<struct iwx_node *>(sc->sc_ic.ic_bss);
-    const auto *listenerPhy = iwx_awdl_listener_is_up(sc) ? &sc->sc_listener_phy : nullptr;
-    for (uint8_t i = 0; i < IWX_NUM_PHY_CTX; i++) {
-        const bool mainPhy = mainBss && mainBss->in_phyctxt == &sc->sc_phyctxt[i];
-        if (!mainPhy && listenerPhy != &sc->sc_phyctxt[i]) {
-            phyId = i;
-            break;
-        }
-    }
-    if (phyId == UINT8_MAX) {
-        iwx_sap_free_tsf(sc, sap.tsf_id);
-        return EUSERS;
-    }
-    memset(&sap.phy, 0, sizeof(sap.phy));
-    sap.phy.id = phyId;
-    sap.phy_color = (sap.phy_color + 1) & 0xff;
-    sap.phy.color = sap.phy_color;
-    sap.phy.channel = &sc->sc_ic.ic_channels[sap.channel];
-    int err = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
-        IWX_FW_CTXT_ACTION_ADD, 0);
+    // init_hw has already created this PHY. P2P discovery uses it when SAP is down.
+    int err = iwx_sap_program_legacy_phy(sc, sap.channel);
     if (err)
         goto fail_tsf;
-    sap.mac_id = IWX_LISTENER_MAC_ID;
+    sap.mac_id = IWX_AWDL_CH6_MAC_ID;
     sap.mac_color = (sap.mac_color + 1) & 0xff;
     bss->in_id = sap.mac_id;
     bss->in_color = sap.mac_color;
@@ -837,7 +854,7 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
             sizeof(cmd), &cmd);
     }
     if (err)
-        goto fail_phy;
+        goto fail_tsf;
     {
         struct iwx_binding_cmd cmd = {};
         uint32_t status = 0;
@@ -920,12 +937,6 @@ fail_mac:
         int rbErr = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
         if (rbErr)
             XYLogE("%s: mac rollback failed err=%d\n", __FUNCTION__, rbErr);
-    }
-fail_phy:
-    {
-        int rbErr = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
-        if (rbErr)
-            XYLogE("%s: phy rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
 fail_tsf:
     iwx_sap_free_tsf(sc, sap.tsf_id);
@@ -1011,7 +1022,6 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
         cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
         recordErr(iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd), "remove mac");
     }
-    recordErr(iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0), "remove phy");
     iwx_sap_free_tsf(sc, sap.tsf_id);
     iwx_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
@@ -1031,6 +1041,9 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     struct iwx_mld_sta_cfg_cmd_v2 mcast = {};
     if (sap.active)
         return 0;
+    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_refitting(sc) ||
+        iwx_awdl_roc_preparing(sc) || sc->sc_listener_stop_pending)
+        return EBUSY;
     if (!sc->sc_use_mld_api)
         return iwx_sap_setup_legacy(sc);
     sap.channel = iwx_sap_channel(sc, sap.config.channel);
@@ -1038,12 +1051,6 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
         return EINVAL;
     sap.config.channel = sap.channel;
     const auto &channel = sc->sc_ic.ic_channels[sap.channel];
-    sap.width = 20;
-    if (sap.config.bandwidth >= 80 && IEEE80211_IS_CHAN_VHT80(&channel))
-        sap.width = 80;
-    else if (sap.config.bandwidth >= 40 && IEEE80211_IS_CHAN_HT40(&channel))
-        sap.width = 40;
-
     int err = iwx_sap_demote_awdl(sc);
     if (err)
         return err;
@@ -1056,25 +1063,16 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
             continue;
         sap.phy = sc->sc_phyctxt[i];
         sap.phy_id = i;
-        sap.width = sap.phy.mld_width == IEEE80211_CHAN_WIDTH_160 ? 160 :
-            sap.phy.mld_width == IEEE80211_CHAN_WIDTH_80 ? 80 :
-            sap.phy.mld_width == IEEE80211_CHAN_WIDTH_40 ? 40 : 20;
         break;
     }
     if (sap.phy_id == UINT8_MAX) {
-        for (uint8_t i = 0; i < IWX_NUM_PHY_CTX; i++) {
-            if (!(sc->sc_mld_phy_active & (1U << i))) {
-                sap.phy_id = i;
-                sap.phy_owned = true;
-                break;
-            }
+        if (sc->sc_mld_phy_active & (1U << kSapDedicatedPhy)) {
+            iwx_sap_restore_awdl(sc);
+            return EUSERS;
         }
+        sap.phy_id = kSapDedicatedPhy;
+        sap.phy_owned = true;
     }
-    if (sap.phy_id == UINT8_MAX) {
-        iwx_sap_restore_awdl(sc);
-        return EUSERS;
-    }
-
     const uint8_t tsf = iwx_sap_alloc_tsf(sc);
     if (tsf == UINT8_MAX) {
         iwx_sap_restore_awdl(sc);
@@ -1082,11 +1080,6 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     }
     sap.tsf_id = tsf;
 
-    if (!sap.phy_owned && !sap.phy.channel) {
-        iwx_sap_free_tsf(sc, sap.tsf_id);
-        iwx_sap_restore_awdl(sc);
-        return EINVAL;
-    }
     sap.mac_id = IWX_LISTENER_MAC_ID;
     sap.link_id = IWX_LISTENER_LINK_ID;
     sap.mac_color = (sap.mac_color + 1) & 0xff;
@@ -1100,8 +1093,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
         sap.phy.color = sap.phy_color;
         sap.phy.channel = &sc->sc_ic.ic_channels[sap.channel];
         sap.phy.mld_config_valid = 1;
-        sap.phy.mld_width = sap.width == 80 ? IEEE80211_CHAN_WIDTH_80 :
-            sap.width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_20;
+        sap.phy.mld_width = sapWidth(channel, sap.config.bandwidth);
         sap.phy.mld_center_freq = 0;
         err = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
             IWX_FW_CTXT_ACTION_ADD, 0);

@@ -796,7 +796,6 @@ struct iwx_sap_state {
     bool phy_owned;
     bool legacy;
     uint8_t channel;
-    uint8_t width;
     uint8_t awdl_color;
     uint8_t mac_color;
     uint8_t phy_color;

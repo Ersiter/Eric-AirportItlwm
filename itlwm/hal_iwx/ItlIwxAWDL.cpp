@@ -138,6 +138,9 @@ static iwx_legacy_peer *iwx_legacy_reserve(struct iwx_softc *sc, const uint8_t *
         if (id == IWX_STATION_ID || id == IWX_AUX_STA_ID || id == IWX_MONITOR_STA_ID ||
             id == IWX_P2P_STA_ID || id == IWX_AWDL_CH6_STA_ID || id == IWX_LISTENER_STA_ID)
             continue;
+        if (sc->sc_sap.stack && (id == IWX_SAP_BCAST_STA_ID || id == IWX_SAP_MCAST_STA_ID ||
+            (id >= IWX_SAP_CLIENT_STA_BASE && id < IWX_SAP_CLIENT_STA_BASE + IWX_SAP_CLIENT_MAX)))
+            continue;
         auto &p = sc->sc_legacy_peers[id];
         if (p.used)
             continue;
@@ -901,6 +904,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = container_of(sc, ItlIwx, com);
 
+    if (sc->sc_sap.stack && !sc->sc_sap.active)
+        return EBUSY;
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
     /*
      * A transient HE error used to cost the rest of the session: HE stayed latched off and
@@ -3947,7 +3952,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
     /* Stop allocating rings until the scheduled firmware recovery runs. */
     if (sc->sc_aux_roc_fail_streak >= 8)
         return EIO;
-    if (in == NULL && !sc->sc_use_mld_api)
+    if (!sc->sc_use_mld_api && (!in || sc->sc_sap.stack))
         return EBUSY;
 
     if (sc->sc_use_mld_api) {
@@ -6325,7 +6330,8 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     const bool protection = !sc->sc_p2p_mac && sc->sc_device_family >= IWX_DEVICE_FAMILY_22000 &&
         iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 1 &&
         iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) == 2;
-    const bool aux6 = protection && in->in_phyctxt != &sc->sc_phyctxt[IWX_P2P_PHY_IDX] &&
+    const bool aux6 = protection && !sc->sc_sap.stack &&
+        in->in_phyctxt != &sc->sc_phyctxt[IWX_P2P_PHY_IDX] &&
         isset(ic->ic_chan_active, 6);
     const uint8_t chan = iwx_awdl_listener_pick(sc, 0, aux6);
     if (!chan)
