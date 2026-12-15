@@ -9222,9 +9222,10 @@ iwx_txq_held(struct iwx_softc *sc, int qid)
         (!iwx_awdl_roc_running(sc) || txChannel != sc->sc_p2p_roc_chan);
     const bool listenerAway = iwx_awdl_listener_active(sc) && !sc->sc_listener_go &&
         txChannel != sc->sc_ic.ic_awdl_listen_chan;
+    const uint8_t context = awdl ? iwx_awdl_legacy_protection_context(sc, txChannel) : 0;
     // A persistent GO can transmit outside the host window. Only known radio/peer holds freeze its queue.
     const bool paused = peerPaused || (awdl ? (scanAway || rocAway || listenerAway ||
-        (sc->sc_awdl_legacy_protection && !sc->sc_awdl_discovery_ready)) :
+        (context && (!sc->sc_awdl_discovery_ready || sc->sc_awdl_discovery_context != context))) :
         (sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_sta_radio_ready &&
             !sc->sc_ic.ic_sta_radio_ready(&sc->sc_ic)));
     return paused;

@@ -35,6 +35,7 @@ inline bool iwx_awdl_listener_tx_window(const struct iwx_softc *sc, uint8_t chan
 }
 
 uint64_t iwx_uptime_us();
+uint8_t iwx_awdl_legacy_protection_context(struct iwx_softc *, uint8_t);
 #ifdef AIRPORT_WCL
 void iwx_record_diagnostic(struct iwx_softc *sc, const char *event,
     const char *function, int line, int error, uint32_t command,

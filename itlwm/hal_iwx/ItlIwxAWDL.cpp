@@ -127,8 +127,6 @@ static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0x
 static void iwx_awdl_listen_kick(struct iwx_softc *);
 static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
 static bool iwx_awdl_recent_data(const struct iwx_softc *, uint64_t);
-static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
-    struct ieee80211_channel *);
 static int iwx_awdl_mld_sync_promisc(struct iwx_softc *);
 
 static iwx_legacy_peer *iwx_legacy_reserve(struct iwx_softc *sc, const uint8_t *address)
@@ -1130,14 +1128,16 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 iwx_awdl_record_listen(ic, chan, 4, EBUSY, sc->sc_listener_chan);
                 return EBUSY;
             }
-            const bool separateCdbLmac = !sc->sc_use_mld_api && ic->ic_bss &&
-                reinterpret_cast<struct iwx_node *>(ic->ic_bss)->in_phyctxt &&
-                iwx_cdb_separate_lmac(sc,
-                    reinterpret_cast<struct iwx_node *>(ic->ic_bss)->in_phyctxt->channel,
-                    &ic->ic_channels[chan]);
-            if ((sc->sc_awdl_discovery_stage == 2 || sc->sc_awdl_legacy_protection) && !separateCdbLmac) {
-                const uint8_t context = sc->sc_use_mld_api ? IWX_AWDL_DISCOVERY_LINK_ID :
-                    (receiveOnly ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID);
+            const uint8_t context = sc->sc_use_mld_api ? IWX_AWDL_DISCOVERY_LINK_ID :
+                iwx_awdl_legacy_protection_context(sc, chan);
+            if (!receiveOnly && sc->sc_awdl_legacy_protection &&
+                sc->sc_awdl_cdb_separate_lmac != (context == 0)) {
+                sc->sc_awdl_cdb_separate_lmac = context == 0;
+                ic->ic_awdl_listener_dwell_limit_tu = context ? kIWXAWDLDiscoveryMaxTU : 0;
+                if (sc->sc_pcitag)
+                    sc->sc_pcitag->setProperty("AWDLCdbSeparateLmac", sc->sc_awdl_cdb_separate_lmac);
+            }
+            if (sc->sc_use_mld_api ? sc->sc_awdl_discovery_stage == 2 : context != 0) {
                 err = that->iwx_awdl_discovery_window(sc, deadline, context);
                 if (err && (!sc->sc_use_mld_api ||
                     (sc->sc_listener_phy_owned && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id))) {
@@ -1438,7 +1438,10 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool ch6Busy = sc->sc_use_mld_api &&
         (iwx_awdl_roc_is_ch6(sc) || iwx_awdl_ch6_roc_preparing(sc));
-    const bool protectedWindow = !ch6Roc && (sc->sc_awdl_legacy_protection ||
+    const uint8_t context = iwx_awdl_legacy_protection_context(sc, chan);
+    if (context && context != sc->sc_awdl_discovery_context)
+        return 0;
+    const bool protectedWindow = !ch6Roc && (context ||
         (sc->sc_awdl_discovery_stage == 2 && sc->sc_listener_phy_owned &&
          sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id));
     const bool secondaryChannel = chan && chan == ic->ic_awdl_listener_tx_chan;
@@ -4451,15 +4454,21 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
         that->iwx_awdl_update_low_latency(sc);
 }
 
-static bool
-iwx_cdb_separate_lmac(struct iwx_softc *sc, struct ieee80211_channel *a,
-    struct ieee80211_channel *b)
+uint8_t
+iwx_awdl_legacy_protection_context(struct iwx_softc *sc, uint8_t chan)
 {
-    if (!isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_CDB_SUPPORT) ||
-        !a || !b || a == IEEE80211_CHAN_ANYC || b == IEEE80211_CHAN_ANYC)
-        return false;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
-    return that->iwx_lmac_id(sc, a) != that->iwx_lmac_id(sc, b);
+    if (!sc->sc_awdl_legacy_protection)
+        return 0;
+    auto &ic = sc->sc_ic;
+    const auto *in = reinterpret_cast<const iwx_node *>(ic.ic_bss);
+    if (ic.ic_state == IEEE80211_S_RUN && in && in->in_phyctxt) {
+        auto *home = in->in_phyctxt->channel;
+        ItlIwx *that = container_of(sc, ItlIwx, com);
+        if (home && home != IEEE80211_CHAN_ANYC &&
+            that->iwx_lmac_id(sc, home) != that->iwx_lmac_id(sc, &ic.ic_channels[chan]))
+            return 0;
+    }
+    return chan == ic.ic_awdl_listener_rx_chan ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID;
 }
 
 static int
@@ -6317,12 +6326,11 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
         if (generation != sc->sc_generation)
             return ENXIO;
         if (!err) {
-            const bool listenerSeparateLmac = iwx_cdb_separate_lmac(sc,
-                in->in_phyctxt->channel, phy->channel);
+            sc->sc_awdl_legacy_protection = true;
+            const bool listenerSeparateLmac = !iwx_awdl_legacy_protection_context(sc, chan);
             sc->sc_awdl_cdb_separate_lmac = listenerSeparateLmac;
             if (sc->sc_pcitag)
                 sc->sc_pcitag->setProperty("AWDLCdbSeparateLmac", listenerSeparateLmac);
-            sc->sc_awdl_legacy_protection = true;
             ic->ic_awdl_listener_dwell_limit_tu = listenerSeparateLmac ? 0 : kIWXAWDLDiscoveryMaxTU;
             struct iwx_phy_ctxt *six = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
             if (chan != 6 && aux6) {
