@@ -220,6 +220,12 @@ bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
         (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
 }
 
+static bool iwx_awdl_sta_authorized(const struct ieee80211com &ic)
+{
+    return ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+        (!(ic.ic_flags & IEEE80211_F_RSNON) || ic.ic_bss->ni_port_valid);
+}
+
 static bool iwx_awdl_standing_ready(const struct iwx_softc *sc)
 {
     const auto &ic = sc->sc_ic;
@@ -230,9 +236,8 @@ static bool iwx_awdl_standing_ready(const struct iwx_softc *sc)
     if (iwx_awdl_standalone_roc(sc))
         return (!sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced) &&
             !(sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE)) && !sc->sc_mld_phy_active;
-    return ic.ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN &&
-        (sc->sc_flags & IWX_FLAG_STA_ACTIVE) && ic.ic_bss &&
-        (!(ic.ic_flags & IEEE80211_F_RSNON) || ic.ic_bss->ni_port_valid);
+    return iwx_awdl_sta_authorized(ic) && sc->ns_nstate == IEEE80211_S_RUN &&
+        (sc->sc_flags & IWX_FLAG_STA_ACTIVE);
 }
 
 /* UID reserved for the AWDL listen scan; see iwx_awdl_listen. */
@@ -4337,7 +4342,8 @@ iwx_awdl_sta_coex_task(void *arg)
 
     const int link = sc->sc_mld_primary_link;
     if (sc->sc_mld_active_links != (1U << link) ||
-        (want && (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss)))
+        (want && (!iwx_awdl_sta_authorized(*ic) || !iwx_awdl_listener_is_up(sc) ||
+                  !sc->sc_listener_ibss)))
         return;
     if (!that->iwx_nic_lock(sc))
         return;
@@ -4406,9 +4412,10 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     }
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
+    // RUN precedes 802.1X authorization. Pausing STA dequeue also blocks EAPOL.
     const bool dedicated = sc->sc_use_mld_api &&
         sc->sc_awdl_coex_mode == kItlAWDLCoexDedicated &&
-        sc->sc_ic.ic_state == IEEE80211_S_RUN &&
+        iwx_awdl_sta_authorized(sc->sc_ic) &&
         sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
     const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;
     bool wantPause = dedicated && awdlActive && sc->sc_listener_ibss &&

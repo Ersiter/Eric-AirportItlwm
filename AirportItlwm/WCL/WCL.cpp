@@ -1881,6 +1881,18 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
             }
             break;
         case IEEE80211_EVT_STA_DEAUTH: {
+            if (ic->ic_wcl_enterprise) {
+                uint64_t ns;
+                absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+                char state[160];
+                snprintf(state, sizeof(state),
+                    "us=%llu reason=%u port=%u scan=%u awdl=%u suspended=%u",
+                    ns / NSEC_PER_USEC, unsigned(ic->ic_deauth_reason), unsigned(portAuthorized),
+                    unsigned(scanPending), unsigned(ic->ic_awdl_listener_chan),
+                    unsigned(ic->ic_awdl_sta_link_suspended));
+                setProperty(joinPending ? "AirportItlwm-EnterpriseJoinDisconnect" :
+                    "AirportItlwm-EnterpriseLinkDisconnect", state);
+            }
             if (!scanPending)
                 clearWCLScanResults();
             // A completed join keeps this flag set until the peer disconnects.
