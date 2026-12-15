@@ -5301,6 +5301,8 @@ iwx_stop_device(struct iwx_softc *sc)
 
     sc->sc_aux_roc_fail_streak = 0;
     iwx_free_gen3_fw_and_mld_state(sc, false);
+    if (sc->sc_sap.stack || sc->sc_sap.active)
+        iwx_sap_reset_soft_state(sc, true);
 }
 
 void ItlIwx::
@@ -16814,8 +16816,6 @@ iwx_init(struct _ifnet *ifp)
         if (sc->sc_pcie_flr_count != flrBefore)
             sc->sc_flr_pending = 0;
         iwx_stop_device(sc);
-    if (sc->sc_sap.stack || sc->sc_sap.active)
-        iwx_sap_reset_soft_state(sc, true);
         if (attempt != 0 || err == ENXIO || !(ifp->if_flags & IFF_UP) ||
             (sc->sc_flags & IWX_FLAG_RFKILL) || sc->sc_hw_err_final) {
             return err;
@@ -17089,8 +17089,6 @@ iwx_stop(struct _ifnet *ifp)
     //    refcnt_finalize(&sc->task_refs, "iwxstop");
     
     iwx_stop_device(sc);
-    if (sc->sc_sap.stack || sc->sc_sap.active)
-        iwx_sap_reset_soft_state(sc, true);
     
     /* Reset soft state. */
     
@@ -20528,8 +20526,6 @@ iwx_preinit(struct iwx_softc *sc)
             if (attempt < kPreinitMaxAttempts && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
                 sc->sc_flr_pending = 1;
                 iwx_stop_device(sc);
-    if (sc->sc_sap.stack || sc->sc_sap.active)
-        iwx_sap_reset_soft_state(sc, true);
                 IOSleep(50);
                 continue;
             }
@@ -20557,15 +20553,11 @@ iwx_preinit(struct iwx_softc *sc)
             }
             sc->sc_flr_pending = 1;
             iwx_stop_device(sc);
-    if (sc->sc_sap.stack || sc->sc_sap.active)
-        iwx_sap_reset_soft_state(sc, true);
             sc->sc_flags &= ~IWX_FLAG_HW_ERR;
             IOSleep(50);
             continue;
         }
         iwx_stop_device(sc);
-    if (sc->sc_sap.stack || sc->sc_sap.active)
-        iwx_sap_reset_soft_state(sc, true);
         if (err) {
             sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
             return err;
