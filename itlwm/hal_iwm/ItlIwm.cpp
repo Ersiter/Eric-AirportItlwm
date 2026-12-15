@@ -189,36 +189,22 @@ enable(IONetworkInterface *netif)
         com.sc_pcitag->setProperty("AirportItlwm-LastIfUpClear",
             com.sc_last_ifup_clear ? com.sc_last_ifup_clear : "none");
     }
-    if (ifp->if_flags & IFF_UP) {
-        XYLog("%s already in activating state\n", __FUNCTION__);
+    if (ifp->if_flags & IFF_UP)
         return kIOReturnSuccess;
-    }
-    if (ifp->if_flags & IFF_RUNNING) {
-        /*
-         * The controller is already initialised; a normal enable must not
-         * power-cycle it (that would abort whatever scan is in flight).
-         */
-        ifp->if_flags |= IFF_UP;
-        return kIOReturnSuccess;
-    }
-    const bool resuming = com.sc_suspended;
     ifp->if_flags |= IFF_UP;
+    if (ifp->if_flags & IFF_RUNNING)
+        return kIOReturnSuccess;
+
     int err = iwm_activate(&com, DVACT_RESUME);
-    if (err)
-        XYLogE("%s: DVACT_RESUME failed err=%d\n", __FUNCTION__, err);
-    err = iwm_activate(&com, DVACT_WAKEUP);
+    if (!err)
+        err = iwm_activate(&com, DVACT_WAKEUP);
     if (err) {
-        XYLogE("%s: DVACT_WAKEUP failed err=%d\n", __FUNCTION__, err);
+        ifp->if_flags &= ~IFF_UP;
+        com.sc_last_ifup_clear = "ItlIwm::enable:prepare-failed";
+        IWM_DIAG(&com, "enable-failed", err, 0);
+        iwm_publish_diagnostics(&com);
         return kIOReturnError;
     }
-    /*
-     * A cold enable never quiesced the controller, so WAKEUP had nothing to
-     * resume; load firmware exactly once here. A resumed controller has
-     * already rebuilt in WAKEUP.
-     */
-    if (!resuming && !(ifp->if_flags & IFF_RUNNING) &&
-        !(com.sc_flags & IWM_FLAG_SHUTDOWN))
-        IWM_RESTART(&com, "enable", 0, 0);
     return kIOReturnSuccess;
 }
 

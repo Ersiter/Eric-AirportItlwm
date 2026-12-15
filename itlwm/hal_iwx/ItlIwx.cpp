@@ -483,13 +483,23 @@ IOReturn ItlIwx::enable(IONetworkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
-    if (ifp->if_flags & IFF_UP) {
-        XYLog("%s already in activating state\n", __FUNCTION__);
+    if (ifp->if_flags & IFF_UP)
         return kIOReturnSuccess;
-    }
     ifp->if_flags |= IFF_UP;
-    iwx_activate(&com, DVACT_RESUME);
-    iwx_activate(&com, DVACT_WAKEUP);
+    if (ifp->if_flags & IFF_RUNNING)
+        return kIOReturnSuccess;
+
+    int err = iwx_activate(&com, DVACT_RESUME);
+    if (!err)
+        err = iwx_activate(&com, DVACT_WAKEUP);
+    if (err) {
+        ifp->if_flags &= ~IFF_UP;
+#ifdef AIRPORT_WCL
+        iwx_record_diagnostic(&com, "enable-failed", __FUNCTION__, __LINE__, err, 0);
+        iwx_publish_diagnostics(&com);
+#endif
+        return kIOReturnError;
+    }
     return kIOReturnSuccess;
 }
 
@@ -21376,26 +21386,20 @@ int ItlIwx::
 iwx_activate(struct iwx_softc *sc, int act)
 {
     struct _ifnet *ifp = &sc->sc_ic.ic_if;
-    int err = 0;
-    
+
     switch (act) {
         case DVACT_QUIESCE:
             /* Also cancel a firmware load that has not reached IFF_RUNNING. */
             iwx_stop(ifp);
             break;
         case DVACT_RESUME:
-            err = iwx_resume(sc);
-            if (err)
-                XYLog("%s: could not initialize hardware\n",
-                      DEVNAME(sc));
-            break;
+            return iwx_resume(sc);
         case DVACT_WAKEUP:
-            /* Hardware should be up at this point. */
-            if (iwx_set_hw_ready(sc))
-                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) != IFF_UP)
+                break;
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             break;
     }
-    
     return 0;
 }
 

@@ -256,12 +256,12 @@ IOReturn ItlIwn::enable(IONetworkInterface *netif)
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
-    if (ifp->if_flags & IFF_UP) {
-        XYLog("%s already in activating state\n", __FUNCTION__);
+    if (ifp->if_flags & IFF_UP)
         return kIOReturnSuccess;
-    }
     ifp->if_flags |= IFF_UP;
-    iwn_activate(&com, DVACT_RESUME);
+    if (ifp->if_flags & IFF_RUNNING)
+        return kIOReturnSuccess;
+
     iwn_activate(&com, DVACT_WAKEUP);
     return kIOReturnSuccess;
 }
@@ -8309,6 +8309,10 @@ iwn_init(struct _ifnet *ifp)
         goto fail;
     }
 
+    if (!(ifp->if_flags & IFF_UP)) {
+        error = ECANCELED;
+        goto fail;
+    }
     ifq_clr_oactive(&ifp->if_snd);
     ifp->if_flags |= IFF_RUNNING;
 

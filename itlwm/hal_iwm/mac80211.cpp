@@ -5050,10 +5050,11 @@ iwm_init(struct _ifnet *ifp)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_RESET_BEGIN, NULL);
 #endif
     err = iwm_init_hw(sc);
-    if (err) {
-        if (generation == sc->sc_generation)
-            iwm_stop_device(sc);
-        return err;
+    if (generation != sc->sc_generation)
+        return ECANCELED;
+    if (err || !(ifp->if_flags & IFF_UP)) {
+        iwm_stop_device(sc);
+        return err ? err : ECANCELED;
     }
     
     if (sc->sc_nvm.sku_cap_11n_enable)
@@ -6627,60 +6628,35 @@ iwm_restart_timeout(void *arg)
     task_add(systq, &sc->init_task);
 }
 
-bool
+void
 iwm_schedule_restart(struct iwm_softc *sc, const char *event, const char *function, int line, int error,
     uint32_t detail)
 {
-    /*
-     * A restart storm (every activation/power transition asking for a firmware rebuild)
-     * aborts any scan in flight. Keep hard firmware/hardware failures immediate; allow
-     * at most one rebuild per second for the recurring "wakeup"/reconfig style events.
-     */
+    // Only soft recovery is rate limited. Never lose a restart when arming the timer fails.
     const bool fatal = !strcmp(event, "fw-error") || !strcmp(event, "hw-error") ||
         !strcmp(event, "rfkill") || !strcmp(event, "tx-timeout") || !strcmp(event, "ct-kill");
     uint64_t now_ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
-    if (!fatal && sc->sc_last_restart_ns && now_ns - sc->sc_last_restart_ns < 1000000000ULL) {
-        /*
-         * Never drop the recovery: remember the newest request and run it at
-         * the first allowed moment. WAKEUP keeps its pending flags until it
-         * actually reaches the task.
-         */
-        sc->sc_restart_suppressed++;
-        sc->sc_restart_deferred = true;
-        sc->sc_restart_reason = event;
-        if (sc->sc_restart_to) {
-            uint64_t remain = (1000000000ULL - (now_ns - sc->sc_last_restart_ns)) / 1000000ULL;
-            if (!remain)
-                remain = 1;
-            timeout_del(&sc->sc_restart_to);
-            if (!timeout_add_msec(&sc->sc_restart_to, (int)remain)) {
-                sc->sc_restart_deferred = false;
-                sc->sc_last_restart_ns = now_ns;
-                task_add(systq, &sc->init_task);
-                iwm_publish_diagnostics(sc);
-                return true;
-            }
-        } else {
-            sc->sc_restart_deferred = false;
-            sc->sc_last_restart_ns = now_ns;
-            task_add(systq, &sc->init_task);
-            iwm_publish_diagnostics(sc);
-            return true;
-        }
-        iwm_publish_diagnostics(sc);
-        return false;
-    }
+    const uint64_t elapsed = now_ns - sc->sc_last_restart_ns;
+    sc->sc_restart_reason = event;
     if (sc->sc_restart_to)
         timeout_del(&sc->sc_restart_to);
     sc->sc_restart_deferred = false;
+    if (!fatal && sc->sc_restart_to && sc->sc_last_restart_ns && elapsed < NSEC_PER_SEC) {
+        const uint64_t remain = NSEC_PER_SEC - elapsed;
+        const int ms = (int)((remain + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC);
+        if (timeout_add_msec(&sc->sc_restart_to, ms)) {
+            sc->sc_restart_suppressed++;
+            sc->sc_restart_deferred = true;
+            iwm_publish_diagnostics(sc);
+            return;
+        }
+    }
     sc->sc_last_restart_ns = now_ns;
     iwm_record_diagnostic(sc, event, function, line, error, detail);
-    sc->sc_restart_reason = event;
     // kprintf never reaches the unified log; IOLog does, and restarts are rare.
     IOLog("itlwm: %s: restart requested: %s (%s:%d) error=%d detail=0x%x\n", DEVNAME(sc), event, function, line, error, detail);
     task_add(systq, &sc->init_task);
-    return true;
 }
 
 // Properties are set from a task, never from the interrupt that produced the entries.
@@ -6786,7 +6762,7 @@ iwm_init_task(void *arg1)
             XYLogE("WCL: retrying firmware initialization after timeout\n");
             error = that->iwm_init(ifp);
         }
-        if (error && !(ifp->if_flags & IFF_RUNNING)) {
+        if (error && error != ECANCELED && !(ifp->if_flags & IFF_RUNNING)) {
             sc->sc_ic.ic_wcl_mac_reconfig = false;
             sc->sc_last_ifup_clear = "iwm_init_task:init-failed";
             ifp->if_flags &= ~IFF_UP;
@@ -6805,8 +6781,6 @@ iwm_init_task(void *arg1)
         if (sc->sc_restart_to)
             timeout_del(&sc->sc_restart_to);
         sc->sc_restart_deferred = false;
-        sc->sc_suspended = false;
-        sc->sc_wake_restart_pending = false;
     }
     //    rw_exit(&sc->ioctl_rwl);
     splx(s);
@@ -7090,50 +7064,22 @@ int ItlIwm::
 iwm_activate(struct iwm_softc *sc, int act)
 {
     struct _ifnet *ifp = &sc->sc_ic.ic_if;
-    int err = 0;
-    
+
     switch (act) {
         case DVACT_QUIESCE:
-            if (ifp->if_flags & IFF_RUNNING) {
-                //                rw_enter_write(&sc->ioctl_rwl);
-                sc->sc_suspended = true;
+            if (ifp->if_flags & IFF_RUNNING)
                 iwm_stop(ifp);
-                //                rw_exit(&sc->ioctl_rwl);
-            }
             break;
         case DVACT_RESUME:
-            err = iwm_resume(sc);
-            if (err) {
-                XYLog("%s: could not initialize hardware\n",
-                      DEVNAME(sc));
-            } else {
-                /* Only a resume after a real quiesce earns a firmware rebuild below. */
-                sc->sc_wake_restart_pending = sc->sc_suspended;
-            }
-            break;
+            return iwm_resume(sc);
         case DVACT_WAKEUP:
-            /*
-             * OpenBSD ends activation here: QUIESCE stopped the hardware and
-             * RESUME re-armed it. Rebuild only when the interface is still
-             * wanted up and a previous quiesce left firmware unloaded. A plain
-             * enable of an already running controller keeps its firmware.
-             */
-            if (sc->sc_wake_restart_pending) {
-                if ((ifp->if_flags & IFF_UP) && !(ifp->if_flags & IFF_RUNNING) &&
-                    !(sc->sc_flags & IWM_FLAG_SHUTDOWN) && iwm_set_hw_ready(sc)) {
-                    /* A rate-limited restart keeps the pending flags for its timeout. */
-                    if (IWM_RESTART(sc, "wakeup", 0, 0)) {
-                        sc->sc_wake_restart_pending = false;
-                        sc->sc_suspended = false;
-                    }
-                } else {
-                    sc->sc_wake_restart_pending = false;
-                    sc->sc_suspended = false;
-                }
-            }
+            if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) != IFF_UP)
+                break;
+            if (sc->sc_flags & IWM_FLAG_SHUTDOWN)
+                return EBUSY;
+            IWM_RESTART(sc, "enable", 0, 0);
             break;
     }
-    
     return 0;
 }
 
