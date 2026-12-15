@@ -24,8 +24,11 @@ KEY_PROPS = [
     "AWDLListenByChan", "AWDLListenStarted", "AWDLListenBusy",
     "AWDLRocSent", "AWDLRocStarted", "AWDLRocEnded", "AWDLRocDelayUs", "AWDLRocMaxUs",
     "AWDLBaReq", "AWDLBaRespSent", "AWDLSyncErrUs", "AWDLPeerErrUs",
-    "WCLScanLast", "AirportItlwm-PcieFlrCount", "AirportItlwm-FirmwareErrorCount",
-    "AirportItlwm-TxPoolSlots", "AWDLRtgActive", "SoftAPState",
+    "WCLScanFirst", "WCLScanLast", "WCLScanLastCached", "WCLScanLastDirected", "WCLScanLastRestricted",
+    "AirportItlwm-PcieFlrCount", "AirportItlwm-FirmwareErrorCount",
+    "AirportItlwm-TxPoolSlots", "AWDLRtgActive", "AWDLBuildCheck", "AWDLCdbSeparateLmac",
+    "SoftAPCreateStatus", "SoftAPState", "SoftAPSetupError", "SoftAPChannel", "SoftAPBandwidth",
+    "SoftAPStationCount", "SoftAPPlaneError",
 ]
 
 
