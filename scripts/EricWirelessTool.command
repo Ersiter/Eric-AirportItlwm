@@ -71,7 +71,8 @@ fd = os.open("/dev/tty", os.O_RDWR)
 old = termios.tcgetattr(fd)
 buf = []
 try:
-    tty.setraw(fd)
+    # Keep a Return queued while the Python interpreter was starting.
+    tty.setraw(fd, termios.TCSANOW)
     while True:
         b = os.read(fd, 1)
         if not b:
@@ -1860,10 +1861,7 @@ def mask_mac(m):
     return m.group(1) + ":xx:xx:xx"
 
 for p in work.glob("*.txt"):
-    try:
-        txt = p.read_text(errors="replace")
-    except Exception:
-        continue
+    txt = p.read_text(errors="replace")
     txt = users_re.sub("/Users/<USER>", txt)
     if user_name and len(user_name) >= 3:
         txt = txt.replace(user_name, "<USER>")
@@ -1875,7 +1873,10 @@ for p in work.glob("*.txt"):
     p.write_text(txt)
 PY
 }
-anonymize_diagnostics
+if ! anonymize_diagnostics; then
+    printf '  [ERR] Could not anonymize diagnostics. No ZIP created.\n' >&2
+    exit 1
+fi
 
 split_for_upload() {
     local source="$1" name="${1##*/}" chunk part
