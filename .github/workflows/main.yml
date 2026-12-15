@@ -39,13 +39,13 @@ jobs:
           mkdir -p logs artifacts
           xcodebuild -version > logs/toolchain.txt
           git rev-parse HEAD > logs/source-commit.txt
-          collector="$RUNNER_TEMP/Collect-EricWirelessDiagnostics.command"
+          collector="$RUNNER_TEMP/EricWirelessTool.command"
           collector_level=debug
           if [[ "$CONFIGURATION" == Release ]]; then
             collector_level=info
           fi
           sed "s/^wireless_log_level=debug$/wireless_log_level=$collector_level/" \
-            scripts/Collect-EricWirelessDiagnostics.command > "$collector"
+            scripts/EricWirelessTool.command > "$collector"
           grep -qx "wireless_log_level=$collector_level" "$collector"
           chmod 755 "$collector"
           for variant in Sonoma-14.0-14.3 Sonoma-14.4-and-later Sequoia-15.2-15.3 Sequoia-15.4-and-later Tahoe-26.0-26.3 Tahoe-26.4-and-later GoldenGate-27; do
