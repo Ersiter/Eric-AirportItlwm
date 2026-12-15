@@ -539,7 +539,7 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
     if (err)
         goto fail_mac;
 
-    sap.mgmt_qid = IWM_DQA_MAX_MGMT_QUEUE;
+    sap.mgmt_qid = IWM_DQA_AP_PROBE_RESP_QUEUE;
     sap.mcast_qid = IWM_DQA_GCAST_QUEUE;
     err = addInternalSta(IWM_SAP_MCAST_STA_ID, sap.mcast_qid, true);
     if (err)
@@ -782,7 +782,7 @@ ItlIwm::iwm_sap_add_client(struct iwm_softc *sc, const uint8_t *address,
         return ENOSPC;
     const uint8_t index = (uint8_t)(client - sc->sc_sap.clients);
     const uint8_t staId = IWM_SAP_CLIENT_STA_BASE + index;
-    const int qid = IWM_DQA_MIN_DATA_QUEUE + index;
+    const int qid = IWM_SAP_FIRST_CLIENT_QUEUE + index;
     const size_t staSize = isset(sc->sc_ucode_api,
         IWM_UCODE_TLV_API_STA_TYPE) ? sizeof(struct iwm_add_sta_cmd) :
         sizeof(struct iwm_add_sta_cmd_v7);

@@ -250,8 +250,7 @@ iwm_alloc_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring, int qid)
     ring->cur = 0;
     ring->tail = 0;
     
-    /* We are using 10:17 for DQA tx agg */
-    if (qid > IWM_LAST_AGG_TX_QUEUE)
+    if (qid > IWM_LAST_TX_QUEUE)
         return 0;
     
     /* Allocate TX descriptors (256-byte aligned). */
@@ -282,8 +281,8 @@ iwm_alloc_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring, int qid)
             + offsetof(struct iwm_tx_cmd, scratch);
         paddr += sizeof(struct iwm_device_cmd);
 
-        /* FW commands may require more mapped space than packets. */
-        if (qid == IWM_CMD_QUEUE || qid == IWM_DQA_CMD_QUEUE) {
+        /* The legacy command queue carries AP management frames under DQA. */
+        if (qid == IWM_DQA_CMD_QUEUE) {
             mapsize = (sizeof(struct iwm_cmd_header) + IWM_MAX_CMD_PAYLOAD_SIZE);
             nsegments = 1;
         } else {

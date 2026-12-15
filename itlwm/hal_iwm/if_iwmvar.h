@@ -526,6 +526,13 @@ struct iwm_awdl_key {
 #define IWM_SAP_MCAST_STA_ID 11
 #define IWM_SAP_CLIENT_STA_BASE 4
 #define IWM_SAP_CLIENT_MAX 4
+#define IWM_SAP_FIRST_CLIENT_QUEUE (IWM_LAST_AGG_TX_QUEUE + 1)
+#if defined(ITL_AWDL_TARGET) && __IO80211_TARGET >= __MAC_26_0
+#define IWM_LAST_TX_QUEUE (IWM_SAP_FIRST_CLIENT_QUEUE + IWM_SAP_CLIENT_MAX - 1)
+#else
+#define IWM_LAST_TX_QUEUE IWM_LAST_AGG_TX_QUEUE
+#endif
+static_assert(IWM_LAST_TX_QUEUE < IWM_MAX_QUEUES, "IWM DQA queue capacity");
 #define IWM_SAP_KEY_CACHE 8
 
 struct iwm_sap_client {

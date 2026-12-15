@@ -61,7 +61,9 @@ public:
     IOReturn disable(IONetworkInterface *netif) override;
     IOReturn applyMacAddress() override;
     virtual struct ieee80211com *get80211Controller() override;
-    bool supportsSoftAP() const override { return true; }
+    bool supportsSoftAP() const override {
+        return isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT);
+    }
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;
     IOReturn configureSoftAP(ItlSapAction, const void *) override;

@@ -1546,12 +1546,11 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
         DPRINTFN(1, ("%s: short tx_resp len=%zu\n", __FUNCTION__, len));
         return;
     }
-    if (qid < IWM_FIRST_AGG_TX_QUEUE && tx_resp->frame_count > 1) {
-        DPRINTFN(1, ("%s: agg tx_resp on non-agg qid=%d\n", __FUNCTION__, qid));
-        return;
-    }
-    if (qid > IWM_LAST_AGG_TX_QUEUE) {
-        DPRINTFN(1, ("%s: invalid tx_resp qid=%d\n", __FUNCTION__, qid));
+    const bool aggregated = qid >= IWM_FIRST_AGG_TX_QUEUE && qid <= IWM_LAST_AGG_TX_QUEUE;
+    if (qid > IWM_LAST_TX_QUEUE || !tx_resp->frame_count ||
+        (!aggregated && tx_resp->frame_count != 1)) {
+        DPRINTFN(1, ("%s: invalid tx_resp qid=%d frames=%d\n", __FUNCTION__, qid,
+            tx_resp->frame_count));
         return;
     }
     if (sizeof(*tx_resp) + sizeof(ssn) +
@@ -1578,11 +1577,7 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
                          qid,
                          le16_to_cpu(frame_status[i].idx)));
         }
-        int tid = cmd_hdr->qid - IWM_FIRST_AGG_TX_QUEUE;
-        if (tid < 0) {
-            DPRINTFN(1, ("%s: invalid agg tid=%d qid=%d\n", __FUNCTION__, tid, cmd_hdr->qid));
-            return;
-        }
+        const int tid = qid - IWM_FIRST_AGG_TX_QUEUE;
         tid_data = &sc->sc_tx_ba[tid];
         tid_data->lq_color = TX_RES_RATE_TABLE_COL_GET(tx_resp->tlc_info);
         tid_data->tx_time = le16toh(tx_resp->wireless_media_time);
@@ -1602,7 +1597,7 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
         const int status = le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) &
             IWM_TX_STATUS_MSK;
         auto *ni = &txd->in->in_ni;
-        if (qid >= IWM_FIRST_AGG_TX_QUEUE)
+        if (aggregated)
             iwm_ampdu_tx_done(&sc->sc_ic, ni, qid - IWM_FIRST_AGG_TX_QUEUE, ssn, status);
         ieee80211_m4_tx_done(&sc->sc_ic, ni, ieee80211_m4_tx_cookie(txd->m),
             status == IWM_TX_STATUS_SUCCESS);
