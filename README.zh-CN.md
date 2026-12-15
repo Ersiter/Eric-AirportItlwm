@@ -4,7 +4,7 @@
 
 <p align="center"><b>Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7</b><br>macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 以及 itlwm 支持的全部网卡</p>
 
-<p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14%20to%2027-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>
+<p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14--27-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>
 
 <p align="center"><a href="README.md">English</a></p>
 
@@ -21,16 +21,17 @@ Eric-AirportItlwm 通过 macOS 原生 Wi-Fi 界面连接 Intel 无线网卡，�
 | 功能 | 网卡 | 状态 |
 | --- | --- | --- |
 | WPA2 个人级、WPA2 企业级（PEAP）、WPA2/WPA3 过渡网络 | 全部 | ✅ 可用 |
-| WPA3-Enterprise 128-bit / Suite-B-192 | 全部 | 🧪 开发中 — 依网卡与固件密码套件能力开放，实机认证及 Apple PMK 下发待验证 |
-| WPA3 个人级（SAE、H2E）、增强型开放网络（OWE） | 全部 | ✅ 可用 — BE200 实机 |
-| 802.11ac（VHT）、160 MHz | AC 及以上 | ✅ 可用 |
-| 802.11ax（HE） | AX、BE | ✅ 可用 |
-| 6 GHz | AX210/AX211/AX411、BE | ✅ 可用 — BE200 实机 |
-| 802.11be (EHT), 320 MHz | BE | ✅ 可用 — BE200 实机 |
-| Multi-link (MLO / eMLSR) | BE | 🧪 开发中 — 已实现固件链路选择与 eMLSR，实机验证待完成 |
+| WPA3 SAE / H2E · OWE | 部分型号 | ✅ 可用 |
+| WPA3-Enterprise · Suite-B-192 | 部分型号 | 🧪 仍处于实验阶段 |
+| 802.11ac / VHT | AC 及以上 | ✅ 可用 |
+| 802.11ax / HE | AX、BE | ✅ 可用 |
+| 6 GHz | AX210/AX211/AX411、BE | ✅ 可用 |
+| 802.11be / EHT · 320 MHz | BE | ✅ 可用 |
+| MLO / eMLSR | BE | ✅ 可用 |
 | 睡眠唤醒、固件出错自动恢复 | 全部 | ✅ 可用 |
-| 隔空投送 / AWDL | iwn（PAN）、iwm、AX、BE | 🧪 开发中 — BE200/macOS 26.7 已观测到原生对端缓存与双向预配对，AirDrop 列表仍为空 |
-| 即时热点（在 Wi-Fi 菜单里直接连 iPhone） | 全部 | 🧪 开发中 |
+| 隔空投送 / AWDL | iwn（PAN）、iwm、AX、BE | 🧪 仍处于实验阶段 · BE200 已有双向传输记录 |
+| 即时热点 | 部分型号 | ✅ 可用 |
+| 互联网共享 | iwm / iwx | 🧪 仍处于实验阶段 · macOS 26 / 27 |
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
@@ -42,58 +43,85 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 
 | 代际 | 型号 | PCI 设备 ID（`8086:xxxx`） | 驱动层 / 固件 |
 | --- | --- | --- | --- |
-| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx, MLD API 92 (86) |
-| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx, MLD API 92 |
+| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · 92 / 86 |
+| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · c107 / c106 / 92 |
+| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC / SC2 · c107 |
 | Wi-Fi 6E | AX210, AX211, AX411 | `2725` `2726` `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` `2729` `7E40` | iwx, API 68 |
 | Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `2720` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 68 |
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
-所有网卡的固件都已内置。BE 系列按硬件版本选择固件，先试最高的已适配 API。Wi-Fi 7 的「SC」代（BE211/BE213，`6E70` `D240` `D340` `E340` `E440` `9327`）现已支持 SC FM/WH 与 SC2 WH 的识别及 c107 固件选择；随包没有 c102/c103/c106 回退资产，SC2 FM、c108/c109（LINK v9）与实机验证仍待后续。SC/SC2 没有公开 PNVM。AX221 不宣告 EHT；BE213/Killer 1735x 保留 EHT 但不宣告 UHB320；BE211/1775 保持两者。
+按 [PCI ID](AirportItlwm/WCL/Info.plist) 核对型号。BE201 和 SC / SC2 仍处于实验阶段。[Intel Wi-Fi 7 技术笔记 · 固件、MLO 与 AWDL](docs/Intel-Wi-Fi-7.md)
 
 <a id="install"></a>
 
 ## 安装
 
-1. 在 [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases) 下载对应系统的包：macOS 26 用 `Tahoe-26.0-26.3` / `Tahoe-26.4-and-later`，macOS 15.2 及以上用 `Sequoia-15.2-15.3` / `Sequoia-15.4-and-later`，macOS 14 用 `Sonoma-14.0-14.3` / `Sonoma-14.4-and-later`，macOS 27 用 `GoldenGate-27`。日常用 **Release**；**Debug** 保留反馈问题所需的诊断日志。
-2. 放进 `EFI/OC/Kexts/`，在 `Kernel → Add` 里添加，每次启动只加载一份 Intel 无线驱动。一份配置同时引导两个系统时，各版本各自限定：Tahoe 26.0–26.3.x (`25.0.0`–`25.3.99`), Tahoe 26.4–26.x (`25.4.0`–`25.99.99`)，Sequoia 15.2–15.3.x (`24.2.0`–`24.3.99`), Sequoia 15.4–15.x (`24.4.0`–`24.99.99`)，Sonoma 14.0–14.3（`23.0.0`–`23.3.99`）、Sonoma 14.4–14.x（`23.4.0`–`23.99.99`），Golden Gate `27.0.0`–`27.99.99`。
+### 推荐使用脚本安装
+
+解压驱动包，双击其中的 `EricWirelessTool.command`，也可[单独下载脚本](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command)后运行。脚本需要 Python 3，由 Xcode 或命令行工具提供。[图文指南](docs/Eric-Wireless-Tool.md)
+
+依次选择 **3) Install / update** → **1) Smart install / repair to EFI**。核对目标 EFI 和改动清单，输入 `y` 确认，完成后重启。
+
+### 手动安装
+
+1. 在 [Releases](https://github.com/Ersiter/Eric-AirportItlwm/releases) 按系统小版本选包。14.4、15.4、26.4 前后分包，Sequoia 从 15.2 起支持。
+2. 将 `AirportItlwm.kext` 放入 `EFI/OC/Kexts`，在 `Kernel → Add` 启用。只加载一个 Wi-Fi 驱动，保留系统原生 IO80211 和 Skywalk。
 3. 不要与 OpenCore Legacy Patcher 的「Modern Wireless」根补丁或任何 IO80211 / Skywalk 替换混用：本驱动用的就是系统自带的无线栈。
-4. 保留一份能启动的 EFI，先用 U 盘测试。
+4. 保留可启动的 EFI。日用选 Release，反馈问题选 Debug。
 
 ### 启动参数
 
 | 参数 | 作用 |
 | --- | --- |
-| **`-itlawdl`** | 启用实验性 AWDL（包括 llw0）及对应网卡的固件路径，MLD 网卡同时启用常驻 GO。 |
-| `itlwm_cc=XX` | 请求所在地的双字母国家码。在兼容的 IWX/IWM 固件上会使用 Intel OEM 测试模式 MCC 请求（受固件约 2 小时有效窗口与约 15 分钟冷却期限制，冷却期间会回落 `00` 且收不到信标；日常建议移除该参数，让 LAR 自动从周边 AP 学习国家码）。 |
-| `itlwm_he=0` | 在 WCL 目标上关闭 HE/EHT，固件支持时默认开启。 |
-| `-itlwpa2transition` | 可选地在符合条件的 WPA2/WPA3 过渡网络选择 WPA2 个人级，默认关闭，不适用于 6 GHz 与 MLO。 |
-| `itlwm_log=1` | 开启详细驱动日志，Debug 构建已包含详细日志。 |
+| **`-itlawdl`** | 启用实验性隔空投送和 LLW 接口。 |
+| `-itlawdlcoex` | 支持的 BE 单链路优先传输，普通 Wi-Fi 可能暂时中断。 |
+
+<details>
+<summary>测试与排查参数</summary>
+
+| 参数 | 作用 |
+| --- | --- |
+| `itlwm_cc=XX` | 临时请求所设[国家码](https://www.iban.com/country-codes)，日用留空自动识别。<br><sub>部分 Intel 固件在测试模式下约 2 小时后可能断连，随后约 15 分钟内可能搜不到网络。时长仅供参考。 [时长与出处](docs/Intel-Wi-Fi-7.md#country-codes)</sub> |
+| `itlwm_log=1` | 详细日志，Debug 已开启。 |
+| `itlwm_he=0` | 在 WCL 系统上关闭 HE 和 EHT。 |
+| `-itlwpa2transition` | 在兼容的过渡网络上优先选择 WPA2。 |
+| `itlbzcore=92` | BE201 测试 BZ 92 固件。 |
+| `itlwm_gl_api=86` | GL 固件限制到 API 86。 |
+
+</details>
 
 <a id="continuity"></a>
 
 ## 接续互通
 
+✅ 可用
+
 ### 即时热点
 
-即时热点通过蓝牙发现与唤起、Wi-Fi 定向扫描和原生认证建立连接。BE200 在 macOS 26.7 上已有连接 iPhone 热点的实测记录，自动发现、重新连接及持续稳定性仍在验证。
+Mac 通过蓝牙发现并唤醒 iPhone，再通过 Wi-Fi 定向扫描和认证连接热点。
 
 ### 隔空投送（AWDL）
 
-`awdl0` 已经创建，由 macOS 自己的 AWDL 协议栈驱动。隔空投送要求网卡一边留在你的网络上，一边在 AWDL 信道上监听。除 AX411 外所有 Intel 网卡都是单射频（Wi-Fi 7 的 eMLSR 也是单射频），由固件在两者之间分时：
+开启 Wi-Fi 和蓝牙，添加 `-itlawdl` 后重启。确认蓝牙 LE 广播与扫描正常，Intel 蓝牙可搭配 [Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases)。
 
-- **AX 系列**（非 MLD 固件）：常驻监听器，有自己的信道上下文，与 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 在 AX211 上实现双向隔空的做法相同。
-- **BE 系列**（MLD 固件）使用常驻 P2P GO，管理帧、组播和对端数据使用独立队列。前台扫描释放 GO 上下文，跨信道后台扫描按需释放；AWDL 可用窗口为普通 Wi-Fi 保留主信道时间。未关联 Wi-Fi 时的工作状态及持续隔空传输仍待实机验证。
-- **iwm 网卡**（7000、8000 和 9000 系列）在连上 Wi-Fi 后启动常驻监听器。新增型号仍待实机验证。
-- **支持 PAN 和 P2P 的 iwn 网卡**（先验证 6205、6235）：连接信道 6 的 Wi-Fi，并加 `-itlawdl` 启动。同信道隔空投送待实机验证。
+- **iwn** · 支持 PAN 和 P2P 的 6205、6235 等型号使用同信道模式，需先接入信道 6 的 Wi-Fi。
+- **iwm** · 7000、8000、9000 系列（含 3165、3168、9260）使用独立监听器，按对端时隙在发现与数据信道之间切换。
+- **AX** · 非 MLD 固件沿用 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 的独立监听思路。具备空闲 PHY 时可在 6 上发现，同时保留 5 GHz 数据链路。
+- **BE / MLD** · 使用常驻 IBSS 接口，管理帧、组播和单播各有独立队列。默认优先在对端离开信道的时隙为普通 Wi-Fi 让时。
+- 在 CN 下，部分 BE 网卡的固件信道表允许普通 Wi-Fi 使用 149，却没有授予该信道建立 IBSS 的权限。驱动可先在 6 上发现对端，再通告 44。手机是否跟随取决于双方支持的信道和实际时隙。
 
-隔空投送需要蓝牙 LE 广播与扫描正常工作。[Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases) 提供可选的 Intel BLE 补丁并独立发版。AWDL 路径使用 macOS 原生对端缓存与接口布局检查，设备发现、可用窗口调度和数据传输仍处于实验阶段。
+### 互联网共享
+
+在 macOS 26 或 27 的「互联网共享」中选好上行接口，通过 Wi-Fi 共享。开启后检查 `ap1`，再确认手机能否加入并取得 IP。
 
 <a id="report"></a>
 
 ## 反馈问题
 
-用 Debug 包，复现前运行 `Collect-EricWirelessDiagnostics.command`。到 [GitHub Issue](https://github.com/Ersiter/Eric-AirportItlwm/issues) 写明网卡、对端设备和实测结果。含网络元数据的 ZIP 请私下发送。
+双击驱动包解压目录中的 `EricWirelessTool.command`，或[单独下载脚本](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command)后运行。选择 **1) Grab bug logs**，回车开始，若提示验证则输入管理员密码。看到 **Recording now.** 后复现问题，在空行按回车结束。[图文指南](docs/Eric-Wireless-Tool.md#record-a-problem)
+
+在 [GitHub Issues](https://github.com/Ersiter/Eric-AirportItlwm/issues) 写明 macOS 版本、网卡型号、现象和复现步骤。若手机端有报错，请附上提示内容。直接上传脚本同目录下生成的 ZIP，如有分卷请全部附上。
 
 <a id="build"></a>
 
@@ -103,11 +131,10 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
+scripts/build.sh
 ```
 
-使用 Xcode 与固定版本的 MacKernelSDK 编译。Golden Gate 目标可嵌入只读 802.1X 兼容层，补足 macOS 27 缺少的用户态组件；固定输入和构建命令见 [GoldenGate.md](AirportItlwm/WCL/GoldenGate.md)。[BE200.md](docs/BE200.md) 说明固件选择、MLD 链路和 AWDL 共存机制；[WPA3-Enterprise.md](docs/WPA3-Enterprise.md) 说明认证模式、密码套件、PMK 下发及硬件限制。
+在仓库根目录构建 Tahoe Debug。另见 [Golden Gate](AirportItlwm/WCL/GoldenGate.md) 和 [企业认证](docs/WPA3-Enterprise.md)。
 
 <a id="lineage"></a>
 

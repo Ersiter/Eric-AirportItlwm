@@ -15,7 +15,7 @@
 <link rel="alternate" hreflang="ru" href="https://ersiter.github.io/Eric-AirportItlwm/web/ru/">
 <link rel="alternate" hreflang="x-default" href="https://ersiter.github.io/Eric-AirportItlwm/web/">
 <link rel="icon" type="image/png" href="logo.png">
-<link rel="stylesheet" href="style.css?v=37b6945d50d6">
+<link rel="stylesheet" href="style.css?v=87c5b88f841d">
 <script>var SITE_ROOT=true;</script>
 <script src="lang.js"></script>
 <script defer src="app.js"></script>
@@ -66,61 +66,71 @@
 <div><dt>receive</dt><dd><span class="num">1.84</span> <span class="unit">Gbit/s</span></dd></div>
 <div><dt>on hardware</dt><dd><span class="num">320</span> <span class="unit">MHz</span></dd></div>
 </dl><p class="note">Measured on a BE200 with a <span class="nw">TP-Link</span> Archer BE550 Pro and this project’s <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/tag/FIX31-20261109">Fix31 build</a>: macOS 26.7.3, 6 GHz, 320 MHz, two streams.</p>
-<ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
+<ul class="chips"><li>macOS 14–27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
 <section id="works"><div class="wrap"><h2>What works</h2>
 <div class="table-wrap"><table><thead><tr><th>Feature</th><th>Cards</th><th>Status</th></tr></thead><tbody>
 <tr><td><span class="nw">WPA2-Personal</span>, <span class="nw">WPA2-Enterprise</span> (PEAP), WPA2/WPA3 transition networks</td><td>all</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
-<tr><td><span class="nw">WPA3-Enterprise</span> <span class="nw">128-bit</span> / <span class="nw">Suite-B-192</span></td><td>all</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> In development</span> <span class="snote">requires adapter/firmware cipher support; hardware authentication and Apple PMK delivery pending</span></td></tr>
-<tr><td><span class="nw">WPA3-Personal</span> (SAE, H2E), Enhanced Open (OWE)</td><td>all</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span> <span class="snote">on BE200</span></td></tr>
-<tr><td><span class="nw">802.11ac</span> (VHT), 160 MHz</td><td>AC and newer</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
-<tr><td><span class="nw">802.11ax</span> (HE)</td><td>AX and BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
-<tr><td>6 GHz</td><td>AX210/AX211/AX411, BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span> <span class="snote">on BE200</span></td></tr>
-<tr><td><span class="nw">802.11be</span> (EHT), 320 MHz</td><td>BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span> <span class="snote">BE200 hardware result</span></td></tr>
-<tr><td><span class="nw">Multi-link</span> (MLO / eMLSR)</td><td>BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> In development</span> <span class="snote">firmware link selection and eMLSR implemented; hardware validation pending</span></td></tr>
+<tr><td>WPA3 SAE / H2E · OWE</td><td>selected cards</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td><span class="nw">WPA3-Enterprise</span> · <span class="nw">Suite-B-192</span></td><td>selected cards</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Experimental</span></td></tr>
+<tr><td><span class="nw">802.11ac</span> / VHT</td><td>AC and newer</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td><span class="nw">802.11ax</span> / HE</td><td>AX and BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td>6 GHz</td><td>AX210/AX211/AX411, BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td><span class="nw">802.11be</span> / EHT · 320 MHz</td><td>BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td>MLO / eMLSR</td><td>BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
 <tr><td>Sleep and wake, recovery from firmware errors</td><td>all</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
-<tr><td>AirDrop / AWDL</td><td>iwn (PAN), iwm, AX, BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> In development</span> <span class="snote">native peer cache and bidirectional <span class="nw">pre-pairing</span> observed on BE200/macOS 26.7; AirDrop lists remain empty</span></td></tr>
-<tr><td>Instant Hotspot (iPhone in the <span class="nw">Wi-Fi</span> menu)</td><td>all</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> In development</span></td></tr>
+<tr><td>AirDrop / AWDL</td><td>iwn (PAN), iwm, AX, BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Experimental</span> <span class="snote">BE200 transfers observed</span></td></tr>
+<tr><td>Instant Hotspot</td><td>selected cards</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></td></tr>
+<tr><td>Internet Sharing</td><td>iwm / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Experimental</span> <span class="snote">macOS 26 / 27</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>Supported cards</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>Generation</th><th>Cards</th><th>PCI device IDs (<code>8086:xxxx</code>)</th><th>HAL / firmware</th></tr></thead><tbody>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx, MLD API 92 (86)</td></tr>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx, MLD API 92</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx GL · 92 / 86</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx BZ · c107 / c106 / 92</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE211, BE213</td><td><code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code></td><td>iwx SC / SC2 · c107</td></tr>
 <tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX210, AX211, AX411</td><td><code>2725</code> <code>2726</code> <code>7A70</code> <code>7AF0</code> <code>51F0</code> <code>51F1</code> <code>54F0</code> <code>7F70</code> <code>2729</code> <code>7E40</code></td><td>iwx, API 68</td></tr>
 <tr><td><span class="nw">Wi-Fi 6</span></td><td>AX200, AX201, AX1650</td><td><code>2723</code> <code>2720</code> <code>02F0</code> <code>06F0</code> <code>34F0</code> <code>3DF0</code> <code>4DF0</code> <code>43F0</code> <code>A0F0</code></td><td>iwx, API 68</td></tr>
 <tr><td><span class="nw">Wi-Fi 5</span></td><td>9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160</td><td>see <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwm</td></tr>
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>see <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
-</tbody></table></div><p>The firmware for every card is built into the kext. For the BE family the hardware revision picks the firmware and the highest adapted API is tried first. <span class="nw">Wi-Fi 7</span> "SC" (BE211/BE213, <code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code>) now identifies SC FM/WH and SC2 WH and selects their c107 firmware; the package ships no c102/c103/c106 fallback assets, SC2 FM, c108/c109 (LINK v9) and <span class="nw">on-hardware</span> validation remain future work. SC and SC2 publish no PNVM. AX221 declares no EHT; BE213/Killer 1735x keeps EHT but no UHB320; BE211/1775 keep both.</p></div></section>
-<section id="install"><div class="wrap"><h2>Install</h2><ol class="steps">
-<li>Download the package for your macOS from <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases">Releases</a>: <code>Tahoe-26.0-26.3</code> / <code>Tahoe-26.4-and-later</code> for macOS 26, <code>Sequoia-15.2-15.3</code> / <code>Sequoia-15.4-and-later</code> for macOS 15.2 or later, <code>Sonoma-14.0-14.3</code> / <code>Sonoma-14.4-and-later</code> for macOS 14, <code>GoldenGate-27</code> for macOS 27. <strong>Release</strong> for daily use; <strong>Debug</strong> keeps the diagnostic logs a report needs.</li>
-<li>Put the kext in <code>EFI/OC/Kexts/</code> and add it to <code>Kernel → Add</code>. Enable only one Intel <span class="nw">Wi-Fi</span> kext per boot. If one config boots both systems, limit each kext to its system: Tahoe 26.0–26.3.x (<code>25.0.0</code>–<code>25.3.99</code>), Tahoe 26.4–26.x (<code>25.4.0</code>–<code>25.99.99</code>), Sequoia 15.2–15.3.x (<code>24.2.0</code>–<code>24.3.99</code>), Sequoia 15.4–15.x (<code>24.4.0</code>–<code>24.99.99</code>), Sonoma 14.0–14.3 (<code>23.0.0</code>–<code>23.3.99</code>), Sonoma 14.4–14.x (<code>23.4.0</code>–<code>23.99.99</code>), Golden Gate <code>27.0.0</code>–<code>27.99.99</code>.</li>
+</tbody></table></div><p>Check the <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">PCI IDs</a>. BE201 startup and SC / SC2 hardware are still under test. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> · Firmware, MLO and AWDL</a></p></div></section>
+<section id="install"><div class="wrap"><h2>Install</h2>
+<h3>Install with the script (recommended)</h3>
+<p><span class="nw">Double-click</span> <code>EricWirelessTool.command</code> in the extracted driver package or <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">download and run it separately</a>. The script requires Python 3 from Xcode or Command Line Tools. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">Illustrated guide</a></p><p>Choose <strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong>. Check the target EFI and proposed changes, confirm with <code>y</code>, then restart.</p>
+<h3>Manual installation</h3>
+<ol class="steps">
+<li>Choose the matching build from <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases">Releases</a>. The layout changes at 14.4, 15.4 and 26.4. Sequoia starts at 15.2.</li>
+<li>Add <code>AirportItlwm.kext</code> to <code>EFI/OC/Kexts</code> and <code>Kernel → Add</code>. Load one <span class="nw">Wi-Fi</span> driver and keep the system IO80211 and Skywalk components.</li>
 <li>Do not combine it with OpenCore Legacy Patcher's "Modern Wireless" root patches or any IO80211 / Skywalk replacement: this driver uses the system's own <span class="nw">Wi-Fi</span> stack.</li>
-<li>Keep a bootable copy of your EFI and test from a USB stick first.</li>
+<li>Keep a bootable EFI. Use Release for everyday <span class="nw">Wi-Fi</span> or Debug for a report.</li>
 </ol>
-<h3>Boot arguments</h3><div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody>
-<tr><td><strong><code>-itlawdl</code></strong></td><td>Enable experimental AWDL, including llw0, and the firmware path selected for the adapter. On MLD cards this includes the standing GO.</td></tr>
-<tr><td><code>itlwm_cc=XX</code></td><td>Request the local <span class="nw">two-letter</span> country code. On compatible IWX/IWM firmware this uses Intel's OEM <span class="nw">test-mode</span> MCC request (<span class="nw">firmware-enforced</span> ~<span class="nw">2-hour</span> active window followed by a ~<span class="nw">15-minute</span> cooldown; omit for daily use and let LAR learn the country from nearby APs).</td></tr>
-<tr><td><code>itlwm_he=0</code></td><td>Disable HE/EHT on WCL targets. Enabled by default when firmware supports it.</td></tr>
-<tr><td><code>-itlwpa2transition</code></td><td>Opt in to <span class="nw">WPA2-Personal</span> selection on eligible WPA2/WPA3 transition networks. Off by default; excludes 6 GHz and MLO.</td></tr>
-<tr><td><code>itlwm_log=1</code></td><td>Enable verbose driver logging. Debug builds already include verbose logs.</td></tr>
-</tbody></table></div></div></section>
+<h3>Boot arguments</h3>
+<div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Enable experimental AirDrop and the LLW interface.</td></tr>
+<tr><td><code>-itlawdlcoex</code></td><td>On eligible BE links, prioritize AirDrop. <span class="nw">Wi-Fi</span> may pause.</td></tr></tbody></table></div>
+<details class="boot-extra"><summary>Testing and diagnostics</summary>
+<div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Temporarily request the specified <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">country code</a>. Leave unset for automatic detection.<br><small class="snote">Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Timing and sources</a></small></td></tr>
+<tr><td><code>itlwm_log=1</code></td><td>Verbose logs. Debug already includes them.</td></tr>
+<tr><td><code>itlwm_he=0</code></td><td>Disable HE and EHT on WCL targets.</td></tr>
+<tr><td><code>-itlwpa2transition</code></td><td>Prefer WPA2 on eligible transition networks.</td></tr>
+<tr><td><code>itlbzcore=92</code></td><td>Test BZ firmware 92 on BE201.</td></tr>
+<tr><td><code>itlwm_gl_api=86</code></td><td>Limit GL firmware to API 86.</td></tr></tbody></table></div>
+</details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
-<p><span class="pill dev"><span aria-hidden="true">🧪</span> In development</span></p>
-<h3>Instant Hotspot</h3><p>Instant Hotspot uses Bluetooth discovery and activation, directed <span class="nw">Wi-Fi</span> scanning and native authentication. A BE200 on macOS 26.7 has connected to an iPhone hotspot. Automatic discovery, reconnection and sustained reliability remain under validation.</p>
-<h3>AirDrop (AWDL)</h3><p><code>awdl0</code> is created and macOS's own AWDL stack drives it. AirDrop needs the card to listen on AWDL's channel while staying on your network. Every Intel card except the AX411 has a single radio (<span class="nw">Wi-Fi 7</span> eMLSR is single radio too), so the firmware <span class="nw">time-shares</span> the two:</p><ul>
-<li><strong>AX cards</strong> (<span class="nw">pre-MLD</span> firmware): a standing listener with its own channel context, the construction <a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">ForbiddenItlwm</a> runs on the AX211 with AirDrop working both ways.</li>
-<li><strong>BE cards</strong> (MLD firmware) use a standing P2P GO with separate management, multicast and peer queues. Foreground scans release the GO context; <span class="nw">off-channel</span> background scans release it when required. Availability windows reserve <span class="nw">home-channel</span> time for infrastructure traffic. Operation without a <span class="nw">Wi-Fi</span> association and sustained AirDrop transfers await hardware validation.</li>
-<li><strong>iwm cards</strong> (7000, 8000 and 9000 series): the standing listener starts after joining <span class="nw">Wi-Fi</span>. The expanded hardware coverage is experimental and awaits hardware results.</li>
-<li><strong>iwn cards with PAN and P2P</strong> (6205 and 6235 first): join <span class="nw">Wi-Fi</span> on channel 6 and enable <code>-itlawdl</code>. The <span class="nw">same-channel</span> AirDrop path awaits hardware verification.</li>
-</ul><p>AirDrop requires working Bluetooth LE advertising and scanning. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-BlueToolFixup/releases"><span class="nw">Eric-BlueToolFixup</span></a> provides optional Intel BLE patches and is released separately. The AWDL path uses the native macOS peer cache and interface layout checks. Discovery, window scheduling and data transport are experimental.</p></div></section>
-<section id="report"><div class="wrap"><h2>Reporting a problem</h2><p>Use the Debug package. Run <code>Collect-EricWirelessDiagnostics.command</code> before reproducing. Open a <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">GitHub issue</a> with your adapter, other device and the result. Send the ZIP privately if it contains network metadata.</p><p><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues/new">Open an issue</a></p></div></section>
+<p><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></p>
+<h3>Instant Hotspot</h3><p>Bluetooth discovers and wakes the iPhone. <span class="nw">Wi-Fi</span> then scans for the hotspot and authenticates.</p>
+<h3>AirDrop (AWDL)</h3><p>Enable <span class="nw">Wi-Fi</span> and Bluetooth, add <code>-itlawdl</code> and restart. BLE advertising and scanning must work. Intel Bluetooth users can use <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-BlueToolFixup/releases"><span class="nw">Eric-BlueToolFixup</span></a>.</p><ul>
+<li><strong>iwn</strong> · PAN and P2P models such as 6205 and 6235 share the uplink channel. Join <span class="nw">Wi-Fi</span> on channel 6 first.</li>
+<li><strong>iwm</strong> · The 7000, 8000 and 9000 series, including 3165, 3168 and 9260, switch a dedicated listener between discovery and data channels as the peer schedule changes.</li>
+<li><strong>AX</strong> · <span class="nw">Pre-MLD</span> firmware follows the <a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">ForbiddenItlwm</a> listener design. A spare PHY allows discovery on 6 alongside a 5 GHz data link.</li>
+<li><strong>BE / MLD</strong> · MLD uses a standing IBSS interface with separate management, multicast and unicast queues. By default it reserves <span class="nw">Wi-Fi</span> airtime when the peer is away.</li>
+<li>In CN, some BE firmware profiles allow channel 149 for a <span class="nw">Wi-Fi</span> client but omit the IBSS permission required to host the link. The driver can discover on 6 and advertise 44. The phone chooses its slots from the common channels.</li>
+</ul><h3>Internet Sharing</h3><p>On macOS 26 or 27, share an uplink over <span class="nw">Wi-Fi</span>. Check for <code>ap1</code> after enabling sharing, then verify joining and DHCP.</p></div></section>
+<section id="report"><div class="wrap"><h2>Reporting a problem</h2><p>Open <code>EricWirelessTool.command</code> from the extracted driver package or <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">download it separately</a>. Choose <strong>1) Grab bug logs</strong>, press Enter and authenticate if prompted. Wait for <strong>Recording now.</strong>, reproduce the issue, then press Enter on an empty line. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md#record-a-problem">Illustrated guide</a></p><p>In <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">GitHub Issues</a>, include your macOS version, card model, symptoms, steps to reproduce and any error shown only on the other device. Attach the ZIP saved next to the script, including all parts if split.</p><p><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues/new">Open an issue</a></p></div></section>
 <section id="build"><div class="wrap"><h2>Build</h2>
 <div class="code"><button type="button" class="copy" data-copied="Copied" hidden>Copy</button><pre><code>git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build</code></pre></div>
-<p>Build with Xcode and the pinned MacKernelSDK. The Golden Gate target can embed the <span class="nw">read-only</span> 802.1X compatibility overlay for <span class="nw">user-space</span> components missing from macOS 27; see <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md">GoldenGate.md</a> for its pinned inputs and build command. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/BE200.md">BE200.md</a> describes firmware selection, MLD links and AWDL coexistence. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md"><span class="nw">WPA3-Enterprise</span>.md</a> covers authentication modes, cipher support, PMK delivery and hardware limits.</p></div></section>
+scripts/build.sh</code></pre></div>
+<p>Run from the repository root for Tahoe Debug. See <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md">Golden Gate</a> and <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md">enterprise <span class="nw">Wi-Fi</span></a>.</p></div></section>
 <section class="lineage" id="lineage"><div class="wrap">
 <h2>Lineage and credits</h2>
 <p class="big">This project exists only because of other people's source code. It keeps all of itlwm and AirportItlwm and adds to it; it does not replace them. Thank you to everyone below.</p>

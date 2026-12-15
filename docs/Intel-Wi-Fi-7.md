@@ -1,0 +1,116 @@
+# Intel Wi-Fi 7 on macOS
+
+**BE series development notes · GL, BZ, SC and SC2**
+
+On a BE200, a Mac can join a router on channel 149, discover an iPhone on channel 6 and still struggle to send a file on 44. Each step has a different requirement. The firmware must permit the local radio role, both devices must visit the same channel at the same time, and the transmit queue must drain while the peer is listening.
+
+[Device bring-up](#device-bring-up) · [Multi-link operation](#multi-link-operation) · [AWDL](#awdl) · [Country codes](#country-codes) · [macOS builds](#macos-builds)
+
+## Device bring-up
+
+The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX driver](../itlwm/hal_iwx/ItlIwx.cpp) uses the MAC, radio and hardware revision to choose the firmware. It checks the image and runtime sections before starting the device. When platform NVM (PNVM) is required, the driver pairs it with the selected image. For example, BZ FM c107 and c106 use the c10x PNVM, while BZ FM 92 uses a different payload.
+
+| Family | PCI IDs | Bundled candidates |
+|---|---|---|
+| GL · BE200 / BE202 | `272B` | GL FM 92, 86 |
+| BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107, c106, 92. BZ GF 92 |
+| SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c107 |
+
+The [firmware selector](../itlwm/hal_iwx/iwx_be_config.h) also recognizes BZ c103 and c102. The [bundled files](../itlwm/firmware) determine which candidates can actually load. BE201 and SC / SC2 remain experimental.
+
+**BE201 case study.** A report from a `7740` system stopped while waiting for the firmware’s ALIVE notification. Replaying the hardware IDs selected BZ FM c107 and the c10x PNVM and exposed the image loader (IML) section. A replay can verify image selection and parsing. The remaining test is a cold boot on BE201 followed by a successful scan and association. For a disabled Wi-Fi switch, compare `AirportItlwm-StartupStage`, `AirportItlwm-BZCoreSource`, IML size and ALIVE before investigating the macOS network list.
+
+## Multi-link operation
+
+The Intel multi-link device (MLD) command interface also handles a single Wi-Fi link. To establish that multi-link operation (MLO) is carrying traffic, check the active link set and traffic on each link after association.
+
+| Stage | Implementation | What to check |
+|---|---|---|
+| Find 6 GHz candidates | [Scan input](../itl80211/openbsd/net80211/ieee80211_input.c) collects Reduced Neighbor Reports. `iwx_umac_scan_v17` uses scan hints and preferred scanning channels. | Distinguish a missing scan result from a failed join. |
+| Discover affiliated links | [Link discovery](../itl80211/openbsd/net80211/ieee80211_node.c) expands the AP’s per-station profiles. [Association request](../itl80211/openbsd/net80211/ieee80211_output.c) carries the Basic Multi-Link element when applicable. | Compare the advertised, usable and requested link sets. |
+| Activate links | [ItlIwxMld.cpp](../itlwm/hal_iwx/ItlIwxMld.cpp) configures MAC, link and station contexts, installs keys and updates active links. `iwx_ttlm_apply` handles changes to traffic identifier mappings. | Check the primary link, active bitmap and key installation after each change. |
+
+BE200 has joined a 6 GHz network and completed AirDrop transfers on Tahoe. A successful join to an MLO-capable AP alone leaves sustained multi-link throughput unverified. See [WPA3-Enterprise](WPA3-Enterprise.md) for the authentication path.
+
+## AWDL
+
+Apple Wireless Direct Link (AWDL) carries peer traffic for AirDrop. With `-itlawdl`, the [macOS interface](../AirportItlwm/AirportItlwmAWDLInterface.cpp) tracks peer timing and channel sequences. The [IWX backend](../itlwm/hal_iwx/ItlIwxAWDL.cpp) translates that schedule into Intel radio operations.
+
+### Why a standing IBSS context
+
+Receiving broadcast synchronization frames gets a peer onto the list. Sustained unicast also needs timely hardware acknowledgements. On the MLD standing path we request an **IBSS** MAC context and keep promiscuous mode off so the firmware can acknowledge frames addressed to the AWDL MAC.
+
+Several internal names still contain `go`. Follow the value sent to firmware in `iwx_awdl_mld_go_filter`. The standing path requires `canIbss` and sets `sc_listener_ibss`. If the channel lacks permission, setup returns `EAGAIN`. An old “falling back to GO” log line does not establish that a P2P Group Owner was created.
+
+### How 6, 44 and 149 are chosen
+
+1. **Check local permissions.** In some CN profiles, 149 is usable as a Wi-Fi client but lacks `IWX_NVM_CHANNEL_IBSS`. A successful router connection on that channel tells us little about whether it can host the AWDL listener.
+2. **Find common channels.** The [channel selector](../include/HAL/AWDLChannels.hpp) intersects the local set with the peer’s Data Path State map when available. In `AWDLPeerSocialMap`, bits 0, 1 and 2 mean 6, 44 and 149. A zero map means unknown.
+3. **Choose where to listen.** When 149 is unavailable and 44 is usable, the driver can start on 6 to hear the first synchronization frame, then advertise 44. It ranks common 5 GHz channels by slot count, favoring the current channel on a tie. The phone chooses its own schedule.
+
+Compare `AWDLAdvertisedChanSeq` with `AWDLPeerChanSeq` and `AWDLListenByChan`. A phone visiting 44 once per cycle offers little airtime even when both sides list 44 as supported. The same checks apply in other regions, independent of the country code printed in the log.
+
+### Sharing airtime with Wi-Fi
+
+| Situation during a transfer | Scheduling decision |
+|---|---|
+| Offline or on the same primary channel | No extra return slot is needed for the infrastructure station (STA). |
+| Different primary channels, default mode | In the 16-slot transfer schedule, reserve one return slot in each half. With compatible slot timing and a calibrated peer clock, [compare both candidate slots](../include/HAL/ItlAWDLCoexGate.hpp) and give Wi-Fi the one with less peer overlap. |
+| `-itlawdlcoex` on an eligible single active BE link | `iwx_awdl_sta_coex_task` asks firmware to deactivate the STA link temporarily. Only a successful transition removes the need for return slots. Check `AWDLCoexStaLinkSuspended` during the transfer and verify Wi-Fi recovery afterward. |
+
+**Why a large file can stall.** A queue filled while the phone is present can outlive its visit. BE200 firmware API 92 lacks the per-station transmit pause command. The host checks [peer availability before sending](../include/HAL/ItlAWDLCoexGate.hpp) and limits outstanding peer data in the IWX ring. When the ring is busy, transmit completions let the host resume draining queued data. Compare pending frames, acknowledgements and receives in `AWDLTxSample*` across several peer visits. A high PHY rate alone says little about file transfer speed.
+
+**A channel 36 trace.** In a Tahoe 25G229 capture, the phone-to-Mac transfer finished while Wi-Fi was on 36 and AWDL on 44. The infrastructure link went down before the reverse transfer began. Both transfers succeeded, but only the first measured coexistence. The capture did not identify the cause of the disconnect.
+
+## Country codes
+
+Leave `itlwm_cc` unset for daily use. [Intel describes automatic regulatory selection](https://community.intel.com/t/wifi-6e-6-ghz-support-in-germany/102895/6). On supported firmware a manual request can enter a time-limited OEM test mode. [The driver](../include/HAL/ItlCountryBootArg.hpp) gates the attempt on firmware support and prior use. IWX reads back the effective country after the request.
+
+**What Intel documents.** The [Intel Wireless-AC 9560 External Product Specification, §8.5, p. 63](https://fccid.io/m/229a83eb0e76c963e2ec35a55d0c34cacd3dd5c2a995c1ad0532456302b3450e.pdf#page=63) describes a timed ANT test override and disconnection at expiry. Intel’s [iwlwifi firmware interface](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h) lists active, inactive and denied test-mode responses. Neither source specifies a BE-series timer.
+
+**What we observed.** BE200 test logs include a return to world domain `00` and scans receiving no beacons. The project uses **about two hours of operation and a possible 15-minute recovery period** as troubleshooting estimates. We have no public Intel specification confirming those durations for BE firmware. Remove the override and compare the effective country and scan results with automatic selection.
+
+## Reproducing an AirDrop stall
+
+Start a [Debug capture](Eric-Wireless-Tool.md#record-a-problem). Transfer the same file in both directions offline, with a 2.4 GHz uplink, on the same 5 GHz primary and on a different primary. Add a 6 GHz uplink where available. Record elapsed time and file size. Check the infrastructure link before and after each run.
+
+```sh
+python3 scripts/analyze_awdl_diag.py --timeline first.zip second.zip
+python3 scripts/analyze_awdl_diag.py --window 14:28:55-14:29:30 first.zip
+```
+
+Compare discovery, the first acknowledged unicast frame and the start of sustained traffic. For Internet Sharing on 26 or 27, verify `ap1` creation, association, DHCP and client traffic separately.
+
+## macOS builds
+
+The version in the package name selects the Apple interface layout. Install one `AirportItlwm.kext` per boot. In a shared OpenCore configuration, set the kernel bounds on each entry.
+
+| macOS | Package variant | MinKernel | MaxKernel |
+|---|---|---|---|
+| 14.0–14.3 | Sonoma-14.0-14.3 | 23.0.0 | 23.3.99 |
+| 14.4–14.x | Sonoma-14.4-and-later | 23.4.0 | 23.99.99 |
+| 15.2–15.3 | Sequoia-15.2-15.3 | 24.2.0 | 24.3.99 |
+| 15.4–15.x | Sequoia-15.4-and-later | 24.4.0 | 24.99.99 |
+| 26.0–26.3 | Tahoe-26.0-26.3 | 25.0.0 | 25.3.99 |
+| 26.4–26.x | Tahoe-26.4-and-later | 25.4.0 | 25.99.99 |
+| 27.x | GoldenGate-27 | 27.0.0 | 27.99.99 |
+
+Check [Golden Gate dependencies](../AirportItlwm/WCL/GoldenGate.md) for 27. Sonoma uses the older Apple Wi-Fi interface. WCL, 6 GHz and EHT coverage varies by target.
+
+## Build and references
+
+Run `scripts/build.sh` for the current Tahoe Debug target. The wrapper embeds the UTC commit date and source revision. The [build workflow](../.github/workflows/main.yml) lists the ABI flags for older point releases.
+
+GL API 86 resources came from [zxystd’s Ventura test package](https://github.com/OpenIntelWireless/itlwm/files/15457871/Ventura.zip). The original BZ API 92 resources came from linux-firmware at `a21b7f3e500b`. The [Intel firmware license](../iwlwifi-firmware-license) applies to the bundled images.
+
+- [laobamac/itlwm](https://github.com/laobamac/itlwm) for native Tahoe Apple
+  wireless interface and source baseline.
+- [Linux iwlwifi](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi)
+  and [mac80211](https://github.com/torvalds/linux/tree/master/net/mac80211) for
+  firmware command and protocol behaviour.
+- [OpenBSD if_iwx](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwx.c) for
+  BZ transport and MLD command reference.
+- [OpenIntelWireless issue 955](https://github.com/OpenIntelWireless/itlwm/issues/955) for
+  zxystd's experimental BE200 binaries.
+
+Inherited source attribution, GPLv2 terms and Intel firmware licensing apply.

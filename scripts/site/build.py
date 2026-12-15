@@ -97,16 +97,28 @@ def attr(s):
     return html.escape(s, quote=True)
 
 
-BOOT_CODES = ['-itlawdl', 'itlwm_cc=XX', 'itlwm_he=0', '-itlwpa2transition', 'itlwm_log=1']
-BUILD_COMMANDS = 'git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK\ngit -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164\npython3 scripts/prepare_tahoe_sdk.py\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build\nxcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build'
+BOOT_CODES = ('-itlawdl', '-itlawdlcoex')
+TEST_CODES = ('itlwm_cc=XX', 'itlwm_log=1', 'itlwm_he=0', '-itlwpa2transition',
+              'itlbzcore=92', 'itlwm_gl_api=86')
+BUILD_COMMANDS = """git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
+git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
+python3 scripts/prepare_tahoe_sdk.py
+scripts/build.sh"""
+
+
+def flags(codes, descriptions):
+    if len(codes) != len(descriptions):
+        raise ValueError("Each boot argument needs a description")
+    return zip(codes, descriptions)
 
 
 def hardware_rows(t, md_):
     def code_list(ids):
         return ' '.join('<code>%s</code>' % i for i in ids.split())
     cards_rows = [
-        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx, MLD API 92 (86)'),
-        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx, MLD API 92'),
+        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx GL · 92 / 86'),
+        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx BZ · c107 / c106 / 92'),
+        ('Wi-Fi 7', 'BE211, BE213', code_list('6E70 D240 D340 E340 E440 9327'), 'iwx SC / SC2 · c107'),
         ('Wi-Fi 6E', 'AX210, AX211, AX411', code_list('2725 2726 7A70 7AF0 51F0 51F1 54F0 7F70 2729 7E40'), 'iwx, API 68'),
         ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 2720 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
         ('Wi-Fi 5', '9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160', md_(t['see_plist']), 'iwm'),
@@ -122,7 +134,7 @@ def page(code, folder, native, hl):
     ok = '<span class="pill ok"><span aria-hidden="true">✅</span> %s</span>' % t['ok']
     dev = '<span class="pill dev"><span aria-hidden="true">🧪</span> %s</span>' % t['dev']
     cardtxt = {'awdl': t['cards_awdl'], 'all': t['cards_all'], 'ac': t['cards_ac'], 'axbe': t['cards_axbe'], 'ax210': t['cards_ax210'],
-               'be': t['cards_be']}
+               'be': t['cards_be'], 'sap': 'iwm / iwx', 'test': t['selected']}
     ids = ['works', 'cards', 'install', 'continuity', 'report', 'build', 'lineage', 'license']
     nav = '\n'.join('<a href="#%s">%s</a>' % (i, attr(n)) for i, n in zip(ids, t['nav']))
 
@@ -148,10 +160,18 @@ def page(code, folder, native, hl):
     cards_rows = hardware_rows(t, md_)
     cards_html = '\n'.join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
         '<span class="nw">%s</span>' % g, m, p, h) for g, m, p, h in cards_rows)
-    boot_codes = BOOT_CODES
-    boot_rows = '\n'.join('<tr><td>%s</td><td>%s</td></tr>' % (
-        ('<strong><code>%s</code></strong>' if c == '-itlawdl' else '<code>%s</code>') % c, md_(e))
-                          for c, e in zip(boot_codes, t['boot']))
+    def boot_table(codes, descriptions):
+        rows = []
+        for flag, desc in flags(codes, descriptions):
+            label = f'<code>{flag}</code>'
+            if flag == '-itlawdl':
+                label = f'<strong>{label}</strong>'
+            note = f'<br><small class="snote">{md_(t["cooldown"])}</small>' if flag == 'itlwm_cc=XX' else ''
+            rows.append(f'<tr><td>{label}</td><td>{md_(desc)}{note}</td></tr>')
+        rows = '\n'.join(rows)
+        return (f'<div class="table-wrap"><table><thead><tr>{th(t["th_boot"])}</tr></thead>'
+                f'<tbody>{rows}</tbody></table></div>')
+
     cred = '\n'.join('<li>%s</li>' % md_(c) for c in t['cred'])
     steps = '\n'.join('<li>%s</li>' % md_(c) for c in t['steps'])
     awdl_li = '\n'.join('<li>%s</li>' % md_(c) for c in t['awdl_li'])
@@ -212,9 +232,9 @@ def page(code, folder, native, hl):
 <div><dt>{st[0]}</dt><dd><span class="num">2882</span> <span class="unit">Mbit/s</span></dd></div>
 <div><dt>{st[1]}</dt><dd><span class="num">2.55</span> <span class="unit">Gbit/s</span></dd></div>
 <div><dt>{st[2]}</dt><dd><span class="num">1.84</span> <span class="unit">Gbit/s</span></dd></div>
-<div><dt>{st[3]}</dt><dd><span class="num">320</span> <span class="unit">{'ГГц' if code == 'ru' else 'MHz'}</span></dd></div>
+<div><dt>{st[3]}</dt><dd><span class="num">320</span> <span class="unit">{'МГц' if code == 'ru' else 'MHz'}</span></dd></div>
 </dl><p class="note">{md_(t['note'])}</p>
-<ul class="chips"><li>macOS 14 to 27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
+<ul class="chips"><li>macOS 14–27</li><li>x86_64</li><li>GPL-2.0</li></ul></div>
 </section>
 <section id="works"><div class="wrap"><h2>{md_(t['works_h2'])}</h2>
 <div class="table-wrap"><table><thead><tr>{th(t['th_works'])}</tr></thead><tbody>
@@ -224,19 +244,25 @@ def page(code, folder, native, hl):
 <div class="table-wrap"><table class="cards"><thead><tr>{th(t['th_cards'])}</tr></thead><tbody>
 {cards_html}
 </tbody></table></div><p>{md_(t['cards_p'])}</p></div></section>
-<section id="install"><div class="wrap"><h2>{md_(t['install_h2'])}</h2><ol class="steps">
+<section id="install"><div class="wrap"><h2>{md_(t['install_h2'])}</h2>
+<h3>{md_(t['auto_h3'])}</h3>
+<p>{md_(t['tool_p'])}</p><p>{md_(t['guide'])}</p>
+<h3>{md_(t['manual_h3'])}</h3>
+<ol class="steps">
 {steps}
 </ol>
-<h3>{md_(t['boot_h3'])}</h3><div class="table-wrap"><table><thead><tr>{th(t['th_boot'])}</tr></thead><tbody>
-{boot_rows}
-</tbody></table></div></div></section>
+<h3>{md_(t['boot_h3'])}</h3>
+{boot_table(BOOT_CODES, t['boot'])}
+<details class="boot-extra"><summary>{md_(t['test_h3'])}</summary>
+{boot_table(TEST_CODES, t['test_boot'])}
+</details></div></section>
 <section id="continuity"><div class="wrap"><h2>{md_(t['cont_h2'])}</h2>
-<p>{dev}</p>
+<p>{ok}</p>
 <h3>{md_(t['hot_h3'])}</h3><p>{md_(t['hot_p'])}</p>
 <h3>{md_(t['awdl_h3'])}</h3><p>{md_(t['awdl_p'])}</p><ul>
 {awdl_li}
-</ul><p>{md_(t['awdl_p2'])}</p></div></section>
-<section id="report"><div class="wrap"><h2>{md_(t['rep_h2'])}</h2><p>{md_(t['rep_p'])}</p><p><a class="btn" href="{URLS['newissue']}">{t['rep_btn']}</a></p></div></section>
+</ul><h3>{md_(t['sap_h3'])}</h3><p>{md_(t['sap_p'])}</p></div></section>
+<section id="report"><div class="wrap"><h2>{md_(t['rep_h2'])}</h2><p>{md_(t['record'])}</p><p>{md_(t['rep_p'])}</p><p><a class="btn" href="{URLS['newissue']}">{t['rep_btn']}</a></p></div></section>
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
 <div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
 <p>{md_(t['build_p'])}</p></div></section>
@@ -265,10 +291,13 @@ def page(code, folder, native, hl):
 
 def readme(code):
     t = S[code]
-    targets = {'be200md': 'docs/BE200.md', 'enterprise': 'docs/WPA3-Enterprise.md',
+    targets = {'be': 'docs/Intel-Wi-Fi-7.md', 'tool': 'docs/Eric-Wireless-Tool.md',
+               'enterprise': 'docs/WPA3-Enterprise.md',
                'plist': 'AirportItlwm/WCL/Info.plist', 'license': 'LICENSE',
                'goldengate': 'AirportItlwm/WCL/GoldenGate.md',
                'fwlicense': 'iwlwifi-firmware-license'}
+    targets['recording'] = targets['tool'] + '#record-a-problem'
+    targets['regulatory'] = targets['be'] + '#country-codes'
     def link(text):
         return re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
                       lambda m: '[' + m[1] + '](' + targets.get(m[2], URLS.get(m[2], m[2])) + ')', text)
@@ -283,24 +312,39 @@ def readme(code):
     out = ['<p align="center"><img src="Assets/logo.png" width="160" alt="Eric-AirportItlwm"></p>',
            '<h1 align="center">Eric-AirportItlwm</h1>',
            '<p align="center"><b>' + t['h1'] + '</b><br>' + t['sub'] + '</p>',
-           '<p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14%20to%2027-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>',
+           '<p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14--27-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>',
            '<p align="center"><a href="' + other + '">' + other_name + '</a></p>',
            link(t['star']), '---', t['lead']]
     cards = {k: t['cards_' + k] for k in ['all', 'ac', 'axbe', 'ax210', 'be', 'awdl']}
+    cards.update(sap='iwm / iwx', test=t['selected'])
     works = [(feature, cards[family], ('✅ ' + t['ok'] if status == 'ok' else '🧪 ' + t['dev']) +
-              (' — ' + note if note else '')) for feature, family, status, note in t['works']]
+              (' · ' + note if note else '')) for feature, family, status, note in t['works']]
     out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + link(t['note'])))
     rows = hardware_rows(t, link)
     rows = [tuple(re.sub(r'<code>(.*?)</code>', r'`\1`', cell) for cell in row) for row in rows]
     out.append(section('cards', t['cards_h2'], table(t['th_cards'], rows) + '\n\n' + link(t['cards_p'])))
-    out.append(section('install', t['install_h2'], '\n'.join(str(i) + '. ' + link(step)
+    def boot_table(codes, descriptions):
+        rows = []
+        for flag, desc in flags(codes, descriptions):
+            label = f'`{flag}`'
+            if flag == '-itlawdl':
+                label = f'**{label}**'
+            note = '<br><sub>' + link(t['cooldown']) + '</sub>' if flag == 'itlwm_cc=XX' else ''
+            rows.append((label, link(desc) + note))
+        return table(t['th_boot'], rows)
+
+    out.append(section('install', t['install_h2'], '### ' + t['auto_h3'] + '\n\n' +
+               link(t['tool_p']) + '\n\n' + link(t['guide']) + '\n\n### ' + t['manual_h3'] + '\n\n' +
+               '\n'.join(str(i) + '. ' + link(step)
                for i, step in enumerate(t['steps'], 1)) + '\n\n### ' + t['boot_h3'] + '\n\n' +
-               table(t['th_boot'], [('**`' + flag + '`**' if flag == '-itlawdl' else '`' + flag + '`', desc)
-                                    for flag, desc in zip(BOOT_CODES, t['boot'])])))
-    out.append(section('continuity', t['cont_h2'], '### ' + t['hot_h3'] + '\n\n' + link(t['hot_p']) +
+               boot_table(BOOT_CODES, t['boot']) +
+               '\n\n<details>\n<summary>' + t['test_h3'] + '</summary>\n\n' +
+               boot_table(TEST_CODES, t['test_boot']) + '\n\n</details>'))
+    out.append(section('continuity', t['cont_h2'], '✅ ' + t['ok'] + '\n\n### ' + t['hot_h3'] + '\n\n' + link(t['hot_p']) +
                '\n\n### ' + t['awdl_h3'] + '\n\n' + link(t['awdl_p']) + '\n\n' +
-               '\n'.join('- ' + link(item) for item in t['awdl_li']) + '\n\n' + link(t['awdl_p2'])))
-    out.append(section('report', t['rep_h2'], link(t['rep_p'])))
+               '\n'.join('- ' + link(item) for item in t['awdl_li']) +
+               '\n\n### ' + t['sap_h3'] + '\n\n' + link(t['sap_p'])))
+    out.append(section('report', t['rep_h2'], link(t['record']) + '\n\n' + link(t['rep_p'])))
     out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p'])))
     out.append(section('lineage', t['lin_h2'], link(t['lin_flow']) + '\n\n### ' + t['cred_h3'] +
                '\n\n' + '\n'.join('- ' + link(item) for item in t['cred'])))

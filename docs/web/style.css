@@ -170,6 +170,11 @@ table.cards { min-width: 720px; }
 .snote { color: var(--muted); font-size: .9rem; display: inline; }
 
 /* install / code */
+#install p code, #report p code { white-space: normal; overflow-wrap: anywhere; }
+.boot-extra { border-block: 1px solid var(--line); }
+.boot-extra summary { cursor: pointer; padding: 14px 0; font-weight: 600; }
+.boot-extra summary::marker { color: var(--accent); }
+.boot-extra summary:hover { color: var(--accent); }
 .steps li { padding-left: .3em; }
 .code { position: relative; margin: 0 0 20px; }
 pre { margin: 0; padding: 18px 20px; background: var(--code-bg); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; font: .85rem/1.65 var(--mono); }
