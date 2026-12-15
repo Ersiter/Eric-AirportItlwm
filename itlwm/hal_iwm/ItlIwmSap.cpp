@@ -234,7 +234,7 @@ ItlIwm::getSoftAPController()
 uint8_t
 ItlIwm::iwm_sap_alloc_tsf(struct iwm_softc *sc)
 {
-    return ItlSapAllocTsf(sc->sc_sap.tsf_bitmap, 2, IWM_NUM_TSF_IDS);
+    return ItlSapAllocTsf(sc->sc_sap.tsf_bitmap, IWM_TSF_ID_C, IWM_NUM_TSF_IDS);
 }
 
 void
@@ -400,28 +400,9 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
         return EUSERS;
     sap.tsf_id = tsf;
 
-    uint8_t phyId = UINT8_MAX;
-    auto *mainBss = reinterpret_cast<struct iwm_node *>(sc->sc_ic.ic_bss);
-    for (uint8_t i = 0; i < IWM_NUM_PHY_CTX; i++) {
-        const bool mainPhy = mainBss && mainBss->in_phyctxt == &sc->sc_phyctxt[i];
-        const bool awdlPhy = sc->sc_awdl_node &&
-            sc->sc_awdl_node->in_phyctxt == &sc->sc_phyctxt[i];
-        if (!mainPhy && !awdlPhy) {
-            phyId = i;
-            break;
-        }
-    }
-    if (phyId == UINT8_MAX) {
-        iwm_sap_free_tsf(sc, sap.tsf_id);
-        return EUSERS;
-    }
-    memset(&sap.phy, 0, sizeof(sap.phy));
-    sap.phy.id = phyId;
-    sap.phy_color = (sap.phy_color + 1) & 0xff;
-    sap.phy.color = sap.phy_color;
-    sap.phy.channel = &sc->sc_ic.ic_channels[sap.channel];
-    int err = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
-        IWM_FW_CTXT_ACTION_ADD, 0);
+    // init_hw has already added every PHY. Keep STA and AWDL in their own slots.
+    sap.phy = &sc->sc_phyctxt[IWM_SAP_PHY];
+    int err = iwm_phy_ctxt_update(sc, sap.phy, &sc->sc_ic.ic_channels[sap.channel], 1, 1, 0);
     if (err)
         goto fail_tsf;
 
@@ -429,7 +410,7 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
     sap.mac_color = (sap.mac_color + 1) & 0xff;
     bss->in_id = sap.mac_id;
     bss->in_color = sap.mac_color;
-    bss->in_phyctxt = &sap.phy;
+    bss->in_phyctxt = sap.phy;
     {
         struct iwm_mac_ctx_cmd cmd = {};
         iwm_mac_ctxt_cmd_common(sc, bss, &cmd, IWM_FW_CTXT_ACTION_ADD);
@@ -451,20 +432,20 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
             sizeof(cmd), &cmd);
     }
     if (err)
-        goto fail_phy;
+        goto fail_tsf;
 
     {
         struct iwm_binding_cmd cmd = {};
         uint32_t status = 0;
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
-            sap.phy.id, sap.phy.color));
+            sap.phy->id, sap.phy->color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_ADD);
         cmd.phy = cmd.id_and_color;
         cmd.macs[0] = htole32(IWM_FW_CMD_ID_AND_COLOR(
             sap.mac_id, sap.mac_color));
         for (unsigned i = 1; i < IWM_MAX_MACS_IN_BINDING; i++)
             cmd.macs[i] = htole32(IWM_FW_CTXT_INVALID);
-        cmd.lmac_id = htole32(IEEE80211_IS_CHAN_2GHZ(sap.phy.channel) ?
+        cmd.lmac_id = htole32(IEEE80211_IS_CHAN_2GHZ(sap.phy->channel) ?
             IWM_LMAC_24G_INDEX : IWM_LMAC_5G_INDEX);
         const size_t size = isset(sc->sc_enabled_capa,
             IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
@@ -522,7 +503,7 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
     sc->sc_pcitag->setProperty("SoftAPTsfId", sap.tsf_id, 32);
     sc->sc_pcitag->setProperty("SoftAPTsfBitmap", sap.tsf_bitmap, 32);
     sc->sc_pcitag->setProperty("SoftAPMacColor", sap.mac_color, 32);
-    sc->sc_pcitag->setProperty("SoftAPPhyColor", sap.phy.color, 32);
+    sc->sc_pcitag->setProperty("SoftAPPhyColor", sap.phy->color, 32);
     sap.config.linkChanged(sap.config.receiveTarget, true);
     return 0;
 
@@ -541,7 +522,7 @@ fail_mcast:
 fail_binding: {
         struct iwm_binding_cmd cmd = {};
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
-            sap.phy.id, sap.phy.color));
+            sap.phy->id, sap.phy->color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
         const size_t size = isset(sc->sc_enabled_capa,
@@ -560,16 +541,10 @@ fail_mac: {
         if (rbErr)
             XYLogE("%s: mac rollback failed err=%d\n", __FUNCTION__, rbErr);
     }
-fail_phy:
-    {
-        int rbErr = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
-        if (rbErr)
-            XYLogE("%s: phy rollback failed err=%d\n", __FUNCTION__, rbErr);
-    }
 fail_tsf:
     iwm_sap_free_tsf(sc, sap.tsf_id);
     sap.mac_id = sap.tsf_id = UINT8_MAX;
-    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.phy = nullptr;
     sap.mgmt_qid = sap.mcast_qid = -1;
     sap.mcast_ready = false;
     return err;
@@ -602,7 +577,7 @@ ItlIwm::iwm_sap_reset_soft_state(struct iwm_softc *sc, bool notifyLink)
         sap.stack = nullptr;
     }
     sap.mac_id = sap.tsf_id = UINT8_MAX;
-    memset(&sap.phy, 0, sizeof(sap.phy));
+    sap.phy = nullptr;
     sap.mgmt_qid = sap.mcast_qid = -1;
     sap.client_count = 0;
     memset(sap.clients, 0, sizeof(sap.clients));
@@ -634,7 +609,7 @@ ItlIwm::iwm_sap_teardown(struct iwm_softc *sc)
     {
         struct iwm_binding_cmd cmd = {};
         cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(
-            sap.phy.id, sap.phy.color));
+            sap.phy->id, sap.phy->color));
         cmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
         cmd.phy = cmd.id_and_color;
         const size_t size = isset(sc->sc_enabled_capa,
@@ -653,12 +628,6 @@ ItlIwm::iwm_sap_teardown(struct iwm_softc *sc)
         if (tdErr)
             XYLogE("%s: remove mac failed err=%d\n", __FUNCTION__, tdErr);
     }
-    {
-        int tdErr = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
-        if (tdErr)
-            XYLogE("%s: remove phy failed err=%d\n", __FUNCTION__, tdErr);
-    }
-
     iwm_sap_free_tsf(sc, sap.tsf_id);
     iwm_sap_reset_soft_state(sc, false);
     sc->sc_pcitag->setProperty("SoftAPBTCoex", "NORMAL");
@@ -679,14 +648,9 @@ ItlIwm::iwm_sap_change_channel(struct iwm_softc *sc, uint8_t requested)
         return 0;
     if (!sap.active)
         return 0;
-    auto *old = sap.phy.channel;
-    sap.phy.channel = &sc->sc_ic.ic_channels[selected];
-    int err = iwm_phy_ctxt_cmd(sc, &sap.phy, 1, 1,
-        IWM_FW_CTXT_ACTION_MODIFY, 0);
-    if (err) {
-        sap.phy.channel = old;
+    int err = iwm_phy_ctxt_update(sc, sap.phy, &sc->sc_ic.ic_channels[selected], 1, 1, 0);
+    if (err)
         return err;
-    }
     sap.channel = selected;
     sap.config.channel = selected;
     if (sap.stack) {
@@ -1198,7 +1162,7 @@ ItlIwm::iwm_sap_newassoc(struct ieee80211com *ic, struct ieee80211_node *ni,
         in->in_sta_id = client->sta_id;
         in->in_id = sc->sc_sap.mac_id;
         in->in_color = sc->sc_sap.mac_color;
-        in->in_phyctxt = &sc->sc_sap.phy;
+        in->in_phyctxt = sc->sc_sap.phy;
     }
 }
 

@@ -2339,9 +2339,9 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (sc->sc_awdl_listener_up)
             n_ifs[id] = 1;
     }
-    if (sc->sc_sap.stack && sc->sc_sap.phy.channel) {
-        id = sc->sc_sap.phy.id;
-        colors[id] = sc->sc_sap.phy.color;
+    if (sc->sc_sap.phy) {
+        id = sc->sc_sap.phy->id;
+        colors[id] = sc->sc_sap.phy->color;
         n_ifs[id] = sc->sc_sap.active ? 1 : 0;
     }
 
@@ -2482,55 +2482,7 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
 int ItlIwm::
 iwm_awdl_phy_context_set(struct iwm_softc *sc, struct ieee80211_channel *chan)
 {
-    struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[IWM_NUM_PHY_CTX - 1];
-    struct ieee80211_channel *old = phy->channel;
-    const bool sameBand = old &&
-        IEEE80211_IS_CHAN_2GHZ(old) == IEEE80211_IS_CHAN_2GHZ(chan);
-    int err;
-
-    if (sameBand) {
-        phy->channel = chan;
-        err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
-        if (!err)
-            return 0;
-        phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation) {
-            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
-            if (rbErr)
-                XYLogE("%s: rollback MODIFY failed err=%d\n", __FUNCTION__, rbErr);
-        }
-        return err;
-    }
-    /* Only a firmware with CDB bindings takes REMOVE + ADD for a band change; the others MODIFY across bands. */
-    if (!isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT)) {
-        phy->channel = chan;
-        err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
-        if (!err)
-            return 0;
-        phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation) {
-            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_MODIFY, 0);
-            if (rbErr)
-                XYLogE("%s: rollback MODIFY failed err=%d\n", __FUNCTION__, rbErr);
-        }
-        return err;
-    }
-    err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_REMOVE, 0);
-    if (err)
-        return err;
-    phy->channel = chan;
-    err = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_ADD, 0);
-    if (err) {
-        phy->channel = old;
-        if (sc->sc_awdl_generation == sc->sc_generation) {
-            int rbErr = iwm_phy_ctxt_cmd(sc, phy, 1, 1, IWM_FW_CTXT_ACTION_ADD, 0);
-            if (rbErr) {
-                XYLogE("%s: rollback ADD failed err=%d\n", __FUNCTION__, rbErr);
-                phy->channel = NULL;
-            }
-        }
-    }
-    return err;
+    return iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_AWDL_PHY], chan, 1, 1, 0);
 }
 
 int ItlIwm::
@@ -3140,7 +3092,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *bss = (struct iwm_node *)ic->ic_bss;
-    struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[IWM_NUM_PHY_CTX - 1];
+    struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[IWM_AWDL_PHY];
     int generation = sc->sc_generation;
     int err = 0, stage = 0;
 
@@ -3633,17 +3585,17 @@ iwm_auth(struct iwm_softc *sc)
                             IEEE80211_NODE_VHT_SGI80 |
                             IEEE80211_NODE_VHT_SGI160);
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[0],
+        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_STA_PHY],
                                   ic->ic_ibss_chan, 1, 1, 0);
         if (err)
             return err;
     } else {
-        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[0],
+        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_STA_PHY],
                                   in->in_ni.ni_chan, 1, 1, 0);
         if (err)
             return err;
     }
-    in->in_phyctxt = &sc->sc_phyctxt[0];
+    in->in_phyctxt = &sc->sc_phyctxt[IWM_STA_PHY];
     IEEE80211_ADDR_COPY(in->in_macaddr, in->in_ni.ni_macaddr);
     
     err = iwm_mac_ctxt_cmd(sc, in, IWM_FW_CTXT_ACTION_ADD, 0);
@@ -3780,7 +3732,7 @@ iwm_deauth(struct iwm_softc *sc)
                             IEEE80211_NODE_VHT_SGI80 |
                             IEEE80211_NODE_VHT_SGI160);
     /* Move unused PHY context to a default channel. */
-    err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[0],
+    err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_STA_PHY],
                               &ic->ic_channels[1], 1, 1, 0);
     if (err)
         return err;
@@ -3828,7 +3780,7 @@ iwm_run(struct iwm_softc *sc)
     if ((ic->ic_opmode == IEEE80211_M_MONITOR ||
          (in->in_ni.ni_flags & IEEE80211_NODE_HT) ||
          (in->in_ni.ni_flags & IEEE80211_NODE_VHT))) {
-        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[0], in->in_ni.ni_chan,
+        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_STA_PHY], in->in_ni.ni_chan,
                                chains, chains, 0);
         if (err) {
             XYLogE("%s: failed to update PHY\n",
@@ -4004,7 +3956,7 @@ iwm_run_stop(struct iwm_softc *sc)
     /* Reset Tx chains in case MIMO was enabled. */
     if ((in->in_ni.ni_flags & IEEE80211_NODE_HT) &&
         iwm_mimo_enabled(sc)) {
-        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[0], in->in_ni.ni_chan, 1, 1, 0);
+        err = iwm_phy_ctxt_update(sc, &sc->sc_phyctxt[IWM_STA_PHY], in->in_ni.ni_chan, 1, 1, 0);
         if (err) {
             XYLogE("%s: failed to update PHY\n", DEVNAME(sc));
             return err;

@@ -544,19 +544,21 @@ struct iwm_sap_client {
     struct ieee80211_node *node;
 };
 
+enum { IWM_STA_PHY, IWM_SAP_PHY, IWM_AWDL_PHY };
+static_assert(IWM_AWDL_PHY + 1 == IWM_NUM_PHY_CTX, "IWM PHY allocation");
+
 struct iwm_sap_state {
     bool active;
     bool mcast_ready;
     uint8_t channel;
     uint8_t mac_id;
     uint8_t mac_color;
-    uint8_t phy_color;
     uint8_t tsf_id;
     uint32_t tsf_bitmap;
     int mgmt_qid;
     int mcast_qid;
     uint16_t client_count;
-    struct iwm_phy_ctxt phy;
+    struct iwm_phy_ctxt *phy;
     struct ieee80211com *stack;
     ItlSapConfig config;
     struct iwm_sap_client clients[IWM_SAP_CLIENT_MAX];

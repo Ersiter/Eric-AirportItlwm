@@ -855,38 +855,27 @@ iwm_phy_ctxt_update(struct iwm_softc *sc, struct iwm_phy_ctxt *phyctxt,
                     struct ieee80211_channel *chan, uint8_t chains_static,
                     uint8_t chains_dynamic, uint32_t apply_time)
 {
-    uint16_t band_flags = (IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ);
-    int err;
-    
-    if (isset(sc->sc_enabled_capa,
-              IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) &&
-        (phyctxt->channel->ic_flags & band_flags) !=
-        (chan->ic_flags & band_flags)) {
-        err = iwm_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWM_FW_CTXT_ACTION_REMOVE, apply_time);
-        if (err) {
-            printf("%s: could not remove PHY context "
-                   "(error %d)\n", DEVNAME(sc), err);
-            return err;
-        }
-        phyctxt->channel = chan;
-        err = iwm_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWM_FW_CTXT_ACTION_ADD, apply_time);
-        if (err) {
-            printf("%s: could not remove PHY context "
-                   "(error %d)\n", DEVNAME(sc), err);
-            return err;
-        }
-    } else {
-        phyctxt->channel = chan;
-        err = iwm_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWM_FW_CTXT_ACTION_MODIFY, apply_time);
-        if (err) {
-            printf("%s: could not update PHY context (error %d)\n",
-                   DEVNAME(sc), err);
-            return err;
-        }
+    auto *previous = phyctxt->channel;
+    const int generation = sc->sc_generation;
+    const bool rebind = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) &&
+        IEEE80211_IS_CHAN_2GHZ(previous) != IEEE80211_IS_CHAN_2GHZ(chan);
+    if (rebind) {
+        int err = iwm_phy_ctxt_cmd(sc, phyctxt, chains_static, chains_dynamic,
+            IWM_FW_CTXT_ACTION_REMOVE, apply_time);
+        if (err || generation != sc->sc_generation)
+            return err ? err : ENXIO;
     }
-    
-    return 0;
+
+    phyctxt->channel = chan;
+    const uint32_t action = rebind ? IWM_FW_CTXT_ACTION_ADD : IWM_FW_CTXT_ACTION_MODIFY;
+    int err = iwm_phy_ctxt_cmd(sc, phyctxt, chains_static, chains_dynamic, action, apply_time);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err) {
+        phyctxt->channel = previous;
+        if (rebind && iwm_phy_ctxt_cmd(sc, phyctxt, chains_static, chains_dynamic,
+                IWM_FW_CTXT_ACTION_ADD, apply_time))
+            IWM_RESTART(sc, "phy-restore", err, phyctxt->id);
+    }
+    return err;
 }
