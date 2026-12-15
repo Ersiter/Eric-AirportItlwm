@@ -896,6 +896,7 @@ struct iwx_softc {
 	int sc_msix;
 	bool sc_ifattach_done;
 	bool sc_taskq_inited;
+	bool sc_nvm_ready;
 
 	/* TX/RX rings. */
 	struct iwx_tx_ring txq[IWX_MAX_TVQM_QUEUES];

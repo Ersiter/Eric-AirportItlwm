@@ -73,6 +73,8 @@ detach(IOPCIDevice *device)
     iwm_dma_contig_free(&sc->fw_dma);
 #ifdef AIRPORT_VTD
     iwm_free_fw_paging(sc);
+    iwm_fw_info_free(&sc->sc_fw);
+    sc->sc_nvm_ready = false;
 #endif
     if (sc->sc_ifattach_done) {
         sc->sc_ifattach_done = false;

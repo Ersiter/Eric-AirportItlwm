@@ -5995,7 +5995,6 @@ iwm_preinit(struct iwm_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
-    static int attached;
     
     err = iwm_prepare_card_hw(sc);
     if (err) {
@@ -6003,7 +6002,7 @@ iwm_preinit(struct iwm_softc *sc)
         return err;
     }
     
-    if (attached) {
+    if (sc->sc_nvm_ready) {
         /* Update MAC in case the upper layers changed it. */
         IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
                             ((struct arpcom *)ifp)->ac_enaddr);
@@ -6022,7 +6021,6 @@ iwm_preinit(struct iwm_softc *sc)
         return err;
     
     /* Print version info and MAC address on first successful fw load. */
-    attached = 1;
     XYLogF("%s: hw rev 0x%x, fw ver %s, address %s\n",
           DEVNAME(sc), sc->sc_hw_rev & IWM_CSR_HW_REV_TYPE_MSK,
           sc->sc_fwver, ether_sprintf(sc->sc_nvm.hw_addr));
@@ -6053,6 +6051,7 @@ iwm_preinit(struct iwm_softc *sc)
     iwm_rs_free(sc);
     iwm_rs_alloc(sc);
     
+    sc->sc_nvm_ready = true;
     return 0;
 }
 

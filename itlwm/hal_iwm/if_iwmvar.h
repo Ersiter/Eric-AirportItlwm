@@ -703,6 +703,7 @@ struct iwm_softc {
 	/* Activation diagnostics and restart-storm guard (interface enable/disable path). */
 	bool sc_ifattach_done;
 	bool sc_taskq_inited;
+	bool sc_nvm_ready;
 	uint32_t sc_enable_calls;
 	uint32_t sc_disable_calls;
 	uint32_t sc_restart_suppressed;

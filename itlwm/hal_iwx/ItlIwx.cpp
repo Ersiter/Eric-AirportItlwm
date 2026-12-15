@@ -422,6 +422,8 @@ detach(IOPCIDevice *device)
 #ifdef AIRPORT_VTD
     iwx_ctxt_info_free_fw_img(sc);
     iwx_free_gen3_fw_and_mld_state(sc, true);
+    iwx_fw_info_free(&sc->sc_fw);
+    sc->sc_nvm_ready = false;
 #endif
     if (sc->sc_ifattach_done) {
         sc->sc_ifattach_done = false;
@@ -2865,11 +2867,9 @@ iwx_set_default_calib(struct iwx_softc *sc, const void *data)
 void ItlIwx::
 iwx_fw_info_free(struct iwx_fw_info *fw)
 {
+    iwx_pnvm_free(fw);
     ::free(fw->fw_rawdata);
-    fw->fw_rawdata = NULL;
-    fw->fw_rawsize = 0;
-    /* don't touch fw->fw_status */
-    memset(fw->fw_sects, 0, sizeof(fw->fw_sects));
+    memset(fw, 0, sizeof(*fw));
 }
 
 void ItlIwx::
@@ -2992,7 +2992,6 @@ iwx_read_firmware(struct iwx_softc *sc)
                 state = "unsupported-link-version";
             sc->sc_pcitag->setProperty("AirportItlwmLibFwState", state);
             iwx_fw_info_free(&sc->sc_fw);
-            sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
             err = ENOTSUP;
         }
         if (!err) {
@@ -3049,10 +3048,9 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     
     if (fw->fw_status == IWX_FW_STATUS_INPROGRESS)
         return EBUSY;
-    fw->fw_status = IWX_FW_STATUS_INPROGRESS;
-    
-    if (fw->fw_rawdata != NULL)
+    if (fw->fw_rawdata)
         iwx_fw_info_free(fw);
+    fw->fw_status = IWX_FW_STATUS_INPROGRESS;
     
 //    IOLockLock(_fwLoadLock);
 //    ResourceCallbackContext context =
@@ -3500,10 +3498,8 @@ parse_out:
     
 out:
     if (err) {
-        fw->fw_status = IWX_FW_STATUS_NONE;
         sc->sc_iml_len = 0;
-        if (fw->fw_rawdata != NULL)
-            iwx_fw_info_free(fw);
+        iwx_fw_info_free(fw);
     } else
         fw->fw_status = IWX_FW_STATUS_DONE;
     if (!err && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
@@ -20543,7 +20539,6 @@ iwx_preinit(struct iwx_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     int err, generation = sc->sc_generation;
-    static int attached;
 
     sc->sc_pcitag->removeProperty("AirportItlwm-StartupError");
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "prepare-card");
@@ -20555,7 +20550,7 @@ iwx_preinit(struct iwx_softc *sc)
         return err;
     }
     
-    if (attached) {
+    if (sc->sc_nvm_ready) {
         /* Update MAC in case the upper layers changed it. */
         IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
                             ((struct arpcom *)ifp)->ac_enaddr);
@@ -20607,7 +20602,6 @@ iwx_preinit(struct iwx_softc *sc)
                 XYLogE("%s: BZ core c%u failed after FLR (err=%d); falling back to shipped 92 firmware\n",
                        DEVNAME(sc), sc->sc_fw_api, err);
                 sc->sc_be.max_api = 92;
-                sc->sc_fw.fw_status = IWX_FW_STATUS_NONE;
                 sc->sc_iml_len = 0;
                 iwx_fw_info_free(&sc->sc_fw);
                 sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)92, 32);
@@ -20637,7 +20631,6 @@ iwx_preinit(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "ready");
     
     /* Print version info and MAC address on first successful fw load. */
-    attached = 1;
     XYLogE("%s: hw rev 0x%x, fw ver %s, address %s\n",
           DEVNAME(sc), sc->sc_hw_rev & IWX_CSR_HW_REV_TYPE_MSK,
           sc->sc_fwver, ether_sprintf(sc->sc_nvm.hw_addr));
@@ -20667,6 +20660,7 @@ iwx_preinit(struct iwx_softc *sc)
     
     ieee80211_media_init(ifp);
     
+    sc->sc_nvm_ready = true;
     return 0;
 }
 

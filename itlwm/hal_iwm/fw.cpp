@@ -213,10 +213,7 @@ void ItlIwm::
 iwm_fw_info_free(struct iwm_fw_info *fw)
 {
     ::free(fw->fw_rawdata);
-    fw->fw_rawdata = NULL;
-    fw->fw_rawsize = 0;
-    /* don't touch fw->fw_status */
-    memset(fw->fw_sects, 0, sizeof(fw->fw_sects));
+    memset(fw, 0, sizeof(*fw));
 }
 
 void
@@ -253,10 +250,9 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     
     while (fw->fw_status == IWM_FW_STATUS_INPROGRESS)
         tsleep_nsec(&sc->sc_fw, 0, "iwmfwp", INFSLP);
-    fw->fw_status = IWM_FW_STATUS_INPROGRESS;
-    
-    if (fw->fw_rawdata != NULL)
+    if (fw->fw_rawdata)
         iwm_fw_info_free(fw);
+    fw->fw_status = IWM_FW_STATUS_INPROGRESS;
     
     //TODO
     //    err = loadfirmware(sc->sc_fwname,
@@ -621,9 +617,7 @@ parse_out:
     
 out:
     if (err) {
-        fw->fw_status = IWM_FW_STATUS_NONE;
-        if (fw->fw_rawdata != NULL)
-            iwm_fw_info_free(fw);
+        iwm_fw_info_free(fw);
     } else {
         fw->fw_status = IWM_FW_STATUS_DONE;
         /*
