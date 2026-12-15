@@ -42,12 +42,8 @@ def write_single_file(target_file, path, file):
             block = src_data[index:index + 16]
         index += 16;
         if len(block) < 16:
-            if len(block):
-                for b in block:
-                    if type(b) is str:
-                        b = ord(b)
-                    target_file.write("0x{:02X}, ".format(b))
-                target_file.write("\n")
+            if block:
+                target_file.write(", ".join("0x{:02X}".format(b) for b in block) + ",\n")
             break
         target_file.write("0x{:02X}, 0x{:02X}, 0x{:02X}, 0x{:02X}, "
                 "0x{:02X}, 0x{:02X}, 0x{:02X}, 0x{:02X}, "
@@ -85,7 +81,8 @@ def process_files(target_file, dir):
             target_file_handle.write(fw_var_name)
             target_file_handle.write(", ")
             target_file_handle.write(fw_var_name)
-            target_file_handle.write("_size)},\n")
+            raw_size = os.path.getsize(os.path.join(root, file))
+            target_file_handle.write("_size, %d)},\n" % raw_size)
             
         target_file_handle.write("};\n")
         target_file_handle.write("const int fwNumber = ")

@@ -242,7 +242,6 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     uint8_t *data;
     int err = 0;
     size_t len;
-    OSData *fwData = NULL;
     
     if (fw->fw_status == IWM_FW_STATUS_DONE &&
         ucode_type != IWM_UCODE_TYPE_INIT)
@@ -253,38 +252,11 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     if (fw->fw_rawdata)
         iwm_fw_info_free(fw);
     fw->fw_status = IWM_FW_STATUS_INPROGRESS;
-    
-    //TODO
-    //    err = loadfirmware(sc->sc_fwname,
-    //        (u_char **)&fw->fw_rawdata, &fw->fw_rawsize);
-//    IOLockLock(fwLoadLock);
-//    ResourceCallbackContext context =
-//    {
-//        .context = this,
-//        .resource = NULL
-//    };
-//
-//    //here leaks
-//    IOReturn ret = OSKextRequestResource(OSKextGetCurrentIdentifier(), sc->sc_fwname, onLoadFW, &context, NULL);
-//    IOLockSleep(fwLoadLock, this, 0);
-//    IOLockUnlock(fwLoadLock);
-//    if (context.resource == NULL) {
-//        XYLog("%s resource load fail.\n", sc->sc_fwname);
-//        goto out;
-//    }
-//    fw->fw_rawdata = malloc(context.resource->getLength(), 1, 1);
-//    memcpy(fw->fw_rawdata, context.resource->getBytesNoCopy(), context.resource->getLength());
-//    fw->fw_rawsize = context.resource->getLength();
-    fwData = getFWDescByName(sc->sc_fwname);
-    if (fwData == NULL) {
-        XYLogF("%s resource load fail.\n", sc->sc_fwname);
-        err = EINVAL;
+
+    err = loadFirmwareImage(sc->sc_fwname, fw->fw_rawdata, fw->fw_rawsize);
+    if (err)
         goto out;
-    }
-    fw->fw_rawsize = fwData->getLength() * 4;
-    fw->fw_rawdata = malloc(fw->fw_rawsize, 1, 1);
-    uncompressFirmware((u_char *)fw->fw_rawdata, (uint *)&fw->fw_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength());
-    XYLogF("load firmware %s done\n", sc->sc_fwname);
+
     sc->sc_capaflags = 0;
     sc->sc_capa_n_scan_channels = IWM_DEFAULT_SCAN_CHANNELS;
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
@@ -294,7 +266,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     sc->sc_fw_mcc_int = 0x3030;
     
     uhdr = (struct iwm_tlv_ucode_header *)fw->fw_rawdata;
-    if (*(uint32_t *)fw->fw_rawdata != 0
+    if (fw->fw_rawsize < sizeof(*uhdr) || *(uint32_t *)fw->fw_rawdata != 0
         || le32toh(uhdr->magic) != IWM_TLV_UCODE_MAGIC) {
         XYLogF("%s: invalid firmware %s\n",
               DEVNAME(sc), sc->sc_fwname);
@@ -630,7 +602,6 @@ out:
     }
     wakeupOn(&sc->sc_fw);
     
-    OSSafeReleaseNULL(fwData);
     return err;
 }
 

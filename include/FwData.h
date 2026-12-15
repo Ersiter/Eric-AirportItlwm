@@ -16,57 +16,65 @@
 #define FwData_h
 
 #include <string.h>
-#include <libkern/c++/OSData.h>
+#include <sys/_malloc.h>
+#include <sys/errno.h>
 #include <libkern/zlib.h>
 #include <zutil.h>
 
 struct FwDesc {
     const char *name;
     const unsigned char *var;
-    const int size;
+    unsigned size;
+    unsigned rawSize;
 };
 
-#define IWL_FW(fw_name, fw_var, fw_size) \
-    .name = fw_name, .var = fw_var, .size = fw_size
-
+#define IWL_FW(fw_name, fw_var, fw_size, raw_size) \
+    .name = fw_name, .var = fw_var, .size = fw_size, .rawSize = raw_size
 
 extern const struct FwDesc fwList[];
 extern const int fwNumber;
 
-static inline OSData *getFWDescByName(const char* name) {
-    for (int i = 0; i < fwNumber; i++) {
-        if (strcmp(fwList[i].name, name) == 0) {
-            FwDesc desc = fwList[i];
-            return OSData::withBytes(desc.var, desc.size);
-        }
-    }
-    return NULL;
+static inline const FwDesc *getFWDescByName(const char *name)
+{
+    for (int i = 0; i < fwNumber; i++)
+        if (strcmp(fwList[i].name, name) == 0)
+            return &fwList[i];
+    return nullptr;
 }
 
-static inline bool uncompressFirmware(unsigned char *dest, uint *destLen, unsigned char *source, uint sourceLen)
+template <typename T>
+static int loadFirmwareImage(const char *name, T *&data, size_t &size)
 {
-    z_stream stream;
-    int err;
-    
-    stream.next_in = source;
-    stream.avail_in = sourceLen;
-    stream.next_out = dest;
-    stream.avail_out = *destLen;
+    const auto *image = getFWDescByName(name);
+    if (!image)
+        return ENOENT;
+
+    z_stream stream = {};
     stream.zalloc = zcalloc;
     stream.zfree = zcfree;
-    err = inflateInit(&stream);
-    if (err != Z_OK) {
-        return false;
-    }
-    err = inflate(&stream, Z_FINISH);
-    if (err != Z_STREAM_END) {
-        inflateEnd(&stream);
-        return false;
-    }
-    *destLen = (uint)stream.total_out;
+    int err = inflateInit(&stream);
+    if (err != Z_OK)
+        return err == Z_MEM_ERROR ? ENOMEM : EINVAL;
 
-    err = inflateEnd(&stream);
-    return err == Z_OK;
+    auto *bytes = static_cast<unsigned char *>(::malloc(image->rawSize, 1, 1));
+    if (!bytes) {
+        inflateEnd(&stream);
+        return ENOMEM;
+    }
+    stream.next_in = const_cast<unsigned char *>(image->var);
+    stream.avail_in = image->size;
+    stream.next_out = bytes;
+    stream.avail_out = image->rawSize;
+    err = inflate(&stream, Z_FINISH);
+    const bool complete = err == Z_STREAM_END && !stream.avail_in &&
+        stream.total_out == image->rawSize;
+    if (inflateEnd(&stream) != Z_OK || !complete) {
+        ::free(bytes);
+        return err == Z_MEM_ERROR ? ENOMEM : EINVAL;
+    }
+    data = bytes;
+    size = image->rawSize;
+    return 0;
 }
 
 #endif /* FwData_h */

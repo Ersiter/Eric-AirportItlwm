@@ -3041,7 +3041,6 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     uint8_t *data;
     int err = 0;
     size_t len;
-    OSData *fwData = NULL;
     
     if (fw->fw_status == IWX_FW_STATUS_DONE)
         return 0;
@@ -3051,44 +3050,11 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     if (fw->fw_rawdata)
         iwx_fw_info_free(fw);
     fw->fw_status = IWX_FW_STATUS_INPROGRESS;
-    
-//    IOLockLock(_fwLoadLock);
-//    ResourceCallbackContext context =
-//    {
-//        .context = this,
-//        .resource = NULL
-//    };
-//
-//    //here leaks
-//    IOReturn ret = OSKextRequestResource(OSKextGetCurrentIdentifier(), sc->sc_fwname, onLoadFW, &context, NULL);
-//    IOLockSleep(_fwLoadLock, this, 0);
-//    IOLockUnlock(_fwLoadLock);
-//    if (context.resource == NULL) {
-//        XYLog("%s resource load fail.\n", sc->sc_fwname);
-//        goto out;
-//    }
-//    fw->fw_rawdata = malloc(context.resource->getLength(), 1, 1);
-//    memcpy(fw->fw_rawdata, context.resource->getBytesNoCopy(), context.resource->getLength());
-//    fw->fw_rawsize = context.resource->getLength();
-    fwData = getFWDescByName(sc->sc_fwname);
-    if (fwData == NULL) {
-        err = EINVAL;
-        XYLogE("%s resource load fail.\n", sc->sc_fwname);
+
+    err = loadFirmwareImage(sc->sc_fwname, fw->fw_rawdata, fw->fw_rawsize);
+    if (err)
         goto out;
-    }
-    fw->fw_rawsize = fwData->getLength() * 4;
-    fw->fw_rawdata = malloc(fw->fw_rawsize, 1, 1);
-    if (!fw->fw_rawdata) {
-        err = ENOMEM;
-        goto out;
-    }
-    if (!uncompressFirmware((u_char *)fw->fw_rawdata, (uint *)&fw->fw_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength())) {
-        XYLogE("%s: firmware %s uncompress failed\n", DEVNAME(sc), sc->sc_fwname);
-        err = EINVAL;
-        goto out;
-    }
-    XYLogE("load firmware %s done\n", sc->sc_fwname);
-    
+
     sc->sc_capaflags = 0;
     sc->sc_capa_n_scan_channels = IWX_DEFAULT_SCAN_CHANNELS;
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
@@ -3100,7 +3066,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     sc->sc_fw_mcc_int = htole16(0x5a5a);
     
     uhdr = (struct iwx_tlv_ucode_header *)fw->fw_rawdata;
-    if (*(uint32_t *)fw->fw_rawdata != 0
+    if (fw->fw_rawsize < sizeof(*uhdr) || *(uint32_t *)fw->fw_rawdata != 0
         || le32toh(uhdr->magic) != IWX_TLV_UCODE_MAGIC) {
         XYLogE("%s: invalid firmware %s\n",
               DEVNAME(sc), sc->sc_fwname);
@@ -3507,7 +3473,6 @@ out:
         sc->sc_ic.ic_caps |= IEEE80211_C_GCMP_256;
     wakeupOn(&sc->sc_fw);
 
-    OSSafeReleaseNULL(fwData);
     
     return err;
 }
@@ -3704,7 +3669,6 @@ int ItlIwx::
 iwx_read_pnvm(struct iwx_softc *sc)
 {
     int err = 0;
-    OSData *fwData = NULL;
     struct iwx_fw_info *fw = &sc->sc_fw;
     char fwname_copy[64];
     char pnvm_name[64];
@@ -3737,28 +3701,10 @@ iwx_read_pnvm(struct iwx_softc *sc)
     }
     sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", pnvm_name);
     
-    fwData = getFWDescByName(pnvm_name);
+    err = loadFirmwareImage(pnvm_name, fw->pnvm_rawdata, fw->pnvm_rawsize);
+    if (err)
+        return err;
 
-    if (fwData == NULL) {
-        err = EINVAL;
-        XYLogE("%s resource load fail.\n", pnvm_name);
-        goto out;
-    }
-    fw->pnvm_rawsize = fwData->getLength() * 20;
-    fw->pnvm_rawdata = malloc(fw->pnvm_rawsize, 1, 1);
-    if (!fw->pnvm_rawdata) {
-        err = ENOMEM;
-        goto out;
-    }
-    if (!uncompressFirmware((u_char *)fw->pnvm_rawdata, (uint *)&fw->pnvm_rawsize, (u_char *)fwData->getBytesNoCopy(), fwData->getLength())) {
-        XYLogE("%s: PNVM %s uncompress failed\n", DEVNAME(sc), pnvm_name);
-        err = EINVAL;
-        goto out;
-    }
-    XYLogE("load firmware %s done %zu\n", pnvm_name, fw->pnvm_rawsize);
-    
-    XYLog("Parsing PNVM file\n");
-    
     data = (uint8_t *)fw->pnvm_rawdata;
     len = fw->pnvm_rawsize;
     
@@ -3813,7 +3759,6 @@ iwx_read_pnvm(struct iwx_softc *sc)
         err = ENOENT;
     
 out:
-    OSSafeReleaseNULL(fwData);
     
     return err;
 }

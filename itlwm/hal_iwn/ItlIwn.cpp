@@ -7780,7 +7780,6 @@ iwn_read_firmware(struct iwn_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     struct iwn_fw_info *fw = &sc->fw;
     int error = 0;
-    OSData *fwData = NULL;
 
     /*
      * Some PHY calibration commands are firmware-dependent; these
@@ -7793,24 +7792,10 @@ iwn_read_firmware(struct iwn_softc *sc)
 
     memset(fw, 0, sizeof (*fw));
 
-    /* Read firmware image from filesystem. */
-//    if ((error = loadfirmware(sc->fwname, &fw->data, &fw->size)) != 0) {
-//        XYLog("%s: could not read firmware %s (error %d)\n",
-//            sc->sc_dev.dv_xname, sc->fwname, error);
-//        return error;
-//    }
-    fwData = getFWDescByName(sc->fwname);
-    if (fwData == NULL) {
-        error = EINVAL;
-        XYLogE("%s resource load fail.\n", sc->fwname);
+    error = loadFirmwareImage(sc->fwname, fw->data, fw->size);
+    if (error)
         return error;
-    }
-    fw->size = fwData->getLength() * 4;
-    fw->data = (u_char *)malloc(fw->size, 1, 1);
-    uncompressFirmware((u_char *)fw->data, (uint *)&fw->size, (u_char *)fwData->getBytesNoCopy(), fwData->getLength());
-    XYLogE("load firmware %s done\n", sc->fwname);
-    OSSafeReleaseNULL(fwData);
-    
+
     if (fw->size < sizeof (uint32_t)) {
         XYLog("%s: firmware too short: %zu bytes\n",
             sc->sc_dev.dv_xname, fw->size);
