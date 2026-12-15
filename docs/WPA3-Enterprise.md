@@ -122,14 +122,16 @@ the PMKID from the current authenticator/supplicant addresses.
 
 ### macOS targets
 
+The current packages cover Sonoma, Sequoia 15.2 and later, Tahoe and Golden Gate. Monterey and Ventura entries describe earlier source paths.
+
 | Target | Apple path | WPA3-Enterprise 128 | Suite-B-192 |
 | --- | --- | --- | --- |
 | Monterey 12 | non-WCL | `PARTIAL`; PMK/MSK insertion present, WPA3-only classification not proven | Not claimed |
 | Ventura 13 | non-WCL | `PARTIAL`; same boundary | Not claimed |
 | Sonoma 14.0/14.4 | non-WCL | `PARTIAL`; same boundary | Not claimed |
-| Sequoia 15.2 | WCL | `IMPLEMENTED_STATIC_VERIFIED` subject to hardware capability | `IMPLEMENTED_UNVERIFIED`; Apple 48-byte WCL delivery not hardware-proven |
+| Sequoia 15.2–15.x | WCL | `IMPLEMENTED_STATIC_VERIFIED` subject to hardware capability | `IMPLEMENTED_UNVERIFIED`; Apple 48-byte WCL delivery not hardware-proven |
 | Tahoe 26 | WCL | `IMPLEMENTED_STATIC_VERIFIED` subject to hardware capability | `IMPLEMENTED_UNVERIFIED`; Apple 48-byte WCL delivery not hardware-proven |
-| GoldenGate 27 | WCL | `IMPLEMENTED_STATIC_VERIFIED` subject to hardware capability | `IMPLEMENTED_UNVERIFIED`; Apple 48-byte WCL delivery not hardware-proven |
+| Golden Gate 27 | WCL | `IMPLEMENTED_STATIC_VERIFIED` subject to hardware capability | `IMPLEMENTED_UNVERIFIED`; Apple 48-byte WCL delivery not hardware-proven |
 
 ### Intel families
 
