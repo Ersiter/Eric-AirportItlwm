@@ -4279,7 +4279,10 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
     if (!sc->sc_use_mld_api || !sc->sc_listener_go ||
         (!iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_setting_up(sc)))
         return false;
-    // A high-duty discovery request needs priority before there is a peer.
+    // A separate PHY needs timely sync and service frames even between mDNS
+    // bursts. The active schedule ends at stopAWTimeline, unlike a cached peer.
+    if (sc->sc_listener_phy_owned && sc->sc_ic.ic_awdl_local_cycle_tu)
+        return true;
     return sc->sc_ic.ic_awdl_tx_pending || sc->sc_awdl_ba_pending ||
         sc->sc_awdl_ba_reply_pending || iwx_awdl_recent_data(sc, nowUs);
 }

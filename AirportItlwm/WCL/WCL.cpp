@@ -845,6 +845,20 @@ bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
     return true;
 }
 
+void AirportItlwmSkywalkInterface::yieldWCLScanToAWDL()
+{
+    if (!scanPending || scanDeferred || scanCompleted || wclStopping || joinPending ||
+        !portAuthorized || !wclScanResultCount || deferredScan.ssidLength ||
+        deferredScan.channelCount == 1 ||
+        (!IEEE80211_ADDR_EQ(deferredScan.bssid, etheranyaddr) &&
+         !IEEE80211_ADDR_EQ(deferredScan.bssid, etherbroadcastaddr)))
+        return;
+
+    // Finish on the scan timer so the HAL abort cannot reenter the AWDL timer.
+    // finishWCLScan delivers the partial set once and excludes it from cache reuse.
+    scanSource->setTimeoutMS(0);
+}
+
 void AirportItlwmSkywalkInterface::completeWCLScan()
 {
     if (!wclStopping)

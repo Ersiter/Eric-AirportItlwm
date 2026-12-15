@@ -3249,6 +3249,15 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             // HAL arbitrate it against the firmware scan state, including during refit.
             const bool scanYield = !previousListener &&
                 ((associated && ic->ic_wcl_scan_requested) || (ic->ic_flags & IEEE80211_F_BGSCAN));
+#ifdef AIRPORT_WCL
+            if (scanYield && associated && ic->ic_wcl_scan_requested && !ic->ic_wcl_scan_restart &&
+                (that->fHighDutyChanSeq || that->fLowLatencyDataQCount ||
+                 (that->fDataPlane && that->fDataPlane->txCount()))) {
+                auto *infra = static_cast<AirportItlwmSkywalkInterface *>(that->fController->fNetIf);
+                if (infra)
+                    infra->yieldWCLScanToAWDL();
+            }
+#endif
             const int err = scanYield ? EBUSY : that->startListen(chan, dwell, home, true);
             if (!that->fAWRunning || !that->fListenAlignedActive ||
                 that->fListenNextEndUs != end || that->fListenNextChan != chan ||
