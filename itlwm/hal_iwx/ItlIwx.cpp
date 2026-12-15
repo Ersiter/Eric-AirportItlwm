@@ -2276,6 +2276,10 @@ iwx_init_fw_sec(struct iwx_softc *sc, const struct iwx_fw_sects *fws,
     /* add 2 due to separators */
     dram->paging_cnt = iwx_get_num_sections(fws,
     dram->lmac_cnt + dram->umac_cnt + 2);
+    if (dram->lmac_cnt > nitems(ctxt_dram->lmac_img) ||
+        dram->umac_cnt > nitems(ctxt_dram->umac_img) ||
+        dram->paging_cnt > nitems(ctxt_dram->virtual_img))
+        return EINVAL;
     
     dram->fw = (struct iwx_dma_info *)kcalloc(dram->umac_cnt + dram->lmac_cnt, sizeof(*dram->fw));
     if (!dram->fw) {
@@ -2700,10 +2704,6 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
             (uint32_t)sizeof(*ctxt_info_gen3), 32);
     
     /* Allocate IML. */
-    if (!sc->sc_iml_len || sc->sc_iml_len > IWX_IML_MAX_LEN) {
-        err = EINVAL;
-        goto fail1;
-    }
     err = iwx_dma_contig_alloc(sc->sc_dmat, &sc->iml_dma,
                                sc->sc_iml_len, 0);
     if (err) {
@@ -3452,11 +3452,11 @@ iwx_read_firmware_file(struct iwx_softc *sc)
         data += roundup(tlv_len, 4);
     }
     
-    KASSERT(err == 0, "err == 0");
-    
-    XYLogE("firmware parse done: %s %s\n", sc->sc_fwname, sc->sc_fwver);
-    
 parse_out:
+    // Reject an incomplete candidate before it becomes the cached boot image.
+    if (!err && (!fw->fw_sects[IWX_UCODE_TYPE_REGULAR].fw_count ||
+        (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && !sc->sc_iml_len)))
+        err = EINVAL;
     if (err) {
         XYLogE("%s: firmware parse error %d, "
               "section type %d\n", DEVNAME(sc), err, tlv_type);
