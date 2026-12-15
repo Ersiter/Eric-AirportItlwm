@@ -1564,11 +1564,13 @@ sampleTxProgress(const ieee80211com *ic, uint64_t now)
     char name[32], sample[256];
     snprintf(name, sizeof(name), "AWDLTxSample%02u", last.next++ % history);
     snprintf(sample, sizeof(sample),
-        "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu",
+        "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu "
+        "peer6=%u peer149=%u social=%u target5=%u",
         now, ic->ic_awdl_listener_chan, unsigned(last.staRun),
         unsigned(last.suspended), ic->ic_awdl_peer_channel_slots[1], pending,
         fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
-        ic->ic_awdl_tx_busy, fCoexGateHolds);
+        ic->ic_awdl_tx_busy, fCoexGateHolds, ic->ic_awdl_peer_channel_slots[2],
+        ic->ic_awdl_peer_channel_slots[0], ic->ic_awdl_peer_social_map, ic->ic_awdl_target_5g_chan);
     setProperty(name, sample);
 }
 #endif
@@ -2825,9 +2827,8 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
 
     uint8_t ch = ownChannelAt(seq, nowUs);
-    // While temporarily parked on standing ch 6 IBSS for cold discovery, advertise
-    // our 5 GHz target (e.g. ch 44) in 5 GHz slots (keeping slot 8 on ch 6) so the
-    // discovered peer immediately adds ch 44 to slot 9 before we switch to ch 44 HE80.
+    // Announce the 5 GHz target during discovery, keeping slot 8 on channel 6.
+    // The peer decides whether and when to add the target to its sequence.
     if (ic && ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan) {
         if (idx == 8)
             ch = 6;

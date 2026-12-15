@@ -103,7 +103,7 @@ inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t curr
         return 6;
     if (!(common & kSocial6) || (data == 149 ? slots[0] : slots[1]))
         return data;
-    if (slots[2] && (!auxiliary || (!slots[0] && !slots[1])))
+    if (slots[2])
         return 6;
     if (auxiliary)
         return data;

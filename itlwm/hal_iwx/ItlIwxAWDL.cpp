@@ -781,17 +781,18 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 
     const uint8_t common = ItlAWDL::commonSocialMap(local, ic.ic_awdl_peer_social_map);
     const auto &slots = ic.ic_awdl_peer_channel_slots;
-    const bool heard = slots[0] || slots[1] || slots[2] || ic.ic_awdl_peer_social_map;
+    const bool scheduled = slots[0] || slots[1] || slots[2];
     const uint8_t data = ItlAWDL::preferred5GHz(common,
-        heard ? slots : ic.ic_awdl_local_channel_slots,
+        scheduled ? slots : ic.ic_awdl_local_channel_slots,
         sc->sc_listener_chan, home ? home : preferred);
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
-    // Where 149 cannot host IBSS, receive the first sync on 6 and announce 44.
-    // Do not wait for the phone to insert a 44 slot before moving there.
-    if (!heard && data == 44 && !(local & ItlAWDL::kSocial149) &&
-        (common & ItlAWDL::kSocial6) && !iwx_awdl_recent_data(sc, iwx_uptime_us()))
+    // A social map advertises support, not a rendezvous. Keep announcing 44
+    // on 6 until the selected peer schedules 44. Do not interrupt live data.
+    if (data == 44 && !(local & ItlAWDL::kSocial149) &&
+        (common & ItlAWDL::kSocial6) && !slots[1] &&
+        (sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
         return 6;
     return data;
 }
