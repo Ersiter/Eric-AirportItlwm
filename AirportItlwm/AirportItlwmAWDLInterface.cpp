@@ -2724,26 +2724,35 @@ channelSequenceIndex(uint16_t seq) const
     return (seq / step) % fChanSeq[kChanSeqCount];
 }
 
-bool AirportItlwmAWDLInterface::
+const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
 listenerTransfer(const ieee80211com *ic, uint64_t now) const
 {
     const auto listener = ic->ic_awdl_listener_chan;
-    if (!listener || !ic->ic_awdl_listener_rx_chan || ic->ic_awdl_listener_rx_chan == listener)
-        return false;
+    if (listener != 44 && listener != 149)
+        return nullptr;
 
-    bool active = false, other = false;
+    const PeerSchedule *active = nullptr;
     for (const auto &p : fPeers) {
         if (!p.seenUs && !p.observedUs)
             continue;
         const uint64_t last = MAX(p.lastDataRxUs, p.lastDataTxUs);
         if (!last || last > now || now - last > kPeerCacheActiveUs)
             continue;
-        if (peerScheduleFresh(p, now) && memchr(p.channels, listener, sizeof(p.channels)))
-            active = true;
-        else
-            other = true;
+        if (!peerScheduleFresh(p, now) || !memchr(p.channels, listener, sizeof(p.channels)))
+            return nullptr;
+        if (!active || last > MAX(active->lastDataRxUs, active->lastDataTxUs))
+            active = &p;
     }
-    return active && !other;
+    return active;
+}
+
+static bool awdlNeedsStationBreak(const ieee80211com *ic)
+{
+    if (ic->ic_awdl_sta_link_suspended || ic->ic_state == IEEE80211_S_INIT ||
+        ic->ic_state == IEEE80211_S_SCAN)
+        return false;
+    return ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
+        ic->ic_bss->ni_chan != &ic->ic_channels[ic->ic_awdl_listener_chan];
 }
 
 uint8_t AirportItlwmAWDLInterface::
@@ -2755,6 +2764,22 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
     const auto *c = &channels[idx];
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    constexpr unsigned half = ItlAWDL::kPeerSeqEntries / 2;
+    const unsigned first = idx / half * half + half - 2;
+    const bool stationPair = idx < ItlAWDL::kPeerSeqEntries && idx >= first;
+    const auto *peer = ic && fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
+        (stationPair || c->channel == 6 || (c->flags & APPLE80211_C_FLAG_6GHZ)) ?
+        listenerTransfer(ic, nowUs) : nullptr;
+    if (peer) {
+        if (!stationPair || !awdlNeedsStationBreak(ic))
+            return ic->ic_awdl_listener_chan;
+        const int64_t slot = slotUs();
+        const int64_t firstUs = fRefUs + (int64_t(first) - channelSequenceIndex(fRefSeq)) * slot;
+        const bool earlier = peer->calib.known() && peer->slotUs == slot &&
+            peer->pm == presenceMode() && peer->pm == fChanSeq[kChanSeqStep] + 1 &&
+            ItlAWDL::earlierStationBreak(toScheduleView(*peer), firstUs, ic->ic_awdl_listener_chan);
+        return idx == (earlier ? first : first + 1) ? 0 : ic->ic_awdl_listener_chan;
+    }
     if (c->flags & APPLE80211_C_FLAG_6GHZ) {
         const uint32_t wide = APPLE80211_C_FLAG_40MHZ | APPLE80211_C_FLAG_80MHZ |
             APPLE80211_C_FLAG_160MHZ | APPLE80211_C_FLAG_320MHZ;
@@ -2762,19 +2787,12 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             return 0;
         return awdlChannelIndex(ic, c->channel, IEEE80211_CHAN_6GHZ);
     }
-    // A sharing station still needs one break per half-cycle. Only release the
-    // last two breaks once the firmware has actually suspended the STA link.
-    const bool wifiBreak = idx == 7 || idx == 15;
-    if (ic && fChanSeq[kChanSeqCount] == 16 &&
-        (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149) &&
-        (idx == 6 || idx == 14 || wifiBreak || c->channel == 6) && listenerTransfer(ic, nowUs))
-        return wifiBreak && !ic->ic_awdl_sta_link_suspended ? 0 : ic->ic_awdl_listener_chan;
     if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
         return ic->ic_awdl_listener_rx_chan;
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
         // Outside transfers, keep both pairs of Wi-Fi slots.
-        if (idx == 6 || idx == 14 || wifiBreak)
+        if (stationPair)
             return 0;
         return ic->ic_awdl_listener_chan;
     }
@@ -3000,7 +3018,10 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     constexpr uint64_t kCoexCh6KnownPeerIntervalUs = 5000000ULL;
     const bool ch6RecentlyVisited = fLastRxChanListenUs && now >= fLastRxChanListenUs &&
         (now - fLastRxChanListenUs) < kCoexCh6KnownPeerIntervalUs;
-    const bool skipRxChannel = listenerTransfer(ic, now) || (throttleDiscovery && ch6RecentlyVisited);
+    const bool transferring = fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
+        listenerTransfer(ic, now);
+    const uint32_t halfCycleTU = uint32_t(slot / IEEE80211_DUR_TU) * (ItlAWDL::kPeerSeqEntries / 2);
+    const bool skipRxChannel = transferring || (throttleDiscovery && ch6RecentlyVisited);
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
@@ -3013,6 +3034,9 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         for (int i = 0; i < 32; i++, k++) {
             uint16_t seq = (uint16_t)(fRefSeq + k * pm);
             uint8_t chan = ownChannelAt(seq, now);
+            // A planned STA break must survive peer-window and observed-channel recovery.
+            if (!chan && transferring)
+                continue;
             const int64_t slotStart = fRefUs + k * slot;
             int64_t listenStart = slotStart, listenEnd = slotStart + slot;
             const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
@@ -3059,8 +3083,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 dwell = MIN(dwell, 32U);
             else if (!listener || chan != listener || standingLimit)
                 dwell = MIN(dwell, fListenDwellTU);
-            else if (!ic->ic_awdl_sta_link_suspended)
-                dwell = MIN(dwell, MAX(fListenDwellTU, 512U));
+            else if (!transferring || awdlNeedsStationBreak(ic))
+                dwell = MIN(dwell, MAX(fListenDwellTU, halfCycleTU));
             if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
                 const int64_t end = start + (int64_t)dwell * 1024;
                 start = (int64_t)fInfraNextRocUs;

@@ -246,7 +246,7 @@ private:
     // Broadcom firmware does, instead of chasing the peer's sequence.
     bool scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
     unsigned channelSequenceIndex(uint16_t seq) const;
-    bool listenerTransfer(const ieee80211com *ic, uint64_t now) const;
+    const PeerSchedule *listenerTransfer(const ieee80211com *ic, uint64_t now) const;
     uint8_t ownChannelAt(uint16_t seq, uint64_t nowUs) const;
     uint8_t advertisedChannelAt(uint16_t seq, uint64_t nowUs) const;
     uint64_t fListenOwn;            // own-sequence dwells started

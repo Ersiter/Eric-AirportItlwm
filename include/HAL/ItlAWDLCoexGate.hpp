@@ -236,6 +236,21 @@ inline uint8_t peerChannelForSlot(const PeerScheduleView &peer, int64_t slotIdx)
     return peer.channels[((seq / peer.pm) + peer.offset) % kPeerSeqEntries];
 }
 
+// Two equal-length local slots can overlap three peer slots. Give the STA the
+// less useful local slot, keeping the later break when the overlaps tie.
+inline bool earlierStationBreak(const PeerScheduleView &peer, int64_t firstUs, uint8_t channel)
+{
+    const int64_t slot = slotFloor(firstUs - peer.refUs, peer.slotUs);
+    const int64_t offset = firstUs - (peer.refUs + slot * peer.slotUs);
+    const int64_t remaining = peer.slotUs - offset;
+    const bool shared = peerChannelForSlot(peer, slot + 1) == channel;
+    const int64_t early = (peerChannelForSlot(peer, slot) == channel ? remaining : 0) +
+        (shared ? offset : 0);
+    const int64_t late = (shared ? remaining : 0) +
+        (peerChannelForSlot(peer, slot + 2) == channel ? offset : 0);
+    return early < late;
+}
+
 inline uint8_t peerChannelAt(const PeerScheduleView &peer, uint64_t us) {
     if (!validSchedule(peer))
         return 0;
