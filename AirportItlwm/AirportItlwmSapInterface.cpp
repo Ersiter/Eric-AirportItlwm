@@ -295,7 +295,7 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     if (fActive)
         return kIOReturnSuccess;
     if (!data || !data->nd_ssid_len || data->nd_ssid_len > sizeof(fSsid) ||
-        !ItlSapValidRequest(data->nd_channel))
+        data->nd_ie_len > sizeof(data->nd_ie_data) || !ItlSapValidRequest(data->nd_channel))
         return kIOReturnBadArgument;
     const uint32_t authUpper = data->nd_auth_upper;
     const bool wpa3Requested = authUpper &
@@ -305,8 +305,8 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     const bool credentialPresent = data->nd_key.key_len != 0;
     const bool wpa2Requested = explicitWpa2 ||
         (!wpa3Requested && credentialPresent);
-    constexpr size_t storage = offsetof(apple80211_key, key_rsc_len) - offsetof(apple80211_key, key);
-    static_assert(storage <= sizeof(fCredential), "Native AP credential storage");
+    constexpr size_t storage = sizeof(data->nd_key.key);
+    static_assert(storage == sizeof(fCredential), "Native AP credential storage");
     if (data->nd_key.key_len > storage)
         return kIOReturnBadArgument;
     if (authUpper && !wpa3Requested && !explicitWpa2)
@@ -321,8 +321,7 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     fAuthUpper = authUpper;
     fCredentialLength = data->nd_key.key_len;
     explicit_bzero(fCredential, sizeof(fCredential));
-    const auto *credential = reinterpret_cast<const uint8_t *>(&data->nd_key) + offsetof(apple80211_key, key);
-    memcpy(fCredential, credential, fCredentialLength);
+    memcpy(fCredential, data->nd_key.key, fCredentialLength);
     fKeyCipher = data->nd_key.key_cipher_type;
     fKeyFlags = data->nd_key.key_flags;
     fKeyIndex = data->nd_key.key_index;
@@ -386,8 +385,7 @@ AirportItlwmSapInterface::resumeAfterPowerOff()
     network.nd_key.key_index = fKeyIndex;
     if (fSecurity != ItlSapSecurityMode::Open && fCredentialLength) {
         network.nd_key.key_len = fCredentialLength;
-        memcpy(reinterpret_cast<uint8_t *>(&network.nd_key) + offsetof(apple80211_key, key),
-            fCredential, fCredentialLength);
+        memcpy(network.nd_key.key, fCredential, fCredentialLength);
     }
 
     const IOReturn result = startHostAP(&network);
@@ -953,7 +951,7 @@ IOReturn
 AirportItlwmSapInterface::setHOST_AP_MODE(apple80211_network_data *data)
 {
     return withGate([&]() -> IOReturn {
-        if (!data || data->nd_mode == APPLE80211_AP_MODE_UNKNOWN ||
+        if (!data || !data->nd_ssid_len || data->nd_mode == APPLE80211_AP_MODE_UNKNOWN ||
             data->nd_mode == APPLE80211_AP_MODE_IBSS) {
             stopHostAP();
             return kIOReturnSuccess;

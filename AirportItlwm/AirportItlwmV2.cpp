@@ -590,6 +590,18 @@ bool AirportItlwm::start(IOService *provider)
     if (TAILQ_EMPTY(&fHalService->get80211Controller()->ic_ess))
         fHalService->get80211Controller()->ic_flags |= IEEE80211_F_AUTO_JOIN;
 #ifdef AIRPORT_WCL
+#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    // InternetSharingPreference resolves the AP role before asking for host mode.
+    // Without a published role 7, CoreWLAN returns the station interface instead.
+    if (fHalService->supportsSoftAP()) {
+        apple80211_virt_if_create_data request = {};
+        request.version = APPLE80211_VERSION;
+        request.role = APPLE80211_VIF_SOFT_AP;
+        const IOReturn result = createSapInterface(&request);
+        if (result != kIOReturnSuccess)
+            IOLog("itlwm: SoftAP registration failed: 0x%x\n", result);
+    }
+#endif
     bsdInterface->registerService();
 #endif
     registerService();
@@ -723,6 +735,9 @@ AirportItlwm::createSapInterface(apple80211_virt_if_create_data *data)
     if (!fHalService || !fHalService->supportsSoftAP())
         return kIOReturnUnsupported;
     if (fSapIf) {
+        ether_addr address;
+        fSapIf->copyAddress(address);
+        memcpy(data->mac, address.octet, sizeof(data->mac));
         const char *bsdName = fSapIf->getBSDName();
         strlcpy((char *)data->bsd_name, (bsdName && bsdName[0]) ? bsdName : "ap1",
             sizeof(data->bsd_name));
@@ -884,8 +899,8 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.key.flags = data->nd_key.key_flags;
     config.key.index = data->nd_key.key_index;
     config.credentialLength = data->nd_key.key_len;
-    const auto *credential = reinterpret_cast<const uint8_t *>(&data->nd_key) + offsetof(apple80211_key, key);
-    memcpy(config.credential, credential, config.credentialLength);
+    static_assert(sizeof(config.credential) == sizeof(data->nd_key.key), "AP credential storage");
+    memcpy(config.credential, data->nd_key.key, config.credentialLength);
     config.security = security;
     config.wpa2 = config.security != ItlSapSecurityMode::Open;
     config.wpa3 = config.security == ItlSapSecurityMode::Wpa3Sae ||
@@ -895,7 +910,7 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     config.ieLength = MIN(interface->ieLength(), (uint32_t)sizeof(config.ie));
     if (config.ieLength)
         memcpy(config.ie, interface->ieBytes(), config.ieLength);
-    if (data->nd_ie_data && data->nd_ie_len) {
+    if (data->nd_ie_len) {
         const uint32_t space = sizeof(config.ie) - config.ieLength;
         const uint32_t length = MIN(data->nd_ie_len, space);
         memcpy(config.ie + config.ieLength, data->nd_ie_data, length);
@@ -1693,12 +1708,16 @@ getCARD_CAPABILITIES(OSObject *object,
             cd->capabilities[3] |= 0x20;
     }
 #if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
-    if (fHalService && fHalService->supportsSoftAP()) {
+    if (fSapIf) {
         // Match AppleBCMWLANCore::getCARD_CAPABILITIES:
         // byte 0 bit 7 (0x80) = APPLE80211_CAP_HOSTAP,
         // byte 7 bit 5 (0x20) = AP-STA SoftAP concurrency (feature flag 0x0c).
         cd->capabilities[0] |= 1 << APPLE80211_CAP_HOSTAP;
         cd->capabilities[7] |= 0x20;
+        // CoreWLAN maps capability 80 to the WPA3 options in CWHostAPDialog.
+        constexpr unsigned hostApWpa3 = 80;
+        if ((caps & IEEE80211_C_RSN) && (caps & IEEE80211_C_MFP))
+            setbit(cd->capabilities, hostApWpa3);
     }
 #endif
 #else

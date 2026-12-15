@@ -499,6 +499,51 @@ struct apple80211_scan_result
 #endif
 } __attribute__((packed));
 
+#define APPLE80211_NETWORK_DATA_MAX_IE_LEN 1024
+
+#if __IO80211_TARGET >= __MAC_26_0
+// airportd __hostapNetworkDataWithConfiguration: (25G229). The request
+// carries inline IEs and a 64-byte credential, not a userspace pointer.
+struct apple80211_network_data
+{
+    u_int32_t                   version;
+    u_int16_t                   nd_mode;
+    u_int8_t                    nd_flags;
+    u_int32_t                   nd_auth_lower;
+    u_int32_t                   nd_auth_upper;
+    struct apple80211_channel   nd_channel;
+    u_int32_t                   nd_ssid_len;
+    u_int8_t                    nd_ssid[APPLE80211_MAX_SSID_LEN];
+    struct {
+        u_int32_t               version;
+        u_int32_t               key_len;
+        u_int32_t               key_cipher_type;
+        u_int16_t               key_flags;
+        u_int16_t               key_index;
+        u_int8_t                key[64];
+        u_int32_t               key_rsc_len;
+        u_int8_t                key_rsc[APPLE80211_RSC_LEN];
+        struct ether_addr       key_ea;
+        u_int32_t               wowl_kck_len;
+        u_int8_t                wowl_kck_key[16];
+        u_int32_t               wowl_kek_len;
+        u_int8_t                wowl_kek_key[24];
+    } nd_key;
+    u_int32_t                   nd_phy_mode;
+    u_int8_t                    nd_reserved_ies[2][APPLE80211_MAX_RSN_IE_LEN];
+    u_int32_t                   nd_ie_len;
+    u_int8_t                    nd_ie_data[APPLE80211_NETWORK_DATA_MAX_IE_LEN];
+    u_int16_t                   nd_options[3];
+};
+#ifdef __cplusplus
+static_assert(sizeof(apple80211_network_data) == 0x6e8, "HOST_AP_MODE request size");
+static_assert(__builtin_offsetof(apple80211_network_data, nd_auth_upper) == 0x0c &&
+              __builtin_offsetof(apple80211_network_data, nd_ssid_len) == 0x1c &&
+              __builtin_offsetof(apple80211_network_data, nd_key.key) == 0x50 &&
+              __builtin_offsetof(apple80211_network_data, nd_ie_data) == 0x2e0,
+              "HOST_AP_MODE request layout");
+#endif
+#else
 struct apple80211_network_data
 {
     u_int32_t                   version;
@@ -512,8 +557,7 @@ struct apple80211_network_data
     u_int32_t                   nd_ie_len;
     void                        *nd_ie_data;
 };
-
-#define APPLE80211_NETWORK_DATA_MAX_IE_LEN 1024
+#endif
 
 // As hostap support improves, this will grow
 struct apple80211_station
