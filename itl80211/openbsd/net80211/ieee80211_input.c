@@ -667,8 +667,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
     struct ieee80211_frame *wh;
     u_int16_t *orxseq, nrxseq, qos;
     u_int8_t dir, type, subtype, tid;
-    int hdrlen, hasqos;
-    int scanOnly = 0;
+    int hdrlen, hasqos, fromNode;
 #ifdef AIRPORT_WCL
     static const uint8_t awdl_bssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
     const uint8_t *bssid = ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : awdl_bssid;
@@ -837,16 +836,13 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
          * ic_bss would pick up their RSSI and sequence numbers.
          */
         const int scanResult = ieee80211_awdl_scan_result(ic, wh, mbuf_len(m), bssid);
-        scanOnly = scanResult &&
-            (!IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid) ||
-             !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid));
         if (ic->ic_state > IEEE80211_S_SCAN && !scanResult) {
             if ((type == IEEE80211_FC0_TYPE_MGT || type == IEEE80211_FC0_TYPE_DATA) &&
                 !ieee80211_awdl_sta_rx_address(ic, wh))
                 goto out;
             if (type == IEEE80211_FC0_TYPE_MGT &&
                 mbuf_len(m) >= sizeof(struct ieee80211_frame) &&
-                !IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid))
+                !IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid))
                 goto out;
             if (type == IEEE80211_FC0_TYPE_CTL &&
                 !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr))
@@ -963,8 +959,17 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             goto err;
     }
     
+    /* Background scans borrow the station node, even without AWDL. */
+    fromNode = type != IEEE80211_FC0_TYPE_CTL &&
+        IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_macaddr);
+    if (fromNode && type == IEEE80211_FC0_TYPE_MGT &&
+        ic->ic_opmode == IEEE80211_M_STA &&
+        (subtype == IEEE80211_FC0_SUBTYPE_BEACON ||
+         subtype == IEEE80211_FC0_SUBTYPE_PROBE_RESP))
+        fromNode = IEEE80211_ADDR_EQ(wh->i_addr3, ni->ni_bssid);
+
     /* duplicate detection (see 9.2.9) */
-    if (ieee80211_has_seq(wh) && !scanOnly &&
+    if (fromNode && ieee80211_has_seq(wh) &&
         ic->ic_state != IEEE80211_S_SCAN) {
         nrxseq = letoh16(*(u_int16_t *)wh->i_seq) >>
         IEEE80211_SEQ_SEQ_SHIFT;
@@ -986,8 +991,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         }
         *orxseq = nrxseq;
     }
-    /* A scan result may arrive with ic_bss as its temporary RX node. */
-    if (ic->ic_state > IEEE80211_S_SCAN && !scanOnly) {
+    if (fromNode && ic->ic_state > IEEE80211_S_SCAN) {
         ni->ni_rssi = rxi->rxi_rssi;
         ni->ni_rstamp = rxi->rxi_tstamp;
         ni->ni_inact = 0;
