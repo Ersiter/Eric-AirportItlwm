@@ -10015,7 +10015,10 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
          */
         cmd.rxchain_info = 0;
     }
+    const int generation = sc->sc_generation;
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) != 2)
         return err;
@@ -14502,41 +14505,44 @@ iwx_phy_ctxt_update(struct iwx_softc *sc, struct iwx_phy_ctxt *phyctxt,
                     struct ieee80211_channel *chan, uint8_t chains_static,
                     uint8_t chains_dynamic, uint32_t apply_time)
 {
-    uint32_t band_flags = (IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ |
-        IEEE80211_CHAN_6GHZ);
-    int err;
-    
-    if (isset(sc->sc_enabled_capa,
-              IWX_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) &&
-        (phyctxt->channel->ic_flags & band_flags) !=
-        (chan->ic_flags & band_flags)) {
-        err = iwx_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWX_FW_CTXT_ACTION_REMOVE, apply_time);
-        if (err) {
-            printf("%s: could not remove PHY context "
-                   "(error %d)\n", DEVNAME(sc), err);
+    auto next = *phyctxt;
+    next.channel = chan;
+    return iwx_phy_ctxt_apply(sc, phyctxt, next, chains_static, chains_dynamic, apply_time);
+}
+
+int ItlIwx::
+iwx_phy_ctxt_apply(struct iwx_softc *sc, struct iwx_phy_ctxt *phy, struct iwx_phy_ctxt next,
+                   uint8_t chains_static, uint8_t chains_dynamic, uint32_t apply_time)
+{
+    const int generation = sc->sc_generation;
+    const uint32_t bands = IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ | IEEE80211_CHAN_6GHZ;
+    const bool replace = isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) &&
+        (phy->channel->ic_flags & bands) != (next.channel->ic_flags & bands);
+    auto send = [&](iwx_phy_ctxt *ctxt, uint32_t action) {
+        return iwx_phy_ctxt_cmd(sc, ctxt, chains_static, chains_dynamic, action, apply_time);
+    };
+    if (replace) {
+        int err = send(phy, IWX_FW_CTXT_ACTION_REMOVE);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
             return err;
-        }
-        phyctxt->channel = chan;
-        err = iwx_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWX_FW_CTXT_ACTION_ADD, apply_time);
-        if (err) {
-            printf("%s: could not add PHY context "
-                   "(error %d)\n", DEVNAME(sc), err);
-            return err;
-        }
-    } else {
-        phyctxt->channel = chan;
-        err = iwx_phy_ctxt_cmd(sc, phyctxt, chains_static,
-                               chains_dynamic, IWX_FW_CTXT_ACTION_MODIFY, apply_time);
-        if (err) {
-            printf("%s: could not update PHY context (error %d)\n",
-                   DEVNAME(sc), err);
-            return err;
-        }
     }
-    
-    return 0;
+    const int err = send(&next, replace ? IWX_FW_CTXT_ACTION_ADD : IWX_FW_CTXT_ACTION_MODIFY);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (!err) {
+        *phy = next;
+        return 0;
+    }
+    if (replace) {
+        const int restore = send(phy, IWX_FW_CTXT_ACTION_ADD);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (restore)
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+    }
+    return err;
 }
 
 int ItlIwx::

@@ -610,7 +610,6 @@ public:
     static void iwx_awdl_stop(struct ieee80211com *);
     int    iwx_awdl_listen_abort(struct iwx_softc *);
     int    iwx_aux_roc(struct iwx_softc *, uint8_t, uint16_t);
-    int    iwx_p2p_phy_cmd(struct iwx_softc *, struct iwx_phy_ctxt *, uint32_t);
     int    iwx_p2p_binding_cmd(struct iwx_softc *, int);
     int    iwx_p2p_setup(struct iwx_softc *, uint8_t, enum iwx_awdl_roc_kind);
     int    iwx_p2p_set_channel(struct iwx_softc *, uint8_t);
@@ -624,6 +623,7 @@ public:
     int    iwx_mld_aux_sta_add(struct iwx_softc *, bool = false);
     int    iwx_mld_roc_cancel(struct iwx_softc *);
     int    iwx_mld_listener_setup(struct iwx_softc *, uint8_t);
+    int    iwx_legacy_listener_phy(struct iwx_softc *, uint8_t, uint8_t);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);
@@ -656,6 +656,8 @@ public:
     void iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif);
     static void iwx_rs_reset_amsdu(struct iwx_node *);
     int    iwx_enable_mgmt_queue(struct iwx_softc *);
+    int    iwx_phy_ctxt_apply(struct iwx_softc *, struct iwx_phy_ctxt *, struct iwx_phy_ctxt,
+                              uint8_t, uint8_t, uint32_t);
     int    iwx_phy_ctxt_update(struct iwx_softc *, struct iwx_phy_ctxt *,
                                struct ieee80211_channel *, uint8_t, uint8_t, uint32_t);
     int    iwx_auth(struct iwx_softc *);

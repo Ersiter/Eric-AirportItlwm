@@ -507,16 +507,17 @@ ItlIwx::iwx_sap_program_legacy_phy(iwx_softc *sc, uint8_t channel)
 {
     auto &sap = sc->sc_sap;
     auto *target = &sc->sc_ic.ic_channels[channel];
-    auto next = sc->sc_phyctxt[IWX_P2P_PHY_IDX];
+    auto *phy = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
+    auto next = *phy;
+    next.channel = target;
     next.mld_config_valid = 1;
     next.mld_width = sapWidth(*target, sap.config.bandwidth);
     next.mld_center_freq = 0;
-    int err = iwx_phy_ctxt_update(sc, &next, target, 1, 1, 0);
+    int err = iwx_phy_ctxt_apply(sc, phy, next, 1, 1, 0);
     if (err)
         return err;
-    sc->sc_phyctxt[IWX_P2P_PHY_IDX].channel = target;
-    sap.phy = next;
-    sap.phy_id = next.id;
+    sap.phy = *phy;
+    sap.phy_id = phy->id;
     return 0;
 }
 

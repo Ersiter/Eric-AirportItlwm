@@ -3807,34 +3807,6 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
  * filter is opened like the station's. The objects stay until the next
  * firmware reset. Failure stages: 4 MAC, 5 PHY, 6 binding, 7 station, 8 queue.
  */
-/* iwx_phy_ctxt_cmd takes its width from ic_bss; a listen is always 20 MHz. */
-int ItlIwx::
-iwx_p2p_phy_cmd(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt, uint32_t action)
-{
-    struct ieee80211com *ic = &sc->sc_ic;
-    struct ieee80211_channel *chan = ctxt->channel;
-    struct iwx_phy_context_cmd cmd;
-    uint8_t chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) != 1 ? 2 : 1;
-
-    const uint8_t phy_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
-    if (phy_ver == IWX_FW_CMD_VER_UNKNOWN || phy_ver < 3 || phy_ver > 6)
-        return ENOTSUP;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(ctxt->id, ctxt->color));
-    cmd.action = htole32(action);
-    cmd.lmac_id = htole32(iwx_lmac_id(sc, chan));
-    cmd.ci.band = IEEE80211_IS_CHAN_2GHZ(chan) ? IWX_PHY_BAND_24 : IWX_PHY_BAND_5;
-    cmd.ci.channel = htole32(ieee80211_chan2ieee(ic, chan));
-    cmd.ci.width = IWX_PHY_VHT_CHANNEL_MODE20;
-    cmd.ci.ctrl_pos = IWX_PHY_VHT_CTRL_POS_1_BELOW;
-    cmd.rxchain_info = htole32(iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS);
-    cmd.rxchain_info |= htole32(chains << IWX_PHY_RX_CHAIN_CNT_POS);
-    cmd.rxchain_info |= htole32(chains << IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
-    if (phy_ver >= 4)
-        cmd.rxchain_info = 0;
-    return iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
-}
-
 int ItlIwx::
 iwx_p2p_binding_cmd(struct iwx_softc *sc, int add)
 {
@@ -3862,28 +3834,32 @@ iwx_p2p_binding_cmd(struct iwx_softc *sc, int add)
 int ItlIwx::
 iwx_p2p_set_channel(struct iwx_softc *sc, uint8_t chan)
 {
-    struct ieee80211_channel *c = &sc->sc_ic.ic_channels[chan];
-    struct iwx_phy_ctxt *phy = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
-    uint16_t bands = IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ;
-    int err;
-
-    if (phy->channel == c)
+    auto *phy = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
+    auto *target = &sc->sc_ic.ic_channels[chan];
+    if (phy->channel == target && phy->mld_config_valid && phy->mld_width == IEEE80211_CHAN_WIDTH_20)
         return 0;
+
     sc->sc_p2p_chan_changes++;
-    if ((phy->channel->ic_flags & bands) == (c->ic_flags & bands)) {
-        phy->channel = c;
-        return iwx_p2p_phy_cmd(sc, phy, IWX_FW_CTXT_ACTION_MODIFY);
+    const uint32_t bands = IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ | IEEE80211_CHAN_6GHZ;
+    if ((phy->channel->ic_flags & bands) != (target->ic_flags & bands)) {
+        sc->sc_p2p_band_changes++;
+        if (sc->sc_p2p_bound) {
+            const int generation = sc->sc_generation;
+            int err = iwx_p2p_binding_cmd(sc, 0);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err)
+                return err;
+            sc->sc_p2p_bound = 0;
+        }
     }
-    sc->sc_p2p_band_changes++;
-    if (sc->sc_p2p_bound) {
-        if ((err = iwx_p2p_binding_cmd(sc, 0)) != 0)
-            return err;
-        sc->sc_p2p_bound = 0;
-    }
-    if ((err = iwx_p2p_phy_cmd(sc, phy, IWX_FW_CTXT_ACTION_REMOVE)) != 0)
-        return err;
-    phy->channel = c;
-    return iwx_p2p_phy_cmd(sc, phy, IWX_FW_CTXT_ACTION_ADD);
+    auto next = *phy;
+    next.channel = target;
+    next.mld_config_valid = 1;
+    next.mld_width = IEEE80211_CHAN_WIDTH_20;
+    next.mld_center_freq = 0;
+    const uint8_t chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) == 1 ? 1 : 2;
+    return iwx_phy_ctxt_apply(sc, phy, next, chains, chains, 0);
 }
 
 int ItlIwx::
@@ -5916,19 +5892,12 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if (want && phy->channel && (want != sc->sc_listener_chan || width != sc->sc_listener_width) &&
             IEEE80211_IS_CHAN_2GHZ(phy->channel) == IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[want]) &&
             sc->sc_aux_roc_qid > 0 && !sc->txq[sc->sc_aux_roc_qid].queued) {
-            struct ieee80211_channel *oldChan = phy->channel;
-            const int oldWidth = phy->mld_width;
-            const uint16_t oldCenter = phy->mld_center_freq;
-            phy->channel = &ic->ic_channels[want];
-            phy->mld_config_valid = 1;
-            phy->mld_width = width == 80 ? IEEE80211_CHAN_WIDTH_80 : IEEE80211_CHAN_WIDTH_20;
-            phy->mld_center_freq = width == 80 ? (want == 44 ? 5210 : 5775) : 0;
-            if ((err = iwx_phy_ctxt_cmd(sc, phy, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0)) != 0) {
-                phy->channel = oldChan;
-                phy->mld_width = oldWidth;
-                phy->mld_center_freq = oldCenter;
+            err = iwx_legacy_listener_phy(sc, want, width);
+            if (generation != sc->sc_generation)
+                return;
+            if (err) {
                 ic->ic_awdl_listener_code = err;
-            } else if (generation == sc->sc_generation) {
+            } else {
                 sc->sc_listener_chan = want;
                 sc->sc_listener_width = width;
                 sc->sc_awdl_rate_step = 0;
@@ -5941,8 +5910,6 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
                 ic->ic_awdl_listener_chan = want;
                 ic->ic_awdl_listener_width = phy->mld_width;
             }
-            if (generation != sc->sc_generation)
-                return;
         }
         /* The firmware does not acknowledge a receive Block Ack session's frames while the filter is promiscuous. */
         /*
@@ -6210,6 +6177,18 @@ iwx_awdl_ch6_tx_setup(struct iwx_softc *sc)
 }
 
 int ItlIwx::
+iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan, uint8_t width)
+{
+    auto *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
+    auto next = *phy;
+    next.channel = &sc->sc_ic.ic_channels[chan];
+    next.mld_config_valid = 1;
+    next.mld_width = width == 80 ? IEEE80211_CHAN_WIDTH_80 : IEEE80211_CHAN_WIDTH_20;
+    next.mld_center_freq = width == 80 ? (chan == 44 ? 5210 : 5775) : 0;
+    return iwx_phy_ctxt_apply(sc, phy, next, 1, 1, 0);
+}
+
+int ItlIwx::
 iwx_legacy_listener_setup(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
@@ -6234,25 +6213,13 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
         return ENOTSUP;
     sameChannel = ieee80211_chan2ieee(ic, in->in_phyctxt->channel) == chan;
 
-    /* The spare PHY context was added on channel 1 at init: MODIFY within the band, else REMOVE + ADD. */
     stage = 1;
-    {
-        struct ieee80211_channel *c = &ic->ic_channels[chan];
-        const bool sameBand = phy->channel &&
-            IEEE80211_IS_CHAN_2GHZ(phy->channel) == IEEE80211_IS_CHAN_2GHZ(c);
-        phy->mld_config_valid = 1;
-        width = iwx_awdl_listener_width(sc, chan);
-        phy->mld_width = width == 80 ? IEEE80211_CHAN_WIDTH_80 : IEEE80211_CHAN_WIDTH_20;
-        phy->mld_center_freq = width == 80 ? (chan == 44 ? 5210 : 5775) : 0;
-        if (!sameBand && (err = iwx_phy_ctxt_cmd(sc, phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0)) != 0)
-            goto fail;
-        phy->channel = c;
-        if ((err = iwx_phy_ctxt_cmd(sc, phy, 1, 1, sameBand ? IWX_FW_CTXT_ACTION_MODIFY :
-            IWX_FW_CTXT_ACTION_ADD, 0)) != 0)
-            goto fail;
-    }
+    width = iwx_awdl_listener_width(sc, chan);
+    err = iwx_legacy_listener_phy(sc, chan, width);
     if (generation != sc->sc_generation)
         return ENXIO;
+    if (err)
+        goto fail;
     stage = 2;
     if ((err = iwx_legacy_listener_mac(sc, IWX_FW_CTXT_ACTION_ADD, chan, sameChannel)) != 0)
         goto fail;
