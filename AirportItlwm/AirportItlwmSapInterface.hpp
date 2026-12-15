@@ -82,6 +82,7 @@ public:
 private:
     static bool transmitFrame(OSObject *, const uint8_t *, size_t);
     bool bridgeEthernet(mbuf_t, bool &, bool &);
+    void refreshChannel();
     bool applyMulticastFilter();
     IOReturn startHostAP(apple80211_network_data *);
     void stopHostAP();

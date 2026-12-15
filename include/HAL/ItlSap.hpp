@@ -156,37 +156,6 @@ ItlSapBuildRsnIe(ItlSapSecurityMode mode, uint8_t *bytes, size_t capacity)
     return (uint32_t)(p - bytes);
 }
 
-static inline bool
-ItlSapChannelUsable(const struct ieee80211_channel *channel, bool larUsable)
-{
-    if (!channel || !channel->ic_flags)
-        return false;
-    if (channel->ic_flags &
-        (IEEE80211_CHAN_PASSIVE | IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC))
-        return false;
-    return larUsable;
-}
-
-static inline uint8_t
-ItlSapPreferredChannel(struct ieee80211com *ic, uint8_t requested,
-    bool (*channelUsable)(void *, uint8_t), void *context)
-{
-    if (requested &&
-        ItlSapChannelUsable(&ic->ic_channels[requested],
-            !channelUsable || channelUsable(context, requested)))
-        return requested;
-    static const uint8_t preferred[] = {1, 6, 11};
-    for (uint8_t channel : preferred)
-        if (ItlSapChannelUsable(&ic->ic_channels[channel],
-                !channelUsable || channelUsable(context, channel)))
-            return channel;
-    for (unsigned channel = 1; channel <= 14; channel++)
-        if (ItlSapChannelUsable(&ic->ic_channels[channel],
-                !channelUsable || channelUsable(context, channel)))
-            return (uint8_t)channel;
-    return 0;
-}
-
 static inline uint8_t
 ItlSapAllocTsf(uint32_t &bitmap, uint8_t first, uint8_t limit)
 {

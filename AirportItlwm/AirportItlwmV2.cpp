@@ -6,6 +6,7 @@
 //  Copyright © 2023 钟先耀. All rights reserved.
 //
 
+#include <HAL/ItlSapChannel.hpp>
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
 #include "AirportItlwmSapInterface.hpp"
@@ -873,9 +874,7 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     memcpy(config.address, sapAddress.octet, sizeof(config.address));
     config.channel = data->nd_channel.channel;
     config.flags = data->nd_channel.flags;
-    config.bandwidth = config.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
-        config.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
-        config.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
+    config.bandwidth = ItlSapBandwidth(config.flags);
     config.ssidLength = MIN(data->nd_ssid_len, (uint32_t)sizeof(config.ssid));
     memcpy(config.ssid, data->nd_ssid, config.ssidLength);
     config.hidden = interface->hidden();
@@ -905,9 +904,7 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
     const IOReturn result = fHalService->startSoftAP(config);
     explicit_bzero(config.credential, sizeof(config.credential));
     if (result == kIOReturnSuccess) {
-        interface->setProperty("SoftAPState", "RUN");
         interface->setProperty("SoftAPMac", config.address, sizeof(config.address));
-        interface->setProperty("SoftAPChannel", config.channel, 32);
     }
     return result;
 #else
@@ -918,10 +915,6 @@ AirportItlwm::startSoftAP(AirportItlwmSapInterface *interface,
 IOReturn
 AirportItlwm::stopSoftAP()
 {
-#if __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
-    if (fSapIf)
-        fSapIf->setProperty("SoftAPState", "STOPPED");
-#endif
     return fHalService ? fHalService->stopSoftAP() : kIOReturnNotReady;
 }
 
@@ -1628,8 +1621,6 @@ getCARD_CAPABILITIES(OSObject *object,
     //     cd->capabilities[0] |= 1 << APPLE80211_CAP_PMGT;
     // if (caps & IEEE80211_C_IBSS)
     //     cd->capabilities[0] |= 1 << APPLE80211_CAP_IBSS;
-    // if (caps & IEEE80211_C_HOSTAP)
-    //     cd->capabilities[0] |= 1 << APPLE80211_CAP_HOSTAP;
     // AES not enabled, like on Apple cards
 
     if (caps & IEEE80211_C_SHSLOT)

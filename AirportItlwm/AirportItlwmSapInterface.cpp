@@ -8,6 +8,7 @@
 #include "AirportItlwmAWDLPlane.hpp"
 
 #if __IO80211_TARGET >= __MAC_26_0
+#include <HAL/ItlSapChannel.hpp>
 
 #include <net80211/ieee80211_node.h>
 
@@ -293,11 +294,9 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
 {
     if (fActive)
         return kIOReturnSuccess;
-    if (!data || data->nd_ssid_len > sizeof(fSsid))
+    if (!data || !data->nd_ssid_len || data->nd_ssid_len > sizeof(fSsid) ||
+        !ItlSapValidRequest(data->nd_channel))
         return kIOReturnBadArgument;
-    const uint32_t bandwidth = data->nd_channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
-        data->nd_channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
-        data->nd_channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
     const uint32_t authUpper = data->nd_auth_upper;
     const bool wpa3Requested = authUpper &
         (APPLE80211_AUTHTYPE_WPA3_SAE | APPLE80211_AUTHTYPE_WPA3_FT_SAE);
@@ -319,8 +318,6 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
 
     fSsidLength = data->nd_ssid_len;
     memcpy(fSsid, data->nd_ssid, fSsidLength);
-    fChannel = data->nd_channel.channel;
-    fBandwidth = bandwidth;
     fAuthUpper = authUpper;
     fCredentialLength = data->nd_key.key_len;
     explicit_bzero(fCredential, sizeof(fCredential));
@@ -331,6 +328,7 @@ AirportItlwmSapInterface::startHostAP(apple80211_network_data *data)
     fKeyIndex = data->nd_key.key_index;
     fSecurity = security;
     fStack = fController->getSoftAPController();
+    refreshChannel();
     fActive = true;
     const char *securityName = fSecurity == ItlSapSecurityMode::Wpa3Sae ?
         "WPA3_SAE" : fSecurity == ItlSapSecurityMode::Wpa3Transition ?
@@ -402,17 +400,23 @@ AirportItlwmSapInterface::stopHostAP()
 {
     if (!fActive)
         return;
-    notifyLink(false);
     IOReturn ret = fController->stopSoftAP();
     if (ret != kIOReturnSuccess)
         XYLogE("%s: stopSoftAP failed=0x%x\n", __FUNCTION__, ret);
-    fActive = false;
-    fStack = nullptr;
 }
 
 void
 AirportItlwmSapInterface::notifyLink(bool up)
 {
+    if (!up) {
+        fActive = false;
+        fStack = nullptr;
+        if (!fResumeAfterPowerOff) {
+            explicit_bzero(fCredential, sizeof(fCredential));
+            fCredentialLength = 0;
+        }
+    }
+    setProperty("SoftAPState", up ? "RUN" : "STOPPED");
     setLinkState(up ? kIO80211NetworkLinkUp : kIO80211NetworkLinkDown, 0);
     if (fPlane)
         fPlane->setLink(up);
@@ -917,28 +921,45 @@ AirportItlwmSapInterface::setCIPHER_KEY(apple80211_key *data)
     });
 }
 
+void
+AirportItlwmSapInterface::refreshChannel()
+{
+    const auto *bss = fStack->ic_bss;
+    fChannel = ieee80211_chan2number(fStack, bss->ni_chan);
+    fBandwidth = bss->ni_chw == IEEE80211_CHAN_WIDTH_160 ? 160 :
+        bss->ni_chw == IEEE80211_CHAN_WIDTH_80 ? 80 :
+        bss->ni_chw == IEEE80211_CHAN_WIDTH_40 ? 40 : 20;
+    setProperty("SoftAPChannel", fChannel, 32);
+    setProperty("SoftAPBandwidth", fBandwidth, 32);
+}
+
 IOReturn
 AirportItlwmSapInterface::setCHANNEL(apple80211_channel_data *data)
 {
-    if (!data)
+    if (!data || !ItlSapValidRequest(data->channel))
         return kIOReturnBadArgument;
-    fChannel = data->channel.channel;
-    fBandwidth = data->channel.flags & APPLE80211_C_FLAG_160MHZ ? 160 :
-        data->channel.flags & APPLE80211_C_FLAG_80MHZ ? 80 :
-        data->channel.flags & APPLE80211_C_FLAG_40MHZ ? 40 : 20;
-    return fActive ? fController->configureSoftAP(ItlSapSetChannel, data) :
-        kIOReturnSuccess;
+    if (!fActive) {
+        fChannel = data->channel.channel;
+        fBandwidth = ItlSapBandwidth(data->channel.flags);
+        return kIOReturnSuccess;
+    }
+    IOReturn result = fController->configureSoftAP(ItlSapSetChannel, data);
+    if (result == kIOReturnSuccess)
+        refreshChannel();
+    return result;
 }
 
 IOReturn
 AirportItlwmSapInterface::setHOST_AP_MODE(apple80211_network_data *data)
 {
-    if (!data || data->nd_mode == APPLE80211_AP_MODE_UNKNOWN ||
-        data->nd_mode == APPLE80211_AP_MODE_IBSS) {
-        stopHostAP();
-        return kIOReturnSuccess;
-    }
-    return startHostAP(data);
+    return withGate([&]() -> IOReturn {
+        if (!data || data->nd_mode == APPLE80211_AP_MODE_UNKNOWN ||
+            data->nd_mode == APPLE80211_AP_MODE_IBSS) {
+            stopHostAP();
+            return kIOReturnSuccess;
+        }
+        return startHostAP(data);
+    });
 }
 
 IOReturn
@@ -1051,14 +1072,18 @@ IOReturn
 AirportItlwmSapInterface::setSOFTAP_TRIGGER_CSA(
     apple80211_softap_csa_params *data)
 {
-    if (!data || !data->channel.channel || data->channel.channel > 165)
+    if (!data || !data->channel.channel || !ItlSapValidRequest(data->channel))
         return kIOReturnBadArgument;
     ItlSapCsaUpdate update = {
         (uint8_t)data->channel.channel,
         (uint8_t)MIN(MAX(data->count, 1U), 255U),
     };
-    if (fActive)
-        return fController->configureSoftAP(ItlSapSetCsa, &update);
+    if (fActive) {
+        const auto result = fController->configureSoftAP(ItlSapSetCsa, &update);
+        if (result == kIOReturnSuccess)
+            refreshChannel();
+        return result;
+    }
     apple80211_channel_data channel = {};
     channel.version = APPLE80211_VERSION;
     channel.channel = data->channel;

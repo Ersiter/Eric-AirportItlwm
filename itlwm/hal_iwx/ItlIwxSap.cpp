@@ -18,6 +18,7 @@
 #include <net/if_llc.h>
 #include <sys/_netstat.h>
 
+#include <HAL/ItlSapChannel.hpp>
 #include <HAL/ItlSapSecurity.hpp>
 
 namespace {
@@ -243,21 +244,8 @@ ItlIwx::iwx_sap_free_tsf(struct iwx_softc *sc, uint8_t id)
 uint8_t
 ItlIwx::iwx_sap_channel(struct iwx_softc *sc, uint8_t requested)
 {
-    auto larUsable = [sc](uint8_t channel) {
-        if (!channel || !sc->sc_ic.ic_channels[channel].ic_freq)
-            return false;
-        if (channel > 14 && sc->sc_nvm.lar_enabled &&
-            !sc->sc_mcc_profile_synced)
-            return false;
-        return ItlSapChannelUsable(&sc->sc_ic.ic_channels[channel], true);
-    };
-    if (requested && larUsable(requested))
-        return requested;
-    static const uint8_t preferred[] = {1, 6, 11};
-    for (uint8_t channel : preferred)
-        if (larUsable(channel))
-            return channel;
-    return 0;
+    return ItlSapPreferredChannel(&sc->sc_ic, requested,
+        !sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced, sc->sc_sap.config.flags);
 }
 
 int
@@ -330,6 +318,7 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
     struct ieee80211com *ic = sc->sc_sap.stack;
     if (!ic || !ic->ic_bss)
         return EAGAIN;
+    ic->ic_bss->ni_chw = sc->sc_sap.phy.mld_width;
     const int ieError = iwx_sap_update_ies(sc);
     if (ieError)
         return ieError;
@@ -487,9 +476,10 @@ ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
     const uint8_t selected = iwx_sap_channel(sc, requested);
     if (!selected)
         return EINVAL;
-    if (selected == sap.channel)
-        return 0;
     if (!sap.active || !sap.phy.channel)
+        return ENXIO;
+    if (selected == sap.channel &&
+        sapWidth(sc->sc_ic.ic_channels[selected], sap.config.bandwidth) == sap.phy.mld_width)
         return 0;
     int err;
     if (sap.legacy) {
@@ -507,6 +497,7 @@ ItlIwx::iwx_sap_change_channel(struct iwx_softc *sc, uint8_t requested)
     sap.channel = selected;
     sap.config.channel = selected;
     if (sap.stack) {
+        sap.stack->ic_curmode = selected <= 14 ? IEEE80211_MODE_11G : IEEE80211_MODE_11A;
         sap.stack->ic_des_chan = &sap.stack->ic_channels[selected];
         sap.stack->ic_ibss_chan = sap.stack->ic_des_chan;
         if (sap.stack->ic_bss) {
@@ -834,7 +825,6 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("SoftAPChannel", sap.channel, 32);
     sc->sc_pcitag->setProperty("SoftAPTsfId", sap.tsf_id, 32);
     sc->sc_pcitag->setProperty("SoftAPLegacyMode", true);
-    sap.config.linkChanged(sap.config.receiveTarget, true);
     return 0;
 fail_active:
     sap.active = false;
@@ -910,6 +900,7 @@ ItlIwx::iwx_sap_reset_soft_state(struct iwx_softc *sc, bool notifyLink)
     for (auto &client : sap.clients)
         client.qid = -1;
     explicit_bzero(sap.early_keys, sizeof(sap.early_keys));
+    explicit_bzero(&sap.config, sizeof(sap.config));
 }
 
 int
@@ -1107,7 +1098,6 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("SoftAPAwdlColor", sap.awdl_color, 32);
     sc->sc_pcitag->setProperty("SoftAPMacColor", sap.mac_color, 32);
     sc->sc_pcitag->setProperty("SoftAPPhyShared", !sap.phy_owned);
-    sc->sc_sap.config.linkChanged(sc->sc_sap.config.receiveTarget, true);
     return 0;
 
 fail_active:
@@ -1197,6 +1187,7 @@ ItlIwx::startSoftAP(const ItlSapConfig &config)
     if (!sap.config.channel) {
         ::free(ic);
         sap.stack = nullptr;
+        explicit_bzero(&sap.config, sizeof(sap.config));
         return kIOReturnBadArgument;
     }
 
@@ -1265,6 +1256,8 @@ fail_stack:
     bzero(ic, sizeof(*ic));
     ::free(ic);
     sap.stack = nullptr;
+    explicit_bzero(sap.early_keys, sizeof(sap.early_keys));
+    explicit_bzero(&sap.config, sizeof(sap.config));
     return sapIOReturn(err ? err : EINVAL);
 }
 
@@ -1462,9 +1455,18 @@ ItlIwx::configureSoftAP(ItlSapAction action, const void *data)
         return iwx_sap_beacon(&com) ? kIOReturnError : kIOReturnSuccess;
     }
     case ItlSapSetChannel: {
-        auto *channel = static_cast<const apple80211_channel_data *>(data);
-        return sapIOReturn(iwx_sap_change_channel(&com,
-            (uint8_t)channel->channel.channel));
+        auto &config = com.sc_sap.config;
+        const auto &channel = static_cast<const apple80211_channel_data *>(data)->channel;
+        const auto oldFlags = config.flags;
+        const auto oldWidth = config.bandwidth;
+        config.flags = channel.flags;
+        config.bandwidth = ItlSapBandwidth(channel.flags);
+        const int err = iwx_sap_change_channel(&com, channel.channel);
+        if (err) {
+            config.flags = oldFlags;
+            config.bandwidth = oldWidth;
+        }
+        return sapIOReturn(err);
     }
     case ItlSapSetHidden:
         com.sc_sap.config.hidden = *static_cast<const bool *>(data);
