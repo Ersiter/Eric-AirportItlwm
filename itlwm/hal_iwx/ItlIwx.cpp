@@ -315,6 +315,8 @@ bool ItlIwx::attach(IOPCIDevice *device)
 #endif
     com.qfullmsk.reset();
     com.sc_awdl_low_latency = 0;
+    com.sc_awdl_coex_mode = itlAWDLCoexMode();
+    device->setProperty("AWDLCoexMode", com.sc_awdl_coex_mode, 32);
     com.sc_awdl_ch6_qid = -1;
     com.sc_awdl_aux_end_events = 0;
     com.sc_awdl_aux_end_queued = 0;
@@ -16948,8 +16950,7 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
             (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY))
             break;
 
-        // -itlawdlcoex: pause STA data TX during active AWDL transfer; management frames still flow.
-        iwx_awdl_sync_sta_data_pause(sc, iwx_uptime_us());
+        // The coex task controls data dequeue. Management traffic remains available.
         if (sc->sc_awdl_sta_data_paused)
             break;
         
@@ -17160,6 +17161,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_mld_tx_ba_frames = 0;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
+    ic->ic_awdl_transfer_busy = false;
+    ic->ic_awdl_tx_pending = 0;
     sc->sc_awdl_discovery_stage = 0;
     sc->sc_awdl_legacy_protection = false;
     sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
@@ -17254,7 +17257,8 @@ iwx_watchdog(struct _ifnet *ifp)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     
     ifp->if_timer = 0;
-    if (sc->sc_awdl_sta_data_paused || sc->sc_ic.ic_awdl_sta_link_suspended)
+    if (sc->sc_awdl_sta_data_paused || sc->sc_awdl_sta_link_want_suspend ||
+        sc->sc_awdl_go_low_latency || sc->sc_ic.ic_awdl_transfer_busy)
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
                 auto *sc = static_cast<struct iwx_softc *>(arg);

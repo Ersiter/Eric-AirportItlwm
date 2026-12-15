@@ -694,6 +694,7 @@ public:
     int iwx_mld_deauth(iwx_softc *);
     int iwx_mld_set_key(iwx_softc *, ieee80211_node *, ieee80211_key *, int);
     int iwx_mld_queue_cmd(iwx_softc *, uint32_t, int, int, uint32_t, uint64_t, uint64_t, uint16_t *, uint16_t *);
+    int iwx_mld_set_fw_link_active(iwx_softc *, int, int);
     int iwx_mld_update_active_links(iwx_softc *, uint8_t, uint8_t, bool);
     bool iwx_mld_associated_channels_valid(iwx_softc *);
     bool iwx_mld_associated_channel_usable(iwx_softc *);

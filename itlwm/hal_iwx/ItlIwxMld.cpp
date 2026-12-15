@@ -369,9 +369,8 @@ iwx_mld_send_link_cfg(struct iwx_softc *sc, const struct iwx_mld_link_config_cmd
         0, sizeof(wire), &wire);
 }
 
-static int
-iwx_mld_set_fw_link_active(ItlIwx *that, struct iwx_softc *sc, int link_slot,
-    int active)
+int ItlIwx::
+iwx_mld_set_fw_link_active(struct iwx_softc *sc, int link_slot, int active)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = link_slot == 0 ? ic->ic_bss :
@@ -380,9 +379,9 @@ iwx_mld_set_fw_link_active(ItlIwx *that, struct iwx_softc *sc, int link_slot,
 
     if (ni == NULL || !(sc->sc_mld_link_active & (1U << link_slot)))
         return EINVAL;
-    that->iwx_mld_modify_link_fill(sc, (struct iwx_node *)ni, &cmd,
+    iwx_mld_modify_link_fill(sc, (struct iwx_node *)ni, &cmd,
         IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, active);
-    return that->iwx_mld_send_link_cfg(sc, &cmd);
+    return iwx_mld_send_link_cfg(sc, &cmd);
 }
 
 int ItlIwx::
@@ -435,6 +434,9 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
         return 0;
     }
 
+    // An AWDL suspension must be undone on the same firmware link.
+    if (sc->sc_awdl_sta_data_paused)
+        return EBUSY;
     added = link_mask & ~old_links;
     removed = old_links & ~link_mask;
     const int generation = sc->sc_generation;
@@ -442,7 +444,7 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     for (int i = 0; i < IWX_MLD_MAX_LINKS; i++) {
         if (!(added & (1U << i)))
             continue;
-        err = iwx_mld_set_fw_link_active(this, sc, i, 1);
+        err = iwx_mld_set_fw_link_active(sc, i, 1);
         if (err)
             goto rollback_added;
         added_done |= 1U << i;
@@ -469,11 +471,11 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     for (int i = 0; i < IWX_MLD_MAX_LINKS; i++) {
         if (!(removed & (1U << i)))
             continue;
-        err = iwx_mld_set_fw_link_active(this, sc, i, 0);
+        err = iwx_mld_set_fw_link_active(sc, i, 0);
         if (err) {
             for (int undo = 0; undo < IWX_MLD_MAX_LINKS; undo++)
                 if (removed_done & (1U << undo))
-                    iwx_mld_set_fw_link_active(this, sc, undo, 1);
+                    iwx_mld_set_fw_link_active(sc, undo, 1);
             iwx_mld_log_failure(sc, "mld-link-update", "link-deactivate",
                 err, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
                     IWX_MLD_LINK_CONFIG_CMD), i);
@@ -499,7 +501,7 @@ rollback_added:
         iwx_mld_modify_rx_baid_sta_mask(sc, new_sta_mask, old_sta_mask);
     for (int undo = 0; undo < IWX_MLD_MAX_LINKS; undo++)
         if (added_done & (1U << undo))
-            iwx_mld_set_fw_link_active(this, sc, undo, 0);
+            iwx_mld_set_fw_link_active(sc, undo, 0);
     if (generation == sc->sc_generation)
         sc->sc_mld_link_updates--;
     return err;
@@ -2371,11 +2373,16 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     link_cmd.spec_link_id = in->in_ni.ni_mld_valid ? in->in_ni.ni_mld_link_id : 0;
     link_cmd.phy_id = htole32(IWX_FW_CTXT_INVALID);
     err = iwx_mld_send_link_cfg(sc, &link_cmd);
-    if (!err)
-        sc->sc_mld_link_active &= ~(1U << link_slot);
-    sc->sc_ic.ic_awdl_sta_link_suspended = false;
-    sc->sc_awdl_sta_link_want_suspend = false;
-    return err;
+    if (err)
+        return err;
+    sc->sc_mld_link_active &= ~(1U << link_slot);
+    if (link_slot == sc->sc_mld_primary_link) {
+        sc->sc_ic.ic_awdl_sta_link_suspended = false;
+        sc->sc_awdl_sta_link_want_suspend = false;
+        sc->sc_awdl_sta_data_paused = false;
+        sc->sc_awdl_coex_rewidth_us = 0;
+    }
+    return 0;
 }
 
 int ItlIwx::

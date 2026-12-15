@@ -1293,6 +1293,8 @@ stopAWTimeline(bool stopRadio)
     if (fController) {
         if (ieee80211com *ic = fController->fHalService->get80211Controller()) {
             ic->ic_awdl_want_data = 0;
+            ic->ic_awdl_tx_pending = 0;
+            ic->ic_awdl_transfer_busy = false;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));

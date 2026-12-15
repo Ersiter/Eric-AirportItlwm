@@ -122,7 +122,6 @@
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 
-static bool iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *);
 static void iwx_awdl_listen_kick(struct iwx_softc *);
 static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
 static bool iwx_cdb_separate_lmac(struct iwx_softc *, struct ieee80211_channel *,
@@ -1055,7 +1054,6 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     } else {
         ic->ic_awdl_announce_home_chan = 0;
     }
-    bool allowBoundedRoc = false;
     if (standing) {
         if (iwx_awdl_listener_setting_up(sc) || sc->sc_listener_stop_pending ||
             (!sc->sc_use_mld_api && iwx_awdl_roc_busy(sc))) {
@@ -1078,10 +1076,6 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target)
                     goto roc;
-                if (offHome && !iwx_awdl_mld_allow_offhome_go(sc)) {
-                    allowBoundedRoc = true;
-                    goto roc;
-                }
                 if (!ic->ic_awdl_addr_gen || sc->sc_mld_link_updates)
                     return EAGAIN;
                 if (iwx_awdl_roc_busy(sc)) {
@@ -1171,9 +1165,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 const bool addrChanged = ic->ic_awdl_addr_gen &&
                     sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen;
                 const bool retarget = addrChanged || (sc->sc_listener_go &&
-                    (!iwx_awdl_go_matches_channel(sc, target) ||
-                     (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
-                      !iwx_awdl_mld_allow_offhome_go(sc))));
+                    !iwx_awdl_go_matches_channel(sc, target));
                 if (retarget)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             } else if (!sc->sc_use_mld_api && !iwx_awdl_listener_refitting(sc) &&
@@ -1212,8 +1204,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         }
     }
 roc:
-    // MLD ROC cannot receive the group data needed for discovery; allow it only when off-home GO is suppressed.
-    if (standing && sc->sc_use_mld_api && !allowBoundedRoc) {
+    // Standalone MLD ROC cannot receive the group data needed for discovery.
+    if (standing && sc->sc_use_mld_api) {
         failStage(15, EAGAIN);
         return EAGAIN;
     }
@@ -4299,26 +4291,10 @@ iwx_awdl_has_discovered_peer(const struct ieee80211com *ic)
         ic->ic_awdl_peer_channel_slots[2] != 0;
 }
 
-static bool
-iwx_awdl_mld_allow_offhome_go(const struct iwx_softc *sc)
-{
-    /*
-     * On BE200 MLD, bounded P2P ROC (0x30e) is deaf to AWDL Action/group frames
-     * (passes beacons only). Gating off-home standing IBSS (e.g. ch 44 while STA
-     * is on ch 36) on already having discovered a peer creates a Catch-22 deadlock
-     * where standing IBSS never starts until a peer is heard, and no peer can be
-     * heard until standing IBSS starts. Always allow off-home standing IBSS while
-     * AWDL is active; iwx_awdl_stop() tears it down cleanly when AWDL goes idle.
-     */
-    (void)sc;
-    return true;
-}
-
 static uint64_t
 iwx_awdl_last_activity_us(const struct iwx_softc *sc)
 {
-    return MAX(sc->sc_awdl_last_uc_rx_us,
-        MAX(sc->sc_listener_last_data_us, sc->sc_awdl_uc_tx_attempt_us));
+    return MAX(sc->sc_awdl_last_uc_rx_us, sc->sc_listener_last_data_us);
 }
 
 static bool
@@ -4361,16 +4337,9 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
     if (!sc->sc_use_mld_api || !sc->sc_listener_go ||
         (!iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_setting_up(sc)))
         return false;
-    const uint8_t activeChan = sc->sc_listener_chan ? sc->sc_listener_chan :
-        (sc->sc_listener_phy.channel ? ieee80211_chan2number(&sc->sc_ic, sc->sc_listener_phy.channel) : 0);
-    // An off-home standing IBSS/GO competes in single-radio MCC against the STA link.
-    // Request firmware low-latency priority while AWDL is up off-home so discovery MIFs,
-    // PSF sync timing, and mDNS queries are not starved by 40-50 ms MCC switch stalls.
-    if (activeChan && activeChan != iwx_awdl_go_home_channel(sc))
-        return true;
-    if (!iwx_awdl_mld_has_peer(sc))
-        return false;
-    return iwx_awdl_recent_data(sc, nowUs);
+    // A high-duty discovery request needs priority before there is a peer.
+    return sc->sc_ic.ic_awdl_tx_pending || sc->sc_awdl_ba_pending ||
+        sc->sc_awdl_ba_reply_pending || iwx_awdl_recent_data(sc, nowUs);
 }
 
 /*
@@ -4414,52 +4383,36 @@ iwx_awdl_sta_coex_task(void *arg)
         return;
     }
 
+    auto *ic = &sc->sc_ic;
     const bool want = sc->sc_awdl_sta_link_want_suspend;
-    if (want == sc->sc_ic.ic_awdl_sta_link_suspended)
+    if (want == ic->ic_awdl_sta_link_suspended || !sc->sc_use_mld_api ||
+        sc->sc_mld_link_updates || ic->ic_state != IEEE80211_S_RUN ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return;
 
-    struct ieee80211com *ic = &sc->sc_ic;
-    struct iwx_node *in = reinterpret_cast<struct iwx_node *>(ic->ic_bss);
-    if (!sc->sc_use_mld_api ||
-        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
-        ic->ic_state != IEEE80211_S_RUN || !in || !in->in_phyctxt) {
-        sc->sc_ic.ic_awdl_sta_link_suspended = false;
-        if (sc->sc_pcitag)
-            sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", false);
+    const int link = sc->sc_mld_primary_link;
+    if (sc->sc_mld_active_links != (1U << link) ||
+        (want && (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss)))
         return;
-    }
-
-    const int link_slot = sc->sc_mld_primary_link;
-    if (!(sc->sc_mld_active_links & (1U << link_slot))) {
-        sc->sc_ic.ic_awdl_sta_link_suspended = false;
-        if (sc->sc_pcitag)
-            sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", false);
-        return;
-    }
-
-    if (want && (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss))
-        return;
-
     if (!that->iwx_nic_lock(sc))
         return;
-
-    struct iwx_mld_link_config_cmd cmd{};
-    that->iwx_mld_modify_link_fill(sc, in, &cmd,
-        IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, want ? 0 : 1);
     const int generation = sc->sc_generation;
-    const int err = that->iwx_mld_send_link_cfg(sc, &cmd);
-    if (generation == sc->sc_generation)
-        that->iwx_nic_unlock(sc);
+    // Do not dequeue STA payload while the link command sleeps.
+    sc->sc_awdl_sta_data_paused = true;
+    const int err = that->iwx_mld_set_fw_link_active(sc, link, !want);
     if (generation != sc->sc_generation)
         return;
-
+    that->iwx_nic_unlock(sc);
+    if (!err)
+        ic->ic_awdl_sta_link_suspended = want;
+    sc->sc_awdl_sta_data_paused = ic->ic_awdl_sta_link_suspended;
+    if (!sc->sc_awdl_sta_data_paused)
+        that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     if (err) {
         XYLogE("%s: AWDL coex STA link %s failed (error %d)\n",
-            DEVNAME(sc), want ? "suspend" : "resume", err);
+               DEVNAME(sc), want ? "suspend" : "resume", err);
         return;
     }
-
-    sc->sc_ic.ic_awdl_sta_link_suspended = want;
     bool rewidth = false;
     if (want) {
         sc->sc_awdl_sta_link_suspend_cnt++;
@@ -4481,18 +4434,13 @@ iwx_awdl_sta_coex_task(void *arg)
         sc->sc_awdl_coex_rewidth_retries = 0;
     }
     if (sc->sc_pcitag) {
+        sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", sc->sc_awdl_sta_data_paused);
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", want);
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspendCount",
             sc->sc_awdl_sta_link_suspend_cnt, 32);
         if (sc->sc_awdl_coex_rewidth_cnt)
             sc->sc_pcitag->setProperty("AWDLCoexRewidthCount",
                 sc->sc_awdl_coex_rewidth_cnt, 32);
-    }
-    if (!want && !sc->sc_awdl_sta_link_want_suspend) {
-        sc->sc_awdl_sta_data_paused = false;
-        if (sc->sc_pcitag)
-            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", false);
-        that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
     }
     /*
      * One rebuild in each direction: wider once the STA link is suspended, and back to the
@@ -4506,7 +4454,6 @@ iwx_awdl_sta_coex_task(void *arg)
 void
 iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
 {
-    const uint32_t mode = itlAWDLCoexMode();
     const uint32_t received = sc->sc_ic.ic_awdl_rx_uc_data;
     if (received != sc->sc_awdl_last_uc_rx) {
         sc->sc_awdl_last_uc_rx = received;
@@ -4514,11 +4461,13 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     }
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    const bool dedicated = sc->sc_use_mld_api && mode == kItlAWDLCoexDedicated &&
-        sc->sc_ic.ic_state == IEEE80211_S_RUN;
+    const bool dedicated = sc->sc_use_mld_api &&
+        sc->sc_awdl_coex_mode == kItlAWDLCoexDedicated &&
+        sc->sc_ic.ic_state == IEEE80211_S_RUN &&
+        sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
     const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;
-    bool wantPause = dedicated && awdlActive &&
-        iwx_awdl_listener_is_up(sc) && sc->sc_listener_ibss;
+    bool wantPause = dedicated && awdlActive && sc->sc_listener_ibss &&
+        sc->sc_listener_chan != iwx_awdl_go_home_channel(sc);
     /*
      * iwx_awdl_transfer_active() is false while the standing link is torn down, so the request
      * would drop in the middle of the rebuild the suspension itself asked for and the listener
@@ -4544,23 +4493,12 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     }
     ItlIwx *that = container_of(sc, ItlIwx, com);
     // Resume STA dequeue only after firmware accepts the link activation.
-    const bool pauseData = wantPause || sc->sc_ic.ic_awdl_sta_link_suspended;
-    const bool pauseChanged = sc->sc_awdl_sta_data_paused != pauseData;
-    if (pauseChanged) {
-        sc->sc_awdl_sta_data_paused = pauseData;
-        if (sc->sc_pcitag) {
-            sc->sc_pcitag->setProperty("AWDLCoexMode", mode, 32);
-            sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", pauseData);
-        }
-    }
     sc->sc_awdl_sta_link_want_suspend = wantPause;
-    if (sc->sc_awdl_sta_link_want_suspend != sc->sc_ic.ic_awdl_sta_link_suspended)
+    if (wantPause != sc->sc_ic.ic_awdl_sta_link_suspended)
         that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && !iwx_awdl_ch6_roc_preparing(sc) &&
-        (pauseChanged || sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs)))
+        sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs))
         that->iwx_awdl_update_low_latency(sc);
-    if (pauseChanged && !pauseData)
-        that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
 }
 
 static bool
@@ -6071,9 +6009,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     const bool go = sc->sc_listener_go;
     const uint64_t now = iwx_uptime_us();
     if ((ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) ||
-        (go && (!iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan) ||
-        (sc->sc_listener_chan != iwx_awdl_go_home_channel(sc) &&
-         !iwx_awdl_mld_allow_offhome_go(sc))))) {
+        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
         iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
         return;
     }
