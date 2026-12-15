@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 344" width="920" height="344">
+<title>IO80211 ABI snapshot on macOS 26.7</title>
+<rect width="920" height="344" rx="14" fill="#0d1729"/>
+<path d="M0 42V14Q0 0 14 0H906Q920 0 920 14V42" fill="#202e45"/>
+<circle cx="24" cy="21" r="6" fill="#ff6159"/><circle cx="44" cy="21" r="6" fill="#ffbd44"/><circle cx="64" cy="21" r="6" fill="#36ca56"/>
+<g font-family="Menlo,Consolas,monospace" font-size="16" fill="#edf4fe" xml:space="preserve">
+<text x="460" y="26" font-size="14" text-anchor="middle" fill="#d6e2f2">EricWirelessTool.command</text>
+<text x="23" y="78"><tspan fill="#edf4fe">&#160;&#160;Eric Wireless Tool&#160;&#160;/&#160;&#160;Dump IO80211 ABI</tspan></text>
+<text x="23" y="102"><tspan fill="#edf4fe">&#160;&#160;macOS 26.7 (25G229) | no KDK | no sudo</tspan></text>
+<text x="23" y="126"><tspan fill="#edf4fe">&#160;&#160;--------------------------------------------------------------------</tspan></text>
+<text x="23" y="174"><tspan fill="#edf4fe">&#160;&#160;Reading /System/Library/KernelCollections/BootKernelExtensions.kc ...</tspan></text>
+<text x="23" y="222"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IO80211AWDLProtocol&#160;&#160;&#160;&#160;&#160;&#160; 568 slots&#160;&#160;unresolved=0</tspan></text>
+<text x="23" y="246"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IO80211Controller&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; 463 slots&#160;&#160;unresolved=0</tspan></text>
+<text x="23" y="270"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IO80211InfraProtocol&#160;&#160;&#160;&#160;&#160;&#160;668 slots&#160;&#160;unresolved=0</tspan></text>
+<text x="23" y="294"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IO80211SapProtocol&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;532 slots&#160;&#160;unresolved=0</tspan></text>
+<text x="23" y="318"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IO80211VirtualInterface&#160;&#160; 505 slots&#160;&#160;unresolved=0</tspan></text>
+</g></svg>

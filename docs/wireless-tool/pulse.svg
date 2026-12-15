@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 320" width="920" height="320">
+<title>Quick pulse check on a BE200 with unknown USB connector type</title>
+<rect width="920" height="320" rx="14" fill="#0d1729"/>
+<path d="M0 42V14Q0 0 14 0H906Q920 0 920 14V42" fill="#202e45"/>
+<circle cx="24" cy="21" r="6" fill="#ff6159"/><circle cx="44" cy="21" r="6" fill="#ffbd44"/><circle cx="64" cy="21" r="6" fill="#36ca56"/>
+<g font-family="Menlo,Consolas,monospace" font-size="16" fill="#edf4fe" xml:space="preserve">
+<text x="460" y="26" font-size="14" text-anchor="middle" fill="#d6e2f2">EricWirelessTool.command</text>
+<text x="23" y="78"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#60bcf6">[Hardware]</tspan></text>
+<text x="23" y="102"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> Intel Wi-Fi PCI: 8086:272b</tspan></text>
+<text x="23" y="126"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> Intel Bluetooth USB: 0x8087:0x0036 port=unknown</tspan></text>
+<text x="23" y="150"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#ffbf56">[WARN]</tspan><tspan fill="#edf4fe"> Could not read UsbConnector; verify USB port is Type 255</tspan></text>
+<text x="23" y="198"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#60bcf6">[Loaded Kexts &amp; Conflicts]</tspan></text>
+<text x="23" y="222"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> Lilu&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; v1.7.3</tspan></text>
+<text x="23" y="246"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> AirportItlwm&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; v3.0.0</tspan></text>
+<text x="23" y="270"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> IntelBluetoothFirmware&#160;&#160; v2.4.0</tspan></text>
+<text x="23" y="294"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[OK]</tspan><tspan fill="#edf4fe"> BlueToolFixup&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;v2.8.1</tspan></text>
+</g></svg>

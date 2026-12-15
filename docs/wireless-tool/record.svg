@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 272" width="920" height="272">
+<title>Example AirDrop capture with an event timestamp</title>
+<rect width="920" height="272" rx="14" fill="#0d1729"/>
+<path d="M0 42V14Q0 0 14 0H906Q920 0 920 14V42" fill="#202e45"/>
+<circle cx="24" cy="21" r="6" fill="#ff6159"/><circle cx="44" cy="21" r="6" fill="#ffbd44"/><circle cx="64" cy="21" r="6" fill="#36ca56"/>
+<g font-family="Menlo,Consolas,monospace" font-size="16" fill="#edf4fe" xml:space="preserve">
+<text x="460" y="26" font-size="14" text-anchor="middle" fill="#d6e2f2">EricWirelessTool.command</text>
+<text x="23" y="78"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#ffbf56">[REC]</tspan><tspan fill="#edf4fe">&#160;&#160;Recording now.</tspan></text>
+<text x="23" y="102"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#acbfd6">Reproduce the problem once (Wi-Fi / AirDrop / Hotspot / Bluetooth)</tspan></text>
+<text x="23" y="126"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#acbfd6">and wait for the result.</tspan></text>
+<text x="23" y="150"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#60bcf6">Type a short event label + Enter to timestamp it, or press empty Enter to finish.</tspan></text>
+<text x="23" y="174"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#acbfd6">Examples: hotspot-selected, bluetooth-off, hotspot-gone, watch-sleep-focus-on/off</tspan></text>
+<text x="23" y="222"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[MARK] </tspan><tspan fill="#acbfd6">14:28:54&#160;&#160;</tspan><tspan fill="#edf4fe">airdrop-start</tspan></text>
+<text x="23" y="246"><tspan fill="#edf4fe">&#160;&#160;</tspan><tspan fill="#4bb8ff">[02:31 left] </tspan><tspan fill="#acbfd6">Event note (Enter to finish): </tspan><tspan fill="#edf4fe">transfer-stalled▌</tspan></text>
+</g></svg>
