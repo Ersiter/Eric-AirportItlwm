@@ -973,7 +973,17 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         *orxseq = nrxseq;
     }
     /* A scan result may arrive with ic_bss as its temporary RX node. */
-    if (ic->ic_state > IEEE80211_S_SCAN && !scanOnly) {
+    /*
+     * Update the signal only from frames sent by this node. A background
+     * scan leaves the state at RUN and delivers beacons and probe responses
+     * of other BSSes with ic_bss as their RX node; accepting their RSSI here
+     * replaced the associated AP's signal with the scanned AP's. The beacon
+     * and probe response parser records those on the BSS's own node.
+     * Control frames carry no Address 2 and no node signal.
+     */
+    if (ic->ic_state > IEEE80211_S_SCAN && !scanOnly &&
+        type != IEEE80211_FC0_TYPE_CTL &&
+        IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_macaddr)) {
         ni->ni_rssi = rxi->rxi_rssi;
         ni->ni_rstamp = rxi->rxi_tstamp;
         ni->ni_inact = 0;
