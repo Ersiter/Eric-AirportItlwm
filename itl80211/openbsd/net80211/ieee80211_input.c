@@ -2531,7 +2531,7 @@ ieee80211_seed_scan_rnr(struct ieee80211com *ic)
 static void
 ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
     struct ieee80211_node *rni, struct ieee80211_rxinfo *rxi, int isprobe,
-    const IEEE80211Mbssid::Profile *profile)
+    const IEEE80211Mbssid::Profile *profile, bool fromMloProfile = false)
 {
     struct ieee80211_node *ni = NULL;
     const struct ieee80211_frame *wh;
@@ -2671,7 +2671,12 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
                 htcaps = frm;
                 break;
             case IEEE80211_ELEMID_HTOP:
-                htop = frm;
+                if (frm[1] < IEEE80211_HTOP_LEN) {
+                    ic->ic_stats.is_rx_elem_toosmall++;
+                    break;
+                }
+                if (frm[1] == IEEE80211_HTOP_LEN)
+                    htop = frm;
                 break;
             case IEEE80211_ELEMID_TIM:
                 if (frm[1] > 3) {
@@ -2752,6 +2757,11 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
         DPRINTF(("vhtopmode ie too short, got %d, expected %lu\n", vhtopmode[1], sizeof(struct ieee80211_ie_vht_operation) - 2));
         vhtopmode = NULL;
     }
+    /* A partner link can inherit the reporting AP's IEs. Use its RNR channel. */
+    if (fromMloProfile)
+        chan = bchan;
+    else if (htop && !(channel_band & IEEE80211_CHAN_6GHZ))
+        chan = htop[2];
     chanidx = ieee80211_ieee2chanidx(ic, chan, channel_band);
     /*
      * 6 GHz has no DS Parameter Set, so the channel above is only the one the
@@ -2793,13 +2803,7 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
         ((ic->ic_state != IEEE80211_S_SCAN ||
          !(ic->ic_caps & IEEE80211_C_SCANALL)) &&
         chan != bchan))) {
-        /*
-         * Frame was received on a channel different from the
-         * one indicated in the DS params element id;
-         * silently discard it.
-         *
-         * NB: this can happen due to signal leakage.
-         */
+        /* Do not cache a neighbouring BSS under the receive channel. */
         DPRINTF(("ignore %s on channel %u marked for channel %u\n",
                  isprobe ? "probe response" : "beacon", bchan, chan));
         ic->ic_stats.is_rx_chanmismatch++;
@@ -3427,7 +3431,7 @@ ieee80211_recv_ml_probe_resp(struct ieee80211com *ic, mbuf_t m,
         link_rxi.rxi_band = band;
         XYLog("%s: link %u of %s on channel %u\n", __func__, link_id,
             ether_sprintf((u_int8_t *)bssid), channel);
-        ieee80211_recv_probe_resp_bss(ic, child, rni, &link_rxi, 1, NULL);
+        ieee80211_recv_probe_resp_bss(ic, child, rni, &link_rxi, 1, NULL, true);
     }
 out:
     if (child != NULL)

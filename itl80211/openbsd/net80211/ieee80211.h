@@ -970,6 +970,7 @@ ieee80211_sae_hnp_compat_allowed(int h2e, u_int16_t frequency)
 /*
  * HT Operation element (see 802.11-2012 8.4.2.59).
  */
+#define IEEE80211_HTOP_LEN 22
 /* Byte 0 contains primary channel number. */
 /* Byte 1. */
 #define IEEE80211_HTOP0_SCO_MASK	0x03

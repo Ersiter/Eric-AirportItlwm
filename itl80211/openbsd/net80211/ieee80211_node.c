@@ -2897,14 +2897,14 @@ int
 ieee80211_setup_htop(struct ieee80211_node *ni, const uint8_t *data,
                      uint8_t len, int isprobe)
 {
-    if (len != 22)
+    if (len != IEEE80211_HTOP_LEN)
         return 0;
     
     ni->ni_primary_chan = data[0]; /* XXX corresponds to ni_chan */
     
     ni->ni_htop0 = data[1];
-    ni->ni_htop1 = (data[2] | (data[3] << 8));
-    ni->ni_htop2 = (data[3] | (data[4] << 8));
+    ni->ni_htop1 = LE_READ_2(data + 2);
+    ni->ni_htop2 = LE_READ_2(data + 4);
     
     /*
      * According to 802.11-2012 Table 8-130 the Basic MCS set is
