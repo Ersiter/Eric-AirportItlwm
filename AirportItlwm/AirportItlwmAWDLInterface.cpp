@@ -2566,8 +2566,7 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
             slots[2]++;
     };
     if (peer) {
-        for (const uint8_t channel : peer->channels)
-            count(slots, channel);
+        ItlAWDL::peerSocialSlots(peer->channels, slots);
     } else {
         count(slots, observedPeerChannel(now));
     }
@@ -2716,21 +2715,9 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     IEEE80211_ADDR_COPY(&peer.mac, src);
     peer.seenUs = rxUs;
     fPeers[index] = peer;
-    {
-        // The 5 GHz channel this peer's own sequence names most: 44, 149, or neither.
-        uint8_t counts[256] = {};
-        uint8_t mostNamed = 0, mostCount = 0;
-        for (unsigned i = 0; i < 16; i++) {
-            const uint8_t c = peer.channels[i];
-            if (!ItlAWDL::isFiveGHz(c))
-                continue;
-            if (++counts[c] > mostCount) {
-                mostNamed = c;
-                mostCount = counts[c];
-            }
-        }
-        fPeerMix.note(src, mostNamed, now, kPeerStaleUs);
-    }
+    uint8_t slots[3];
+    ItlAWDL::peerSocialSlots(peer.channels, slots);
+    fPeerMix.note(src, slots[1] ? 44 : slots[0] ? 149 : 0, now, kPeerStaleUs);
     if (!hadReference && peerScheduleFresh(peer, now))
         fListenPeer = index;
     if (ic && peerScheduleFresh(peer, now)) {

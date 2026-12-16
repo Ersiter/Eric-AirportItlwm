@@ -74,6 +74,30 @@ inline uint8_t commonSocialMap(uint8_t local, uint8_t peer)
     return peer ? local & peer : local;
 }
 
+// ForbiddenItlwm #21/#35: distinguish the peer's infrastructure pairs
+// from its AWDL channel. Keep the original sequence for timed rendezvous.
+inline void peerSocialSlots(const uint8_t (&channels)[16], uint8_t (&slots)[3])
+{
+    uint8_t infrastructure = 0;
+    slots[0] = slots[1] = slots[2] = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const uint8_t channel = channels[i];
+        if (channel == 6)
+            ++slots[2];
+        else if (i % 8 >= 6)
+            infrastructure |= socialBit(channel);
+        else if (channel == 149)
+            ++slots[0];
+        else if (channel == 44)
+            ++slots[1];
+    }
+    if (infrastructure & kSocial149)
+        slots[0] = 0;
+    // A peer on a 44 WLAN can also run AWDL on 44 when it doesn't name 149.
+    if (slots[0] && (infrastructure & kSocial44))
+        slots[1] = 0;
+}
+
 // Indexed like ic_awdl_peer_channel_slots. Keep a working channel when counts tie.
 inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
     uint8_t current, uint8_t home)
@@ -90,6 +114,13 @@ inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
         }
     }
     return best;
+}
+
+inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current, uint8_t home)
+{
+    if (slots[1] && (common & kSocial44))
+        return 44;
+    return preferred5GHz(common, slots, current, home);
 }
 
 // AC and pre-MLD AX must hear a peer's discovery window before committing

@@ -793,9 +793,10 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     const uint8_t common = ItlAWDL::commonSocialMap(local, ic.ic_awdl_peer_social_map);
     const auto &slots = ic.ic_awdl_peer_channel_slots;
     const bool scheduled = slots[0] || slots[1] || slots[2];
-    const uint8_t data = ItlAWDL::preferred5GHz(common,
-        scheduled ? slots : ic.ic_awdl_local_channel_slots,
-        sc->sc_listener_chan, home ? home : preferred);
+    const uint8_t fallback = home ? home : preferred;
+    const uint8_t data = scheduled ?
+        ItlAWDL::peer5GHz(common, slots, sc->sc_listener_chan, fallback) :
+        ItlAWDL::preferred5GHz(common, ic.ic_awdl_local_channel_slots, sc->sc_listener_chan, fallback);
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
@@ -5005,7 +5006,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
         return common ? only : 0;
     const auto &slots = ic->ic_awdl_peer_channel_slots;
     const auto current = sc->sc_listener_chan;
-    const uint8_t data = ItlAWDL::preferred5GHz(common, slots, current, stationNum);
+    const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, stationNum);
     if (dataTarget)
         *dataTarget = data;
     const uint8_t selected = iwx_awdl_offer_44(*ic, common, aux6) ? data :
