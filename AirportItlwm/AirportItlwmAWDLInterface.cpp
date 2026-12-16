@@ -488,6 +488,21 @@ recordRxIp(mbuf_t m)
     __atomic_store_n(&r->sequence, sequence, __ATOMIC_RELEASE);
 }
 
+bool AirportItlwmAWDLPlane::
+duplicateRx(const RxIdentity &frame, bool retry)
+{
+    static_assert(kRxHistory == IEEE80211_BA_MAX_WINSZ, "AWDL BA window");
+    static_assert(sizeof(RxIdentity) == 10, "RxIdentity must have no padding");
+    if (retry) {
+        for (unsigned i = 0; i < kRxHistory && i < fRxNext; ++i) {
+            if (!memcmp(&fRxHistory[i], &frame, sizeof(frame)))
+                return true;
+        }
+    }
+    fRxHistory[fRxNext++ % kRxHistory] = frame;
+    return false;
+}
+
 int AirportItlwmAWDLInterface::
 receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 {
@@ -545,111 +560,124 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
         if (!submitted)
             publishDataState();
     };
-    if (ieee80211_has_qos(wh)) {
+    const bool hasQos = ieee80211_has_qos(wh);
+    if (hasQos) {
         hdr = ieee80211_get_hdrlen(wh);
         if (len < hdr) {
             fDataRxBad++;
             mbuf_freem(m);
             return 1;
         }
-        const uint16_t qos = ieee80211_get_qos(wh);
-        if (qos & IEEE80211_QOS_AMSDU) {
-            bool deliveredAWDL = false;
-            size_t offset = hdr, total = mbuf_pkthdr_len(m);
-            while (offset + 22 <= total) {
-                uint8_t subhdr[30];
-                if (mbuf_copydata(m, offset, 22, subhdr) != 0) {
-                    fDataRxBad++;
-                    break;
-                }
-                size_t sublen = (subhdr[12] << 8) | subhdr[13];
-                if (sublen < 8 || offset + 14 + sublen > total) {
-                    fDataRxBad++;
-                    break;
-                }
-                const bool lowLatency = memcmp(subhdr + 14, kLlwSnap, sizeof(kLlwSnap)) == 0;
-                const size_t payloadOffset = lowLatency ? 22 : 30;
-                const size_t consumed = 14 + sublen;
-                bool validSubframe = !lowLatency;
-                if (lowLatency) {
-                    validSubframe = (llwIf != nullptr);
-                } else {
-                    validSubframe = sublen >= 16 &&
-                        memcmp(subhdr + 14, kSnap, sizeof(kSnap)) == 0 &&
-                        subhdr[20] == 0x08 && subhdr[21] == 0x00 &&
-                        mbuf_copydata(m, offset + 22, 8, subhdr + 22) == 0 &&
-                        subhdr[22] == 0x03 &&
-                        (subhdr[23] == 0x00 || subhdr[23] == 0x04) &&
-                        subhdr[26] == 0x00 && subhdr[27] == 0x00;
-                }
-                if (!validSubframe) {
-                    fDataRxBad++;
-                    offset += (consumed + 3) & ~size_t(3);
-                    continue;
-                }
-                ifnet_t inputIf = lowLatency ? llwIf : awdlIf;
-                mbuf_t sub = nullptr;
-                if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &sub) || !sub) {
-                    fDataRxNoBuf++;
-                    break;
-                }
-                uint8_t eh[14];
-                memcpy(eh, subhdr, 12);
-                eh[12] = lowLatency ? subhdr[20] : subhdr[28];
-                eh[13] = lowLatency ? subhdr[21] : subhdr[29];
-                int err = mbuf_copyback(sub, 0, sizeof(eh), eh, MBUF_DONTWAIT);
-                size_t payload = sublen - (lowLatency ? 8 : 16);
-                uint8_t chunk[512];
-                for (size_t pos = 0; !err && pos < payload;) {
-                    size_t n = MIN(sizeof(chunk), payload - pos);
-                    err = mbuf_copydata(m, offset + payloadOffset + pos, n, chunk);
-                    if (!err)
-                        err = mbuf_copyback(sub, sizeof(eh) + pos, n, chunk, MBUF_DONTWAIT);
-                    pos += n;
-                }
-                if (err) {
-                    mbuf_freem(sub);
-                    fDataRxBad++;
-                    break;
-                }
-                mbuf_pkthdr_setlen(sub, sizeof(eh) + payload);
-                if (inputIf)
-                    mbuf_pkthdr_setrcvif(sub, inputIf);
-                if (lowLatency) {
-                    notePeer(eh + 6);
-                } else {
-                    deliveredAWDL = true;
-                    fDataRx++;
-                    fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
-                    fDataRxLastType = (uint16_t)((eh[12] << 8) | eh[13]);
-                    seedNeighbor(sub);
-                    recordRxIp(sub);
-                }
-                if (inputIf)
-                    ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
-                if (lowLatency) {
-#ifdef AIRPORT_WCL
-                    if (llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub) != kIOReturnSuccess) {
-                        fDataRxBad++;
-#ifdef DEBUG
-                        XYLog("%s: llw->inputPacket failed (AMSDU)\n", __FUNCTION__);
-#endif
-                    }
-#else
-                    mbuf_freem(sub);
-#endif
-                } else {
-                    deliver(sub, eh);
-                }
-                offset += (consumed + 3) & ~size_t(3);
-            }
-            if (deliveredAWDL) {
-                fDataRxAmsdu++;
-                publishDataState();
-            }
+    }
+    const uint16_t qos = hasQos ? ieee80211_get_qos(wh) : 0;
+    if (!IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+        AirportItlwmAWDLPlane::RxIdentity frame;
+        memcpy(frame.source, wh->i_addr2, sizeof(frame.source));
+        memcpy(&frame.seqControl, wh->i_seq, sizeof(frame.seqControl));
+        frame.tid = hasQos ? qos & IEEE80211_QOS_TID : IEEE80211_QOS_TID + 1;
+        frame.subframe = rxi ? rxi->rxi_subframe : 0;
+        if (fDataPlane->duplicateRx(frame, wh->i_fc[1] & IEEE80211_FC1_RETRY)) {
+            fDataRxDuplicate++;
             mbuf_freem(m);
             return 1;
         }
+    }
+    if (qos & IEEE80211_QOS_AMSDU) {
+        bool deliveredAWDL = false;
+        size_t offset = hdr, total = mbuf_pkthdr_len(m);
+        while (offset + 22 <= total) {
+            uint8_t subhdr[30];
+            if (mbuf_copydata(m, offset, 22, subhdr) != 0) {
+                fDataRxBad++;
+                break;
+            }
+            size_t sublen = (subhdr[12] << 8) | subhdr[13];
+            if (sublen < 8 || offset + 14 + sublen > total) {
+                fDataRxBad++;
+                break;
+            }
+            const bool lowLatency = memcmp(subhdr + 14, kLlwSnap, sizeof(kLlwSnap)) == 0;
+            const size_t payloadOffset = lowLatency ? 22 : 30;
+            const size_t consumed = 14 + sublen;
+            bool validSubframe = !lowLatency;
+            if (lowLatency) {
+                validSubframe = (llwIf != nullptr);
+            } else {
+                validSubframe = sublen >= 16 &&
+                    memcmp(subhdr + 14, kSnap, sizeof(kSnap)) == 0 &&
+                    subhdr[20] == 0x08 && subhdr[21] == 0x00 &&
+                    mbuf_copydata(m, offset + 22, 8, subhdr + 22) == 0 &&
+                    subhdr[22] == 0x03 &&
+                    (subhdr[23] == 0x00 || subhdr[23] == 0x04) &&
+                    subhdr[26] == 0x00 && subhdr[27] == 0x00;
+            }
+            if (!validSubframe) {
+                fDataRxBad++;
+                offset += (consumed + 3) & ~size_t(3);
+                continue;
+            }
+            ifnet_t inputIf = lowLatency ? llwIf : awdlIf;
+            mbuf_t sub = nullptr;
+            if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &sub) || !sub) {
+                fDataRxNoBuf++;
+                break;
+            }
+            uint8_t eh[14];
+            memcpy(eh, subhdr, 12);
+            eh[12] = lowLatency ? subhdr[20] : subhdr[28];
+            eh[13] = lowLatency ? subhdr[21] : subhdr[29];
+            int err = mbuf_copyback(sub, 0, sizeof(eh), eh, MBUF_DONTWAIT);
+            size_t payload = sublen - (lowLatency ? 8 : 16);
+            uint8_t chunk[512];
+            for (size_t pos = 0; !err && pos < payload;) {
+                size_t n = MIN(sizeof(chunk), payload - pos);
+                err = mbuf_copydata(m, offset + payloadOffset + pos, n, chunk);
+                if (!err)
+                    err = mbuf_copyback(sub, sizeof(eh) + pos, n, chunk, MBUF_DONTWAIT);
+                pos += n;
+            }
+            if (err) {
+                mbuf_freem(sub);
+                fDataRxBad++;
+                break;
+            }
+            mbuf_pkthdr_setlen(sub, sizeof(eh) + payload);
+            if (inputIf)
+                mbuf_pkthdr_setrcvif(sub, inputIf);
+            if (lowLatency) {
+                notePeer(eh + 6);
+            } else {
+                deliveredAWDL = true;
+                fDataRx++;
+                fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(sub);
+                fDataRxLastType = (uint16_t)((eh[12] << 8) | eh[13]);
+                seedNeighbor(sub);
+                recordRxIp(sub);
+            }
+            if (inputIf)
+                ifnet_stat_increment_in(inputIf, 1, (u_int32_t)mbuf_pkthdr_len(sub), 0);
+            if (lowLatency) {
+#ifdef AIRPORT_WCL
+                if (llw->inputPacket(sub, (UInt32)mbuf_pkthdr_len(sub), 0, sub) != kIOReturnSuccess) {
+                    fDataRxBad++;
+#ifdef DEBUG
+                    XYLog("%s: llw->inputPacket failed (AMSDU)\n", __FUNCTION__);
+#endif
+                }
+#else
+                mbuf_freem(sub);
+#endif
+            } else {
+                deliver(sub, eh);
+            }
+            offset += (consumed + 3) & ~size_t(3);
+        }
+        if (deliveredAWDL) {
+            fDataRxAmsdu++;
+            publishDataState();
+        }
+        mbuf_freem(m);
+        return 1;
     }
     if (len >= hdr + 16 && !memcmp(p + hdr, kLlwSnap, sizeof(kLlwSnap)) &&
         !memcmp(p + hdr + 8, kSnap, sizeof(kSnap)) &&
@@ -1283,6 +1311,8 @@ stopAWTimeline(bool stopRadio)
     memset(&fSyncParent, 0, sizeof(fSyncParent));
     memset(&fSyncMaster, 0, sizeof(fSyncMaster));
     memset(fPeers, 0, sizeof(fPeers));
+    if (fDataPlane)
+        fDataPlane->resetRxHistory();
     fListenPeer = 0;
     fTxPeerUs = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
@@ -4506,6 +4536,7 @@ publishDataState()
 {
     setProperty("AWDLDataRx", fDataRx, 64);
     setProperty("AWDLDataRxUnicast", fDataRxUnicast, 64);
+    setProperty("AWDLDataRxDuplicate", fDataRxDuplicate, 64);
     setProperty("AWDLDataRxBad", fDataRxBad, 64);
     setProperty("AWDLDataRxAmsdu", fDataRxAmsdu, 64);
     setProperty("AWDLDataRxNoBuf", fDataRxNoBuf, 64);
@@ -5379,6 +5410,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fDataRxUnicast = 0;
     fDataTxUnicast = 0;
     fDataRxBad = 0;
+    fDataRxDuplicate = 0;
     fDataRxAmsdu = 0;
     fDataTxAmsdu = 0;
     fDataRxNoBuf = 0;

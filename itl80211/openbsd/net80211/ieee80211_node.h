@@ -280,6 +280,7 @@ struct ieee80211_rxinfo {
 	u_int32_t		rxi_tstamp;
 	int             rxi_rssi;
     uint8_t         rxi_chan;
+    uint8_t         rxi_subframe;
     uint32_t        rxi_band;
 };
 #define IEEE80211_RXI_HWDEC		0x00000001

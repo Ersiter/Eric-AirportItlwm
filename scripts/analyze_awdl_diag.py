@@ -16,7 +16,7 @@ KEY_PROPS = [
     "AWDLHeState", "AWDLTlcNotif", "AWDLQueues", "AWDLActivationState",
     "AWDLPeerChanSeq", "AWDLPeerSocialMap", "AWDLChanSeq", "AWDLAdvertisedChanSeq",
     "AWDLCoexMode", "AWDLCoexStaDataPaused", "AWDLCoexStaLinkSuspended",
-    "AWDLDataRx", "AWDLDataRxUnicast", "AWDLDataRxAmsdu", "AWDLDataRxBad", "AWDLDataRxSkywalkRejected",
+    "AWDLDataRx", "AWDLDataRxUnicast", "AWDLDataRxAmsdu", "AWDLDataRxBad", "AWDLDataRxDuplicate", "AWDLDataRxSkywalkRejected",
     "AWDLDataTx", "AWDLDataTxUnicast", "AWDLDataTxAmsdu", "AWDLDataTxDropFull",
     "AWDLDataTxHeard", "AWDLDataTxDeferred", "AWDLDataTxNotCommon",
     "AWDLCoexGateHolds", "AWDLCoexGateAway", "AWDLPeerPauses",

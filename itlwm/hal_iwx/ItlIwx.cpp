@@ -8798,6 +8798,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
         uint8_t subframe_idx = (desc->amsdu_info &
                                 IWX_RX_MPDU_AMSDU_SUBFRAME_IDX_MASK);
+        rxi.rxi_subframe = subframe_idx;
         if (subframe_idx > 0)
             rxi.rxi_flags |= IEEE80211_RXI_HWDEC_SAME_PN;
         if (ieee80211_has_qos(wh) && ieee80211_has_addr4(wh) &&

@@ -56,7 +56,19 @@ public:
     bool deliverRx(mbuf_t m);
     uint64_t rxBad() const { return fRxBad; }
 
+    struct RxIdentity {
+        uint8_t source[6];
+        uint16_t seqControl;
+        uint8_t tid;
+        uint8_t subframe;
+    };
+    static constexpr unsigned kRxHistory = 64; // AWDL Block Ack window
+    bool duplicateRx(const RxIdentity &frame, bool retry);
+    void resetRxHistory() { fRxNext = 0; }
+
 private:
+    RxIdentity fRxHistory[kRxHistory];
+    uint64_t fRxNext = 0;
     struct TxFrame {
         uint32_t length;
         uint32_t repeatCount;

@@ -405,6 +405,7 @@ public:
     uint64_t fDataRxUnicast;
     uint64_t fDataTxUnicast;
     uint64_t fDataRxBad;
+    uint64_t fDataRxDuplicate;
     uint64_t fDataRxAmsdu;
     uint64_t fDataRxNoBuf;
     uint32_t fDataRxLastLen;
