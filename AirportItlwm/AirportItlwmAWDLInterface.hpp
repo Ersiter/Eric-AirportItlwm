@@ -308,7 +308,6 @@ private:
     uint64_t fHuntStartUs;
     uint64_t fHuntNextUs;
     uint64_t fListenNextHuntGapUs;
-    uint64_t fLastRxChanListenUs = 0;
     struct PeerSchedule {
         ether_addr mac;
         uint8_t socialMap;

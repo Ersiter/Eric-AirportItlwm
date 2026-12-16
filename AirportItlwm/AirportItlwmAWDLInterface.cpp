@@ -1336,7 +1336,7 @@ stopAWTimeline(bool stopRadio)
     if (fListenTimer)
         fListenTimer->cancelTimeout();
     fTxPending = 0;
-    fTxEndUs = fPeerPauseUs = fNextPsfUs = fPsfRetryUs = fTxMIRetryUs = fLastRxChanListenUs = 0;
+    fTxEndUs = fPeerPauseUs = fNextPsfUs = fPsfRetryUs = fTxMIRetryUs = 0;
     fTxPeriodicSync = false;
     fNextMiSlotK = 0;
     if (fTxTimer)
@@ -2177,8 +2177,6 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
         fListenBusy++;
     } else {
         fListenStarted++;
-        if (fAWRunning && chan == ic->ic_awdl_listener_rx_chan)
-            fLastRxChanListenUs = hostUs();
         if (aligned)
             fListenAligned++;
         int idx = chan == 6 ? 0 : chan == 44 ? 1 : chan == 149 ? 2 : chan == 161 ? 3 : -1;
@@ -2763,19 +2761,17 @@ listenerTransfer(const ieee80211com *ic, uint64_t now) const
     if (listener != 44 && listener != 149)
         return nullptr;
 
-    const PeerSchedule *active = nullptr;
-    for (const auto &p : fPeers) {
-        if (!p.seenUs && !p.observedUs)
-            continue;
-        const uint64_t last = MAX(p.lastDataRxUs, p.lastDataTxUs);
-        if (!last || last > now || now - last > kPeerCacheActiveUs)
-            continue;
-        if (!peerScheduleFresh(p, now) || !memchr(p.channels, listener, sizeof(p.channels)))
-            return nullptr;
-        if (!active || last > MAX(active->lastDataRxUs, active->lastDataTxUs))
-            active = &p;
-    }
-    return active;
+    const auto *peer = preferredPeerSchedule(now);
+    if (!peer || !memchr(peer->channels, listener, sizeof(peer->channels)))
+        return nullptr;
+
+    // A submitted TX can go unacknowledged. Keep the discovery window until
+    // this peer has actually delivered unicast on the standing channel.
+    const bool auxiliary = ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener;
+    if (auxiliary && peer->lastDataRxChan != listener)
+        return nullptr;
+    const uint64_t last = auxiliary ? peer->lastDataRxUs : MAX(peer->lastDataRxUs, peer->lastDataTxUs);
+    return last && last <= now && now - last <= kPeerCacheActiveUs ? peer : nullptr;
 }
 
 static bool awdlNeedsStationBreak(const ieee80211com *ic)
@@ -3042,17 +3038,9 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
     // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
     const bool usePeer = awPeerListenAllowed() && peer;
-    // A bystander listing 44 does not mean the selected phone has followed us there.
-    // Without an infrastructure link, keep every discovery rendezvous until data flows.
-    const bool throttleDiscovery = associated && listener && rxChannel && listener != rxChannel &&
-        peer && memchr(peer->channels, listener, sizeof(peer->channels));
-    constexpr uint64_t kCoexCh6KnownPeerIntervalUs = 5000000ULL;
-    const bool ch6RecentlyVisited = fLastRxChanListenUs && now >= fLastRxChanListenUs &&
-        (now - fLastRxChanListenUs) < kCoexCh6KnownPeerIntervalUs;
     const bool transferring = fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
         listenerTransfer(ic, now);
     const uint32_t halfCycleTU = uint32_t(slot / IEEE80211_DUR_TU) * (ItlAWDL::kPeerSeqEntries / 2);
-    const bool skipRxChannel = transferring || (throttleDiscovery && ch6RecentlyVisited);
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
         uint32_t dwell;
@@ -3083,7 +3071,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                            (!listener || pc == listener || (!skipRxChannel && pc == rxChannel));
+                            (!listener || pc == listener || (!transferring && pc == rxChannel));
                     });
                 chan = overlap.channel;
                 if (chan) {
@@ -3092,7 +3080,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 }
             }
             if (!chan || (!allowHome && chan == home) || (listener && chan != listener && chan != rxChannel) ||
-                (skipRxChannel && chan == rxChannel) ||
+                (transferring && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
             if (!peerWindow && !observedWindow) {
@@ -5871,8 +5859,7 @@ notePeerDataRx(const uint8_t *address, uint64_t now, uint8_t channel)
     for (auto &peer : fPeers) {
         if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, address)) {
             peer.lastDataRxUs = now;
-            if (channel)
-                peer.lastDataRxChan = channel;
+            peer.lastDataRxChan = channel;
             return;
         }
     }
@@ -5883,8 +5870,7 @@ notePeerDataRx(const uint8_t *address, uint64_t now, uint8_t channel)
     }
     peer.observedUs = now ? now : 1;
     peer.lastDataRxUs = now;
-    if (channel)
-        peer.lastDataRxChan = channel;
+    peer.lastDataRxChan = channel;
 }
 
 void AirportItlwmAWDLInterface::
