@@ -769,18 +769,6 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
         center == sc->sc_listener_phy.mld_center_freq;
 }
 
-// A peer on 149 may wait for our first exchange on 44 before scheduling it.
-// AUX can send discovery frames on 6, but iwx_awdl_tx cannot send data there.
-// Once directed traffic needs that slot, use a standing context until 44 is shared.
-static bool
-iwx_awdl_offer_44(const ieee80211com &ic, uint8_t common, bool aux6)
-{
-    const auto &slots = ic.ic_awdl_peer_channel_slots;
-    return aux6 && !ic.ic_awdl_peer_needs_6 && ic.ic_awdl_peer_cycle_tu && slots[0] && slots[2] &&
-        (ic.ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
-        (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
-}
-
 uint8_t ItlIwx::
 iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 {
@@ -801,10 +789,12 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
-    if (data == 44 && !(local & ItlAWDL::kSocial149) &&
-        (common & ItlAWDL::kSocial6) && !slots[1] &&
-        !iwx_awdl_offer_44(ic, common, sc->sc_use_mld_api) &&
-        (ic.ic_awdl_peer_needs_6 || sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
+    // MLD keeps AUX discovery on 6 while the standing link advertises 44.
+    // A phone can wait for that advertisement before adding its first 44 slot.
+    // Do not tear down 44 when its idle sequence drops the slot again.
+    if (data == 44 && !(local & ItlAWDL::kSocial149) && (common & ItlAWDL::kSocial6) &&
+        !ic.ic_awdl_peer_cycle_tu && !slots[1] &&
+        (sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
         return 6;
     return data;
 }
@@ -4286,6 +4276,12 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
     }
     if (!hasPeer)
         return false;
+    // Offline scans dismantle the standing link. Protect the first unicast
+    // exchange before its ACK, without treating retries as STA suspension traffic.
+    if (sc->sc_use_mld_api && sc->sc_ic.ic_awdl_peer_cycle_tu && iwx_awdl_standalone_roc(sc) &&
+        sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
+        nowUs - sc->sc_awdl_uc_tx_attempt_us < 3000000ULL)
+        return true;
     return iwx_awdl_recent_data(sc, nowUs);
 }
 
@@ -5010,7 +5006,11 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
     const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, stationNum);
     if (dataTarget)
         *dataTarget = data;
-    const uint8_t selected = iwx_awdl_offer_44(*ic, common, aux6) ? data :
+    // Pre-MLD AUX cannot carry directed data on 6.
+    const bool offer44 = aux6 && !ic->ic_awdl_peer_needs_6 && ic->ic_awdl_peer_cycle_tu &&
+        slots[0] && slots[2] && (ic->ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
+        (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
+    const uint8_t selected = offer44 ? data :
         ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6);
     for (unsigned i = 0; i < nitems(kOrder); i++)
         if (selected == kOrder[i])
@@ -6921,6 +6921,7 @@ iwx_awdl_stop(struct ieee80211com *ic)
     }
     sc->sc_listener_stop_pending = false;
 
+    sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     sc->sc_awdl_last_uc_rx_us = 0;
     const int generation = sc->sc_generation;
