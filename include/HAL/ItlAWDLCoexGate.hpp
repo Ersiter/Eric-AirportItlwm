@@ -22,8 +22,9 @@ constexpr uint64_t kPeerPauseCeilingUs = 450000;  // Hard upper bound for firmwa
 constexpr uint64_t kGateHoldMaxUs = 1500000;      // Max send-gate hold (~1 full 16-slot peer cycle).
 constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
 constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
-constexpr uint64_t kPeerDataActiveUs = 1000000;   // Recent unicast RX keeps peer awake across full slot.
-constexpr uint64_t kAwActiveWindowUs = 16 * 1024; // Idle peers listen across the full 16 TU AW.
+// ForbiddenItlwm iface161: probe at the start of each AW until data confirms wakefulness.
+constexpr uint64_t kPeerDataActiveUs = 100000;
+constexpr uint64_t kAwActiveWindowUs = 4000;
 constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
 // Peer sequence calibration, after ForbiddenItlwm's AWDLPeerSchedule.hpp. Which of the 16 entries
 // is current is eaw % 16 plus an offset that is found from the peer's own frames, not assumed:
@@ -54,6 +55,7 @@ struct PeerScheduleView {
     uint32_t slotUs;
     uint8_t channels[kPeerSeqEntries];
     bool hasChannels;
+    uint8_t lastDataRxChan;
     uint64_t lastDataRxUs;
     // Rotation from the extended AW number to the entry naming its channel (PeerCalibration).
     uint8_t offset;
@@ -271,8 +273,8 @@ inline bool isPeerDozing(const PeerScheduleView &peer, uint8_t chan, uint64_t no
         return false;
     if (countChannelEntries(peer, chan) > kPeerDozeMaxEntries)
         return false;
-    return !peer.lastDataRxUs || nowUs < peer.lastDataRxUs ||
-           (nowUs - peer.lastDataRxUs) >= kPeerDataActiveUs;
+    return peer.lastDataRxChan != chan || !peer.lastDataRxUs || nowUs < peer.lastDataRxUs ||
+           nowUs - peer.lastDataRxUs > kPeerDataActiveUs;
 }
 
 // Compute allowed pause duration starting at nowUs across contiguous away slots,
@@ -462,8 +464,9 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
                     const uint64_t curSlotStart = static_cast<uint64_t>(ref + curSlot * slotUs);
                     const uint64_t intoSlot = at >= curSlotStart ? (at - curSlotStart) : 0;
                     const uint64_t intoAw = intoSlot % awUs;
-                    const uint64_t activeWindow = kAwActiveWindowUs < awUs ? kAwActiveWindowUs : awUs;
-                    if (intoAw + guardUs > activeWindow) {
+                    // The wake window limits start time. The tail check above
+                    // already reserves airtime before the peer changes channels.
+                    if (intoAw >= kAwActiveWindowUs) {
                         if (!reasonSet) {
                             reasonAtNow = SendGateReason::Doze;
                             reasonSet = true;

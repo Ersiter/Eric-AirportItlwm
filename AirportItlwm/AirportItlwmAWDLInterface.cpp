@@ -2381,6 +2381,7 @@ toScheduleView(const PeerSchedule &peer)
     view.slotUs = peer.slotUs;
     memcpy(view.channels, peer.channels, sizeof(view.channels));
     view.hasChannels = peer.hasChannels;
+    view.lastDataRxChan = peer.lastDataRxChan;
     view.lastDataRxUs = peer.lastDataRxUs;
     view.offset = peer.calib.entryOffset();
     return view;
