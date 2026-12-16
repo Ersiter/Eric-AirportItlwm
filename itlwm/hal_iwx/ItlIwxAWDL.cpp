@@ -769,6 +769,17 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
         center == sc->sc_listener_phy.mld_center_freq;
 }
 
+// A peer on 149 may wait for our first exchange on 44 before scheduling it.
+// Only move the data context if channel 6 remains available for discovery.
+static bool
+iwx_awdl_offer_44(const ieee80211com &ic, uint8_t common, bool aux6)
+{
+    const auto &slots = ic.ic_awdl_peer_channel_slots;
+    return aux6 && ic.ic_awdl_peer_cycle_tu && slots[0] && slots[2] &&
+        (ic.ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
+        (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
+}
+
 uint8_t ItlIwx::
 iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 {
@@ -788,10 +799,9 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
-    // A social map advertises support, not a rendezvous. Keep announcing 44
-    // on 6 until the selected peer schedules 44. Do not interrupt live data.
     if (data == 44 && !(local & ItlAWDL::kSocial149) &&
         (common & ItlAWDL::kSocial6) && !slots[1] &&
+        !iwx_awdl_offer_44(ic, common, sc->sc_use_mld_api) &&
         (sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
         return 6;
     return data;
@@ -4998,7 +5008,8 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
     const uint8_t data = ItlAWDL::preferred5GHz(common, slots, current, stationNum);
     if (dataTarget)
         *dataTarget = data;
-    const uint8_t selected = ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6);
+    const uint8_t selected = iwx_awdl_offer_44(*ic, common, aux6) ? data :
+        ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6);
     for (unsigned i = 0; i < nitems(kOrder); i++)
         if (selected == kOrder[i])
             why[i] |= 0x80;
