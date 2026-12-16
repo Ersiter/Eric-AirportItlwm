@@ -772,6 +772,7 @@ struct ieee80211com {
     uint16_t        ic_awdl_peer_cycle_tu; /* zero without a fresh selected schedule */
     bool            ic_awdl_sta_link_suspended; /* confirmed firmware state, not the request */
     uint8_t         ic_awdl_peer_social_map; /* TLV 12 of the selected peer, zero if unknown */
+    bool            ic_awdl_peer_needs_6; /* directed data, peer visits 6 but not 44 */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);

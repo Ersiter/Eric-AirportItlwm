@@ -770,12 +770,13 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 }
 
 // A peer on 149 may wait for our first exchange on 44 before scheduling it.
-// Only move the data context if channel 6 remains available for discovery.
+// AUX can send discovery frames on 6, but iwx_awdl_tx cannot send data there.
+// Once directed traffic needs that slot, use a standing context until 44 is shared.
 static bool
 iwx_awdl_offer_44(const ieee80211com &ic, uint8_t common, bool aux6)
 {
     const auto &slots = ic.ic_awdl_peer_channel_slots;
-    return aux6 && ic.ic_awdl_peer_cycle_tu && slots[0] && slots[2] &&
+    return aux6 && !ic.ic_awdl_peer_needs_6 && ic.ic_awdl_peer_cycle_tu && slots[0] && slots[2] &&
         (ic.ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
         (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
 }
@@ -803,7 +804,7 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (data == 44 && !(local & ItlAWDL::kSocial149) &&
         (common & ItlAWDL::kSocial6) && !slots[1] &&
         !iwx_awdl_offer_44(ic, common, sc->sc_use_mld_api) &&
-        (sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
+        (ic.ic_awdl_peer_needs_6 || sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
         return 6;
     return data;
 }
@@ -5962,26 +5963,20 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         sc->sc_listener_candidate = 0;
         return;
     }
-    // Wait for a peer's preference to settle. A channel that became unusable must move immediately.
+    // ForbiddenItlwm #35/#68: protect active 5 GHz links from oscillation.
+    // A move to or from discovery cannot wait on retries to an absent peer.
     const auto pending = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
-    if (chan && sc->sc_listener_chan && (go || iwx_awdl_listener_pick(sc, sc->sc_listener_chan))) {
-        // Per ForbiddenItlwm (ItlIwx.cpp:20938): moves from ch 6 once a peer advertises
-        // the 5 GHz channel are not held (0 ms); other channel transitions keep the
-        // existing 1 s settle / data-quiet guard (peerOn44 itself stays fresh for kPeerStaleUs).
-        const uint64_t settleUs = (sc->sc_listener_chan == 6 && chan != 6) ? 0ULL : 1000000ULL;
-        const uint64_t dataQuietUs = 1000000ULL;
-        if (settleUs > 0) {
-            if (sc->sc_listener_candidate != chan) {
-                sc->sc_listener_candidate = chan;
-                sc->sc_listener_candidate_us = now;
-                return;
-            }
-            if (now - sc->sc_listener_candidate_us < settleUs)
-                return;
+    if (chan && chan != 6 && sc->sc_listener_chan && sc->sc_listener_chan != 6 &&
+        (go || iwx_awdl_listener_pick(sc, sc->sc_listener_chan))) {
+        constexpr uint64_t settleUs = 1000000ULL;
+        constexpr uint64_t dataQuietUs = 1000000ULL;
+        if (sc->sc_listener_candidate != chan) {
+            sc->sc_listener_candidate = chan;
+            sc->sc_listener_candidate_us = now;
+            return;
         }
-        // Never let unacked TCP SYN retries on ch 6 trap the GO away from a 5 GHz target.
-        if (sc->sc_listener_chan != 6 && sc->sc_listener_last_data_us &&
-            now - sc->sc_listener_last_data_us < dataQuietUs)
+        if (now - sc->sc_listener_candidate_us < settleUs ||
+            (sc->sc_listener_last_data_us && now - sc->sc_listener_last_data_us < dataQuietUs))
             return;
     }
     if (go || sc->sc_awdl_discovery_stage) {

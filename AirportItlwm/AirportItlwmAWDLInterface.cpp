@@ -1327,6 +1327,7 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_transfer_busy = false;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             ic->ic_awdl_peer_social_map = 0;
+            ic->ic_awdl_peer_needs_6 = false;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
             if (stopRadio && ic->ic_awdl_stop)
@@ -1595,12 +1596,13 @@ sampleTxProgress(const ieee80211com *ic, uint64_t now)
     snprintf(name, sizeof(name), "AWDLTxSample%02u", last.next++ % history);
     snprintf(sample, sizeof(sample),
         "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu "
-        "peer6=%u peer149=%u social=%u target5=%u",
+        "peer6=%u peer149=%u social=%u target5=%u needs6=%u",
         now, ic->ic_awdl_listener_chan, unsigned(last.staRun),
         unsigned(last.suspended), ic->ic_awdl_peer_channel_slots[1], pending,
         fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
         ic->ic_awdl_tx_busy, fCoexGateHolds, ic->ic_awdl_peer_channel_slots[2],
-        ic->ic_awdl_peer_channel_slots[0], ic->ic_awdl_peer_social_map, ic->ic_awdl_target_5g_chan);
+        ic->ic_awdl_peer_channel_slots[0], ic->ic_awdl_peer_social_map, ic->ic_awdl_target_5g_chan,
+        unsigned(ic->ic_awdl_peer_needs_6));
     setProperty(name, sample);
 }
 #endif
@@ -2565,8 +2567,16 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
         else if (channel == 6)
             slots[2]++;
     };
+    ic->ic_awdl_peer_needs_6 = false;
     if (peer) {
         ItlAWDL::peerSocialSlots(peer->channels, slots);
+        // A Wi-Fi slot is not a channel preference, but is still a rendezvous.
+        const bool directed = fTxPeerUs && now >= fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs &&
+            IEEE80211_ADDR_EQ(&fTxPeer, &peer->mac);
+        const bool received = peer->lastDataRxUs && peer->lastDataRxUs <= now &&
+            now - peer->lastDataRxUs <= kPeerCacheActiveUs;
+        ic->ic_awdl_peer_needs_6 = slots[2] && !memchr(peer->channels, 44, sizeof(peer->channels)) &&
+            (directed || received) && !(received && peer->lastDataRxChan == 44);
     } else {
         count(slots, observedPeerChannel(now));
     }
