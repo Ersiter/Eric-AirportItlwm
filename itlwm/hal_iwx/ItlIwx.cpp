@@ -15350,9 +15350,14 @@ iwx_newstate_task(void *psc)
                 const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
                 const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume &&
                     (!ic->ic_wcl_scan_requested || ic->ic_awdl_peer_cycle_tu);
+                // Without a WCL join, match_bss rejects every candidate and
+                // end_scan loops back here. Don't dismantle a live AWDL link
+                // for that automatic iteration between peer windows.
+                const bool autoScanHold = !ic->ic_wcl_scan_requested && sc->sc_use_mld_api &&
+                    sc->sc_listener_go && iwx_awdl_listener_is_up(sc) && ic->ic_awdl_peer_cycle_tu;
                 if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
-                    (transferHold || discoveryHold)) {
-                    if (transferHold && !discoveryHold)
+                    (transferHold || discoveryHold || autoScanHold)) {
+                    if (!discoveryHold)
                         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
                             scanNow + 1000000ULL, __ATOMIC_RELAXED);
                     IC2IFP(ic)->if_timer = 1;
