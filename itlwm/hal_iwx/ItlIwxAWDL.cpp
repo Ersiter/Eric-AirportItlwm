@@ -822,13 +822,27 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
     const char *mode = !iwx_awdl_listener_is_up(sc) ? "none" : sc->sc_listener_ibss ? "ibss" : sc->sc_listener_go ? "go" : "listener";
+    char rxba[56] = {};
+    if (sc->sc_use_mld_api) {
+        const iwx_reorder_buffer *window = nullptr;
+        for (const auto &ba : sc->sc_rxba_data) {
+            if (ba.baid != IWX_RX_REORDER_DATA_INVALID_BAID && ba.tid == 0 &&
+                ba.sta_mask == (1U << IWX_AWDL_PEER_STA_ID)) {
+                window = &ba.reorder_buf;
+                break;
+            }
+        }
+        snprintf(rxba, sizeof(rxba), "primary_rxba0=%u valid=%d head=%u ",
+            window ? window->buf_size : 0, window ? window->valid : 0, window ? window->head_sn : 0);
+    }
     size_t used = snprintf(buf, len,
-        "up=%d mode=%s chan=%u refit=%d retry=%d peer_added=%d roc_promisc=%d "
+        "up=%d mode=%s chan=%u scan_gen=%u scanning=%u %srefit=%d retry=%d peer_added=%d roc_promisc=%d "
         "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
         "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d "
         "ba_apply=%u ba_reply=%u ba_err=%d peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
         iwx_awdl_listener_is_up(sc), mode,
-        sc->sc_listener_chan, iwx_awdl_listener_refitting(sc), 0,
+        sc->sc_listener_chan, sc->sc_scan_generation, sc->sc_scan_active, rxba,
+        iwx_awdl_listener_refitting(sc), 0,
         sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
         sc->sc_awdl_peer_rate_width,
         sc->sc_awdl_peer_tlc_configured, sc->sc_awdl_peer_rate_ready, sc->sc_awdl_peer_llw_rate_ready,
