@@ -9405,6 +9405,9 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx)
         else if (!iwx_txq_held(sc, ring->qid))
             sc->sc_tx_timer[ring->qid] = 15;
         getMainCommandGate()->commandWakeup(&ring->queued);
+        if (!ring->queued && (sc->sc_flags & IWX_FLAG_AWDL_DRAIN) &&
+            !iwx_awdl_tx_queue(sc, ring->qid))
+            iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
         if (!ring->queued && iwx_legacy_peer_find(sc, nullptr, ring->qid))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         if (!ring->queued && !sc->sc_awdl_peer_busy &&
@@ -16968,8 +16971,8 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
             (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY))
             break;
 
-        // The coex task controls data dequeue. Management traffic remains available.
-        if (sc->sc_awdl_sta_data_paused)
+        // Drain only payload. Management and TX completions must still run.
+        if ((sc->sc_flags & IWX_FLAG_AWDL_DRAIN) || sc->sc_awdl_sta_data_paused)
             break;
         
         m = ifq_dequeue(&ifp->if_snd);
@@ -17068,7 +17071,7 @@ iwx_stop(struct _ifnet *ifp)
     iwx_publish_diagnostics(sc);
 #endif
     sc->sc_flags |= IWX_FLAG_SHUTDOWN; /* Disallow new tasks. */
-    sc->sc_flags &= ~IWX_FLAG_INIT_HW;
+    sc->sc_flags &= ~(IWX_FLAG_INIT_HW | IWX_FLAG_AWDL_DRAIN);
     timeout_del(&sc->sc_ftm_timer);
     sc->sc_ftm.poisoned = true;
     sc->sc_ftm.finish(ItlFtm::End::Restart);
@@ -21125,7 +21128,8 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_scan_abort = iwx_wcl_scan_abort;
     ic->ic_sta_radio_ready = [](struct ieee80211com *ic) -> int {
         const auto *sc = static_cast<iwx_softc *>(ic->ic_softc);
-        return sc->ns_nstate == IEEE80211_S_RUN && !sc->sc_scan_active &&
+        return sc->ns_nstate == IEEE80211_S_RUN && !sc->sc_awdl_sta_data_paused &&
+            !sc->sc_scan_active &&
             !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
                 IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
             !iwx_awdl_away_from_sta(sc);

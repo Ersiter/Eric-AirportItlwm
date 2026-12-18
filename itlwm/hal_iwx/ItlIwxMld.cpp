@@ -2377,6 +2377,7 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
         return err;
     sc->sc_mld_link_active &= ~(1U << link_slot);
     if (link_slot == sc->sc_mld_primary_link) {
+        sc->sc_flags &= ~IWX_FLAG_AWDL_DRAIN;
         sc->sc_ic.ic_awdl_sta_link_suspended = false;
         sc->sc_awdl_sta_link_want_suspend = false;
         sc->sc_awdl_sta_data_paused = false;

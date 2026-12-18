@@ -4340,6 +4340,16 @@ iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc)
             sc->sc_listener_phy.mld_center_freq != center);
 }
 
+static void
+iwx_awdl_cancel_sta_drain(struct iwx_softc *sc)
+{
+    if (!(sc->sc_flags & IWX_FLAG_AWDL_DRAIN))
+        return;
+    sc->sc_flags &= ~IWX_FLAG_AWDL_DRAIN;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
+}
+
 void ItlIwx::
 iwx_awdl_sta_coex_task(void *arg)
 {
@@ -4356,21 +4366,38 @@ iwx_awdl_sta_coex_task(void *arg)
 
     auto *ic = &sc->sc_ic;
     const bool want = sc->sc_awdl_sta_link_want_suspend;
+    const int link = sc->sc_mld_primary_link;
+    const int generation = sc->sc_generation;
     if (want == ic->ic_awdl_sta_link_suspended || !sc->sc_use_mld_api ||
         sc->sc_mld_link_updates || ic->ic_state != IEEE80211_S_RUN ||
-        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
+        sc->sc_mld_active_links != (1U << link) ||
+        (want && (sc->ns_nstate != IEEE80211_S_RUN || (sc->sc_flags & IWX_FLAG_TXFLUSH) ||
+                  !ic->ic_awdl_airdrop_active || !iwx_awdl_sta_authorized(*ic) ||
+                  !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss ||
+                  sc->sc_listener_chan == iwx_awdl_go_home_channel(sc)))) {
+        iwx_awdl_cancel_sta_drain(sc);
         return;
+    }
 
-    const int link = sc->sc_mld_primary_link;
-    if (sc->sc_mld_active_links != (1U << link) ||
-        (want && (!ic->ic_awdl_airdrop_active || !iwx_awdl_sta_authorized(*ic) ||
-                  !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss)))
+    if (want) {
+        // Reclaim requeues this task. Keep the radio and watchdog live until
+        // all station queues, including management, are empty under the gate.
+        for (int tid = 0; tid <= IWX_MAX_TID_COUNT; ++tid) {
+            const uint16_t qid = tid == IWX_MAX_TID_COUNT ?
+                sc->first_data_qid : sc->sc_tid_data[tid].qid;
+            if (qid < nitems(sc->txq) && sc->txq[qid].queued) {
+                sc->sc_flags |= IWX_FLAG_AWDL_DRAIN;
+                return;
+            }
+        }
+    }
+    if (!that->iwx_nic_lock(sc)) {
+        iwx_awdl_cancel_sta_drain(sc);
         return;
-    if (!that->iwx_nic_lock(sc))
-        return;
-    const int generation = sc->sc_generation;
-    // Do not dequeue STA payload while the link command sleeps.
+    }
     sc->sc_awdl_sta_data_paused = true;
+    sc->sc_flags &= ~IWX_FLAG_AWDL_DRAIN;
     const int err = that->iwx_mld_set_fw_link_active(sc, link, !want);
     if (generation != sc->sc_generation)
         return;
@@ -4385,6 +4412,9 @@ iwx_awdl_sta_coex_task(void *arg)
                DEVNAME(sc), want ? "suspend" : "resume", err);
         return;
     }
+    // A cancellation can arrive while the link command sleeps.
+    if (want != sc->sc_awdl_sta_link_want_suspend)
+        that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     bool rewidth = false;
     if (want) {
         sc->sc_awdl_sta_link_suspend_cnt++;
@@ -4395,7 +4425,7 @@ iwx_awdl_sta_coex_task(void *arg)
          * the previous comment here was trying to avoid, at the price of the switch doing
          * nothing at all (2026-12-10 22:37: 28 suspensions, listener still 20 MHz).
          */
-        rewidth = iwx_awdl_coex_rewidth_pending(sc);
+        rewidth = sc->sc_awdl_sta_link_want_suspend && iwx_awdl_coex_rewidth_pending(sc);
         if (rewidth) {
             sc->sc_awdl_coex_rewidth_us = iwx_uptime_us() + kCoexRewidthWindowUs;
             sc->sc_awdl_coex_rewidth_retries = 0;
@@ -4469,7 +4499,9 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     // Resume STA dequeue only after firmware accepts the link activation.
     sc->sc_awdl_sta_link_want_suspend = wantPause;
-    if (wantPause != sc->sc_ic.ic_awdl_sta_link_suspended)
+    if (!wantPause)
+        iwx_awdl_cancel_sta_drain(sc);
+    if (wantPause != sc->sc_ic.ic_awdl_sta_link_suspended && !(sc->sc_flags & IWX_FLAG_AWDL_DRAIN))
         that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && !iwx_awdl_ch6_roc_preparing(sc) &&
         sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs))
