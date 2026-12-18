@@ -1141,6 +1141,15 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 if (!(rxi->rxi_flags & IEEE80211_RXI_HWDEC)) {
                     if (!(wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
                         /* drop unencrypted */
+#if defined(AIRPORT_WCL) && defined(DEBUG)
+                        struct llc snap;
+                        if (ic->ic_wcl_enterprise &&
+                            !mbuf_copydata(m, hdrlen, LLC_SNAPFRAMELEN, &snap) &&
+                            snap.llc_dsap == LLC_SNAP_LSAP && snap.llc_ssap == LLC_SNAP_LSAP &&
+                            snap.llc_snap.ether_type == htons(ETHERTYPE_PAE))
+                            ieee80211_trace_enterprise(ic, m, hdrlen + LLC_SNAPFRAMELEN,
+                                "rx-unprotected-drop", -1);
+#endif
                         ic->ic_stats.is_rx_unencrypted++;
                         goto err;
                     }
@@ -1720,11 +1729,15 @@ ieee80211_enqueue_data(struct ieee80211com *ic, mbuf_t m,
 #if defined(AIRPORT_WCL)
             if (ic->ic_wcl_enterprise) {
                 mbuf_t eapCopy = NULL;
-                if (mbuf_dup(m, MBUF_DONTWAIT, &eapCopy) == 0 && eapCopy &&
-                    !(ic->ic_wcl_defer_user_eapol &&
-                      (*ic->ic_wcl_defer_user_eapol)(ic, eapCopy,
-                          ic->ic_wcl_user_eapol_arg)))
+                bool copied = mbuf_dup(m, MBUF_DONTWAIT, &eapCopy) == 0 && eapCopy;
+                bool consumed = copied && ic->ic_wcl_defer_user_eapol &&
+                    (*ic->ic_wcl_defer_user_eapol)(ic, eapCopy, ic->ic_wcl_user_eapol_arg);
+                if (copied && !consumed)
                     ml_enqueue(ml, eapCopy);
+#ifdef DEBUG
+                ieee80211_trace_enterprise(ic, m, ETHER_HDR_LEN,
+                    !copied ? "rx-copy-failed" : consumed ? "rx-wcl-consumed" : "rx-enqueued", -1);
+#endif
             }
             if (ic->ic_defer_eapol_key_input != NULL)
                 (*ic->ic_defer_eapol_key_input)(ic, m, eapol_ni);
@@ -5004,6 +5017,19 @@ void
 ieee80211_recv_mgmt(struct ieee80211com *ic, mbuf_t m,
                     struct ieee80211_node *ni, struct ieee80211_rxinfo *rxi, int subtype)
 {
+#if defined(AIRPORT_WCL) && defined(DEBUG)
+    if (ic->ic_opmode == IEEE80211_M_STA && ic->ic_wcl_enterprise && ic->ic_bss &&
+        (subtype == IEEE80211_FC0_SUBTYPE_DEAUTH || subtype == IEEE80211_FC0_SUBTYPE_DISASSOC) &&
+        mbuf_len(m) >= sizeof(struct ieee80211_frame) + 2) {
+        const struct ieee80211_frame *wh = mtod(m, const struct ieee80211_frame *);
+        const uint8_t *body = (const uint8_t *)(wh + 1);
+        IOLog("itlwm: 1X mgmt=%s reason=%u from_ap=%d bssid_match=%d port=%d bgscan=%d\n",
+            subtype == IEEE80211_FC0_SUBTYPE_DEAUTH ? "deauth" : "disassoc",
+            LE_READ_2(body), !!IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid),
+            !!IEEE80211_ADDR_EQ(wh->i_addr3, ic->ic_bss->ni_bssid), ic->ic_bss->ni_port_valid,
+            !!(ic->ic_flags & IEEE80211_F_BGSCAN));
+    }
+#endif
     switch (subtype) {
         case IEEE80211_FC0_SUBTYPE_BEACON:
             ieee80211_recv_probe_resp(ic, m, ni, rxi, 0);

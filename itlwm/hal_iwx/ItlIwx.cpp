@@ -9567,6 +9567,11 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
             snap[0] == LLC_SNAP_LSAP && snap[1] == LLC_SNAP_LSAP &&
             snap[6] == 0x88 && snap[7] == 0x8e) {
             const uint16_t status = le16toh(tx_resp->status.status);
+#if defined(AIRPORT_WCL) && defined(DEBUG)
+            if (!status_frame.ic || status_frame.ic == &sc->sc_ic)
+                ieee80211_trace_enterprise(&sc->sc_ic, status_frame.m, sizeof(snap),
+                    "tx-complete", status);
+#endif
             XYLog("EAPOL TX complete gen=%d queue=%d slot=%d status=0x%x acked=%d\n",
                 sc->sc_generation, qid, status_slot, status,
                 (status & IWX_TX_STATUS_MSK) == IWX_TX_STATUS_SUCCESS);

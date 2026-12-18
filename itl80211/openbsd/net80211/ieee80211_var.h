@@ -1303,4 +1303,26 @@ int ieee80211_begin_cache_bgscan(struct _ifnet *);
 
 extern	int ieee80211_cache_size;
 
+#if defined(AIRPORT_WCL) && defined(DEBUG)
+/* Only the EAPOL header and EAP code/identifier, never identities or key data. */
+static inline void
+ieee80211_trace_enterprise(struct ieee80211com *ic, mbuf_t m, size_t offset,
+    const char *stage, int tx_status)
+{
+    if (!ic->ic_wcl_enterprise || ic->ic_opmode != IEEE80211_M_STA)
+        return;
+    uint8_t h[4], eap[2];
+    if (mbuf_copydata(m, offset, sizeof(h), h))
+        return;
+    int code = -1, identifier = -1;
+    if (h[1] == EAP_PACKET && (h[2] || h[3] >= 4) &&
+        !mbuf_copydata(m, offset + sizeof(h), sizeof(eap), eap)) {
+        code = eap[0];
+        identifier = eap[1];
+    }
+    IOLog("itlwm: 1X %s type=%u code=%d id=%d port=%d tx_status=%d\n",
+        stage, h[1], code, identifier, ic->ic_bss ? ic->ic_bss->ni_port_valid : -1, tx_status);
+}
+#endif
+
 #endif /* _NET80211_IEEE80211_VAR_H_ */

@@ -641,8 +641,12 @@ fallback:
         }
     }
     memcpy(&eh, mtod(m, caddr_t), sizeof(struct ether_header));
-    if (eh.ether_type == htons(ETHERTYPE_PAE))
+    if (eh.ether_type == htons(ETHERTYPE_PAE)) {
+#if defined(AIRPORT_WCL) && defined(DEBUG)
+        ieee80211_trace_enterprise(ic, m, ETHER_HDR_LEN, "tx-encap", -1);
+#endif
         no_encrypt = ieee80211_eapol_noencrypt(m);
+    }
     
     ni = ieee80211_find_txnode(ic, eh.ether_dhost);
     if (ni == NULL) {
