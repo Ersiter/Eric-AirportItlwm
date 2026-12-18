@@ -16830,10 +16830,14 @@ iwx_init(struct _ifnet *ifp)
 #endif
     for (int attempt = 0; ; attempt++) {
         const uint32_t flrBefore = sc->sc_pcie_flr_count;
+        sc->sc_flags |= IWX_FLAG_INIT_HW;
         err = iwx_init_hw(sc);
         if (generation != sc->sc_generation) {
             return ENXIO;
         }
+        sc->sc_flags &= ~IWX_FLAG_INIT_HW;
+        if (!err && (sc->sc_flags & IWX_FLAG_HW_ERR))
+            err = EIO;
         if (!err)
             break;
         generation = ++sc->sc_generation;
@@ -17063,6 +17067,7 @@ iwx_stop(struct _ifnet *ifp)
     iwx_publish_diagnostics(sc);
 #endif
     sc->sc_flags |= IWX_FLAG_SHUTDOWN; /* Disallow new tasks. */
+    sc->sc_flags &= ~IWX_FLAG_INIT_HW;
     timeout_del(&sc->sc_ftm_timer);
     sc->sc_ftm.poisoned = true;
     sc->sc_ftm.finish(ItlFtm::End::Restart);
@@ -18972,6 +18977,20 @@ iwx_notif_intr(struct iwx_softc *sc)
     }
 }
 
+// The synchronous init loop already retries with a new generation. A second
+// task queued here would tear down the fresh link after the retry succeeds.
+static void
+iwx_fatal_interrupt(IOCommandGate *gate, struct iwx_softc *sc, const char *source, int line)
+{
+    if (sc->sc_flags & IWX_FLAG_SHUTDOWN)
+        return;
+    sc->sc_flags |= IWX_FLAG_HW_ERR;
+    gate->commandWakeup(&sc->sc_init_complete);
+    gate->commandWakeup(&sc->sc_uc.uc_intr);
+    if (!(sc->sc_flags & IWX_FLAG_INIT_HW) && (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING)))
+        iwx_schedule_recovery(sc, source, line);
+}
+
 int ItlIwx::
 iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
 {
@@ -19064,8 +19083,7 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLogE("%s: fatal firmware error\n", DEVNAME(sc));
-        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         rv = 1;
         goto out;
         
@@ -19073,10 +19091,7 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
     
     if (r1 & IWX_CSR_INT_BIT_HW_ERR) {
         XYLogE("%s: hardware error, stopping device \n", DEVNAME(sc));
-        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0) {
-            sc->sc_flags |= IWX_FLAG_HW_ERR;
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-        }
+        iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         rv = 1;
         goto out;
     }
@@ -19178,13 +19193,7 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLogE("%s: fatal firmware error\n", DEVNAME(sc));
-        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0) {
-            sc->sc_flags |= IWX_FLAG_HW_ERR;
-            that->getMainCommandGate()->commandWakeup(&sc->sc_init_complete);
-            that->getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);
-            if (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING))
-                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-        }
+        iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         return 1;
     }
     
@@ -19195,13 +19204,7 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
     
     if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_HW_ERR) {
         XYLogE("%s: hardware error, stopping device \n", DEVNAME(sc));
-        if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0) {
-            sc->sc_flags |= IWX_FLAG_HW_ERR;
-            that->getMainCommandGate()->commandWakeup(&sc->sc_init_complete);
-            that->getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);
-            if (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING))
-                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-        }
+        iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         return 1;
     }
     

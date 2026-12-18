@@ -473,6 +473,7 @@ struct iwx_rx_ring {
 #define IWX_FLAG_BGSCAN		0x200	/* background scan in progress */
 #define IWX_FLAG_TXFLUSH    0x400   /* Tx queue flushing in progress */
 #define IWX_FLAG_SCAN_ABORTING 0x800 /* scan completion is owned by abort */
+#define IWX_FLAG_INIT_HW    0x1000  /* iwx_init owns firmware failure and retry */
 
 struct iwx_ucode_status {
 	uint32_t uc_lmac_error_event_table[2];
