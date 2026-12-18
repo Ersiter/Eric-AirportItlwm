@@ -113,7 +113,7 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
                     __FUNCTION__, self->wclUserEapolCount);
                 mbuf_freem(packet);
                 *consumed = true;
-                return kIOReturnNoSpace;
+                return kIOReturnSuccess;
             }
             mbuf_setnextpkt(packet, nullptr);
             if (self->wclUserEapolTail)
