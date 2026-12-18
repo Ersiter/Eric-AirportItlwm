@@ -1840,6 +1840,79 @@ if [ "$focus" != bluetooth ] && { [ -z "$wifi_interfaces" ] ||
     load_predicate='eventMessage CONTAINS[c] "itlwm" OR eventMessage CONTAINS[c] "IOPCIEDeviceWrapper" OR eventMessage CONTAINS[c] "IO80211Family" OR eventMessage CONTAINS[c] "IOSkywalkFamily" OR (process == "kernel" AND eventMessage CONTAINS[c] "iwm:")'
     bounded deadline 15 /usr/bin/log show --last boot --info --debug --style compact --predicate "$load_predicate" > "$work/kext-load.txt" 2>&1
     /usr/sbin/ioreg -p IOService -r -c IOPCIEDeviceWrapper -d 2 -w 0 > "$work/wifi-binding.txt" 2>&1
+    # Class-code overrides can hide the controller from the normal 0280 filter.
+    bounded deadline 10 /usr/bin/python3 - >> "$work/wifi-binding.txt" <<'PY'
+import plistlib, re, subprocess
+from pathlib import Path
+
+def number(value):
+    return int.from_bytes(value, "little") if isinstance(value, bytes) else value
+
+def pci_nodes(node, path):
+    name = node.get("IORegistryEntryName", "")
+    if re.fullmatch(r"[\w.-]{1,16}", name):
+        path += "/" + name + "@" + node.get("IORegistryEntryLocation", "")
+    if "vendor-id" in node and "device-id" in node:
+        vendor, device = number(node["vendor-id"]), number(node["device-id"])
+        cls = number(node.get("class-code"))
+        ids = re.findall(r"pci(?:[0-9a-f]+,[0-9a-f]+|class,[0-9a-f]+)",
+                         str(node.get("compatible", "")), re.I)
+        if isinstance(vendor, int) and isinstance(device, int):
+            code = f"{cls:06x}" if isinstance(cls, int) else "unknown"
+            print(path, node.get("IOObjectClass", ""), f"{vendor:04x}:{device:04x}",
+                  "class=" + code, *ids)
+    for child in node.get("IORegistryEntryChildren", []):
+        pci_nodes(child, path)
+
+print("[IODeviceTree PCI identities, independent of class code]")
+tree = subprocess.check_output(["/usr/sbin/ioreg", "-a", "-p", "IODeviceTree", "-l"])
+pci_nodes(plistlib.loads(tree), "")
+
+def read_plist(path):
+    try:
+        with path.open("rb") as f:
+            data = plistlib.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+for bundle in Path("/Library/Extensions").glob("AirportItlwm*.kext"):
+    print("Library/Extensions", bundle.name)
+configs = sorted(Path("/Volumes").glob("*/EFI/OC/config.plist"))
+print("[Mounted OpenCore candidates, boot source unverified]", len(configs))
+for index, path in enumerate(configs, 1):
+    cfg = read_plist(path)
+    print("Candidate", index, "readable=" + str(bool(cfg)))
+    entries = cfg.get("Kernel", {}).get("Add", [])
+    listed = {entry.get("BundlePath") for entry in entries}
+    for bundle in (path.parent / "Kexts").glob("AirportItlwm*.kext"):
+        if bundle.name not in listed:
+            print("Absent from Kernel/Add", bundle.name)
+    for entry in entries:
+        bp = entry.get("BundlePath", "")
+        if not bp.endswith(".kext") or "/" in bp:
+            continue
+        bundle = path.parent / "Kexts" / bp
+        info = read_plist(bundle / "Contents/Info.plist")
+        bid = info.get("CFBundleIdentifier", "")
+        if not re.search(r"itlwm|IO80211|IOSkywalk", bp + " " + bid, re.I):
+            continue
+        print(bp, bid, info.get("AirportItlwmBuild", ""), "Enabled", entry.get("Enabled"),
+              "Arch", entry.get("Arch"), "Min", entry.get("MinKernel"), "Max", entry.get("MaxKernel"))
+        print("PlistPath OK", entry.get("PlistPath") == "Contents/Info.plist" and bool(info),
+              "ExecutablePath OK", entry.get("ExecutablePath") == "Contents/MacOS/" + info.get("CFBundleExecutable", "")
+              and (bundle / entry["ExecutablePath"]).is_file())
+        for personality in info.get("IOKitPersonalities", {}).values():
+            if "IOPCIMatch" in personality:
+                print("IOPCIMatch", personality["IOPCIMatch"])
+    for entry in cfg.get("Kernel", {}).get("Block", []):
+        if entry.get("Enabled") and re.search(r"itlwm|IO80211|IOSkywalk", entry.get("Identifier", ""), re.I):
+            print("Kernel/Block", entry["Identifier"], entry.get("MinKernel"), entry.get("MaxKernel"))
+    for slot, props in cfg.get("DeviceProperties", {}).get("Add", {}).items():
+        for key in ("vendor-id", "device-id", "class-code"):
+            if isinstance(props.get(key), bytes):
+                print(slot, key, props[key].hex())
+PY
 fi
 
 bounded deadline 8 /usr/sbin/system_profiler -timeout 6 -detailLevel basic SPAudioDataType > "$work/audio-devices.txt" 2>&1
