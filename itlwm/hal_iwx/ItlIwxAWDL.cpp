@@ -4323,8 +4323,6 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
  */
 static constexpr uint64_t kCoexRewidthWindowUs = 4000000ULL;
 static constexpr uint8_t kCoexRewidthRetries = 2;
-/* Let a burst end before handing the link back, so the next burst does not rebuild it again. */
-static constexpr uint64_t kCoexResumeGapUs = 5000000ULL;
 
 static bool
 iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc)
@@ -4365,8 +4363,8 @@ iwx_awdl_sta_coex_task(void *arg)
 
     const int link = sc->sc_mld_primary_link;
     if (sc->sc_mld_active_links != (1U << link) ||
-        (want && (!iwx_awdl_sta_authorized(*ic) || !iwx_awdl_listener_is_up(sc) ||
-                  !sc->sc_listener_ibss)))
+        (want && (!ic->ic_awdl_airdrop_active || !iwx_awdl_sta_authorized(*ic) ||
+                  !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss)))
         return;
     if (!that->iwx_nic_lock(sc))
         return;
@@ -4435,9 +4433,11 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     }
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    // RUN precedes 802.1X authorization. Pausing STA dequeue also blocks EAPOL.
+    // Background AWDL unicast, BA negotiation and LLW need radio time too,
+    // but only a live AirDrop session may stop STA dequeue (including EAPOL).
     const bool dedicated = sc->sc_use_mld_api &&
         sc->sc_awdl_coex_mode == kItlAWDLCoexDedicated &&
+        sc->sc_ic.ic_awdl_airdrop_active &&
         iwx_awdl_sta_authorized(sc->sc_ic) &&
         sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
     const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;

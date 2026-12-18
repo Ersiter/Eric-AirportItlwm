@@ -232,6 +232,10 @@ private:
     static ItlAWDL::PeerScheduleView toScheduleView(const PeerSchedule &peer);
     static bool peerScheduleFresh(const PeerSchedule &peer, uint64_t us);
     PeerSchedule &peerRecord(const uint8_t *address);
+    enum : uint8_t { kAirDropLocal = 1, kAirDropRemote = 2, kAirDropData = 4 };
+    static bool airDropDataActive(const PeerSchedule &peer, uint64_t now);
+    void noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs,
+                                 size_t length, uint8_t role);
     const PeerSchedule *findPeerSchedule(const uint8_t *address, uint64_t us) const;
     uint8_t observedPeerChannel(uint64_t now, const uint8_t *address = nullptr) const;
     uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
@@ -277,8 +281,7 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
-    void notePeerDataRx(const uint8_t *address, uint64_t now, uint8_t channel = 0);
-    void notePeerDataTx(const uint8_t *address, uint64_t now);
+    void notePeerData(const uint8_t *address, uint64_t now, bool received, uint8_t channel = 0);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
     uint32_t fEncryptionType;
@@ -311,6 +314,7 @@ private:
     struct PeerSchedule {
         ether_addr mac;
         uint8_t socialMap;
+        uint8_t airDropRoles;
         uint64_t seenUs;
         uint64_t observedUs;
         uint64_t cacheDataUs, cacheAskedUs;

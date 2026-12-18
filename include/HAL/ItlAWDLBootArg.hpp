@@ -76,11 +76,13 @@ inline bool itlAWDL149AllowedFlag()
     return PE_parse_boot_argn("-itlawdl149ok", &value, sizeof(value));
 }
 
-// Share airtime by default. Dedicated mode may suspend a single BE station link.
+// Share airtime by default. Only an AirDrop transfer can borrow a single BE link.
 enum : uint32_t {
     kItlAWDLCoexTimeShare = 0,
     kItlAWDLCoexDedicated = 1,
 };
+
+static constexpr uint64_t kCoexResumeGapUs = 5000000ULL;
 
 inline uint32_t itlAWDLCoexMode()
 {

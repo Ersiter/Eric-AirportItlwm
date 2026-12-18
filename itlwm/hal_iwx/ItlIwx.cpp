@@ -17175,6 +17175,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     ic->ic_awdl_transfer_busy = false;
+    ic->ic_awdl_airdrop_active = false;
     ic->ic_awdl_tx_pending = 0;
     sc->sc_awdl_discovery_stage = 0;
     sc->sc_awdl_legacy_protection = false;
