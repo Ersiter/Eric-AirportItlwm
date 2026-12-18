@@ -1841,9 +1841,10 @@ if [ "$focus" != bluetooth ] && { [ -z "$wifi_interfaces" ] ||
     bounded deadline 15 /usr/bin/log show --last boot --info --debug --style compact --predicate "$load_predicate" > "$work/kext-load.txt" 2>&1
     /usr/sbin/ioreg -p IOService -r -c IOPCIEDeviceWrapper -d 2 -w 0 > "$work/wifi-binding.txt" 2>&1
     # Class-code overrides can hide the controller from the normal 0280 filter.
-    bounded deadline 10 /usr/bin/python3 - >> "$work/wifi-binding.txt" <<'PY'
+    bounded deadline 10 /usr/bin/python3 -u - >> "$work/wifi-binding.txt" 2>&1 <<'PY'
 import plistlib, re, subprocess
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 def number(value):
     return int.from_bytes(value, "little") if isinstance(value, bytes) else value
@@ -1861,12 +1862,21 @@ def pci_nodes(node, path):
             code = f"{cls:06x}" if isinstance(cls, int) else "unknown"
             print(path, node.get("IOObjectClass", ""), f"{vendor:04x}:{device:04x}",
                   "class=" + code, *ids)
+    elif re.fullmatch(r"RP[0-9]{2}|PXSX", name):
+        print(path, node.get("IOObjectClass", ""), "no PCI identity")
     for child in node.get("IORegistryEntryChildren", []):
         pci_nodes(child, path)
 
 print("[IODeviceTree PCI identities, independent of class code]")
-tree = subprocess.check_output(["/usr/sbin/ioreg", "-a", "-p", "IODeviceTree", "-l"])
-pci_nodes(plistlib.loads(tree), "")
+try:
+    tree = subprocess.check_output(["/usr/sbin/ioreg", "-a", "-p", "IODeviceTree", "-l"], timeout=5)
+    # ioreg can emit boot-args with literal control bytes forbidden in XML 1.0.
+    tree, count = re.subn(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"?", tree)
+    if count:
+        print("Invalid XML control bytes in ioreg output:", count)
+    pci_nodes(plistlib.loads(tree), "")
+except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError) as error:
+    print("IODeviceTree unavailable:", type(error).__name__)
 
 def read_plist(path):
     try:
@@ -1883,6 +1893,10 @@ print("[Mounted OpenCore candidates, boot source unverified]", len(configs))
 for index, path in enumerate(configs, 1):
     cfg = read_plist(path)
     print("Candidate", index, "readable=" + str(bool(cfg)))
+    for entry in cfg.get("ACPI", {}).get("Add", []):
+        name = entry.get("Path", "")
+        if re.search(r"network|wlan|wi-?fi|airport", name, re.I):
+            print("ACPI/Add", name, "Enabled", entry.get("Enabled"))
     entries = cfg.get("Kernel", {}).get("Add", [])
     listed = {entry.get("BundlePath") for entry in entries}
     for bundle in (path.parent / "Kexts").glob("AirportItlwm*.kext"):
