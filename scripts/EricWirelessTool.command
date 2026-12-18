@@ -330,20 +330,29 @@ def download_file(url, dst, label):
     print(f"  {C_ERR}[ERR]{C_RST}  Download or ZIP check failed for {label}")
     return False
 
+def find_kext(directory, kext_name):
+    names = [kext_name]
+    # The FIX31 archives use platform-specific bundle names.
+    platform = {"15": "Sequoia", "26": "Tahoe"}.get(os_major)
+    if kext_name == "AirportItlwm.kext" and platform:
+        names.append(f"AirportItlwm-{platform}-BE200.kext")
+    for name in names:
+        path = os.path.join(directory, name)
+        if os.path.isfile(os.path.join(path, "Contents", "Info.plist")):
+            return path
+    return None
+
 def extract_kext_from_zip(zip_path, kext_name, tmp_root):
     stage = tempfile.mkdtemp(dir=tmp_root)
     subprocess.run(["/usr/bin/ditto", "-xk", zip_path, stage], check=True)
-    for root, dirs, _files in os.walk(stage):
-        for d in dirs:
-            if d == kext_name and os.path.isfile(os.path.join(root, d, "Contents", "Info.plist")):
-                return os.path.join(root, d)
+    for root, dirs, files in os.walk(stage):
+        candidate = find_kext(root, kext_name)
+        if candidate:
+            return candidate
     return None
 
 def find_local_kext(kext_name):
-    cand = os.path.join(base_dir, kext_name)
-    if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "Contents", "Info.plist")):
-        return cand
-    return None
+    return find_kext(base_dir, kext_name)
 
 # 1. Check versions against GitHub Releases
 items = [
@@ -621,11 +630,14 @@ def inspect_efi_kext(role_k, rel_bp):
         return info
     bid = str(ipd.get("CFBundleIdentifier", "") or "")
     exp_bid = EXPECTED_BUNDLE_IDS.get(role_k, "")
-    if exp_bid and bid and bid != exp_bid:
+    if exp_bid and bid != exp_bid and (bid or role_k == "AirportItlwm.kext"):
         info["problem"] = f"wrong bundle ID ({bid})"
         return info
     info["ver"] = str(ipd.get("CFBundleShortVersionString") or ipd.get("CFBundleVersion") or "")
     ce = str(ipd.get("CFBundleExecutable", "") or "")
+    if role_k == "AirportItlwm.kext" and not ce:
+        info["problem"] = "missing AirportItlwm executable name"
+        return info
     if ce:
         exe_rel = f"Contents/MacOS/{ce}"
         exe_path = os.path.join(kdir, exe_rel)
@@ -998,6 +1010,11 @@ try:
             print(f"  {C_ERR}[ERR]{C_RST} {k} not found inside {chosen[0]['name']}")
             sys.exit(1)
         staged[k] = extracted
+
+    if "AirportItlwm.kext" in staged:
+        wifi = inspect_efi_kext("AirportItlwm.kext", staged["AirportItlwm.kext"])
+        if not wifi["valid"]:
+            sys.exit(f"  [ERR] Invalid AirportItlwm source: {wifi['problem']}. EFI untouched.")
 
     # 8. Backup config.plist first
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
