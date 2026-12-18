@@ -155,6 +155,7 @@ static bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
 static bool iwx_valid_mcc(const char *mcc);
 static bool iwx_resolved_mcc(const char *mcc);
 static void iwx_setkey_queue_reset(struct iwx_softc *sc);
+static void iwx_publish_tx_state(struct iwx_softc *sc);
 
 #define super ItlHalService
 OSDefineMetaClassAndStructors(ItlIwx, ItlHalService)
@@ -17310,7 +17311,6 @@ iwx_watchdog(struct _ifnet *ifp)
     that->getMainCommandGate()->runAction(
         [](OSObject *, void *arg, void *timedOutPtr, void *, void *) -> IOReturn {
             auto *sc = static_cast<struct iwx_softc *>(arg);
-            auto *that = container_of(sc, ItlIwx, com);
             auto *ifp = &sc->sc_ic.ic_if;
             auto *timedOut = static_cast<bool *>(timedOutPtr);
             if (sc->sc_flags & IWX_FLAG_SHUTDOWN)
@@ -17328,6 +17328,17 @@ iwx_watchdog(struct _ifnet *ifp)
 #ifdef AIRPORT_WCL
                     iwx_record_diagnostic(sc, "tx-queue-timeout", __FUNCTION__, __LINE__,
                         ETIMEDOUT, 0, -1, -1, nullptr, qid);
+                    // A watchdog expiry is not a firmware error interrupt. Retain
+                    // the stalled ring across recovery without tripping AWDL HE.
+                    const auto &ring = sc->txq[qid];
+                    char timeout[192];
+                    snprintf(timeout, sizeof(timeout),
+                        "uptime_us=%llu gen=%d qid=%d queued=%d tail=%d cur=%d awdl=%d paused=%d suspended=%d",
+                        iwx_uptime_us(), sc->sc_generation, qid, ring.queued, ring.tail, ring.cur,
+                        iwx_awdl_tx_queue(sc, qid), sc->sc_awdl_sta_data_paused,
+                        sc->sc_ic.ic_awdl_sta_link_suspended);
+                    sc->sc_pcitag->setProperty("AirportItlwm-TxQueueTimeout", timeout);
+                    iwx_publish_tx_state(sc);
 #endif
 #ifdef IWX_DEBUG
                     XYLog("driver status:\n");
@@ -17340,7 +17351,6 @@ iwx_watchdog(struct _ifnet *ifp)
                     XYLog("  rx ring: cur=%d\n", sc->rxq.cur);
                     XYLog("  802.11 state %s\n",
                           ieee80211_state_name[sc->sc_ic.ic_state]);
-                    that->iwx_nic_error(sc);
 #endif
                     if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
                         iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
@@ -17573,8 +17583,12 @@ iwx_nic_umac_error(struct iwx_softc *sc)
         return;
     }
 
-    if (!table.valid)
+    if (!table.valid) {
+#ifdef AIRPORT_WCL
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorUm", "no-errlog");
+#endif
         return;
+    }
 
     if (ERROR_START_OFFSET <= table.valid * ERROR_ELEM_SIZE) {
         XYLogE("%s: Start UMAC Error Log Dump:\n", DEVNAME(sc));
@@ -17612,7 +17626,7 @@ iwx_nic_umac_error(struct iwx_softc *sc)
         table.stack_pointer, table.nic_isr_pref, table.umac_major,
         table.umac_minor);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorUm", error_umac);
-    if (!sc->sc_pcitag->getProperty("AirportItlwm-FirmwareErrorFirstUm"))
+    if (sc->sc_fw_error_count == 1)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstUm", error_umac);
 #endif
 }
@@ -17754,12 +17768,14 @@ iwx_nic_error(struct iwx_softc *sc)
     }
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorCount",
         ++sc->sc_fw_error_count, 32);
-    char error_driver[96];
+    char error_driver[128];
     snprintf(error_driver, sizeof(error_driver),
-        "flags=0x%x state=%d ifflags=0x%x gen=%d",
+        "flags=0x%x state=%d ifflags=0x%x gen=%d uptime_us=%llu",
         (unsigned)sc->sc_flags, sc->sc_ic.ic_state,
-        (unsigned)sc->sc_ic.ic_if.if_flags, sc->sc_generation);
+        (unsigned)sc->sc_ic.ic_if.if_flags, sc->sc_generation, iwx_uptime_us());
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorDriver", error_driver);
+    if (!sc->sc_uc.uc_umac_error_event_table)
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorUm", "no-table");
     iwx_publish_tx_state(sc);
     if (sc->sc_fw_error_count == 1) {
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstDriver", error_driver);
@@ -17866,7 +17882,7 @@ iwx_nic_error(struct iwx_softc *sc)
         table.isr4, table.fw_rev_type, table.major, table.minor,
         table.hw_ver, table.brd_ver);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorLmac", error_lmac);
-    if (!sc->sc_pcitag->getProperty("AirportItlwm-FirmwareErrorFirstLmac"))
+    if (sc->sc_fw_error_count == 1)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstLmac", error_lmac);
 #endif
 
