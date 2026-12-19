@@ -115,10 +115,10 @@ PY
     return "$rc"
 }
 
-detect_airportitlwm_fix() {
+detect_airportitlwm_build() {
     local cls out
     for cls in AirportItlwmSkywalkInterface IO80211Interface AirportItlwm; do
-        out="$(/usr/sbin/ioreg -rc "$cls" -d 1 -w 0 2>/dev/null | /usr/bin/sed -n 's/.*"IO80211DriverVersion" = "[^"]*\(FIX[0-9][0-9]*_[0-9][0-9]*\).*/\1/p' | /usr/bin/head -n 1)"
+        out="$(/usr/sbin/ioreg -rc "$cls" -d 1 -w 0 2>/dev/null | /usr/bin/sed -En 's/.*"IO80211DriverVersion" = "[^"]*_(FIX[0-9]+[-_][0-9]{8}|[0-9]{8}-[[:xdigit:]]{7,40}).*/\1/p' | /usr/bin/head -n 1)"
         if [ -n "$out" ]; then
             printf '%s\n' "$out"
             return 0
@@ -165,7 +165,7 @@ masked_intel_wifi() {
 }
 
 run_health_check() {
-    local kexts boot_args bt_info wifi_info root_props drv_fix masked_wifi dev path
+    local kexts boot_args bt_info wifi_info root_props drv_build masked_wifi dev path
     local ok="${C_PRI}[OK]${C_RST}" warn="${C_WRN}[WARN]${C_RST}" bad="${C_ERR}[CONFLICT]${C_RST}" info="${C_INF}[INFO]${C_RST}"
     health_issues=0
 
@@ -226,12 +226,12 @@ run_health_check() {
 
     ui_section "Loaded Kexts & Conflicts"
     kexts="$(/usr/sbin/kextstat 2>/dev/null)"
-    drv_fix="$(detect_airportitlwm_fix)"
+    drv_build="$(detect_airportitlwm_build)"
     for entry in "as.vit9696.Lilu:Lilu" "com.zxystd.AirportItlwm:AirportItlwm" "com.zxystd.IntelBluetoothFirmware:IntelBluetoothFirmware" "as.acidanthera.BlueToolFixup:BlueToolFixup"; do
         local bid="${entry%%:*}" label="${entry##*:}" ver extra=""
         ver="$(printf '%s\n' "$kexts" | /usr/bin/awk -v id="$bid" '$6 == id { gsub(/[()]/, "", $7); print $7; exit }')"
-        if [ "$label" = "AirportItlwm" ] && [ -n "$drv_fix" ]; then
-            extra=" ${C_DIM}(${drv_fix})${C_RST}"
+        if [ "$label" = "AirportItlwm" ] && [ -n "$drv_build" ]; then
+            extra=" ${C_DIM}(${drv_build})${C_RST}"
         fi
         if [ -n "$ver" ]; then
             printf '  %s %-24s v%s%s\n' "$ok" "$label" "$ver" "$extra"
@@ -281,19 +281,19 @@ run_efi_installer() {
         printf '  %s[ERR]%s %s is not writable. Move this command to a writable folder first.\n' "$C_ERR" "$C_RST" "$base"
         return 1
     fi
-    local kexts wifi_ver wifi_fix bt_ver outdir py_rc=0
+    local kexts wifi_ver wifi_build bt_ver outdir py_rc=0
     kexts="$(/usr/sbin/kextstat 2>/dev/null)"
     wifi_ver="$(printf '%s\n' "$kexts" | /usr/bin/awk '$6 == "com.zxystd.AirportItlwm" { gsub(/[()]/, "", $7); print $7; exit }')"
-    wifi_fix="$(detect_airportitlwm_fix)"
+    wifi_build="$(detect_airportitlwm_build)"
     bt_ver="$(printf '%s\n' "$kexts" | /usr/bin/awk '$6 == "as.acidanthera.BlueToolFixup" { gsub(/[()]/, "", $7); print $7; exit }')"
     outdir="$base/EricWireless-Downloads"
 
     printf '  %sChecking installed kexts against GitHub Releases ...%s\n\n' "$C_DIM" "$C_RST"
     C_RST="$C_RST" C_BOLD="$C_BOLD" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" C_ERR="$C_ERR" \
-    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" "$(masked_intel_wifi)" 3<&0 <<'PY'
+    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_build" "$bt_ver" "$(masked_intel_wifi)" 3<&0 <<'PY'
 import datetime, glob, json, os, plistlib, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
-os_major, os_ver, boot_build, base_dir, outdir, wifi_ver, wifi_fix, bt_ver = sys.argv[1:9]
+os_major, os_ver, boot_build, base_dir, outdir, wifi_ver, wifi_build, bt_ver = sys.argv[1:9]
 C_RST  = os.environ.get("C_RST", "")
 C_BOLD = os.environ.get("C_BOLD", "")
 C_DIM  = os.environ.get("C_DIM", "")
@@ -332,30 +332,51 @@ def fetch_latest(owner_repo):
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode())
 
-def parse_fix(s):
-    m = re.search(r"FIX(\d+)(?:[-_](\d{8}))?", s or "", re.I)
-    return (int(m.group(1)), int(m.group(2) or 0)) if m else None
+BUILD_PATTERN = re.compile(rb"(?<![a-z0-9])(?:FIX[0-9]+(?:[-_][0-9]{8})?|[0-9]{8}-[a-f0-9]{7,40})(?![a-z0-9])", re.I)
+
+def parse_build(value):
+    m = BUILD_PATTERN.search(value.encode())
+    if not m:
+        return None
+    marker = m[0].decode().lower().replace("_", "-")
+    first, _, second = marker.partition("-")
+    if first.startswith("fix"):
+        return second, int(first[3:]), ""
+    return first, None, second
+
+def show_version(version, build):
+    return f"{version} ({build})" if build else version or "not loaded"
 
 def parse_semver(s):
     m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", s or "")
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
 
-def compare_versions(local_ver, local_fix, remote_tag):
-    if not local_ver and not local_fix:
+def compare_versions(local_ver, local_build, remote_tag):
+    if not local_ver and not local_build:
         return "INSTALL", True
-    lf, rf = parse_fix(local_fix), parse_fix(remote_tag)
-    if lf and rf:
-        if lf == rf:
+    local, remote = parse_build(local_build), parse_build(remote_tag)
+    if local and remote:
+        ld, lf, lc = local
+        rd, rf, rc = remote
+        if lf is not None and rf is not None:
+            if lf != rf:
+                return ("LOCAL NEWER", False) if lf > rf else ("UPDATE", True)
+            if not ld or not rd or ld == rd:
+                return "UP TO DATE", False
+        elif lc and rc and (lc.startswith(rc) or rc.startswith(lc)):
             return "UP TO DATE", False
-        return ("LOCAL NEWER", False) if lf > rf else ("UPDATE", True)
+        # Commit prefixes identify a build but have no chronological order.
+        if ld and rd and ld != rd:
+            return ("LOCAL NEWER", False) if ld > rd else ("UPDATE", True)
+        return "CHECK MANUALLY", False
+    if remote:
+        return "CHECK MANUALLY", False
     ls, rs = parse_semver(local_ver), parse_semver(remote_tag)
     if ls and rs:
         if ls == rs:
             return "UP TO DATE", False
         return ("LOCAL NEWER", False) if ls > rs else ("UPDATE", True)
-    if local_ver and rf and not lf:
-        return "UPDATE", True
-    return "INSTALL", True
+    return "CHECK MANUALLY", False
 
 def download_file(url, dst, label):
     print(f"  {C_INF}[GET]{C_RST}  {label} ...")
@@ -391,7 +412,7 @@ def find_local_kext(kext_name):
 
 # 1. Check versions against GitHub Releases
 items = [
-    ("AirportItlwm",  "Ersiter/Eric-AirportItlwm",  wifi_ver, wifi_fix, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
+    ("AirportItlwm",  "Ersiter/Eric-AirportItlwm",  wifi_ver, wifi_build, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
     ("BlueToolFixup", "Ersiter/Eric-BlueToolFixup", bt_ver,   "",       rf"^BlueToolFixup-.*-{{flavor}}\.zip$"),
 ]
 
@@ -402,8 +423,8 @@ wifi_os_unsupported = False
 print(f"  {C_BOLD}{'Kext':<15} {'Local':<21}    {'Latest':<16} {'Status'}{C_RST}")
 print(f"  {C_INF}{'-' * 68}{C_RST}")
 
-for label, repo, lver, lfix, pat in items:
-    local_disp = (f"{lver} ({lfix.split('_')[0]})" if lfix else lver) if (lver or lfix) else "not loaded"
+for label, repo, lver, lbuild, pat in items:
+    local_disp = show_version(lver, lbuild)
     try:
         rel = fetch_latest(repo)
     except Exception as e:
@@ -411,7 +432,7 @@ for label, repo, lver, lfix, pat in items:
         continue
     releases[label] = (rel, pat)
     tag = rel.get("tag_name", "?")
-    status, need = compare_versions(lver, lfix, tag)
+    status, need = compare_versions(lver, lbuild, tag)
     if label == "AirportItlwm":
         assets = rel.get("assets", [])
         if not any(re.search(rf"macOS{os_major}\b", a["name"], re.I) for a in assets):
@@ -421,6 +442,8 @@ for label, repo, lver, lfix, pat in items:
     need_map[label] = need
     if status in ("UP TO DATE", "LOCAL NEWER"):
         badge = f"{C_PRI}[{status}]{C_RST} {C_DIM}skip{C_RST}"
+    elif status == "CHECK MANUALLY":
+        badge = f"{C_WRN}[{status}]{C_RST} {C_DIM}skip{C_RST}"
     elif status == "NEW MACOS":
         badge = f"{C_WRN}[NO BUILD YET]{C_RST} {C_DIM}macOS {os_major}{C_RST}"
     else:
@@ -447,7 +470,7 @@ install_to_efi = (mode == "1")
 if not install_to_efi:
     to_dl = [k for k in ("AirportItlwm", "BlueToolFixup") if need_map.get(k)]
     if not to_dl:
-        print(f"\n  {C_PRI}[OK]{C_RST} Installed kexts are already up to date — nothing to download.")
+        print(f"\n  {C_PRI}[OK]{C_RST} No automatic downloads selected.")
         ans = prompt_line(f"  {C_INF}Force download anyway? [y/N]:{C_RST} ").lower()
         if ans not in ("y", "yes"):
             sys.exit(0)
@@ -644,7 +667,7 @@ def inspect_efi_kext(role_k, rel_bp):
         "exists": False,
         "valid": False,
         "ver": "",
-        "fix": "",
+        "build": "",
         "exe_rel": "",
         "problem": "",
         "bp": rel_bp,
@@ -691,9 +714,10 @@ def inspect_efi_kext(role_k, rel_bp):
                     return info
                 if role_k == "AirportItlwm.kext":
                     blob = head + f.read()
-                    m_fix = re.search(rb"FIX(\d+)[_-](\d{8})", blob)
-                    if m_fix:
-                        info["fix"] = f"FIX{m_fix.group(1).decode()}_{m_fix.group(2).decode()}"
+                    marker = str(ipd.get("AirportItlwmBuild", "")).lstrip("_").encode()
+                    match = BUILD_PATTERN.fullmatch(marker) or BUILD_PATTERN.search(blob)
+                    if match:
+                        info["build"] = match[0].decode()
                     m_os = re.search(rb"within macOS (\d+) required", blob)
                     if m_os and m_os.group(1).decode() != str(os_major):
                         info["problem"] = f"wrong macOS build (for macOS {m_os.group(1).decode()}, running {os_major})"
@@ -808,18 +832,25 @@ for k in REQUIRED:
             bad_exec_in_cfg.append(bp)
 
 # Compare on-disk wireless kexts against GitHub Releases (do not blindly assume "not loaded" == missing!)
+adjacent_wifi = find_local_kext("AirportItlwm.kext")
 disk_update_status = {}
 for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", "AirportItlwm")):
     di = disk_info[k]
     if not di["valid"]:
         disk_update_status[k] = ("MUST_INSTALL", di["problem"])
+    elif k == "AirportItlwm.kext" and adjacent_wifi:
+        # Staging prefers the adjacent bundle. Compare that same file for the plan.
+        adjacent = inspect_efi_kext(k, adjacent_wifi)
+        candidate = adjacent["build"] or "unknown build"
+        status, _ = compare_versions(di["ver"], di["build"], candidate)
+        disk_update_status[k] = (status if adjacent["valid"] else "CHECK MANUALLY", candidate)
     elif label in releases:
         rel, _pat = releases[label]
         tag = rel.get("tag_name", "?")
         if k == "AirportItlwm.kext" and wifi_os_unsupported:
             disk_update_status[k] = ("NEW_MACOS", tag)
         else:
-            st, need = compare_versions(di["ver"], di["fix"], tag)
+            st, need = compare_versions(di["ver"], di["build"], tag)
             disk_update_status[k] = (st, tag)
     else:
         disk_update_status[k] = ("OK_OFFLINE", "")
@@ -844,7 +875,7 @@ for k in REQUIRED:
     elif not di["valid"]:
         d_col = "invalid"
     else:
-        d_col = f"{di['ver']} ({di['fix'].split('_')[0]})" if di["fix"] else (di["ver"] or "present")
+        d_col = show_version(di["ver"] or "present", di["build"])
     if k not in resolved_entry:
         c_col = "missing"
     elif not resolved_entry[k].get("Enabled", False):
@@ -858,7 +889,9 @@ for k in REQUIRED:
         st_col = f"{C_ERR}[{di['problem']}]{C_RST}"
     elif k in disk_update_status:
         st, tag = disk_update_status[k]
-        if st in ("UP TO DATE", "LOCAL NEWER", "OK_OFFLINE", "NEW_MACOS"):
+        if st == "CHECK MANUALLY":
+            st_col = f"{C_WRN}[{st}]{C_RST} {tag}"
+        elif st in ("UP TO DATE", "LOCAL NEWER", "OK_OFFLINE", "NEW_MACOS"):
             if c_col != "Enabled":
                 st_col = f"{C_WRN}[{st}]{C_RST} {C_INF}will enable{C_RST}"
             else:
@@ -896,15 +929,16 @@ must_install = []
 optional_updates = []
 for k in REQUIRED:
     if not disk_info[k]["valid"]:
-        if k == "AirportItlwm.kext" and wifi_os_unsupported and not find_local_kext(k):
+        if k == "AirportItlwm.kext" and wifi_os_unsupported and not adjacent_wifi:
             continue
         must_install.append(k)
     elif k in ("BlueToolFixup.kext", "AirportItlwm.kext"):
-        st, _tag = disk_update_status[k]
-        if st in ("UPDATE", "INSTALL") or find_local_kext(k):
-            if k == "AirportItlwm.kext" and wifi_os_unsupported and not find_local_kext(k):
-                continue
+        st, tag = disk_update_status[k]
+        if st in ("UPDATE", "INSTALL") or (k == "BlueToolFixup.kext" and find_local_kext(k)):
             optional_updates.append(k)
+        elif k == "AirportItlwm.kext" and st == "CHECK MANUALLY" and adjacent_wifi and adjacent["valid"]:
+            if prompt_line(f"  Cannot order these builds. Replace with adjacent {tag}? [y/N]: ").lower() in ("y", "yes"):
+                optional_updates.append(k)
 
 def matches_network_mask(entry, path):
     name = entry.get("Path", "")
@@ -961,12 +995,12 @@ elif not must_install and optional_updates and has_cfg_fixes:
 elif not must_install and optional_updates and not has_cfg_fixes:
     to_install.extend(optional_updates)
 elif not must_install and not optional_updates and has_cfg_fixes:
-    print(f"\n  {C_PRI}[OK]{C_RST} All on-disk kexts are valid & up to date — only config.plist needs repair (no download needed).")
+    print(f"\n  {C_PRI}[OK]{C_RST} Only config.plist repair selected (no download needed).")
 elif not must_install and not optional_updates and not has_cfg_fixes:
     print(f"\n  {C_PRI}[OK]{C_RST} Core kexts, config, order, and conflict checks all look good.")
-    ans = prompt_line(f"  {C_INF}Re-download & replace AirportItlwm / BlueToolFixup anyway? [y/N]:{C_RST} ").lower()
+    ans = prompt_line(f"  {C_INF}Force replacement of wireless kexts (may downgrade)? [y/N]:{C_RST} ").lower()
     if ans in ("y", "yes"):
-        if not wifi_os_unsupported:
+        if not wifi_os_unsupported or adjacent_wifi:
             to_install.append("AirportItlwm.kext")
         to_install.append("BlueToolFixup.kext")
 
