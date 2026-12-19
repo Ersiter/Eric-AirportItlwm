@@ -742,10 +742,9 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
             const uint8_t *body = mtod(m, const uint8_t *) + awdl_hdrlen;
             if (body[0] == IEEE80211_CATEG_BA && body[1] == IEEE80211_ACTION_DELBA) {
                 uint16_t params = body[2] | ((uint16_t)body[3] << 8);
-                if (params & 0x0800) {
-                    if (ic->ic_awdl_rx_ba)
-                        (*ic->ic_awdl_rx_ba)(ic, wh->i_addr2, (params >> 12) & 0xf, 0, 0, 0, NULL, 0);
-                }
+                if (params & 0x0800)
+                    (*ic->ic_awdl_rx_ba)(ic, wh->i_addr2, (params >> 12) & 0xf,
+                        0, 0, 0, NULL, awdl_chan);
                 goto out;
             }
             if (mbuf_len(m) >= awdl_hdrlen + 9 &&

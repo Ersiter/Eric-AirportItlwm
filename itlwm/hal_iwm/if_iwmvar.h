@@ -792,11 +792,9 @@ struct iwm_softc {
     struct task sc_scan_abort_task;
     bool sc_awdl_stopping;
     bool sc_awdl_setting_up;
-    uint8_t sc_awdl_ba_peer[ETHER_ADDR_LEN];
-    uint8_t sc_awdl_ba_reply[40];
-    uint16_t sc_awdl_ba_ssn, sc_awdl_ba_win;
+    struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWM_MAX_TID_COUNT];
     uint16_t sc_awdl_ba_stop_tids;
-    uint8_t sc_awdl_ba_tid, sc_awdl_ba_chan, sc_awdl_ba_pending;
+    uint8_t sc_awdl_ba_pending;
 
 	struct iwm_notif_statistics sc_stats;
 	int sc_noise;

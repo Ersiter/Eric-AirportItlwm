@@ -440,6 +440,14 @@ struct ieee80211_mld_link_info {
 
 #define IEEE80211_AWDL_DEFAULT_SYNC_PERIOD_TU 110
 
+struct ieee80211_awdl_ba_request {
+    uint32_t revision;
+    uint16_t ssn, winsize;
+    uint8_t peer[IEEE80211_ADDR_LEN];
+    uint8_t chan, start;
+    uint8_t reply[sizeof(struct ieee80211_frame) + 9];
+};
+
 /*
  * The first frames the driver hands the firmware for AWDL, and every listener bring-up or refusal, kept so a report can
  * show what was sent (the iPhone listing the Mac depends on the advertisement's bytes and on the listener's channel)

@@ -1262,16 +1262,11 @@ struct iwx_softc {
 	uint64_t sc_awdl_peer_rate_retry_us;
 	uint16_t sc_awdl_peer_tx_seq;
 	uint16_t sc_awdl_peer_llw_tx_seq;
-	uint8_t sc_awdl_ba_pending;
-	uint8_t sc_awdl_ba_tid;
-	uint8_t sc_awdl_ba_start;
-	uint16_t sc_awdl_ba_ssn;
-	uint16_t sc_awdl_ba_winsize;
-	uint8_t sc_awdl_ba_peer[IEEE80211_ADDR_LEN];
-	int sc_awdl_ba_error;
-	uint8_t sc_awdl_ba_reply[sizeof(struct ieee80211_frame) + 9];
-	uint8_t sc_awdl_ba_reply_pending;
-	uint8_t sc_awdl_ba_reply_chan;
+    /* One bit per (TID, peer), with the primary peer first in each TID. */
+    struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWX_MAX_TID_COUNT * (1 + nitems(sc_awdl_secondary))];
+    uint32_t sc_awdl_ba_pending;
+    uint32_t sc_awdl_ba_reply_pending;
+    int sc_awdl_ba_error;
 	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 54 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;
 	uint8_t sc_listener_tries;

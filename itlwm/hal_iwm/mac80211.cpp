@@ -2817,22 +2817,25 @@ iwm_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
      * arrives through that same path: the work goes to a task and net80211 is told that the ADDBA response will
      * follow (EAGAIN), as iwx does.
      */
+    const uint8_t bit = 1U << tid;
+    auto &request = sc->sc_awdl_ba_requests[tid];
     if (start) {
         if (!reply)
             return EINVAL;
-        if (sc->sc_awdl_ba_pending)
+        if (sc->sc_awdl_ba_pending & bit)
             return EBUSY;
-        IEEE80211_ADDR_COPY(sc->sc_awdl_ba_peer, peer);
-        sc->sc_awdl_ba_tid = tid;
-        sc->sc_awdl_ba_ssn = ssn;
-        sc->sc_awdl_ba_win = winsize;
-        sc->sc_awdl_ba_chan = chan;
-        memcpy(sc->sc_awdl_ba_reply, reply, sizeof(struct ieee80211_frame) + 9);
-        sc->sc_awdl_ba_pending = 1;
+        ++request.revision;
+        IEEE80211_ADDR_COPY(request.peer, peer);
+        request.ssn = ssn;
+        request.winsize = winsize;
+        request.chan = chan;
+        memcpy(request.reply, reply, sizeof(request.reply));
+        sc->sc_awdl_ba_pending |= bit;
         that->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
         return EAGAIN;
     }
-    sc->sc_awdl_ba_stop_tids |= 1U << tid;
+    sc->sc_awdl_ba_pending &= ~bit;
+    sc->sc_awdl_ba_stop_tids |= bit;
     that->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
     return 0;
 }
@@ -2884,7 +2887,7 @@ iwm_awdl_ba_task(void *arg)
     }
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = sc->sc_awdl_node;
-    const size_t replyLen = sizeof(struct ieee80211_frame) + 9;
+    const int generation = sc->sc_generation;
     int s = splnet();
 
     const uint16_t stops = sc->sc_awdl_ba_stop_tids;
@@ -2900,40 +2903,47 @@ iwm_awdl_ba_task(void *arg)
             continue;
         if (iwm_awdl_find_rxba(sc, tid)) {
             int stopErr = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+            if (generation != sc->sc_generation) {
+                splx(s);
+                return;
+            }
             if (stopErr)
                 XYLogE("%s: awdl ba_rx_stop tid=%u err=%d\n", __FUNCTION__, tid, stopErr);
         }
     }
-    if (sc->sc_awdl_ba_pending) {
-        uint8_t peer[ETHER_ADDR_LEN], reply[sizeof(sc->sc_awdl_ba_reply)];
-        const uint8_t tid = sc->sc_awdl_ba_tid, chan = sc->sc_awdl_ba_chan;
-        const uint16_t ssn = sc->sc_awdl_ba_ssn, win = sc->sc_awdl_ba_win;
+    for (int tid = IWM_MAX_TID_COUNT - 1; tid >= 0; --tid) {
+        const uint8_t bit = 1U << tid;
+        if (!(sc->sc_awdl_ba_pending & bit) || (sc->sc_awdl_ba_stop_tids & bit))
+            continue;
+        auto request = sc->sc_awdl_ba_requests[tid];
         int err = ENOTSUP;
-
-        IEEE80211_ADDR_COPY(peer, sc->sc_awdl_ba_peer);
-        memcpy(reply, sc->sc_awdl_ba_reply, sizeof(reply));
         if (sc->sc_awdl_listener_active && sc->sc_awdl_peer_valid &&
-            IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr) && chan == sc->sc_awdl_listener_chan) {
-            err = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, ssn, win, 0, 1, 0);
+            IEEE80211_ADDR_EQ(request.peer, sc->sc_awdl_peer_addr) && request.chan == sc->sc_awdl_listener_chan) {
+            err = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, request.ssn, request.winsize, 0, 1, 0);
+            if (generation != sc->sc_generation)
+                break;
             if (!err) {
                 struct iwm_rxba_data *rxba = iwm_awdl_find_rxba(sc, tid);
                 if (rxba) {
-                    IEEE80211_ADDR_COPY(rxba->peer_addr, peer);
+                    IEEE80211_ADDR_COPY(rxba->peer_addr, request.peer);
                 } else {
                     int rbErr = that->iwm_sta_rx_agg(sc, &in->in_ni, tid, 0, 0, 0, 0, 0);
+                    if (generation != sc->sc_generation)
+                        break;
                     if (rbErr)
                         XYLogE("%s: awdl ba_rx rollback tid=%u err=%d\n", __FUNCTION__, tid, rbErr);
                     err = EIO;
                 }
             }
         }
+        if (!(sc->sc_awdl_ba_pending & bit) || request.revision != sc->sc_awdl_ba_requests[tid].revision)
+            continue;
+        sc->sc_awdl_ba_pending &= ~bit;
         if (err) {
-            reply[sizeof(struct ieee80211_frame) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
-            reply[sizeof(struct ieee80211_frame) + 4] = IEEE80211_STATUS_REFUSED >> 8;
+            request.reply[sizeof(struct ieee80211_frame) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
+            request.reply[sizeof(struct ieee80211_frame) + 4] = IEEE80211_STATUS_REFUSED >> 8;
         }
-        sc->sc_awdl_ba_pending = 0;
-        ic->ic_awdl_ba_req++;
-        if (iwm_awdl_tx(ic, chan, reply, replyLen) == 0)
+        if (iwm_awdl_tx(ic, request.chan, request.reply, sizeof(request.reply)) == 0)
             ic->ic_awdl_ba_resp_sent++;
         else
             ic->ic_awdl_ba_resp_err++;
