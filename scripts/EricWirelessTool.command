@@ -136,8 +136,36 @@ recommended_wifi_target() {
     esac
 }
 
+masked_intel_wifi() {
+    # DNET replaces PCI properties. In compatible, the subsystem ID precedes the device ID.
+    /usr/sbin/ioreg -p IODeviceTree -r -c IOPCIDevice -d 1 -lw0 2>/dev/null | /usr/bin/awk '
+        function emit() {
+            if (vendor && device && masked && id && path)
+                print id, path
+        }
+        /\+-o / { emit(); vendor=device=masked=0; id=path="" }
+        /"vendor-id" = <ffff0000>/ { vendor=1 }
+        /"device-id" = <ffff0000>/ { device=1 }
+        /"class-code" = <ffffffff>/ { masked=1 }
+        /"compatible" = / {
+            line=tolower($0)
+            if (match(line, /"pci8086,[0-9a-f]{1,4}","pciclass,0280[0-9a-f]{2}"/)) {
+                id=substr(line,RSTART+9,4)
+                sub(/".*/, "", id)
+            }
+        }
+        /"acpi-path" = "IOACPIPlane:\/_SB\// {
+            path=$NF
+            sub(/^"IOACPIPlane:\//, "", path)
+            gsub(/@[[:xdigit:],]+|"/, "", path)
+            gsub(/\//, ".", path)
+        }
+        END { emit() }
+    '
+}
+
 run_health_check() {
-    local kexts boot_args bt_info wifi_info root_props drv_fix
+    local kexts boot_args bt_info wifi_info root_props drv_fix masked_wifi dev path
     local ok="${C_PRI}[OK]${C_RST}" warn="${C_WRN}[WARN]${C_RST}" bad="${C_ERR}[CONFLICT]${C_RST}" info="${C_INF}[INFO]${C_RST}"
     health_issues=0
 
@@ -160,9 +188,16 @@ run_health_check() {
             intel=0; wireless=0; dev=""
         }
     ')"
+    masked_wifi="$(masked_intel_wifi)"
+    if [ -n "$masked_wifi" ]; then
+        while read -r dev path; do
+            printf '  %s Intel Wi-Fi 8086:%s at %s is masked (ffff:ffff). Check ACPI > Add for a network disable SSDT in the boot EFI.\n' "$bad" "$dev" "$path"
+        done <<< "$masked_wifi"
+        health_issues=$((health_issues + 1))
+    fi
     if [ -n "$wifi_info" ]; then
         printf '  %s Intel Wi-Fi PCI: %s\n' "$ok" "$wifi_info"
-    else
+    elif [ -z "$masked_wifi" ]; then
         printf '  %s No Intel Wi-Fi PCI device (0x8086, class 0280) detected\n' "$warn"
     fi
 
@@ -255,7 +290,7 @@ run_efi_installer() {
 
     printf '  %sChecking installed kexts against GitHub Releases ...%s\n\n' "$C_DIM" "$C_RST"
     C_RST="$C_RST" C_BOLD="$C_BOLD" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" C_ERR="$C_ERR" \
-    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" 3<&0 <<'PY'
+    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_fix" "$bt_ver" "$(masked_intel_wifi)" 3<&0 <<'PY'
 import datetime, glob, json, os, plistlib, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
 os_major, os_ver, boot_build, base_dir, outdir, wifi_ver, wifi_fix, bt_ver = sys.argv[1:9]
@@ -638,6 +673,9 @@ def inspect_efi_kext(role_k, rel_bp):
     if role_k == "AirportItlwm.kext" and not ce:
         info["problem"] = "missing AirportItlwm executable name"
         return info
+    if role_k == "AirportItlwm.kext":
+        info["pci_matches"] = {token.lower() for p in ipd.get("IOKitPersonalities", {}).values()
+                               for token in p.get("IOPCIMatch", "").split()}
     if ce:
         exe_rel = f"Contents/MacOS/{ce}"
         exe_path = os.path.join(kdir, exe_rel)
@@ -868,7 +906,35 @@ for k in REQUIRED:
                 continue
             optional_updates.append(k)
 
-has_cfg_fixes = bool(enable_targets or active_conflicts or active_blocks or kbound_mismatches or not order_ok)
+def matches_network_mask(entry, path):
+    name = entry.get("Path", "")
+    if not entry.get("Enabled") or not re.fullmatch(r"SSDT-Disable_Network_[\w-]+\.aml", name, re.I):
+        return False
+    try:
+        with open(os.path.join(oc_dir, "ACPI", name), "rb") as f:
+            aml = f.read()
+    except OSError:
+        return False
+    # Compare the entire AML NameString, not just RPxx (different roots can reuse it).
+    parts = path.split(".") + ["_DSM"]
+    method = b"\\/" + bytes([len(parts)]) + "".join(p.ljust(4, "_") for p in parts).encode()
+    return (aml[:4] == b"SSDT" and aml[16:24].rstrip(b"\0 ") == b"DNET"
+            and sum(aml) % 256 == 0 and method in aml
+            and all(key in aml for key in (b"#network", b"#display", b"class-code", b"vendor-id", b"device-id")))
+
+network_masks = []
+for line in sys.argv[9].splitlines():
+    dev, path = line.split()
+    print(f"  {C_WRN}[MASKED]{C_RST} Intel Wi-Fi 8086:{dev} at {path} reports ffff:ffff.")
+    hits = [e for e in plist.get("ACPI", {}).get("Add", []) if matches_network_mask(e, path)]
+    if len(hits) != 1:
+        print("  Cannot identify a unique enabled DNET table in this EFI. Check the boot EFI and ACPI path.")
+        continue
+    entry = hits[0]
+    if prompt_line(f"  Disable ACPI > Add > {entry['Path']} for this adapter? [y/N]: ").lower() in ("y", "yes"):
+        network_masks.append((entry, dev))
+
+has_cfg_fixes = bool(network_masks or enable_targets or active_conflicts or active_blocks or kbound_mismatches or not order_ok)
 to_install = list(must_install)
 
 if must_install and optional_updates:
@@ -966,6 +1032,7 @@ print(f"  Target config : {C_DIM}{cfg_path}{C_RST}")
 print(f"  Kexts to write: {C_BOLD}{', '.join(resolved_bp[k] for k in to_install) if to_install else 'none (config repair only)'}{C_RST}")
 print(f"  Enable / fix  : {C_WRN if enable_targets else C_DIM}{', '.join(enable_targets) if enable_targets else 'none'}{C_RST}")
 disable_summary = active_conflicts + [f"Block:{b}" for b in active_blocks]
+disable_summary.extend("ACPI/Add:" + e["Path"] for e, dev in network_masks)
 print(f"  Disable       : {C_WRN if disable_summary else C_DIM}{', '.join(disable_summary) if disable_summary else 'none'}{C_RST}")
 print(f"  Order fix     : {'yes' if not order_ok else 'already valid'}")
 print(f"  Kernel bounds : {C_WRN if kbound_mismatches else C_DIM}{', '.join(kbound_mismatches) if kbound_mismatches else 'ok'}{C_RST}")
@@ -1011,10 +1078,14 @@ try:
             sys.exit(1)
         staged[k] = extracted
 
+    wifi = disk_info["AirportItlwm.kext"]
     if "AirportItlwm.kext" in staged:
         wifi = inspect_efi_kext("AirportItlwm.kext", staged["AirportItlwm.kext"])
         if not wifi["valid"]:
             sys.exit(f"  [ERR] Invalid AirportItlwm source: {wifi['problem']}. EFI untouched.")
+    for entry, dev in network_masks:
+        if not wifi["valid"] or f"0x{dev.zfill(4)}8086" not in wifi["pci_matches"]:
+            sys.exit(f"  [ERR] No matching AirportItlwm for 8086:{dev}. EFI untouched.")
 
     # 8. Backup config.plist first
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1065,6 +1136,10 @@ try:
         if is_conflicting_add(e) and e.get("Enabled", False):
             e["Enabled"] = False
             print(f"  {C_PRI}[OK]{C_RST}   Disabled conflicting kext: {e.get('BundlePath', '')}")
+
+    for e, dev in network_masks:
+        e["Enabled"] = False
+        print(f"  {C_PRI}[OK]{C_RST}   Disabled ACPI/Add: {e['Path']} for 8086:{dev}")
 
     for e in kernel_block:
         if e.get("Identifier", "") in CONFLICT_BLOCKS and e.get("Enabled", False) and kernel_bounds_match(e):
