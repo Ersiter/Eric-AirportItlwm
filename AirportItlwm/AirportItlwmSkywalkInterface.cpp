@@ -380,11 +380,8 @@ setAUTH_TYPE(struct apple80211_authtype_data *ad)
     return kIOReturnSuccess;
 }
 
-IOReturn AirportItlwmSkywalkInterface::
-setCIPHER_KEY(struct apple80211_key *key)
+void AirportItlwmSkywalkInterface::updateWowRekey(apple80211_key *key)
 {
-    if (!key)
-        return kIOReturnBadArgument;
     if (fHalService && (key->wowl_kck_len || key->wowl_kek_len)) {
         ItlWowRekeyMaterial material = {};
         material.kckLength = (uint8_t)MIN(key->wowl_kck_len,
@@ -402,12 +399,20 @@ setCIPHER_KEY(struct apple80211_key *key)
             kIOReturnSuccess)
             fWowConfig.rekey = material;
     }
+}
+
+IOReturn AirportItlwmSkywalkInterface::
+setCIPHER_KEY(struct apple80211_key *key)
+{
+    if (!key)
+        return kIOReturnBadArgument;
 #ifdef AIRPORT_WCL
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(8), key);
+    return runWCLCommand(8, key);
 #else
+    updateWowRekey(key);
 
     XYLog("%s\n", __FUNCTION__);
-    if (!key || key->key_len > sizeof(key->key) + sizeof(key->pad) ||
+    if (key->key_len > sizeof(key->key) + sizeof(key->pad) ||
         key->key_rsc_len > sizeof(key->key_rsc))
         return kIOReturnBadArgument;
     const char* keydump = hexdump(key->key, key->key_len);
@@ -782,7 +787,7 @@ IOReturn AirportItlwmSkywalkInterface::
 getRSN_IE(struct apple80211_rsn_ie_data *data)
 {
 #ifdef AIRPORT_WCL
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(10), data);
+    return runWCLCommand(10, data);
 #elif defined(USE_APPLE_SUPPLICANT)
     struct ieee80211com *ic = fHalService->get80211Controller();
     if (ic->ic_bss == NULL || ic->ic_bss->ni_rsnie == NULL) {
@@ -807,7 +812,7 @@ IOReturn AirportItlwmSkywalkInterface::
 setRSN_IE(struct apple80211_rsn_ie_data *data)
 {
 #ifdef AIRPORT_WCL
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(9), data);
+    return runWCLCommand(9, data);
 #elif defined(USE_APPLE_SUPPLICANT)
     struct ieee80211com *ic = fHalService->get80211Controller();
     if (!data)
@@ -1131,12 +1136,7 @@ setSCAN_REQ(struct apple80211_scan_data *sd)
             scan.channels6GHz : scan.channels;
         setbit(channels, entry.channel);
     }
-    return _fCommandGate->runAction([](OSObject *, void *owner, void *request, void *, void *) -> IOReturn {
-        auto *self = static_cast<AirportItlwmSkywalkInterface *>(owner);
-        if (self->wclStopping)
-            return kIOReturnNotReady;
-        return self->startWCLScan(*static_cast<AirportWCL::ScanRequest *>(request));
-    }, this, &scan);
+    return runWCLCommand(16, &scan);
 #else
     struct ieee80211com *ic = fHalService->get80211Controller();
 #if 0
@@ -1529,6 +1529,10 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommand(RangingOperation operation
 {
     if (!fRangingPrimary)
         return kIOReturnUnsupported;
+#ifdef AIRPORT_WCL
+    if (operation != RangingOperation::Stop && isWCLStopping())
+        return kIOReturnNotReady;
+#endif
     if (!data && operation != RangingOperation::Stop)
         return kIOReturnBadArgument;
     if (!_fCommandGate)

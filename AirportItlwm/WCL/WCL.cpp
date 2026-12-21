@@ -100,7 +100,7 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
             auto consumed = static_cast<bool *>(arg3);
             *consumed = false;
             mbuf_t packet = static_cast<mbuf_t>(arg2);
-            if (self->wclStopping) {
+            if (self->isWCLStopping()) {
                 mbuf_freem(packet);
                 *consumed = true;
                 return kIOReturnSuccess;
@@ -139,7 +139,7 @@ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
             auto done = static_cast<bool *>(arg3);
             *batch = nullptr;
             *done = false;
-            if (self->wclStopping || !self->wclNativeLinkReady) {
+            if (self->isWCLStopping() || !self->wclNativeLinkReady) {
                 *done = true;
                 return kIOReturnSuccess;
             }
@@ -239,7 +239,7 @@ struct AirportItlwmSkywalkInterface::CountryUpdate {
 void AirportItlwmSkywalkInterface::deferWCLCountryUpdate()
 {
     auto queue = instance->getWorkQueue();
-    if (wclStopping || !_fCommandGate || !queue)
+    if (isWCLStopping() || !_fCommandGate || !queue)
         return;
     auto update = static_cast<CountryUpdate *>(IOMalloc(sizeof(CountryUpdate)));
     if (!update)
@@ -279,7 +279,7 @@ IOReturn AirportItlwmSkywalkInterface::wclCountryUpdateGated(
     OSObject *, void *arg, void *, void *, void *)
 {
     auto update = static_cast<CountryUpdate *>(arg);
-    if (update->interface->wclStopping)
+    if (update->interface->isWCLStopping())
         return kIOReturnNotReady;
     if (!update->queue->inGate() || update->queue->onThread())
         return kIOReturnNotPermitted;
@@ -319,18 +319,19 @@ bool AirportItlwmSkywalkInterface::initWCL()
 void AirportItlwmSkywalkInterface::wclUserEapolAction(OSObject *owner, IOTimerEventSource *)
 {
     auto self = OSDynamicCast(AirportItlwmSkywalkInterface, owner);
-    if (self && !self->wclStopping)
+    if (self && !self->isWCLStopping())
         self->releaseWCLUserEapol();
 }
 
 void AirportItlwmSkywalkInterface::stopWCL()
 {
+    // Refuse new requests before teardown can wait on the work loop.
+    __atomic_store_n(&wclStopping, true, __ATOMIC_RELEASE);
     rangingCommand(RangingOperation::Stop, nullptr);
     // Pending country tasks must observe shutdown under the same gate.
     if (_fCommandGate &&
         _fCommandGate->runAction(stopWCLGated, this) != kIOReturnSuccess)
         XYLogE("%s: stopWCLGated runAction failed\n", __FUNCTION__);
-    wclStopping = true;
     if (fHalService) {
         auto ic = fHalService->get80211Controller();
         ic->ic_wcl_defer_user_eapol = nullptr;
@@ -373,8 +374,7 @@ IOReturn AirportItlwmSkywalkInterface::stopWCLGated(
 {
     auto self = static_cast<AirportItlwmSkywalkInterface *>(arg);
     self->portAuthorized = false;
-    self->updateWCLLinkQuality(true);
-    self->wclStopping = true;
+    self->publishWCLLinkQuality(true);
     self->finishWCLScan(kIOReturnAborted);
     if (self->fHalService) {
         auto ic = self->fHalService->get80211Controller();
@@ -386,7 +386,7 @@ IOReturn AirportItlwmSkywalkInterface::stopWCLGated(
 
 void AirportItlwmSkywalkInterface::updateWCLLinkQuality(bool force)
 {
-    if (_fCommandGate &&
+    if (!isWCLStopping() && _fCommandGate &&
         _fCommandGate->runAction(updateWCLLinkQualityGated, this,
                                  reinterpret_cast<void *>(uintptr_t(force))) != kIOReturnSuccess)
         XYLogE("%s: updateWCLLinkQualityGated runAction failed\n", __FUNCTION__);
@@ -396,41 +396,61 @@ IOReturn AirportItlwmSkywalkInterface::updateWCLLinkQualityGated(
     OSObject *, void *arg0, void *arg1, void *, void *)
 {
     auto self = static_cast<AirportItlwmSkywalkInterface *>(arg0);
-    if (self->wclStopping || !self->fHalService)
+    if (self->isWCLStopping())
         return kIOReturnNotReady;
-    auto queue = self->instance->getWorkQueue();
+    return self->publishWCLLinkQuality(arg1 != nullptr);
+}
+
+IOReturn AirportItlwmSkywalkInterface::publishWCLLinkQuality(bool force)
+{
+    if (!fHalService)
+        return kIOReturnNotReady;
+    auto queue = instance->getWorkQueue();
     if (!queue || !queue->inGate())
         return kIOReturnNotPermitted;
-    auto interface = self->mExpansionData ? self->getBSDInterface() : nullptr;
+    auto interface = mExpansionData ? getBSDInterface() : nullptr;
     if (!interface) {
-        self->wclLinkQualityInterface = nullptr;
-        self->wclReportedLinkQuality = -2;
+        wclLinkQualityInterface = nullptr;
+        wclReportedLinkQuality = -2;
         return kIOReturnNotReady;
     }
-    auto ic = self->fHalService->get80211Controller();
+    auto ic = fHalService->get80211Controller();
     int quality = -2;
-    if (self->portAuthorized && self->linkState() == kIO80211NetworkLinkUp &&
+    if (portAuthorized && linkState() == kIO80211NetworkLinkUp &&
         (ifnet_flags(interface) & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING) &&
         ic && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
-        IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, self->joinBSSID)) {
+        IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, joinBSSID)) {
         int rssi = IWM_MIN_DBM + ieee80211_mld_active_node(ic)->ni_rssi;
         quality = rssi >= -70 ? 100 : (rssi >= -85 ? 50 : 20);
     }
-    if (arg1 || quality != self->wclReportedLinkQuality ||
-        interface != self->wclLinkQualityInterface) {
-        self->setLQM(static_cast<unsigned long long>(static_cast<long long>(quality)));
-        self->wclReportedLinkQuality = quality;
-        self->wclLinkQualityInterface = interface;
+    if (force || quality != wclReportedLinkQuality ||
+        interface != wclLinkQualityInterface) {
+        setLQM(static_cast<unsigned long long>(static_cast<long long>(quality)));
+        wclReportedLinkQuality = quality;
+        wclLinkQualityInterface = interface;
     }
     return kIOReturnSuccess;
+}
+
+IOReturn AirportItlwmSkywalkInterface::runWCLCommand(uintptr_t operation, void *data)
+{
+    if (isWCLStopping())
+        return kIOReturnNotReady;
+    auto gate = _fCommandGate;
+    if (!gate)
+        return kIOReturnNotReady;
+    return gate->runAction(wclCommand, this, reinterpret_cast<void *>(operation), data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *, void *a0, void *a1, void *a2, void *)
 {
     auto self = static_cast<AirportItlwmSkywalkInterface *>(a0);
-    if (self->wclStopping)
+    if (self->isWCLStopping())
         return kIOReturnNotReady;
     switch (uintptr_t(a1)) {
+#if __IO80211_TARGET == __MAC_15_2
+        case 16: return self->startWCLScan(*static_cast<AirportWCL::ScanRequest *>(a2));
+#endif
         case 13: return self->copyWCLChannels(a2);
         case 14: return self->copyWCLTrafficCounters(a2);
         case 15:
@@ -499,17 +519,17 @@ IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *, void *a0, void *a1
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_SCAN_REQ(apple80211ScanRequest *request)
 {
-    return _fCommandGate->runAction(wclCommand, this, nullptr, request);
+    return runWCLCommand(0, request);
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_SCAN_ABORT(void *)
 {
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(4));
+    return runWCLCommand(4);
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *request)
 {
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(1), request);
+    return runWCLCommand(1, request);
 }
 
 #if __IO80211_TARGET == __MAC_15_2
@@ -518,12 +538,12 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_JOIN_ABORT(void *)
 IOReturn AirportItlwmSkywalkInterface::setWCL_JOIN_ABORT(apple80211_wcl_abort_join *)
 #endif
 {
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(2));
+    return runWCLCommand(2);
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(3));
+    return runWCLCommand(3);
 }
 
 IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *request)
@@ -847,7 +867,7 @@ bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
 
 void AirportItlwmSkywalkInterface::yieldWCLScanToAWDL()
 {
-    if (!scanPending || scanDeferred || scanCompleted || wclStopping || joinPending ||
+    if (!scanPending || scanDeferred || scanCompleted || isWCLStopping() || joinPending ||
         !portAuthorized || !wclScanResultCount || deferredScan.ssidLength ||
         deferredScan.channelCount == 1 ||
         (!IEEE80211_ADDR_EQ(deferredScan.bssid, etheranyaddr) &&
@@ -861,7 +881,7 @@ void AirportItlwmSkywalkInterface::yieldWCLScanToAWDL()
 
 void AirportItlwmSkywalkInterface::completeWCLScan()
 {
-    if (!wclStopping)
+    if (!isWCLStopping())
         finishWCLScan(scanCompleted || wclScanResultCount ? kIOReturnSuccess : kIOReturnTimeout);
 }
 
@@ -1114,7 +1134,7 @@ void AirportItlwmSkywalkInterface::clearWCLDerivedCredential()
 
 IOReturn AirportItlwmSkywalkInterface::setCLEAR_PMKSA_CACHE(void *)
 {
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(11));
+    return runWCLCommand(11);
 }
 
 IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
@@ -1126,6 +1146,7 @@ IOReturn AirportItlwmSkywalkInterface::installWCLKey(apple80211_key *key)
         IEEE80211_PMK_MAX_LEN, "Suite-B PMK exceeds apple80211_key storage");
     if (!key)
         return kIOReturnBadArgument;
+    updateWowRekey(key);
     const bool enterpriseKey =
         key->key_cipher_type == APPLE80211_CIPHER_PMK ||
         key->key_cipher_type == APPLE80211_CIPHER_PMKSA ||
@@ -1554,7 +1575,7 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
 
 void AirportItlwmSkywalkInterface::resumeWCLJoin()
 {
-    if (!joinDeferred || wclStopping)
+    if (!joinDeferred || isWCLStopping())
         return;
     AirportWCL::JoinRequest join = deferredJoin;
     explicit_bzero(&deferredJoin, sizeof(deferredJoin));
@@ -1603,7 +1624,7 @@ void AirportItlwmSkywalkInterface::finishWCLJoin(uint16_t status, uint16_t reaso
 void AirportItlwmSkywalkInterface::wclJoinTimeout(OSObject *owner, IOTimerEventSource *)
 {
     auto self = OSDynamicCast(AirportItlwmSkywalkInterface, owner);
-    if (self && !self->wclStopping) {
+    if (self && !self->isWCLStopping()) {
         self->finishWCLJoin(1, 1004, kIOReturnTimeout);
         self->leaveWCLNetwork();
     }
@@ -1663,7 +1684,7 @@ IOReturn AirportItlwmSkywalkInterface::abortWCLJoin()
 
 void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
 {
-    if (wclStopping)
+    if (isWCLStopping())
         return;
     portAuthorized = up;
 #if __IO80211_TARGET == __MAC_26_0
@@ -1690,14 +1711,13 @@ void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
 
 void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
 {
-    if (wclStopping)
+    if (isWCLStopping())
         return;
     // Firmware initialization runs on systq, outside the native PostOffice gate.
     // Serialize only lifecycle notifications; never run synchronous WCL ioctls here.
     if ((code == IEEE80211_EVT_DRIVER_RESET_BEGIN || code == IEEE80211_EVT_DRIVER_READY ||
          code == IEEE80211_EVT_DRIVER_STOPPED) && !instance->getWorkQueue()->inGate()) {
-        if (_fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(12),
-                                     reinterpret_cast<void *>(uintptr_t(code))) != kIOReturnSuccess)
+        if (runWCLCommand(12, reinterpret_cast<void *>(uintptr_t(code))) != kIOReturnSuccess)
             XYLogE("%s: wclCommand runAction failed for evt=%d\n", __FUNCTION__, code);
         return;
     }
@@ -1929,6 +1949,8 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
 {
     if (!data)
         return kIOReturnBadArgument;
+    if (isWCLStopping() || !_fCommandGate)
+        return kIOReturnNotReady;
 #if __IO80211_TARGET == __MAC_15_2
     const auto bytes = reinterpret_cast<const uint8_t *>(data);
     if (bytes[6]) {
@@ -1952,7 +1974,7 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_u
         bool doStart = false;
         bool doStop = false;
         auto updateState = [&]() {
-            if (wclStopping)
+            if (isWCLStopping())
                 return;
             if (!isAssociated) {
                 setWCLNativeLinkReady(false);
@@ -2003,14 +2025,14 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_BSS_INFO(apple80211_beacon_msg *da
 {
     if (!data)
         return kIOReturnBadArgument;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(5), data);
+    return runWCLCommand(5, data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *data)
 {
     if (!data)
         return kIOReturnBadArgument;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(6), data);
+    return runWCLCommand(6, data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::copyWCLExtendedBss(void *data)
@@ -2122,9 +2144,7 @@ IOReturn AirportItlwmSkywalkInterface::getCHANNELS_INFO(apple80211_channels_info
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
-        return kIOReturnNotReady;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(13), data);
+    return runWCLCommand(13, data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
@@ -2187,9 +2207,7 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_tr
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
-        return kIOReturnNotReady;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(14), data);
+    return runWCLCommand(14, data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::copyWCLTrafficCounters(void *data)
@@ -2207,17 +2225,15 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_SET_SCAN_HOME_AWAY_TIME(scanHomeAn
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
-        return kIOReturnNotReady;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(15), data);
+    return runWCLCommand(15, data);
 }
 #endif
 
 #ifdef AIRPORT_WCL
 IOReturn AirportItlwmSkywalkInterface::getBEACON_INFO(apple80211_beacon_info_t *data)
 {
-    if (!_fCommandGate || !data)
+    if (!data)
         return kIOReturnNotReady;
-    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(7), data);
+    return runWCLCommand(7, data);
 }
 #endif

@@ -454,6 +454,8 @@ public:
     void completeWCLScan();
     void yieldWCLScanToAWDL();
 private:
+    bool isWCLStopping() const { return __atomic_load_n(&wclStopping, __ATOMIC_ACQUIRE); }
+    IOReturn runWCLCommand(uintptr_t operation, void *data = nullptr);
     static IOReturn wclCommand(OSObject *, void *, void *, void *, void *);
     struct CountryUpdate;
     static void wclCountryUpdateThread(void *, void *);
@@ -468,6 +470,7 @@ private:
     void purgeWCLUserEapol();
     void deferWCLCountryUpdate();
     void updateWCLLinkQuality(bool = false);
+    IOReturn publishWCLLinkQuality(bool force);
     static void wclJoinTimeout(OSObject *, IOTimerEventSource *);
     IOReturn beginWCLScan(apple80211ScanRequest *);
     void clearWCLPMKSA();
@@ -550,10 +553,11 @@ private:
     bool wclNativeLinkReady = false;
     bool wclUserEapolReady = false;
     uint8_t wclPermanentMAC[6] = {};
-    bool wclStopping;
+    bool wclStopping = false;
 #endif
 
 private:
+    void updateWowRekey(apple80211_key *);
     enum class RangingOperation { Caps, GetEnable, SetEnable, GetStart, SetStart, Authenticate, Stop };
     IOReturn rangingCommand(RangingOperation, void *);
     IOReturn rangingCommandGated(RangingOperation, void *);
