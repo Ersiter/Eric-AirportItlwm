@@ -769,6 +769,7 @@ struct iwm_softc {
     CTimeout *sc_ftm_timer;
     struct iwm_node *sc_awdl_node;
     uint8_t sc_awdl_peer_addr[ETHER_ADDR_LEN];
+    bool sc_awdl_peer_mimo2;
     int sc_awdl_peer_valid;
     int sc_awdl_generation;
     struct iwm_awdl_key sc_awdl_keys[IEEE80211_GROUP_NKID];

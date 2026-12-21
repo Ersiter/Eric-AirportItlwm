@@ -335,7 +335,7 @@ public:
     void    iwm_update_sched(struct iwm_softc *, int, int, uint8_t, uint16_t);
     void    iwm_reset_sched(struct iwm_softc *, int, int, uint8_t);
     const struct iwl_rs_rate_info *iwm_tx_fill_cmd(struct iwm_softc *, struct iwm_node *,
-                                           struct ieee80211_frame *, struct iwm_tx_cmd *);
+                                           struct ieee80211_frame *, struct iwm_tx_cmd *, bool awdlAmsdu);
     void iwm_txd_done(struct iwm_softc *, struct iwm_tx_data *);
     void iwm_ampdu_txq_advance(struct iwm_softc *, struct iwm_tx_ring *, int);
     void iwm_clear_oactive(struct iwm_softc *, struct iwm_tx_ring *);
@@ -353,7 +353,7 @@ public:
     static void    iwm_awdl_peer_cache(struct ieee80211com *, uint32_t, const uint8_t *, int);
     static int    iwm_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t,
                                  uint16_t, uint16_t, int, const uint8_t *, uint8_t);
-    int    iwm_awdl_peer_apply(struct iwm_softc *, const uint8_t *, int);
+    int    iwm_awdl_peer_apply(struct iwm_softc *, const uint8_t *, int, bool);
     bool       iwm_awdl_listener_allowed(struct iwm_softc *, uint8_t);
     int    iwm_awdl_phy_context_set(struct iwm_softc *, struct ieee80211_channel *);
     int    iwm_awdl_listener_setup(struct iwm_softc *, uint8_t);

@@ -125,6 +125,7 @@
 #include <HAL/ItlAWDLRegdom.hpp>
 #include <HAL/ItlCountryBootArg.hpp>
 #include <HAL/ItlAWDLRx.hpp>
+#include <HAL/ItlTx.hpp>
 #include <net/ethernet.h>
 #include <IOKit/IOCommandGate.h>
 #include <net80211/ieee80211_priv.h>
@@ -1664,7 +1665,7 @@ iwm_rate2ridx(struct iwm_softc *sc, struct ieee80211_node *ni, int rate)
  */
 const struct iwl_rs_rate_info *ItlIwm::
 iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
-                struct ieee80211_frame *wh, struct iwm_tx_cmd *tx)
+                struct ieee80211_frame *wh, struct iwm_tx_cmd *tx, bool awdlAmsdu)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = &in->in_ni;
@@ -1682,7 +1683,11 @@ iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
         tx->data_retry_limit = IWM_DEFAULT_TX_RETRY;
     
     if (in->in_sta_id == IWM_AWDL_STA_ID) {
-        /* No rate table for this station: fixed OFDM, 54 Mbit/s for a unicast transfer, else 6 Mbit/s. */
+        // A-MSDU requires HT. Short packets and discovery keep their OFDM rates.
+        if (awdlAmsdu) {
+            tx->rate_n_flags = htole32((IWM_ANT_AB << RATE_MCS_ANT_POS) | RATE_MCS_HT_MSK | 15U);
+            return nullptr;
+        }
         ridx = type == IEEE80211_FC0_TYPE_DATA && !IEEE80211_IS_MULTICAST(wh->i_addr1) ?
             IWL_RATE_54M_INDEX : IWL_RATE_6M_INDEX;
         if (type != IEEE80211_FC0_TYPE_DATA)
@@ -1841,7 +1846,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     tx = (struct iwm_tx_cmd *)cmd->data;
     memset(tx, 0, sizeof(*tx));
     
-    rinfo = iwm_tx_fill_cmd(sc, in, wh, tx);
+    const bool awdlAmsdu = awdl && hasqos && (ieee80211_get_qos(wh) & IEEE80211_QOS_AMSDU);
+    rinfo = iwm_tx_fill_cmd(sc, in, wh, tx, awdlAmsdu);
     
 #if NBPFILTER > 0
     if (sc->sc_drvbpf != NULL) {
@@ -1945,9 +1951,10 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     
     len = sizeof(struct iwm_tx_cmd) + sizeof(struct iwm_cmd_header) + hdrlen - TB0_SIZE;
     
-    tb1_len = _ALIGN(len, 4);
-    /* Tell NIC about any 2-byte padding after MAC header */
-    if (tb1_len != len) {
+    tb1_len = awdlAmsdu ? len : _ALIGN(len, 4);
+    if (awdlAmsdu) {
+        tx->offload_assist = htole16(itlTxOffloadHeader(hdrlen, true));
+    } else if (tb1_len != len) {
         flags |= IWM_TX_CMD_FLG_MH_PAD;
         tx->offload_assist |= htole16(IWM_TX_CMD_OFFLD_PAD);
     }
@@ -2567,8 +2574,9 @@ iwm_awdl_add_sta(struct iwm_softc *sc)
     else
         memset(cmd.addr, 0xff, sizeof(cmd.addr));
     cmd.tid_disable_tx = htole16(0xffff);
+    const bool mimo2 = sc->sc_awdl_peer_mimo2 && IEEE80211_IS_CHAN_5GHZ(in->in_ni.ni_chan);
     cmd.station_flags = htole32(IWM_STA_FLG_FAT_EN_20MHZ |
-                                IWM_STA_FLG_MIMO_EN_SISO);
+                                (mimo2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO));
     cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK |
                                     IWM_STA_FLG_MIMO_EN_MSK);
     cmd.tfd_queue_msk = htole32((1U << IWM_AWDL_MGMT_QUEUE) |
@@ -2578,6 +2586,8 @@ iwm_awdl_add_sta(struct iwm_softc *sc)
     err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, cmdsize, &cmd, &status);
     if (!err && (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
         err = EIO;
+    if (!err)
+        sc->sc_ic.ic_awdl_tx_qos = mimo2;
     return err;
 }
 
@@ -2590,12 +2600,13 @@ iwm_awdl_remove_sta(struct iwm_softc *sc)
 }
 
 int ItlIwm::
-iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
+iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid, bool mimo2)
 {
     struct iwm_node *in = sc->sc_awdl_node;
     const int generation = sc->sc_generation;
     const int was_active = sc->sc_awdl_listener_active;
     const int old_valid = sc->sc_awdl_peer_valid;
+    const bool old_mimo2 = sc->sc_awdl_peer_mimo2;
     uint8_t old_peer[ETHER_ADDR_LEN];
     const uint32_t queue_mask = (1U << IWM_AWDL_MGMT_QUEUE) |
         (1U << IWM_AWDL_DATA_QUEUE);
@@ -2603,12 +2614,13 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
 
     if (valid && !peer)
         return EINVAL;
-    if (valid == old_valid &&
+    if (valid == old_valid && mimo2 == old_mimo2 &&
         (!valid || IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr)))
         return 0;
     IEEE80211_ADDR_COPY(old_peer, sc->sc_awdl_peer_addr);
 
-    auto set_peer = [sc](const uint8_t *addr, int is_valid) {
+    auto set_peer = [sc](const uint8_t *addr, int is_valid, bool dualStream) {
+        sc->sc_awdl_peer_mimo2 = dualStream;
         sc->sc_awdl_peer_valid = is_valid;
         if (is_valid) {
             IEEE80211_ADDR_COPY(sc->sc_awdl_peer_addr, addr);
@@ -2662,7 +2674,7 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
         return err;
     };
     auto restore_old = [&]() {
-        set_peer(old_peer, old_valid);
+        set_peer(old_peer, old_valid, old_mimo2);
         int restore_err = iwm_awdl_add_sta(sc);
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -2675,7 +2687,7 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
         return iwm_awdl_mac_context_cmd(sc, IWM_FW_CTXT_ACTION_MODIFY);
     };
 
-    set_peer(peer, valid);
+    set_peer(peer, valid, mimo2);
     if (!sc->sc_awdl_listener_up || !sc->sc_awdl_sta_up || !in)
         return 0;
 
@@ -2767,13 +2779,13 @@ iwm_awdl_peer_apply(struct iwm_softc *sc, const uint8_t *peer, int valid)
         }
     }
 restore_active:
-    set_peer(old_peer, old_valid);
+    set_peer(old_peer, old_valid, old_mimo2);
     sc->sc_awdl_listener_active = was_active;
     return err;
 }
 
 void ItlIwm::
-iwm_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer, int)
+iwm_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer, int ampduParam)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = container_of(sc, ItlIwm, com);
@@ -2792,7 +2804,16 @@ iwm_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer, i
             return;
         valid = 1;
     }
-    int err = that->iwm_awdl_peer_apply(sc, peer, valid);
+    bool mimo2 = false;
+    // The common peer-cache handler passes -1 unless the HT IE is complete.
+    if (valid && ic->ic_awdl_tx_amsdu_limit && ampduParam >= 0 && that->iwm_mimo_enabled(sc) &&
+        (iwm_fw_valid_tx_ant(sc) & IWM_ANT_AB) == IWM_ANT_AB) {
+        const auto *ht = reinterpret_cast<const ieee80211_ie_htcap *>(peer + 8);
+        mimo2 = (ht->hc_mcsset[1] & 0x80) &&
+            (letoh16(ht->hc_cap) & IEEE80211_HTCAP_SMPS_MASK) ==
+                (IEEE80211_HTCAP_SMPS_DIS << IEEE80211_HTCAP_SMPS_SHIFT);
+    }
+    int err = that->iwm_awdl_peer_apply(sc, peer, valid, mimo2);
     if (err)
         XYLogE("%s peer cache update failed: %d\n", DEVNAME(sc), err);
 }
@@ -2961,6 +2982,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     int cleanup_err = 0;
     bool queues_safe = true;
 
+    ic->ic_awdl_tx_qos = 0;
     sc->sc_awdl_listener_active = 0;
     sc->sc_awdl_listener_up = 0;
     sc->sc_awdl_ba_pending = 0;
@@ -3385,6 +3407,19 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 }
 
 
+static constexpr size_t kIwmAwdlMaxMPDU = 3839;
+
+static size_t
+iwm_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid)
+{
+    auto *sc = static_cast<struct iwm_softc *>(IC2IFP(ic)->if_softc);
+    if (tid != 0 || !ic->ic_awdl_tx_qos || !sc->sc_awdl_listener_active ||
+        !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr))
+        return 0;
+    const size_t crypto = sc->sc_awdl_encryption_type ? IEEE80211_CCMP_HDRLEN + IEEE80211_CCMP_MICLEN : 0;
+    return kIwmAwdlMaxMPDU - IEEE80211_CRC_LEN - crypto;
+}
+
 int ItlIwm::
 iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t len)
 {
@@ -3397,17 +3432,35 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     if (!iwm_awdl_radio_ready(sc) || sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         !sc->sc_awdl_listener_up || !sc->sc_awdl_listener_active || !in ||
         chan != sc->sc_awdl_listener_chan || !frame ||
-        len < sizeof(struct ieee80211_frame) || len > MCLBYTES) {
+        len < sizeof(struct ieee80211_frame)) {
         ic->ic_awdl_tx_busy++;
         return EBUSY;
     }
-    if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 || !m)
-        return ENOMEM;
-    if (len > mbuf_get_mhlen() &&
-        (mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 ||
-         !(mbuf_flags(m) & MBUF_EXT))) {
-        mbuf_freem(m);
-        return ENOMEM;
+    const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(frame);
+    const bool amsdu = ieee80211_has_qos(wh) && len >= ieee80211_get_hdrlen(wh) &&
+        (ieee80211_get_qos(wh) & IEEE80211_QOS_AMSDU);
+    if (amsdu) {
+        const uint8_t tid = ieee80211_get_qos(wh) & IEEE80211_QOS_TID;
+        if (len > iwm_awdl_tx_amsdu_limit(ic, wh->i_addr1, tid))
+            return ENOTSUP;
+        unsigned chunks = 1;
+        if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &m) != 0 || !m ||
+            mbuf_next(m) || mbuf_maxlen(m) < len) {
+            if (m)
+                mbuf_freem(m);
+            return ENOMEM;
+        }
+    } else {
+        if (len > MCLBYTES)
+            return EINVAL;
+        if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 || !m)
+            return ENOMEM;
+        if (len > mbuf_get_mhlen() &&
+            (mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 ||
+             !(mbuf_flags(m) & MBUF_EXT))) {
+            mbuf_freem(m);
+            return ENOMEM;
+        }
     }
     memcpy(mbuf_data(m), frame, len);
     mbuf_setlen(m, len);
@@ -5167,6 +5220,7 @@ iwm_stop(struct _ifnet *ifp)
         ::free(sc->sc_awdl_node);
         sc->sc_awdl_node = NULL;
         sc->sc_awdl_peer_valid = 0;
+        sc->sc_awdl_peer_mimo2 = false;
         memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     }
     
@@ -6471,6 +6525,9 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         ic->ic_awdl_listen = iwm_awdl_listen;
         ic->ic_awdl_stop = iwm_awdl_stop;
         ic->ic_awdl_tx = iwm_awdl_tx;
+        if (pa_id == PCI_PRODUCT_INTEL_WL_9560_1 || pa_id == PCI_PRODUCT_INTEL_WL_9560_2 ||
+            pa_id == PCI_PRODUCT_INTEL_WL_9560_3 || pa_id == PCI_PRODUCT_INTEL_WL_9560_4)
+            ic->ic_awdl_tx_amsdu_limit = iwm_awdl_tx_amsdu_limit;
         ic->ic_awdl_llw_tx = iwm_awdl_tx;
         ic->ic_awdl_peer_cache = iwm_awdl_peer_cache;
         ic->ic_awdl_rx_ba = sc->sc_mqrx_supported ? iwm_awdl_rx_ba : NULL;
