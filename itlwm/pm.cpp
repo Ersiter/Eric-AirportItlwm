@@ -71,40 +71,48 @@ IOReturn itlwm::setWakeOnMagicPacket(bool active)
     return kIOReturnSuccess;
 }
 
+static IOReturn setPowerStateOffGated(OSObject *owner, void *, void *, void *, void *)
+{
+    itlwm *self = OSDynamicCast(itlwm, owner);
+    if (!self)
+        return kIOReturnBadArgument;
+    self->setPowerStateOff();
+    return kIOReturnSuccess;
+}
+
+static IOReturn setPowerStateOnGated(OSObject *owner, void *, void *, void *, void *)
+{
+    itlwm *self = OSDynamicCast(itlwm, owner);
+    if (!self)
+        return kIOReturnBadArgument;
+    self->setPowerStateOn();
+    return kIOReturnSuccess;
+}
+
 static void handleSetPowerStateOff(thread_call_param_t param0,
                              thread_call_param_t param1)
 {
     itlwm *self = (itlwm *)param0;
+    if (!self)
+        return;
 
-    if (param1 == 0)
-    {
-        self->getCommandGate()->runAction((IOCommandGate::Action)
-                                           handleSetPowerStateOff,
-                                           (void *) 1);
-    }
-    else
-    {
-        self->setPowerStateOff();
-        self->release();
-    }
+    IOCommandGate *gate = self->getCommandGate();
+    if (!gate || gate->runAction(setPowerStateOffGated) != kIOReturnSuccess)
+        XYLogE("%s: runAction failed\n", __FUNCTION__);
+    self->release();
 }
 
 static void handleSetPowerStateOn(thread_call_param_t param0,
                             thread_call_param_t param1)
 {
-    itlwm *self = (itlwm *) param0;
+    itlwm *self = (itlwm *)param0;
+    if (!self)
+        return;
 
-    if (param1 == 0)
-    {
-        self->getCommandGate()->runAction((IOCommandGate::Action)
-                                           handleSetPowerStateOn,
-                                           (void *) 1);
-    }
-    else
-    {
-        self->setPowerStateOn();
-        self->release();
-    }
+    IOCommandGate *gate = self->getCommandGate();
+    if (!gate || gate->runAction(setPowerStateOnGated) != kIOReturnSuccess)
+        XYLogE("%s: runAction failed\n", __FUNCTION__);
+    self->release();
 }
 
 IOReturn itlwm::registerWithPolicyMaker(IOService *policyMaker)
