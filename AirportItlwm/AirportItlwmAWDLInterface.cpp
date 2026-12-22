@@ -4457,14 +4457,25 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
         next = dataTxTime(destination, fTxChan, start, fTxEndUs, false, nullptr, margin);
     } else {
         if (fDataPlane) {
+            // Already-due unicast to one peer shares one gate per frame class.
+            // Multicast repeats and future deadlines still need their own time.
+            const bool onePeer = destination && !IEEE80211_IS_MULTICAST(destination);
+            bool checked[2] = {};
             for (unsigned i = 0; i < fDataPlane->txCount() && next > start; ++i) {
                 size_t len;
                 uint64_t queuedUs;
                 const auto *frame = fDataPlane->txFrameAt(i, len, queuedUs);
                 if (!frame || (destination && !IEEE80211_ADDR_EQ(destination, frame)) || queuedUs >= next)
                     continue;
+                const uint64_t frameMargin = dataFrameMarginUs(frame, len, false);
+                if (onePeer && queuedUs <= start) {
+                    const bool small = frameMargin == kShortDataMarginUs;
+                    if (checked[small])
+                        continue;
+                    checked[small] = true;
+                }
                 const uint64_t at = dataTxTime(frame, fTxChan, MAX(start, queuedUs), fTxEndUs,
-                    false, nullptr, dataFrameMarginUs(frame, len, false));
+                    false, nullptr, frameMargin);
                 next = MIN(next, at);
             }
         }
