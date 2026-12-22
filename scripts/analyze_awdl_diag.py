@@ -13,6 +13,10 @@ import sys
 import zipfile
 
 KEY_PROPS = [
+    "AirportItlwm-Commit",
+    "AWDLRxChan6", "AWDLRxChan44", "AWDLRxChan149", "AWDLRxChanOther",
+    "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
+    "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",
     "AWDLHeState", "AWDLTlcNotif", "AWDLQueues", "AWDLActivationState",
     "AWDLPeerChanSeq", "AWDLPeerSocialMap", "AWDLChanSeq", "AWDLAdvertisedChanSeq",
     "AWDLCoexMode", "AWDLCoexStaDataPaused", "AWDLCoexStaLinkSuspended",
@@ -73,6 +77,9 @@ def parse_live(text):
         "ble_scan_started": text.count("Starting passive scan"),
         "ble_waiting": text.count("Waiting for scan state to settle"),
         "ble_found_logs": text.count("BLE device found:"),
+        "peer_presence_logs": text.count("Peer Presence:"),
+        "outside_2ghz_bubble_logs": text.count("Peer discovered(on 2.4GHz only) and is outside bubble"),
+        "umi_send_errors": text.count("sendUnicastMI ERROR:"),
         "needs_clink": text.count("NeedsCLink device found:"),
         "quic_pto": len(re.findall(r"quic_migration_pto_event", text)),
         "stop_sending": len(re.findall(r"STOP_SENDING", text)),
@@ -147,8 +154,12 @@ def summarize_zip(path, show_timeline=False, window=None):
                         continue
                     ts = parts[1][:8]
                     if lo <= ts <= hi:
-                        if any(k in l for k in ("monitorAWDL", "programChip", "ChannelSequence", "AFSPerSlot", "AWDL ON:", "STOP_SENDING", "SFAirDrop", "FileTransfer", "quic_migration_pto", "linkIdle", "resync", "iwx_")):
-                            print("    " + l[:200])
+                        if any(k in l for k in ("Peer Presence:", "outside bubble", "sendUnicastMI", "AirDrop registration",
+                                               "monitorAWDL", "programChip", "ChannelSequence", "AFSPerSlot", "AWDL ON:", "STOP_SENDING", "SFAirDrop", "FileTransfer", "quic_migration_pto", "linkIdle", "resync", "iwx_")):
+                            # Some kernel peer messages bypass the capture tool's address masking.
+                            line = re.sub(r"(?i)(?<![0-9a-f])((?:[0-9a-f]{2}:){3})(?:[0-9a-f]{2}:){2}[0-9a-f]{2}\b",
+                                          r"\1xx:xx:xx", l)
+                            print("    " + line[:240])
                             shown += 1
                             if shown >= 120:
                                 print("    ... (truncated at 120 lines)")

@@ -2069,7 +2069,7 @@ user_name, comp_name, local_host = sys.argv[2], sys.argv[3], sys.argv[4]
 
 # Preserve OUI (first 3 octets) so vendor / random-address semantics stay debuggable,
 # and preserve the well-known AWDL BSSID 00:25:00:ff:94:73.
-mac_re = re.compile(r'\b([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}):([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\b')
+mac_re = re.compile(r'(?<![0-9a-fA-F])([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}):([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\b')
 ssid_re = re.compile(r'(?i)(\b(?:SSID|BSSID|Network Name)\s*[:=]\s*)([^\r\n]+)')
 users_re = re.compile(r'/Users/[^/\s"\']+');
 
