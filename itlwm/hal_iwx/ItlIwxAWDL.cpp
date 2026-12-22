@@ -248,6 +248,7 @@ iwx_scan(struct iwx_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
+    if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active) cancelFtm(sc->sc_ftm.request.cookie);
@@ -331,6 +332,7 @@ iwx_bgscan(struct ieee80211com *ic)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = container_of(sc, ItlIwx, com);
     int err;
+    if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
@@ -961,6 +963,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             (ic->ic_channels[chan].ic_reg_flags & IEEE80211_CHAN_NO_HE))
             return EACCES;
     }
+    if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)

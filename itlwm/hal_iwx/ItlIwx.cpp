@@ -21487,8 +21487,11 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         length, &command, &status);
     ItlFtm::erase(&command, sizeof(command));
     if (generation != sc->sc_generation) return ENXIO;
-    if (const int result = session.submitted(generation, token, error, status))
+    ItlFtm::End deferred;
+    if (const int result = session.submitted(generation, token, error, status, deferred))
         return result;
+    if (deferred != ItlFtm::End::None)
+        return abortFtm(request.cookie, deferred);
     const uint64_t afterCommand = iwx_uptime_us();
     if (session.matches(generation, token) && session.ending == ItlFtm::End::None) {
         if (!timeout_add_msec(&sc->sc_ftm_timer, session.remainingMs(afterCommand))) {
@@ -21513,6 +21516,7 @@ int ItlIwx::abortFtm(uint64_t cookie, ItlFtm::End end)
     auto *sc = &com;
     auto &session = sc->sc_ftm;
     if (!session.startAbort(cookie, end)) return ENOENT;
+    if (session.submitting) return 0;
     const int generation = sc->sc_generation;
     const uint8_t token = session.token;
     const uint8_t command[4] = {token, 0, 0, 0};

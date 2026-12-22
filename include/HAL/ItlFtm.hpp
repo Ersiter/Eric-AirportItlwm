@@ -197,9 +197,10 @@ inline size_t responseEntrySize(uint8_t version) {
 struct Session {
     bool active, poisoned, radioBusy;
     End ending;
-    bool validResults;
+    bool validResults, submitting;
     uint16_t nextToken;
     uint8_t token;
+    End pendingAbort;
     int generation;
     uint64_t deadlineUs;
     uint32_t observations[MaxPeers], lastObservationUs[MaxPeers];
@@ -259,7 +260,8 @@ struct Session {
                 // Without the final PN, this TK needs fresh authentication before another request.
                 keys[keySlots[i]].blocked = true;
         }
-        active = false; completion = nullptr; context = nullptr;
+        pendingAbort = End::None;
+        active = submitting = false; completion = nullptr; context = nullptr;
     }
     int begin(const Request &r, Capabilities c, int gen, uint64_t nowUs,
               Completion cb, void *ctx, Command &out, size_t &length) {
@@ -284,12 +286,17 @@ struct Session {
         memset(lastObservationUs, 0, sizeof(lastObservationUs));
         observedPeers = 0;
         memcpy(keySlots, slots, sizeof(slots)); finalPnPeers = 0;
-        validResults = false; ending = End::None; active = true; return 0;
+        validResults = false; ending = pendingAbort = End::None;
+        active = submitting = true; return 0;
     }
     bool matches(int gen, uint8_t id) const {
         return active && generation == gen && token == id;
     }
-    int submitted(int gen, uint8_t id, int error, uint32_t status) {
+    bool commandPending() const {
+        return active && (submitting || ending != End::None);
+    }
+    int submitted(int gen, uint8_t id, int error, uint32_t status, End &deferred) {
+        deferred = End::None;
         if (error || status) {
             if (matches(gen, id)) {
                 close(End::Failed, error != 0);
@@ -297,12 +304,22 @@ struct Session {
             }
             return error ? error : status == 1 ? EBUSY : EIO;
         }
+        if (matches(gen, id)) {
+            submitting = false;
+            // commandSleep releases the gate. A stop that arrived while
+            // waiting for START can now issue its single ABORT.
+            deferred = pendingAbort;
+            pendingAbort = End::None;
+        }
         return 0;
     }
     bool startAbort(uint64_t cookie, End end) {
         if (!active || ending != End::None || request.cookie != cookie)
             return false;
-        ending = end;
+        if (submitting)
+            pendingAbort = end;
+        else
+            ending = end;
         return true;
     }
     void aborted(int gen, uint8_t id, int error) {
@@ -370,6 +387,15 @@ struct Session {
             parsed.end = validResults || anyValid ? End::Complete : End::Failed;
             if (caps.responseVersion == 5 && b[1])
                 parsed.end = b[1] == 1 ? End::Timeout : b[1] == 4 ? End::Cancelled : End::Failed;
+        }
+        // If firmware finished before the START reply, a queued stop wins
+        // without sending ABORT for a token that is no longer live.
+        if (pendingAbort != End::None) {
+            if (!b[2]) return ENOENT;
+            event = {};
+            event.cookie = request.cookie;
+            event.end = pendingAbort;
+            return 0;
         }
         // Only a fully validated notification may advance persistent replay state.
         for (unsigned i = 0; i < count; ++i) {

@@ -3342,6 +3342,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, home);
     const uint8_t target = ItlAWDL::legacyListener(common, slots, current, data, false, chan == 6);
 
+    if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != target)
@@ -7156,8 +7157,11 @@ int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         length, &command, &status);
     ItlFtm::erase(&command, sizeof(command));
     if (generation != sc->sc_generation) return ENXIO;
-    if (const int result = session.submitted(generation, token, error, status))
+    ItlFtm::End deferred;
+    if (const int result = session.submitted(generation, token, error, status, deferred))
         return result;
+    if (deferred != ItlFtm::End::None)
+        return abortFtm(request.cookie, deferred);
     struct timeval elapsed;
     getmicrouptime(&elapsed);
     const uint64_t afterCommand = uint64_t(elapsed.tv_sec) * 1000000 + elapsed.tv_usec;
@@ -7184,6 +7188,7 @@ int ItlIwm::abortFtm(uint64_t cookie, ItlFtm::End end)
     auto *sc = &com;
     auto &session = sc->sc_ftm;
     if (!session.startAbort(cookie, end)) return ENOENT;
+    if (session.submitting) return 0;
     const int generation = sc->sc_generation;
     const uint8_t token = session.token;
     const uint8_t command[4] = {token, 0, 0, 0};
