@@ -3653,6 +3653,9 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         ++that->fNextMiSlotK;
         that->fTxMIRetryUs = 0;
     };
+    // Give the peer's directed MI the management queue before periodic announcements.
+    if (that->fTxUnicastMIUs && now >= that->fTxUnicastMIUs)
+        that->sendPendingUnicastMI(hostUs());
     if (miFirst)
         announce();
     if (discoveryChan && miFirst && miSentThisTick)
@@ -3689,8 +3692,6 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     }
     if (!miFirst)
         announce();
-    if (that->fTxUnicastMIUs && now >= that->fTxUnicastMIUs)
-        that->sendPendingUnicastMI(hostUs());
     if ((that->fTxPending & kTxPendingData) && elapsed >= that->fTxDataUs &&
         now >= that->fTxBackoffUntilUs) {
         that->fTxBackoffUntilUs = 0;
@@ -4007,7 +4008,7 @@ void AirportItlwmAWDLInterface::
 sendPendingUnicastMI(uint64_t now)
 {
     fTxUnicastMIUs = 0;
-    if (fAfTxMode == 3 || now >= fTxEndUs)
+    if (now >= fTxEndUs)
         return;
     for (auto &request : fPendingUnicastMI) {
         if (request.expiresUs <= now) {
@@ -6206,15 +6207,16 @@ setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *d)
             return kIOReturnBadArgument;
         if (awTimelineAllowed())
             that->recordOOB(raw, false);
-        if (!awTxAllowed() || !that->fAWRunning || that->fAfTxMode == 3)
+        if (!awTxAllowed() || !that->fAWRunning)
             return kIOReturnNotReady;
         ieee80211com *ic = that->fController->fHalService->get80211Controller();
         if (!ic || !ic->ic_awdl_tx || !that->fTxTimer)
             return kIOReturnNotReady;
         const uint8_t *destination = raw + 4;
         const uint8_t channel = (uint8_t)ic->ic_awdl_listen_chan;
+        // IO80211AWDLPeerManager still requests a directed AirDrop MI in AF mode 3.
         if (IEEE80211_IS_MULTICAST(destination)) {
-            if (!channel)
+            if (!channel || that->fAfTxMode == 3)
                 return kIOReturnNotReady;
             const int err = that->sendAWDLFrame(true, channel, destination, payload, len);
             if (err == EAGAIN || err == EBUSY || err == ENOBUFS)
@@ -6266,8 +6268,6 @@ setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *d)
     return kIOReturnSuccess;
 }
 
-// ioctl 208, IO80211AWDLPeerManager::setAFTXMode: +4 mode (3 = suppress, e.g.
-// infra on 2.4 GHz; 0 = allow). Broadcom: iovar awdl_aftxmode.
 // +4 channel number (AppleBCMWLANProximityInterface::setAWDL_MASTER_CHANNEL).
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *d)
