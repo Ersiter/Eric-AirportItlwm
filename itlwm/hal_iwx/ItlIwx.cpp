@@ -237,6 +237,9 @@ iwx_publish_diagnostics(struct iwx_softc *sc)
             record.tx_protected,
             le32toh(record.response_word0), le32toh(record.response_word1));
         sc->sc_pcitag->setProperty(key, value);
+        if (sc->sc_ftm.active && record.generation == sc->sc_generation &&
+            !strcmp(record.event, "recovery-request"))
+            sc->sc_pcitag->setProperty("AirportItlwm-FtmRecovery", value);
     }
     sc->sc_pcitag->setProperty("AirportItlwm-DiagnosticSequence",
         __atomic_load_n(&sc->sc_diagnostic_sequence, __ATOMIC_ACQUIRE), 32);
@@ -17628,6 +17631,8 @@ iwx_nic_umac_error(struct iwx_softc *sc)
         table.stack_pointer, table.nic_isr_pref, table.umac_major,
         table.umac_minor);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorUm", error_umac);
+    if (sc->sc_ftm.active)
+        sc->sc_pcitag->setProperty("AirportItlwm-FtmFaultUm", error_umac);
     if (sc->sc_fw_error_count == 1)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstUm", error_umac);
 #endif
@@ -17776,6 +17781,24 @@ iwx_nic_error(struct iwx_softc *sc)
         (unsigned)sc->sc_flags, sc->sc_ic.ic_state,
         (unsigned)sc->sc_ic.ic_if.if_flags, sc->sc_generation, iwx_uptime_us());
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorDriver", error_driver);
+    // A second assert during init can replace the normal last-error fields.
+    // Preserve the runtime command context without copying any key material.
+    if (sc->sc_ftm.active) {
+        const auto &ftm = sc->sc_ftm;
+        const auto &ring = sc->txq[IWX_DQA_CMD_QUEUE];
+        const auto &tx = sc->sc_cmd_trace[(ring.cur - 1) & (ring.ring_count - 1)];
+        char detail[320];
+        snprintf(detail, sizeof(detail),
+            "%s token=%u request=%u response=%u channel=%u budget_ms=%u submitting=%u ending=%u "
+            "roc=%u listener=%u last_sent=0x%x sent_us=%llu last_done=0x%x done_us=%llu",
+            error_driver, ftm.token, ftm.caps.requestVersion, ftm.caps.responseVersion,
+            ftm.request.peers[0].channel, ftm.request.timeoutMs, ftm.submitting, unsigned(ftm.ending),
+            unsigned(sc->sc_awdl_roc_state), sc->sc_listener_chan, tx.command, tx.sent_us,
+            sc->sc_cmd_last_done, sc->sc_cmd_last_done_us);
+        sc->sc_pcitag->setProperty("AirportItlwm-FtmFault", detail);
+        sc->sc_pcitag->removeProperty("AirportItlwm-FtmFaultUm");
+        sc->sc_pcitag->removeProperty("AirportItlwm-FtmFaultLmac");
+    }
     if (!sc->sc_uc.uc_umac_error_event_table)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorUm", "no-table");
     iwx_publish_tx_state(sc);
@@ -17884,6 +17907,8 @@ iwx_nic_error(struct iwx_softc *sc)
         table.isr4, table.fw_rev_type, table.major, table.minor,
         table.hw_ver, table.brd_ver);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorLmac", error_lmac);
+    if (sc->sc_ftm.active)
+        sc->sc_pcitag->setProperty("AirportItlwm-FtmFaultLmac", error_lmac);
     if (sc->sc_fw_error_count == 1)
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareErrorFirstLmac", error_lmac);
 #endif
