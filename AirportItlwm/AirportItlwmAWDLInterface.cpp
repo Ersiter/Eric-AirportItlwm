@@ -2867,6 +2867,14 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
         // Outside transfers, keep both pairs of Wi-Fi slots.
         if (stationPair)
             return 0;
+        // Capability for 44 does not mean the phone visits it. Keep entry zero
+        // on the standing channel and use native 149 slots to hear its 5 GHz AF.
+        const auto passive = ic->ic_awdl_passive_chan;
+        if (idx && passive && c->channel == passive && awPeerListenAllowed() &&
+            ic->ic_awdl_peer_cycle_tu && ic->ic_awdl_peer_channel_slots[0] &&
+            !ic->ic_awdl_peer_channel_slots[1] && !ic->ic_awdl_sta_link_suspended &&
+            !ic->ic_awdl_airdrop_active)
+            return passive;
         return ic->ic_awdl_listener_chan;
     }
     /*
@@ -2898,6 +2906,9 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
 
     uint8_t ch = ownChannelAt(seq, nowUs);
+    // The receive-only PHY cannot ACK frames addressed to awdl0.
+    if (ic && ch == ic->ic_awdl_passive_chan)
+        ch = 0;
     // Announce the 5 GHz target during discovery, keeping slot 8 on channel 6.
     // The peer decides whether and when to add the target to its sequence.
     if (ic && ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan) {
@@ -2969,7 +2980,10 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint8_t listener = ic->ic_awdl_listener_chan;
     const bool mldRoc = ic->ic_awdl_standalone_roc && !listener;
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
-    const auto usesRoc = [&](uint8_t channel) { return !listener || channel == rxChannel; };
+    const uint8_t passive = ic->ic_awdl_passive_chan;
+    const auto usesRoc = [&](uint8_t channel) {
+        return !listener || channel == rxChannel || channel == passive;
+    };
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
         (!listener || standingLimit || rxChannel);
@@ -3103,7 +3117,10 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             const int64_t slotStart = fRefUs + k * slot;
             int64_t listenStart = slotStart, listenEnd = slotStart + slot;
-            const bool peerWindow = usePeer && (homeOnly || !chan || (chan == home && !allowHome));
+            const bool passiveSlot = passive && chan == passive;
+            if (passiveSlot && (!usePeer || transferring))
+                continue;
+            const bool peerWindow = usePeer && (passiveSlot || homeOnly || !chan || (chan == home && !allowHome));
             const bool observedWindow = !chan && observedTrafficChannel;
             if (observedWindow) {
                 // ADDBA can reveal the peer's channel before we have its AW sequence.
@@ -3116,7 +3133,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                            (!listener || pc == listener || (!transferring && pc == rxChannel));
+                            (passiveSlot ? pc == passive :
+                                (!listener || pc == listener || (!transferring && pc == rxChannel)));
                     });
                 chan = overlap.channel;
                 if (chan) {
@@ -3124,7 +3142,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     listenEnd = overlap.endUs;
                 }
             }
-            if (!chan || (!allowHome && chan == home) || (listener && chan != listener && chan != rxChannel) ||
+            if (!chan || (!allowHome && chan == home) ||
+                (listener && chan != listener && chan != rxChannel && !passiveSlot) ||
                 (transferring && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
@@ -3140,8 +3159,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             // Standing listeners without a firmware dwell cap (e.g. BE200 IBSS/GO) do not need
             // artificial 160 TU (163.8 ms) splits that trigger mid-run kDataMarginUs TX stalls.
-            // An off-channel ch 6 coex ROC is capped at 32 TU so it finishes well before slot 9.
-            const bool coexAuxRoc = listener && rxChannel && rxChannel != listener && chan == rxChannel;
+            // Bound auxiliary visits to 32 TU and leave time for the next standing slot.
+            const bool coexAuxRoc = listener && chan != listener && usesRoc(chan);
             uint32_t dwell = (uint32_t)((listenEnd - start) / IEEE80211_DUR_TU);
             if (coexAuxRoc)
                 dwell = MIN(dwell, 32U);
@@ -3177,10 +3196,9 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         }
         uint64_t resumeUs = 0;
         const uint64_t dwellEnd = window.requestUs + uint64_t(window.dwell) * 1024;
-        const bool coexAuxWindow = listener && rxChannel && rxChannel != listener &&
-            window.channel == rxChannel;
+        const bool coexAuxWindow = listener && window.channel != listener && usesRoc(window.channel);
         if (coexAuxWindow && dwellEnd < window.endUs) {
-            // Leave the rest of the ch 6 slot idle so the next listen wakes `lead` before slot 9.
+            // Leave the tail idle so the next window can start on time.
             resumeUs = window.endUs;
         }
         if ((standingLimit || usesRoc(window.channel)) && fListenEveryNth == 1 &&
@@ -3292,11 +3310,20 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             // RX can run while the firmware command is waiting for its reply.
             // Only a hunt still waiting on its timer may be replaced by RX.
             that->fListenNextHuntGapUs = 0;
+            const bool passive = chan == ic->ic_awdl_passive_chan;
+            if (passive) {
+                // The peer can move to the data channel while this timer is armed.
+                const auto *peer = that->preferredPeerSchedule(now);
+                if (!peer || peerChannelAt(*peer, MAX(now, txStart)) != chan ||
+                    ic->ic_awdl_peer_channel_slots[1] || ic->ic_awdl_airdrop_active ||
+                    ic->ic_awdl_sta_link_suspended) {
+                    that->scheduleAlignedListen(now);
+                    return;
+                }
+            }
+            const bool rocChannel = !ic->ic_awdl_listener_chan || chan == ic->ic_awdl_listener_rx_chan || passive;
             const bool offChannel = associated && ic->ic_awdl_listen_home &&
-                (!ic->ic_awdl_listener_chan || ic->ic_awdl_listener_dwell_limit_tu ||
-                 chan == ic->ic_awdl_listener_rx_chan) &&
-                !ic->ic_awdl_home_chan && chan != home;
-            const bool rocChannel = !ic->ic_awdl_listener_chan || chan == ic->ic_awdl_listener_rx_chan;
+                (rocChannel || ic->ic_awdl_listener_dwell_limit_tu) && !ic->ic_awdl_home_chan && chan != home;
             if (offChannel && rocChannel && now < that->fInfraNextRocUs) {
                 --that->fListenSlot;
                 that->scheduleAlignedListen(that->fInfraNextRocUs);
@@ -3345,9 +3372,9 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     if (resumeUs)
                         that->fListenHandover++;
                 }
-                if (chan != ic->ic_awdl_listener_rx_chan || chan == ic->ic_awdl_listener_tx_chan)
+                if (!passive && (chan != ic->ic_awdl_listener_rx_chan || chan == ic->ic_awdl_listener_tx_chan))
                     that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
-                const bool stillRocChannel = !ic->ic_awdl_listener_chan ||
+                const bool stillRocChannel = !ic->ic_awdl_listener_chan || passive ||
                     chan == ic->ic_awdl_listener_rx_chan;
                 if (offChannel && stillRocChannel) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;

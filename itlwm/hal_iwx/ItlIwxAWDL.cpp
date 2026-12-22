@@ -714,26 +714,17 @@ static bool iwx_awdl_want_ibss(const struct iwx_softc *sc)
           sc->sc_listener_ibss_linked_failed);
 }
 
-/*
- * -itlawdl149roc: a 5 GHz channel that macOS schedules and the peer also names, but that
- * the firmware's NVM channel profile has no IBSS bit for (CN: 149). A standing GO is
- * refused there (iwx_awdl_go_channel_usable), which is why every listen on it came back
- * EBUSY at stage 6 and the two ends only ever met on ch 6. Reach it with the AUX ROC the
- * discovery channel already uses instead: no PHY context, no binding, no station, so the
- * firmware only has to grant an off-channel window, and the promiscuous MAC filter that
- * the ch 6 path installs is what makes the peer's sync and ask frames visible.
- */
+// A channel without the NVM IBSS bit may still carry peer sync frames.
+// Recheck the active regulatory profile when the receive window opens.
 static bool
 iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan)
 {
-    if (!itlAWDL149RocFlag() || !chan || chan <= 14 || chan > IEEE80211_CHAN_MAX)
+    if (chan <= 14 || chan > IEEE80211_CHAN_MAX || chan == sc->sc_listener_chan)
         return false;
-    const struct ieee80211_channel *c = &sc->sc_ic.ic_channels[chan];
-    if (!c->ic_flags || !IEEE80211_IS_CHAN_5GHZ(c))
-        return false;
-    if (chan == sc->sc_listener_chan)
-        return false;
-    return !iwx_awdl_channel_allows_ibss(sc, chan);
+    const auto *c = &sc->sc_ic.ic_channels[chan];
+    return IEEE80211_IS_CHAN_5GHZ(c) && isset(sc->sc_ic.ic_chan_active, chan) &&
+        !(c->ic_flags & IEEE80211_CHAN_DFS) && ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, chan) &&
+        !iwx_awdl_channel_allows_ibss(sc, chan);
 }
 
 static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan,
@@ -976,9 +967,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         that->cancelFtm(sc->sc_ftm.request.cookie);
     if (ftmGeneration != sc->sc_generation) return ENXIO;
     int err;
-    // The discovery channel always goes through the AUX ROC; -itlawdl149roc adds a 5 GHz
-    // channel the firmware refuses for a standing GO, so it is reached the same way.
-    const bool auxChan = chan == ic->ic_awdl_listener_tx_chan || iwx_awdl_ctrl_chan(sc, chan);
+    const bool passive = chan == ic->ic_awdl_passive_chan;
+    if (passive && !iwx_awdl_ctrl_chan(sc, chan))
+        return EACCES;
+    const bool auxChan = chan == ic->ic_awdl_listener_tx_chan || passive ||
+        (itlAWDL149RocFlag() && iwx_awdl_ctrl_chan(sc, chan));
     if (sc->sc_use_mld_api && sc->sc_listener_go && iwx_awdl_listener_is_up(sc) &&
         chan != sc->sc_listener_chan && auxChan) {
         if (iwx_awdl_listener_refitting(sc) || iwx_awdl_ch6_roc_preparing(sc) || sc->sc_listener_stop_pending ||
@@ -5481,6 +5474,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_aux_roc_qid = queue;
     sc->sc_awdl_listener_data_qid = dataQueue;
     sc->sc_awdl_mcast_qid = mcastQueue;
+    ic->ic_awdl_passive_chan = ibss && chan == 44 && iwx_awdl_ctrl_chan(sc, 149) ? 149 : 0;
     if (go && chan != 6) {
         // AUX ROC covers discovery on 6; GO retains every data station and queue.
         ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan =
@@ -5804,6 +5798,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
     sc->sc_p2p_queue = 0;
     sc->sc_ic.ic_awdl_roc_qid = -1;
     sc->sc_ic.ic_awdl_listener_rx_chan = sc->sc_ic.ic_awdl_listener_tx_chan = 0;
+    sc->sc_ic.ic_awdl_passive_chan = 0;
     sc->sc_ic.ic_awdl_announce_home_chan = 0;
     sc->sc_ic.ic_awdl_target_5g_chan = 0;
     sc->sc_ic.ic_awdl_tx_qos = 0;

@@ -8590,8 +8590,8 @@ iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len)
     const auto group = itlAWDLClassifyGroupRx(ic, awh, mpdu_len, padding);
     const uint8_t channel = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
         desc->v3.channel : desc->v1.channel;
-    bool onRoc = !iwx_awdl_listener_is_up(sc) && iwx_awdl_roc_running(sc) &&
-        channel == sc->sc_p2p_roc_chan;
+    // A coexisting AUX ROC runs while the IBSS listener remains up.
+    bool onRoc = iwx_awdl_roc_running(sc) && channel == sc->sc_p2p_roc_chan;
     if (onRoc && isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA)) {
         const uint8_t rxBand = (desc->mac_phy_idx & IWX_RX_MPDU_BAND_MASK) >>
             IWX_RX_MPDU_BAND_POS;
@@ -17235,6 +17235,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ic.ic_awdl_listener_chan = 0;
     sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_rx_chan = 0;
+    sc->sc_ic.ic_awdl_passive_chan = 0;
     sc->sc_ic.ic_awdl_listener_tx_chan = 0;
     sc->sc_ic.ic_awdl_target_5g_chan = 0;
     sc->sc_awdl_ch6_qid = -1;
