@@ -1956,7 +1956,7 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
     static const ether_addr zero = {};
     const ether_addr &syncAddress = !IEEE80211_ADDR_EQ(&fSyncParent, &zero) ?
         fSyncParent : fSyncMaster;
-    if (!fAWRunning || isSyncMaster() ||
+    if (!fAWRunning || fMasterResyncPending || isSyncMaster() ||
         memcmp(src, &syncAddress, sizeof(syncAddress)))
         return;
     size_t off = kAWDLFixedHeaderLen;
@@ -2008,18 +2008,29 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
             // error persists, the sequence differs or we are not locked yet.
             const int64_t kOutlierUs = 6000;
             bool large = err > kOutlierUs || err < -kOutlierUs;
-            if (fSyncUpdates && !seqErr && large && ++fSyncOutliers < 3) {
+            if (fSyncUpdates && !fAwaitingMasterSync && !seqErr && large && ++fSyncOutliers < 3) {
                 setProperty("AWDLSyncOutliers", fSyncOutliersTotal + 1, 64);
                 fSyncOutliersTotal++;
                 return;
             }
             fSyncOutliers = 0;
 
+            // The MI cursor is relative to fRefUs. A normal sync can move the
+            // anchor several slots without changing the next physical MI.
+            const bool live = fTxPeriodicSync && rxUs < fTxEndUs;
+            if (live) {
+                if (slot == slotUs() && pm == configuredPm && !seqErr)
+                    fNextMiSlotK -= k;
+                else
+                    fNextMiSlotK = ItlAWDL::slotFloor(int64_t(MAX(rxUs, fTxSlotUs)) - boundary, slot);
+            }
             fRefUs = boundary;
             fRefSeq = seq;
             fMasterPresenceMode = pm;
             fMasterSlotUs = slot;
             fAwaitingMasterSync = false;
+            if (live)
+                scheduleTxTimer();
             fSyncUpdates++;
             if (fSyncUpdates <= 4 || (fSyncUpdates & 0x3f) == 0 || seqErr) {
                 setProperty("AWDLSyncSeqErr", (uint64_t)(int64_t)seqErr, 32);
@@ -2045,6 +2056,7 @@ resyncMasterClock(uint64_t nowUs)
 {
     static const ether_addr zero = {};
     const auto resetWindow = [this]() {
+        fSyncOutliers = 0;
         fTxPending = 0;
         fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = fPeerPauseUs = fTxBackoffUntilUs = 0;
         fNextPsfUs = fPsfRetryUs = fTxMIRetryUs = fTxUnicastMIUs = 0;
@@ -2899,8 +2911,13 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     if (!known)
         peer.calib.assumeZero = true;
     const uint64_t now = hostUs();
-    if (!peerScheduleFresh(peer, now)) {
+    const bool fresh = peerScheduleFresh(peer, now);
+    bool reanchored = !fresh;
+    if (!fresh) {
         peer.calib.invalidate();
+        // Keep the pause ceiling across live plan changes. Stale records start over.
+        peer.pauseState = {};
+        peer.gateHoldState = {};
         peer.socialMap = 0;
         peer.airDropRoles = 0;
     }
@@ -2944,10 +2961,14 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                 syncInto = (uint64_t)slot - (uint64_t)down * 1024;
                 syncSlot = slot;
                 haveSyncTiming = true;
-                if (known && index == fListenPeer && old.slotUs == slot && old.hasChannels && old.pm) {
+                // Every peer has its own clock, including a newly selected sender.
+                if (fresh && old.slotUs != slot) {
+                    reanchored = true;
+                } else if (fresh) {
                     const int64_t d = boundary - old.refUs;
                     const int64_t k = floorDiv(d, (int64_t)slot);
-                    fPeerLastErrUs = d - floorDiv(d + slot / 2, slot) * slot;
+                    if (index == fListenPeer)
+                        fPeerLastErrUs = d - floorDiv(d + slot / 2, slot) * slot;
                     /*
                      * AWDLPeerErrUs is the gap between two anchors taken one extended AW apart,
                      * and it read 20645 us on 2026-12-11 - but the peer's sync frames do not
@@ -2964,10 +2985,11 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                         into <= ItlAWDL::kPeerPhaseJumpUs;
                     const bool justBefore = ((predicted + 1 - expected) & 0x3fffU) == 0 &&
                         slot - into <= ItlAWDL::kPeerPhaseJumpUs;
-                    if (!nearBoundary && !justBefore) {
-                        peer.calib.invalidate();
-                        fPeerPhaseJumps++;
-                    }
+                    reanchored = !nearBoundary && !justBefore;
+                }
+                if (fresh && reanchored) {
+                    peer.calib.invalidate();
+                    ++fPeerPhaseJumps;
                 }
                 peer.refUs = boundary;
                 peer.refSeq = (uint16_t)(nextSeq / ItlAWDL::kPeerAwPerEaw * ItlAWDL::kPeerAwPerEaw +
@@ -3017,6 +3039,7 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                 fPeerPredMiss++;
         }
     }
+    const bool retime = changed || reanchored;
     const bool hadPreferred = preferredPeerSchedule(now) != nullptr;
     const bool hadReference = peerScheduleFresh(fPeers[fListenPeer], now);
     IEEE80211_ADDR_COPY(&peer.mac, src);
@@ -3034,7 +3057,10 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     fPeerUpdates++;
     // The new plan can open a slot before a pending directed MI's old retry.
     // An empty data queue must not leave that MI waiting for the next dwell.
-    if (changed && now < fTxEndUs) {
+    if (retime && now < fTxEndUs) {
+        bool rearm = ic && ic->ic_awdl_peer_pause;
+        if (rearm)
+            fPeerPauseUs = now;
         for (const auto &request : fPendingUnicastMI) {
             if (request.expiresUs <= now || !IEEE80211_ADDR_EQ(request.peer, src))
                 continue;
@@ -3042,10 +3068,12 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
             if (next < fTxEndUs && next < request.expiresUs &&
                 (!fTxUnicastMIUs || next < fTxUnicastMIUs)) {
                 fTxUnicastMIUs = next;
-                scheduleTxTimer();
+                rearm = true;
             }
             break;
         }
+        if (rearm)
+            scheduleTxTimer();
     }
     if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount)
         kickDataTx(now, src);
@@ -7121,8 +7149,13 @@ setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add *d)
         memset(&fSyncParent, 0, sizeof(fSyncParent));
     else
         fSyncParent = parent;
-    if (!IEEE80211_ADDR_EQ(&previousParent, &fSyncParent))
+    if (fAWRunning && !isSyncMaster() && !IEEE80211_ADDR_EQ(&previousParent, &fSyncParent)) {
+        // A relay can change without a new root election. Use the same deferred
+        // clock handoff as setAWDL_SYNC_STATE, even if that ioctl never follows.
         fAwaitingMasterSync = true;
+        fMasterResyncPending = true;
+        fAWTimer->setTimeoutUS(1);
+    }
     char parentText[18], rootText[18], value[64];
     snprintf(parentText, sizeof(parentText), "%s", ether_sprintf(fSyncParent.octet));
     snprintf(rootText, sizeof(rootText), "%s", ether_sprintf(fSyncMaster.octet));
