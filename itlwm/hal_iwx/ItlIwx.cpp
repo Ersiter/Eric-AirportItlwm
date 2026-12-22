@@ -21416,7 +21416,7 @@ ItlFtm::Capabilities ItlIwx::ftmCapabilities()
 {
     auto *sc = &com;
     ItlFtm::Capabilities caps = {};
-    caps.initiator = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TOF_SUPPORT);
+    caps.initiator = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_FTM_CALIBRATED);
     caps.requestVersion = iwx_lookup_cmd_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeRequest);
     caps.responseVersion = iwx_lookup_notif_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeResponse);
     caps.rttAccuracy = iwx_fw_has_api(sc, IWX_UCODE_TLV_API_FTM_RTT_ACCURACY);

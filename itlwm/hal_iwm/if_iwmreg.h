@@ -852,7 +852,6 @@ enum iwm_msix_ivar_for_cause {
  * @IWM_UCODE_TLV_CAPA_LAR_SUPPORT: supports Location Aware Regulatory
  * @IWM_UCODE_TLV_CAPA_UMAC_SCAN: supports UMAC scan.
  * @IWM_UCODE_TLV_CAPA_BEAMFORMER: supports Beamformer
- * @IWM_UCODE_TLV_CAPA_TOF_SUPPORT: supports Time of Flight (802.11mc FTM)
  * @IWM_UCODE_TLV_CAPA_TDLS_SUPPORT: support basic TDLS functionality
  * @IWM_UCODE_TLV_CAPA_TXPOWER_INSERTION_SUPPORT: supports insertion of current
  *    tx power value into TPC Report action frame and Link Measurement Report
@@ -880,6 +879,7 @@ enum iwm_msix_ivar_for_cause {
  * @IWM_UCODE_TLV_CAPA_BT_COEX_RRC: supports BT Coex RRC
  * @IWM_UCODE_TLV_CAPA_GSCAN_SUPPORT: supports gscan
  * @IWM_UCODE_TLV_CAPA_NAN_SUPPORT: supports NAN
+ * @IWM_UCODE_TLV_CAPA_FTM_CALIBRATED: firmware supports calibrated FTM initiator and responder
  * @IWM_UCODE_TLV_CAPA_UMAC_UPLOAD: supports upload mode in umac (1=supported,
  *    0=no support)
  * @IWM_UCODE_TLV_CAPA_EXTENDED_DTS_MEASURE: extended DTS measurement
@@ -908,7 +908,6 @@ enum iwm_msix_ivar_for_cause {
 #define IWM_UCODE_TLV_CAPA_LAR_SUPPORT            1
 #define IWM_UCODE_TLV_CAPA_UMAC_SCAN            2
 #define IWM_UCODE_TLV_CAPA_BEAMFORMER            3
-#define IWM_UCODE_TLV_CAPA_TOF_SUPPORT                  5
 #define IWM_UCODE_TLV_CAPA_TDLS_SUPPORT            6
 #define IWM_UCODE_TLV_CAPA_TXPOWER_INSERTION_SUPPORT    8
 #define IWM_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT    9
@@ -934,6 +933,7 @@ enum iwm_msix_ivar_for_cause {
 #define IWM_UCODE_TLV_CAPA_CDB_SUPPORT            40
 #define IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA                44
 #define IWM_UCODE_TLV_CAPA_COEX_SCHEMA_2            45
+#define IWM_UCODE_TLV_CAPA_FTM_CALIBRATED          47
 #define IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS        48
 #define IWM_UCODE_TLV_CAPA_EXTENDED_DTS_MEASURE        64
 #define IWM_UCODE_TLV_CAPA_SHORT_PM_TIMEOUTS        65

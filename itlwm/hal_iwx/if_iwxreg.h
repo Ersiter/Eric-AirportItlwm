@@ -1360,7 +1360,6 @@ enum iwx_msix_ivar_for_cause {
  * @IWX_UCODE_TLV_CAPA_LAR_SUPPORT: supports Location Aware Regulatory
  * @IWX_UCODE_TLV_CAPA_UMAC_SCAN: supports UMAC scan.
  * @IWX_UCODE_TLV_CAPA_BEAMFORMER: supports Beamformer
- * @IWX_UCODE_TLV_CAPA_TOF_SUPPORT: supports Time of Flight (802.11mc FTM)
  * @IWX_UCODE_TLV_CAPA_TDLS_SUPPORT: support basic TDLS functionality
  * @IWX_UCODE_TLV_CAPA_TXPOWER_INSERTION_SUPPORT: supports insertion of current
  *    tx power value into TPC Report action frame and Link Measurement Report
@@ -1388,6 +1387,7 @@ enum iwx_msix_ivar_for_cause {
  * @IWX_UCODE_TLV_CAPA_BT_COEX_RRC: supports BT Coex RRC
  * @IWX_UCODE_TLV_CAPA_GSCAN_SUPPORT: supports gscan
  * @IWX_UCODE_TLV_CAPA_NAN_SUPPORT: supports NAN
+ * @IWX_UCODE_TLV_CAPA_FTM_CALIBRATED: firmware supports calibrated FTM initiator and responder
  * @IWX_UCODE_TLV_CAPA_UMAC_UPLOAD: supports upload mode in umac (1=supported,
  *    0=no support)
  * @IWx_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS: firmware supports ultra high band
@@ -1418,7 +1418,6 @@ enum iwx_msix_ivar_for_cause {
 #define IWX_UCODE_TLV_CAPA_LAR_SUPPORT            1
 #define IWX_UCODE_TLV_CAPA_UMAC_SCAN            2
 #define IWX_UCODE_TLV_CAPA_BEAMFORMER            3
-#define IWX_UCODE_TLV_CAPA_TOF_SUPPORT                  5
 #define IWX_UCODE_TLV_CAPA_TDLS_SUPPORT            6
 #define IWX_UCODE_TLV_CAPA_TXPOWER_INSERTION_SUPPORT    8
 #define IWX_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT    9
@@ -1443,6 +1442,7 @@ enum iwx_msix_ivar_for_cause {
 #define IWX_UCODE_TLV_CAPA_CDB_SUPPORT            40
 #define IWX_UCODE_TLV_CAPA_TLC_OFFLOAD                  43
 #define IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA                44
+#define IWX_UCODE_TLV_CAPA_FTM_CALIBRATED          47
 #define IWX_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS        48
 #define IWX_UCODE_TLV_CAPA_CS_MODIFY                49
 #define IWX_UCODE_TLV_CAPA_SET_LTR_GEN2             50

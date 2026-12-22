@@ -7075,7 +7075,7 @@ ItlFtm::Capabilities ItlIwm::ftmCapabilities()
 {
     auto *sc = &com;
     ItlFtm::Capabilities caps = {};
-    caps.initiator = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_TOF_SUPPORT);
+    caps.initiator = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_FTM_CALIBRATED);
     caps.requestVersion = 0xff; caps.responseVersion = 0xff;
     for (int i = 0; i < sc->n_cmd_versions; ++i) {
         const auto &entry = sc->cmd_versions[i];
