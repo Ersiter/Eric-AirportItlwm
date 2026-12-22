@@ -23,6 +23,7 @@
 static constexpr uint64_t kPeerCacheActiveUs = 2000000;
 // Without a frame from the peer for this long, go back to listening blindly.
 static constexpr uint64_t kPeerStaleUs = 6000000;
+static constexpr size_t kAWDLBulkFrameMin = 600;
 
 // The protocol object is smaller than a proxy interface has any reason to be;
 // the 88304-byte object of 518e5b96 could not boot. Data lives behind pointers.
@@ -550,7 +551,7 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             const uint8_t *peerAddr = ethernetHeader + IEEE80211_ADDR_LEN;
             const uint8_t rxChan = ic && rxi ?
                 awdlChannelIndex(ic, rxi->rxi_chan, rxi->rxi_band) : 0;
-            notePeerData(peerAddr, rxNowUs, true, rxChan);
+            notePeerData(peerAddr, rxNowUs, mbuf_pkthdr_len(frame), true, rxChan);
             if (fNativePeerCache)
                 notePeerCacheData(peerAddr, rxNowUs);
         }
@@ -2227,7 +2228,7 @@ static const uint64_t kShortDataMarginUs = 3 * 1024;
 
 static uint64_t dataFrameMarginUs(const uint8_t *destination, size_t length, bool lowLatency)
 {
-    return !lowLatency && length < 600 && !IEEE80211_IS_MULTICAST(destination) ?
+    return !lowLatency && length < kAWDLBulkFrameMin && !IEEE80211_IS_MULTICAST(destination) ?
         kShortDataMarginUs : kDataMarginUs;
 }
 
@@ -2353,11 +2354,11 @@ noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs, size_t leng
             if (!IEEE80211_ADDR_EQ(&peer.mac, address))
                 return;
             const uint64_t now = hostUs();
-            if ((peer.airDropRoles & kAirDropData) && !airDropDataActive(peer, now))
-                peer.airDropRoles = 0;
-            if (tlvs[4])
+            if (tlvs[4]) {
+                if (!airDropDataActive(peer, now))
+                    peer.airDropRoles &= kAirDropLocal | kAirDropRemote;
                 peer.airDropRoles |= role;
-            else {
+            } else {
                 peer.airDropRoles &= ~role;
                 if (!(peer.airDropRoles & (kAirDropLocal | kAirDropRemote)))
                     peer.airDropRoles = 0;
@@ -4209,7 +4210,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         const size_t secondLength = lengthAt(startIndex);
         const size_t secondBody = secondLength >= sizeof(eh) ? secondLength - sizeof(eh) + 16 : 0;
         uint8_t nextEh[sizeof(eh)];
-        if (secondLength < 600 || !secondBody || outer + firstPadded + sizeof(eh) + secondBody > maxLen ||
+        if (secondLength < kAWDLBulkFrameMin || !secondBody || outer + firstPadded + sizeof(eh) + secondBody > maxLen ||
             now - queuedAt(startIndex) > kDataMaxAgeUs ||
             copyAt(startIndex, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh))
             return ENOTSUP;
@@ -4228,7 +4229,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         for (unsigned idx = startIndex; idx < totalCount && subCount < 2; ++idx) {
             const size_t subLen = lengthAt(idx);
             const size_t subBody = subLen >= sizeof(eh) ? subLen - sizeof(eh) + 16 : 0;
-            if (subLen < 600 || !subBody || now - queuedAt(idx) > kDataMaxAgeUs)
+            if (subLen < kAWDLBulkFrameMin || !subBody || now - queuedAt(idx) > kDataMaxAgeUs)
                 break;
             const size_t subRaw = sizeof(eh) + subBody;
             const size_t payloadPos = pos - outer;
@@ -4388,7 +4389,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             // Aggregate only while the peer is on our slot and the frame is not
             // a short control/ACK-sized packet; long A-MSDUs must not straddle
             // the end of the window.
-            if (!result && qos && sky && peerHere && !shortFrame && length >= 600 &&
+            if (!result && qos && sky && peerHere && !shortFrame && length >= kAWDLBulkFrameMin &&
                 i + 1 < count && ic->ic_awdl_tx_amsdu_limit) {
                 unsigned aggregated = 1;
                 const int aggregateError = tryAggregate(i + 1, count, eh, frameLength, aggregated);
@@ -4448,7 +4449,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 fDataTx += sent;
                 if (!group) {
                     const uint64_t txNowUs = hostUs();
-                    notePeerData(eh, txNowUs, false);
+                    notePeerData(eh, txNowUs, length, false);
                     if (fNativePeerCache)
                         notePeerCacheData(eh, txNowUs);
                 }
@@ -5897,7 +5898,7 @@ publishCoexGateState()
 }
 
 void AirportItlwmAWDLInterface::
-notePeerData(const uint8_t *address, uint64_t now, bool received, uint8_t channel)
+notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received, uint8_t channel)
 {
     if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
         return;
@@ -5909,19 +5910,22 @@ notePeerData(const uint8_t *address, uint64_t now, bool received, uint8_t channe
     if (!peer.seenUs && !peer.observedUs)
         peer.observedUs = now ? now : 1;
 
-    // A lost end notification must not let later background traffic reuse a transfer.
+    // A quiet gap releases the STA, but the next file need not repeat TLV 35.
+    // Small background replies alone must not restart an idle transfer.
     const uint8_t previous = peer.airDropRoles;
-    if ((previous & kAirDropData) && !airDropDataActive(peer, now))
-        peer.airDropRoles = 0;
-    else if (previous)
-        peer.airDropRoles |= kAirDropData;
+    const bool expired = (previous & kAirDropData) && !airDropDataActive(peer, now);
+    if (previous) {
+        const bool idle = (previous & kAirDropIdle) || expired;
+        peer.airDropRoles = (previous & (kAirDropLocal | kAirDropRemote)) |
+            (idle && length < kAWDLBulkFrameMin ? kAirDropIdle : kAirDropData);
+    }
     if (received) {
         peer.lastDataRxUs = now;
         peer.lastDataRxChan = channel;
     } else {
         peer.lastDataTxUs = now;
     }
-    if (previous != peer.airDropRoles)
+    if (expired || previous != peer.airDropRoles)
         updatePeerChannels(fController->fHalService->get80211Controller(), now);
 }
 

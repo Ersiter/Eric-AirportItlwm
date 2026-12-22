@@ -232,7 +232,7 @@ private:
     static ItlAWDL::PeerScheduleView toScheduleView(const PeerSchedule &peer);
     static bool peerScheduleFresh(const PeerSchedule &peer, uint64_t us);
     PeerSchedule &peerRecord(const uint8_t *address);
-    enum : uint8_t { kAirDropLocal = 1, kAirDropRemote = 2, kAirDropData = 4 };
+    enum : uint8_t { kAirDropLocal = 1, kAirDropRemote = 2, kAirDropData = 4, kAirDropIdle = 8 };
     static bool airDropDataActive(const PeerSchedule &peer, uint64_t now);
     void noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs,
                                  size_t length, uint8_t role);
@@ -281,7 +281,7 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
-    void notePeerData(const uint8_t *address, uint64_t now, bool received, uint8_t channel = 0);
+    void notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received, uint8_t channel = 0);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
     uint32_t fEncryptionType;
