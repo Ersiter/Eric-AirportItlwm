@@ -736,7 +736,8 @@ iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan)
     return !iwx_awdl_channel_allows_ibss(sc, chan);
 }
 
-static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
+static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan,
+    struct iwx_phy_ctxt *resize = nullptr)
 {
     const bool wantIbss = iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
     if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan) ||
@@ -748,11 +749,17 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
     uint8_t width;
     uint16_t center;
     if (chan != iwx_awdl_go_home_channel(sc)) {
-        if (!sc->sc_listener_phy_owned)
+        if (!sc->sc_listener_phy_owned || (hasDiscovery && !privateDiscovery))
             return false;
         iwx_awdl_go_standalone_width(sc, chan, width, center);
-        return (!hasDiscovery || privateDiscovery) && width == sc->sc_listener_phy.mld_width &&
-            center == sc->sc_listener_phy.mld_center_freq;
+        if (width == sc->sc_listener_phy.mld_width && center == sc->sc_listener_phy.mld_center_freq)
+            return true;
+        if (resize && sc->sc_listener_ibss && width != sc->sc_listener_phy.mld_width) {
+            *resize = sc->sc_listener_phy;
+            resize->mld_width = width;
+            resize->mld_center_freq = center;
+        }
+        return false;
     }
     const auto *in = sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_bss ?
         reinterpret_cast<const struct iwx_node *>(sc->sc_ic.ic_bss) : nullptr;
@@ -837,7 +844,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     }
     size_t used = snprintf(buf, len,
         "up=%d mode=%s chan=%u scan_gen=%u scanning=%u %srefit=%d retry=%d peer_added=%d roc_promisc=%d "
-        "rate_chan=%u rate_width=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
+        "rate_chan=%u rate_width=%u center_mhz=%u peer_tlc=%d peer_rate_ready=%d llw_rate_ready=%d "
         "sec0_tlc=%d sec0_ready=%d sec1_tlc=%d sec1_ready=%d "
         "ba_apply=%u ba_reply=%u ba_err=%d peer_retry_ms=%llu sec0_retry_ms=%llu sec1_retry_ms=%llu",
         iwx_awdl_listener_is_up(sc), mode,
@@ -845,6 +852,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         iwx_awdl_listener_refitting(sc), 0,
         sc->sc_awdl_peer_added, sc->sc_p2p_promisc, sc->sc_awdl_peer_rate_chan,
         sc->sc_awdl_peer_rate_width,
+        sc->sc_use_mld_api && sc->sc_listener_chan ? sc->sc_listener_phy.mld_center_freq : 0,
         sc->sc_awdl_peer_tlc_configured, sc->sc_awdl_peer_rate_ready, sc->sc_awdl_peer_llw_rate_ready,
         sc->sc_awdl_secondary[0].tlc_configured,
         sc->sc_awdl_secondary[0].rate_ready,
@@ -4328,15 +4336,6 @@ iwx_awdl_go_want_low_latency(struct iwx_softc *sc, uint64_t nowUs)
         sc->sc_awdl_ba_reply_pending || iwx_awdl_recent_data(sc, nowUs);
 }
 
-/*
- * The Overlap rule keeps an off-home 80 MHz standing listener at 20 MHz for as long as the STA
- * link sits in the same 80 MHz block. Suspending the STA link lifts that rule, but nothing
- * re-evaluates the width on its own, so the switch only pays for the suspension unless the
- * listener is rebuilt afterwards.
- */
-static constexpr uint64_t kCoexRewidthWindowUs = 4000000ULL;
-static constexpr uint8_t kCoexRewidthRetries = 2;
-
 static bool
 iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc)
 {
@@ -4431,22 +4430,10 @@ iwx_awdl_sta_coex_task(void *arg)
     bool rewidth = false;
     if (want) {
         sc->sc_awdl_sta_link_suspend_cnt++;
-        /*
-         * Rebuild the standing listener now that the STA link is out of the block. The rebuild
-         * tears the standing link down, so iwx_awdl_sync_sta_data_pause() would otherwise see
-         * an idle AWDL and hand the STA link straight back - which is the 20<->80 MHz flapping
-         * the previous comment here was trying to avoid, at the price of the switch doing
-         * nothing at all (2026-12-10 22:37: 28 suspensions, listener still 20 MHz).
-         */
+        // Re-evaluate overlap only once firmware has deactivated the STA link.
         rewidth = sc->sc_awdl_sta_link_want_suspend && iwx_awdl_coex_rewidth_pending(sc);
-        if (rewidth) {
-            sc->sc_awdl_coex_rewidth_us = iwx_uptime_us() + kCoexRewidthWindowUs;
-            sc->sc_awdl_coex_rewidth_retries = 0;
+        if (rewidth)
             sc->sc_awdl_coex_rewidth_cnt++;
-        }
-    } else {
-        sc->sc_awdl_coex_rewidth_us = 0;
-        sc->sc_awdl_coex_rewidth_retries = 0;
     }
     if (sc->sc_pcitag) {
         sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", sc->sc_awdl_sta_data_paused);
@@ -4457,10 +4444,7 @@ iwx_awdl_sta_coex_task(void *arg)
             sc->sc_pcitag->setProperty("AWDLCoexRewidthCount",
                 sc->sc_awdl_coex_rewidth_cnt, 32);
     }
-    /*
-     * One rebuild in each direction: wider once the STA link is suspended, and back to the
-     * 20 MHz default when the transfer ends and the two links share the block again.
-     */
+    // Restore the overlap limit when the STA returns to the same block.
     if (rewidth || (!want && sc->sc_listener_go && sc->sc_listener_chan &&
         !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan)))
         that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -4483,32 +4467,14 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
         sc->sc_ic.ic_awdl_airdrop_active &&
         iwx_awdl_sta_authorized(sc->sc_ic) &&
         sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
-    const bool wider = sc->sc_awdl_coex_rewidth_us && nowUs < sc->sc_awdl_coex_rewidth_us;
     bool wantPause = dedicated && awdlActive && sc->sc_listener_ibss &&
         sc->sc_listener_chan != iwx_awdl_go_home_channel(sc);
-    /*
-     * iwx_awdl_transfer_active() is false while the standing link is torn down, so the request
-     * would drop in the middle of the rebuild the suspension itself asked for and the listener
-     * would come back at 20 MHz. iwx_awdl_sta_coex_task sets this window when it suspends.
-     */
-    if (dedicated && wider)
-        wantPause = true;
     // Count the quiet gap from traffic, not from the last poll that still
     // classified that traffic as recent.
     const uint64_t lastData = iwx_awdl_last_activity_us(sc);
     if (dedicated && sc->sc_ic.ic_awdl_sta_link_suspended && lastData &&
         nowUs >= lastData && nowUs - lastData < kCoexResumeGapUs)
         wantPause = true;
-    if (sc->sc_awdl_coex_rewidth_us) {
-        if (!dedicated || !wider ||
-            sc->sc_listener_phy.mld_width == IEEE80211_CHAN_WIDTH_80)
-            sc->sc_awdl_coex_rewidth_us = 0;
-        else if (awdlActive && iwx_awdl_listener_is_up(sc) &&
-            sc->sc_awdl_coex_rewidth_retries < kCoexRewidthRetries) {
-            sc->sc_awdl_coex_rewidth_retries++;
-            sc->sc_awdl_coex_rewidth_us = nowUs + kCoexRewidthWindowUs;
-        }
-    }
     ItlIwx *that = container_of(sc, ItlIwx, com);
     // Resume STA dequeue only after firmware accepts the link activation.
     sc->sc_awdl_sta_link_want_suspend = wantPause;
@@ -5934,6 +5900,24 @@ static bool iwx_legacy_peers_idle(struct iwx_softc *sc)
     return false;
 }
 
+static void
+iwx_awdl_listener_rates(struct iwx_softc *sc, uint8_t chan)
+{
+    const uint8_t width = chan ? sc->sc_listener_phy.mld_width : 0;
+    sc->sc_ic.ic_awdl_listener_chan = chan;
+    sc->sc_ic.ic_awdl_listener_width = width;
+    if (chan && sc->sc_awdl_peer_rate_chan == chan && sc->sc_awdl_peer_rate_width == width)
+        return;
+    sc->sc_awdl_peer_rate_ready = sc->sc_awdl_peer_llw_rate_ready = false;
+    sc->sc_awdl_peer_tlc_configured = 0;
+    for (auto &peer : sc->sc_awdl_secondary) {
+        peer.rate_ready = peer.llw_rate_ready = 0;
+        peer.tlc_configured = 0;
+    }
+    sc->sc_awdl_peer_rate_chan = chan;
+    sc->sc_awdl_peer_rate_width = width;
+}
+
 /*
  * The listener stays for the whole AWDL session, across the station's joins, and a join can take the station
  * somewhere the listener can't stay. Called once the station's channel (and, with MLD, its links) is known and
@@ -6013,8 +5997,37 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
     const uint64_t now = iwx_uptime_us();
+    struct iwx_phy_ctxt resize = {};
     if ((ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) ||
-        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
+        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan, &resize))) {
+        // Like iwl_mld_change_chanctx, keep the binding, peer queues and BA
+        // sessions when only the bandwidth of our private PHY changes.
+        if (resize.channel && chan == sc->sc_listener_chan) {
+            const auto state = sc->sc_listener_state;
+            sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
+            const uint8_t chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) > 1 ? 2 : 1;
+            err = iwx_phy_ctxt_apply(sc, &sc->sc_listener_phy, resize, chains, chains, 0);
+            if (generation != sc->sc_generation)
+                return;
+            if (!err)
+                err = iwx_awdl_go_beacon(sc);
+            if (generation != sc->sc_generation)
+                return;
+            sc->sc_listener_state = ic->ic_awdl_listen_chan ? state : IWX_AWDL_LISTENER_UP_IDLE;
+            if (sc->sc_listener_stop_pending) {
+                iwx_awdl_stop(ic);
+                return;
+            }
+            ic->ic_awdl_listener_code = err;
+            if (!err) {
+                sc->sc_listener_candidate = 0;
+                iwx_awdl_listener_rates(sc, chan);
+                iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
+                return;
+            }
+            XYLogE("%s: AWDL PHY width update on channel %u failed (%d), rebuilding\n",
+                DEVNAME(sc), chan, err);
+        }
         iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
         return;
     }
@@ -6114,32 +6127,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if (err)
             goto fail;
         sc->sc_listener_chan = chan;
-        const uint8_t rateWidth = sc->sc_listener_phy.mld_width;
-        if (sc->sc_awdl_peer_rate_chan != chan ||
-            sc->sc_awdl_peer_rate_width != rateWidth) {
-            sc->sc_awdl_peer_rate_ready = false;
-            sc->sc_awdl_peer_llw_rate_ready = false;
-            sc->sc_awdl_peer_tlc_configured = 0;
-            for (auto &peer : sc->sc_awdl_secondary) {
-                peer.rate_ready = peer.llw_rate_ready = 0;
-                peer.tlc_configured = 0;
-            }
-            sc->sc_awdl_peer_rate_chan = chan;
-            sc->sc_awdl_peer_rate_width = rateWidth;
-        }
-        ic->ic_awdl_listener_chan = chan;
-        ic->ic_awdl_listener_width = sc->sc_listener_phy.mld_width;
-    } else {
-        sc->sc_awdl_peer_rate_ready = false;
-        sc->sc_awdl_peer_llw_rate_ready = false;
-        sc->sc_awdl_peer_tlc_configured = 0;
-        for (auto &peer : sc->sc_awdl_secondary) {
-            peer.rate_ready = peer.llw_rate_ready = 0;
-            peer.tlc_configured = 0;
-        }
-        sc->sc_awdl_peer_rate_chan = 0;
-        sc->sc_awdl_peer_rate_width = 0;
     }
+    iwx_awdl_listener_rates(sc, chan);
     for (unsigned i = 0; i < nitems(sc->sc_awdl_ba_requests); ++i)
         if (sc->sc_awdl_ba_requests[i].chan != chan)
             sc->sc_awdl_ba_reply_pending &= ~(1U << i);

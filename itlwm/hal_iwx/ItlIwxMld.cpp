@@ -2381,7 +2381,6 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
         sc->sc_ic.ic_awdl_sta_link_suspended = false;
         sc->sc_awdl_sta_link_want_suspend = false;
         sc->sc_awdl_sta_data_paused = false;
-        sc->sc_awdl_coex_rewidth_us = 0;
     }
     return 0;
 }

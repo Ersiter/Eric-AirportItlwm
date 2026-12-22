@@ -1183,10 +1183,8 @@ struct iwx_softc {
 	bool sc_awdl_sta_link_want_suspend;
 	uint8_t sc_awdl_coex_mode;
 	uint32_t sc_awdl_sta_link_suspend_cnt;
-	uint64_t sc_awdl_coex_rewidth_us;	/* hold the suspension until this uptime (0 = none) */
 	uint64_t sc_awdl_last_uc_rx_us;	/* last observed AWDL unicast RX progress */
-	uint32_t sc_awdl_coex_rewidth_cnt;	/* rebuilds started to lift the 20 MHz Overlap cap */
-	uint8_t sc_awdl_coex_rewidth_retries;	/* window extensions while the rebuild is still pending */
+	uint32_t sc_awdl_coex_rewidth_cnt;	/* width upgrades requested after STA suspension */
 	bool sc_awdl_go_low_latency;
 	bool sc_awdl_cdb_separate_lmac;
 	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
