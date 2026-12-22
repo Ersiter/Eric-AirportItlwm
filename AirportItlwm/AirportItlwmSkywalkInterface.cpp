@@ -1637,8 +1637,14 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
 #ifdef ITL_AWDL_TARGET
             if (!caps.secureLtf && instance->fAWDLIf)
                 instance->fAWDLIf->publishRangingSignal(mac, bytes[40]);
+#endif
             const auto role = ItlFtm::read32(bytes + 4);
-            if (role <= 2 && ItlFtm::protectedSupported(caps)) {
+            // Static roles continue synchronously in IO80211RangingManager.
+            // An additional Event84 would start the same burst a second time.
+            if (role == 3 || role == 4)
+                return kIOReturnSuccess;
+#ifdef ITL_AWDL_TARGET
+            if (ItlFtm::protectedSupported(caps)) {
                 if (!instance->fAWDLIf || fRanging.cookie)
                     return kIOReturnNotReady;
                 return rangingIOReturn(instance->fAWDLIf->beginRangingKey(mac, bytes + 48, role == 1, bytes[40]));
