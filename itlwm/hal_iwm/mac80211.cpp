@@ -7111,29 +7111,36 @@ int ItlIwm::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     }
     auto *sc = &com;
     auto *ic = &sc->sc_ic;
-    if (!(ic->ic_if.if_flags & IFF_RUNNING) ||
-        (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_SHUTDOWN |
-        IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)) || sc->sc_awdl_setting_up || sc->sc_awdl_stopping)
+    if (sc->sc_awdl_setting_up || sc->sc_awdl_stopping || !iwm_awdl_radio_ready(sc))
         return EBUSY;
-    if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
-        !ic->ic_bss || !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC)
-        return EBUSY;
-    const uint8_t channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
-    if ((sc->sc_awdl_listener_active && sc->sc_awdl_listener_chan != channel) ||
-        request.count > ItlFtm::MaxPeers ||
-        (!request.useRadioSource && memcmp(ic->ic_myaddr, request.source, 6))) return EBUSY;
-    const auto *source = ic->ic_myaddr;
+    if (!request.count || request.count > ItlFtm::MaxPeers)
+        return EINVAL;
+    const bool awdl = sc->sc_awdl_listener_active;
+    uint8_t channel;
+    auto radioRequest = request;
+    if (awdl) {
+        channel = sc->sc_awdl_listener_chan;
+        if (!channel || channel != ic->ic_awdl_listen_chan)
+            return EBUSY;
+    } else {
+        if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss || !ic->ic_bss->ni_chan ||
+            ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC)
+            return EBUSY;
+        channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+        memcpy(radioRequest.bssid, ic->ic_bss->ni_bssid, 6);
+    }
+    const auto *source = awdl && ic->ic_awdl_addr_gen ? ic->ic_awdl_addr : ic->ic_myaddr;
+    if (!request.useRadioSource && memcmp(source, request.source, 6)) return EINVAL;
     for (unsigned i = 0; i < request.count; ++i) {
         const auto &peer = request.peers[i];
-        if (peer.protection != ItlFtm::Protection::None &&
+        if (peer.protection != ItlFtm::Protection::None && ic->ic_state == IEEE80211_S_RUN &&
             !memcmp(peer.address, ic->ic_bss->ni_bssid, 6)) return ENOTSUP;
         if (peer.channel != channel || !isset(ic->ic_chan_active, channel)) return EBUSY;
-        if (peer.band != (IEEE80211_IS_CHAN_2GHZ(ic->ic_bss->ni_chan) ? 1 : 0)) return EINVAL;
+        if (peer.band != (IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[channel]) ? 1 : 0)) return EINVAL;
     }
     struct timeval tv;
     getmicrouptime(&tv);
     const uint64_t now = uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
-    auto radioRequest = request;
     if (request.useRadioSource)
         memcpy(radioRequest.source, source, 6);
     ItlFtm::Command command;

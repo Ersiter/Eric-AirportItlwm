@@ -21418,23 +21418,47 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     auto *sc = &com;
     auto *ic = &sc->sc_ic;
     if (!(ic->ic_if.if_flags & IFF_RUNNING) || sc->sc_scan_active ||
-        iwx_awdl_roc_busy(sc) || iwx_awdl_listener_refitting(sc) || iwx_awdl_listener_setting_up(sc) ||
+        iwx_awdl_listener_refitting(sc) || iwx_awdl_listener_setting_up(sc) ||
         sc->sc_listener_stop_pending || (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN |
         IWX_FLAG_SCAN_ABORTING | IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return EBUSY;
+    if (!request.count || request.count > ItlFtm::MaxPeers)
+        return EINVAL;
+    const uint8_t channel = request.peers[0].channel;
+    const bool awdl = iwx_awdl_listener_is_up(sc);
+    const bool roc = iwx_awdl_roc_busy(sc);
+    const auto caps = ftmCapabilities();
+    auto radioRequest = request;
     const uint64_t now = iwx_uptime_us();
-    const bool window = iwx_awdl_listener_active(sc) && sc->sc_awdl_discovery_ready &&
-        ic->ic_awdl_listen_chan == sc->sc_listener_chan &&
-        sc->sc_awdl_discovery_deadline_us > now + uint64_t(request.timeoutMs) * 1000;
-    uint8_t channel = 0;
-    if (ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN && ic->ic_bss &&
-        ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC)
-        channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
-    if (window) channel = sc->sc_listener_chan;
-    // FTM does not take over the radio: it must fit a native protected window, or stay at home.
-    if (!channel || (iwx_awdl_listener_is_up(sc) && !window) || request.count > ItlFtm::MaxPeers)
-        return EBUSY;
-    const auto *source = window ? ic->ic_awdl_addr : ic->ic_myaddr;
+    if (awdl) {
+        if ((roc && (!iwx_awdl_roc_running(sc) || sc->sc_p2p_roc_chan != channel)) ||
+            !iwx_awdl_tx_ready(ic, channel))
+            return EBUSY;
+        // Use only the TX grant already held by AWDL. The native timeout is an upper bound.
+        uint64_t deadline = 0;
+        if (roc)
+            deadline = sc->sc_p2p_start_us + uint64_t(sc->sc_p2p_dwell_tu) * IEEE80211_DUR_TU;
+        else if (sc->sc_awdl_discovery_ready)
+            deadline = sc->sc_awdl_discovery_deadline_us;
+        if (deadline) {
+            const uint64_t reserve = 3 * IEEE80211_DUR_TU;
+            if (deadline <= now + reserve)
+                return EBUSY;
+            const uint64_t quantum = caps.requestVersion == 5 ? 100 : 1;
+            const uint64_t budget = (deadline - now - reserve) / (1000 * quantum) * quantum;
+            if (!budget)
+                return EBUSY;
+            if (radioRequest.timeoutMs > budget)
+                radioRequest.timeoutMs = uint32_t(budget);
+        }
+    } else {
+        if (roc || ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
+            !ic->ic_bss || !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC ||
+            channel != ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan))
+            return EBUSY;
+        memcpy(radioRequest.bssid, ic->ic_bss->ni_bssid, 6);
+    }
+    const auto *source = awdl ? ic->ic_awdl_addr : ic->ic_myaddr;
     if (!request.useRadioSource && memcmp(source, request.source, 6)) return EINVAL;
     for (unsigned i = 0; i < request.count; ++i) {
         const auto &peer = request.peers[i];
@@ -21446,13 +21470,12 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
         if (peer.band != band) return EINVAL;
     }
-    auto radioRequest = request;
     if (request.useRadioSource)
         memcpy(radioRequest.source, source, 6);
     ItlFtm::Command command;
     size_t length;
     auto &session = sc->sc_ftm;
-    int error = session.begin(radioRequest, ftmCapabilities(), sc->sc_generation, now,
+    int error = session.begin(radioRequest, caps, sc->sc_generation, now,
         completion, context, command, length);
     if (error) return error;
     const int generation = sc->sc_generation;
