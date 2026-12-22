@@ -241,6 +241,7 @@ private:
     uint64_t dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end,
         bool shortFrame = false, ItlAWDL::SendGateReason *reasonOut = nullptr,
         uint64_t marginOverrideUs = 0) const;
+    uint64_t dataStartUs(const uint8_t *destination, uint64_t now, uint64_t marginUs) const;
     void kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen = 0,
                     bool lowLatency = false);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;

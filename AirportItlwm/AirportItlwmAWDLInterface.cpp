@@ -2764,8 +2764,9 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
      * Feed the peer's own frames into the sequence calibration: a frame heard on our channel can
      * only fall in an entry where the peer is on it, which is what tells rotations apart.
      */
-    if (known && peer.hasChannels &&
-        memcmp(old.channels, peer.channels, sizeof(peer.channels)))
+    const bool changed = peer.hasChannels &&
+        (!known || memcmp(old.channels, peer.channels, sizeof(peer.channels)));
+    if (known && changed)
         peer.calib.noteSequenceChange();
     if (haveSyncTiming && peer.hasChannels && rxChan)
         peer.calib.noteFrame(syncEaw, syncInto, syncSlot, peer.channels, (uint8_t)rxChan);
@@ -2792,6 +2793,21 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
         updatePeerChannels(ic, now);
     }
     fPeerUpdates++;
+    // The new plan can open a slot before a pending directed MI's old retry.
+    // An empty data queue must not leave that MI waiting for the next dwell.
+    if (changed && now < fTxEndUs) {
+        for (const auto &request : fPendingUnicastMI) {
+            if (request.expiresUs <= now || !IEEE80211_ADDR_EQ(request.peer, src))
+                continue;
+            const uint64_t next = dataTxTime(src, fTxChan, MAX(now, fTxSlotUs), fTxEndUs);
+            if (next < fTxEndUs && next < request.expiresUs &&
+                (!fTxUnicastMIUs || next < fTxUnicastMIUs)) {
+                fTxUnicastMIUs = next;
+                scheduleTxTimer();
+            }
+            break;
+        }
+    }
     if ((fDataPlane && fDataPlane->txCount()) || fLowLatencyDataQCount)
         kickDataTx(now, src);
     // Finish the current TX window, then replace any pending channel hunt.
@@ -3572,6 +3588,12 @@ nextMiTxUs(uint64_t now)
     const uint64_t miOffsetUs = (fMIFresh || discoveryChan) ? kTxPSFAtUs :
         (fTxMIOffsetUs ? MIN(MAX(uint64_t(fTxMIOffsetUs), minAwOffset), maxAwOffset) : minAwOffset);
     const int64_t slot = int64_t(slotUs());
+    // With periodic PSF suppressed, aim the existing MI at an idle peer's
+    // first awake AW on the data channel. Keep macOS's bitmap and retry delay.
+    const auto *idle = fTxPeriodicSync && !fMIFresh && fAfTxMode == 3 && !isSyncMaster() &&
+        (fTxChan == 44 || fTxChan == 149) ? preferredPeerSchedule(now) : nullptr;
+    if (idle && (!idle->calib.known() || !ItlAWDL::isPeerDozing(toScheduleView(*idle), fTxChan, now)))
+        idle = nullptr;
     const uint64_t slotTime = fTxPeriodicSync ? MAX(now, fTxSlotUs) : fTxSlotUs;
     const int64_t current = floorDiv(int64_t(slotTime) - fRefUs, slot);
     if (fNextMiSlotK < current) {
@@ -3588,7 +3610,18 @@ nextMiTxUs(uint64_t now)
         if (!(fTxMIBitmap & (1U << channelSequenceIndex(seq))))
             continue;
         const uint64_t retry = k == fNextMiSlotK ? fTxMIRetryUs : 0;
-        const uint64_t at = MAX(uint64_t(start) + miOffsetUs, retry);
+        uint64_t at = uint64_t(start) + miOffsetUs;
+        if (idle) {
+            const int64_t aw = idle->slotUs / idle->pm;
+            const int64_t first = idle->refUs + floorDiv(start - idle->refUs + aw - 1, aw) * aw;
+            for (uint64_t t = first + kTxPSFAtUs; t < at && t < end; t += aw) {
+                if (peerChannelAt(*idle, t) == fTxChan) {
+                    at = t;
+                    break;
+                }
+            }
+        }
+        at = MAX(at, retry);
         if (at < end)
             return at;
     }
@@ -4078,6 +4111,22 @@ sendPendingUnicastMI(uint64_t now)
     }
 }
 
+uint64_t AirportItlwmAWDLInterface::
+dataStartUs(const uint8_t *destination, uint64_t now, uint64_t marginUs) const
+{
+    const uint64_t first = fTxSlotUs + kTxDataAtUs;
+    if (now >= first || marginUs != kShortDataMarginUs)
+        return MAX(now, first);
+
+    // The peer already sent us data in this dwell. Let its short reply use
+    // the normal return guard instead of waiting for the first proactive TX.
+    const auto *peer = findPeerSchedule(destination, now);
+    if (peer && peer->lastDataRxChan == fTxChan && peer->lastDataRxUs >= fTxSlotUs &&
+        peer->lastDataRxUs <= now && peerChannelAt(*peer, now) == fTxChan)
+        return MAX(now, fTxSlotUs + ItlAWDL::kPeerResumeLateUs);
+    return first;
+}
+
 void AirportItlwmAWDLInterface::
 kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLatency)
 {
@@ -4086,7 +4135,10 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
     const ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     if (ic && ic->ic_awdl_listener_tx_chan && fTxChan == ic->ic_awdl_listener_tx_chan)
         return;
-    const uint64_t start = MAX(MAX(fTxSlotUs + kTxDataAtUs, now), fTxBackoffUntilUs);
+    const uint64_t margin = destination && minLen ?
+        dataFrameMarginUs(destination, minLen, lowLatency) : kDataMarginUs;
+    const uint64_t earliest = dataStartUs(destination, now, margin);
+    const uint64_t start = MAX(earliest, fTxBackoffUntilUs);
     if (start >= fTxEndUs)
         return;
     const uint64_t scheduled = (fTxPending & kTxPendingData) ? fTxSlotUs + fTxDataUs : fTxEndUs;
@@ -4094,8 +4146,7 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
         return;
     uint64_t next = scheduled;
     if (destination && minLen) {
-        next = dataTxTime(destination, fTxChan, start, fTxEndUs, false, nullptr,
-            dataFrameMarginUs(destination, minLen, lowLatency));
+        next = dataTxTime(destination, fTxChan, start, fTxEndUs, false, nullptr, margin);
     } else {
         if (fDataPlane) {
             for (unsigned i = 0; i < fDataPlane->txCount() && next > start; ++i) {
@@ -4122,7 +4173,7 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
             }
         }
     }
-    if (next >= scheduled)
+    if (next >= scheduled || next >= fTxEndUs)
         return;
     fTxPending |= kTxPendingData;
     fTxDataUs = next - fTxSlotUs;
@@ -4365,6 +4416,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 frameRetryAt = fTxEndUs;
                 backpressure = true;
                 return EAGAIN;
+            }
+            if (txUs < fTxSlotUs + kTxDataAtUs) {
+                frameRetryAt = dataStartUs(eh, txUs, marginUs);
+                if (frameRetryAt > txUs)
+                    return EAGAIN;
             }
             if (txUs < peerRetryAt) {
                 frameRetryAt = peerRetryAt;
