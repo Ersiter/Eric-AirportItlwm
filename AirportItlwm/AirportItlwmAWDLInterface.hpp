@@ -410,6 +410,7 @@ private:
         const uint8_t *payload, size_t payloadLen);
     size_t buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         const uint8_t *destination, const uint8_t *payload, size_t payloadLen);
+    void publishQueues(ieee80211com *ic);
     void publishTxState();
     void publishAWDLAddress();
     uint64_t fPmRxSent, fPmTxSent, fPmRxAdded, fPmTxAdded, fPmFlushes;
@@ -554,7 +555,7 @@ private:
     bool withAWDLGate(Arg *d, IOReturn (AirportItlwmAWDLInterface::*method)(Arg *), IOReturn *result);
     uint64_t fCallCount;
 #ifdef DEBUG
-    void sampleTxProgress(const ieee80211com *ic, uint64_t now);
+    void sampleTxProgress(ieee80211com *ic, uint64_t now);
     struct {
         uint64_t second, sent;
         uint32_t acked, received, failed, next;

@@ -1759,8 +1759,8 @@ stream_pid=$!
         for interface in $wifi_interfaces awdl0; do
             /usr/sbin/netstat -nI "$interface" -b 2>&1 | /usr/bin/tail -n 2
         done
-        registry_state | /usr/bin/grep -aE 'Listener|Peer|AirDrop|Frame|Data|AWDL(Queues|Ba|FwGroup|Rx(Group|Dropped)|Listen(Rx|ByChan)|Roc(Started|Ended|Rx|LastUs))|Status|Error|Scan|Join|Associate|Country|WCL' |
-            /usr/bin/cut -c 1-250
+        registry_state | /usr/bin/grep -aE 'Listener|Peer|AirDrop|Frame|Data|AWDL(Queues|Ba|TxSample|FwGroup|Rx(Group|Dropped)|Listen(Rx|ByChan)|Roc(Started|Ended|Rx|LastUs))|Status|Error|Scan|Join|Associate|Country|WCL' |
+            /usr/bin/awk '/"AWDL(Tx|Ba)Sample[0-9]+"/ {print; next} {print substr($0,1,250)}'
         /bin/sleep 5
     done
 ) > "$work/timeline.txt" 2>&1 &

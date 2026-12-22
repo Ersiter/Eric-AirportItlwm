@@ -799,6 +799,45 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     return data;
 }
 
+// Keep formatting and IORegistry allocation out of the aggregate and BA paths.
+static void
+iwx_awdl_publish_tx_stats(struct iwx_softc *sc, uint64_t now)
+{
+    auto &s = sc->sc_awdl_ba_sample;
+    if (!sc->sc_pcitag || !s.handed || now / 1000000 == s.published_us / 1000000)
+        return;
+    char state[224];
+    snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x",
+        s.handed, s.qid, s.depth, sc->sc_ic.ic_awdl_tx_busy, sc->sc_ic.ic_awdl_tx_err);
+    sc->sc_pcitag->setProperty("AWDLGoTxState", state);
+    snprintf(state, sizeof(state), "fw=%u host=%u notready=%u", sc->sc_awdl_amsdu_gate_fw,
+        sc->sc_awdl_amsdu_gate_host, sc->sc_awdl_amsdu_gate_notready);
+    sc->sc_pcitag->setProperty("AWDLAmsduGate", state);
+    snprintf(state, sizeof(state), "notifs=%llu frames=%llu last_done=%u",
+        sc->sc_awdl_mld_tx_ba_notifs, sc->sc_awdl_mld_tx_ba_frames, s.last_done);
+    sc->sc_pcitag->setProperty("AWDLMldTxBa", state);
+#ifdef DEBUG
+    // As in ForbiddenItlwm b10baf3, use the last BA rate in this interval.
+    // TLC updates alone can still say HE20 after the radio moves to HE80.
+    if (now - s.rate_us >= 1000000)
+        s.rate = 0;
+    const uint32_t bw = (s.rate & IWX_RATE_MCS_CHAN_WIDTH_MSK) >> IWX_RATE_MCS_CHAN_WIDTH_POS;
+    const uint32_t mode = s.rate & IWX_RATE_MCS_MOD_TYPE_MSK;
+    const bool mcs = mode >= IWX_RATE_MCS_HT_MSK && mode <= IWX_RATE_MCS_EHT_MSK;
+    char key[32];
+    snprintf(key, sizeof(key), "AWDLBaSample%02u", unsigned(now / 1000000 % 30));
+    snprintf(state, sizeof(state),
+        "us=%llu dt=%llu ch=%u reports=%u txed=%u done=%u retries=%u peak=%u empty=%u rate=0x%x bw=%u mcs=%u nss=%u",
+        now, s.published_us ? now - s.published_us : 0, s.reports ? s.channel : 0,
+        s.reports, s.sent, s.acked, s.retries, s.peak, s.empty, s.rate,
+        s.rate && bw <= 4 ? 20U << bw : 0, mcs ? s.rate & IWX_RATE_MCS_CODE_MSK : 0,
+        mcs ? ((s.rate & IWX_RATE_MCS_NSS_MSK) >> IWX_RATE_MCS_NSS_POS) + 1 : 0);
+    sc->sc_pcitag->setProperty(key, state);
+#endif
+    s.published_us = now;
+    s.reports = s.sent = s.acked = s.retries = s.rate = s.peak = s.empty = 0;
+}
+
 /* The AWDL TX queues as the driver sees them (index, queued, whether the TX watchdog is armed) and the listener's flags. */
 int
 iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
@@ -818,6 +857,8 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
         { "sec1mgmt", sc->sc_awdl_secondary[1].mgmt_qid },
     };
     const uint64_t now = iwx_uptime_us();
+    if (sc->sc_use_mld_api)
+        iwx_awdl_publish_tx_stats(sc, now);
     const auto retryMs = [now](uint64_t retryUS) {
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
@@ -3291,14 +3332,6 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
     const size_t overhead = IEEE80211_CRC_LEN +
         (sc->sc_awdl_encryption_type ? IEEE80211_CCMP_HDRLEN + IEEE80211_CCMP_MICLEN : 0);
     if (sc->sc_use_mld_api) {
-        static uint32_t gateCalls;
-        if (sc->sc_pcitag && (++gateCalls % 64) == 0) {
-            char gate[96];
-            snprintf(gate, sizeof(gate), "fw=%u host=%u notready=%u",
-                sc->sc_awdl_amsdu_gate_fw, sc->sc_awdl_amsdu_gate_host,
-                sc->sc_awdl_amsdu_gate_notready);
-            sc->sc_pcitag->setProperty("AWDLAmsduGate", gate);
-        }
         if (!iwx_awdl_listener_is_up(sc) || !sc->sc_awdl_peer_added || !sc->sc_awdl_peer_tlc_configured ||
             !sc->sc_awdl_peer_rate_ready || sc->sc_awdl_peer_paused || sc->sc_awdl_peer_busy ||
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr)) {
@@ -3532,22 +3565,10 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         ic->ic_awdl_tx_sent++;
 
         if (sc->sc_listener_go) {
-            /*
-             * GO transmit diagnosis: frames handed to the firmware and the depth
-             * of the queue behind them. rising handed with a depth that never
-             * falls separates "accepted, never completed" from "never queued"
-             * (which stays in ic_awdl_tx_busy / ic_awdl_tx_err instead).
-             */
-            static uint64_t goHanded;
-            goHanded++;
-            if (!(goHanded % 64)) {
-                char state[96];
-                snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x",
-                    (unsigned long long)goHanded, qid,
-                    qid >= 0 && qid < (int)nitems(sc->txq) ? unsigned(sc->txq[qid].queued) : 0,
-                    (unsigned)ic->ic_awdl_tx_busy, (unsigned)ic->ic_awdl_tx_err);
-                sc->sc_pcitag->setProperty("AWDLGoTxState", state);
-            }
+            auto &sample = sc->sc_awdl_ba_sample;
+            ++sample.handed;
+            sample.qid = qid;
+            sample.depth = qid >= 0 && qid < (int)nitems(sc->txq) ? sc->txq[qid].queued : 0;
         }
         if (unicast || isData)
             iwx_awdl_record_uc(ic, chan, qid, frame, len, 0);

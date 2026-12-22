@@ -91,6 +91,24 @@ def parse_live(text):
     return s00_07, s08_15, all_rows, last_afs, counts
 
 
+def tx_samples(before, after, timeline):
+    """Merge rolling driver snapshots by uptime without counting a sample twice."""
+    seen = set()
+
+    def sample(key, value):
+        if not key.startswith(('AWDLTxSample', 'AWDLBaSample')) or before.get(key) == value:
+            return
+        match = re.search(r'\bus=(\d+)', value)
+        if match:
+            seen.add((int(match[1]), 'BA' if key.startswith('AWDLBa') else 'TX', value.strip('"')))
+
+    for match in re.finditer(rb'"(AWDL(?:Tx|Ba)Sample\d+)" = ("[^"\n]+")', timeline):
+        sample(match[1].decode(), match[2].decode('utf-8', 'replace'))
+    for key, value in after.items():
+        sample(key, value)
+    return sorted(seen)
+
+
 def summarize_zip(path, show_timeline=False, window=None):
     name = os.path.basename(path)
     with zipfile.ZipFile(path) as z:
@@ -110,16 +128,12 @@ def summarize_zip(path, show_timeline=False, window=None):
             else:
                 print(f"  {k:28s}: {av[:120]}")
         if show_timeline:
-            samples = []
-            for key, value in a.items():
-                if key.startswith("AWDLTxSample") and b.get(key) != value:
-                    match = re.search(r"\bus=(\d+)", value)
-                    if match:
-                        samples.append((int(match[1]), value.strip('"')))
+            timeline = z.read('timeline.txt') if 'timeline.txt' in names else b''
+            samples = tx_samples(b, a, timeline)
             if samples:
-                print("  --- AWDL TX samples (uptime us, queue depth and cumulative counters) ---")
-                for _, sample in sorted(samples):
-                    print(f"    {sample}")
+                print("  --- AWDL TX totals and BA interval samples (uptime us) ---")
+                for _, kind, sample in samples:
+                    print(f"    {kind} {sample}")
         if "bluetooth-scan.txt" in names:
             scan = z.read("bluetooth-scan.txt").decode("utf-8", "replace")
             for label, pattern in (("last HCI timeout", "HCI expected event.*timedout"),

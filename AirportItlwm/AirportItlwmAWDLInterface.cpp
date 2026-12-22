@@ -1794,7 +1794,7 @@ closeAW()
 // Like ForbiddenItlwm's awdlRxSeconds, retain the last 30 active seconds.
 // Store totals so a gap in sampling never looks like a second with no traffic.
 void AirportItlwmAWDLInterface::
-sampleTxProgress(const ieee80211com *ic, uint64_t now)
+sampleTxProgress(ieee80211com *ic, uint64_t now)
 {
     const uint64_t second = now / 1000000;
     auto &last = fTxProgress;
@@ -1814,18 +1814,30 @@ sampleTxProgress(const ieee80211com *ic, uint64_t now)
     last.received = ic->ic_awdl_rx_uc_data;
     last.failed = ic->ic_awdl_tx_fail;
     constexpr unsigned history = 30;
-    char name[32], sample[256];
+    char name[32], sample[384];
     snprintf(name, sizeof(name), "AWDLTxSample%02u", last.next++ % history);
+    // peer149/peer44 exclude infrastructure slots. Retain raw counts too:
+    // a 15-slot 149 plan can legitimately have zero social preference.
+    const auto *peer = preferredPeerSchedule(now);
+    unsigned raw149 = 0, raw44 = 0;
+    if (peer) {
+        for (uint8_t ch : peer->channels) {
+            raw149 += ch == 149;
+            raw44 += ch == 44;
+        }
+    }
     snprintf(sample, sizeof(sample),
         "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu "
-        "peer6=%u peer149=%u social=%u target5=%u needs6=%u",
+        "peer6=%u peer149=%u social=%u target5=%u needs6=%u amsdu=%llu jumps=%llu raw149=%u raw44=%u calibrated=%u",
         now, ic->ic_awdl_listener_chan, unsigned(last.staRun),
         unsigned(last.suspended), ic->ic_awdl_peer_channel_slots[1], pending,
         fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
         ic->ic_awdl_tx_busy, fCoexGateHolds, ic->ic_awdl_peer_channel_slots[2],
         ic->ic_awdl_peer_channel_slots[0], ic->ic_awdl_peer_social_map, ic->ic_awdl_target_5g_chan,
-        unsigned(ic->ic_awdl_peer_needs_6));
+        unsigned(ic->ic_awdl_peer_needs_6), fDataTxAmsdu, fPeerPhaseJumps, raw149, raw44,
+        unsigned(peer && peer->calib.calibrated));
     setProperty(name, sample);
+    publishQueues(ic);
 }
 #endif
 
@@ -1878,7 +1890,7 @@ postAWEvents()
     // Channel 0 in the sequence is an idle slot. The firmware sends no AW start
     // there: sanityCheckAWStart counts the skipped slots and only complains
     // about skipped slots that have a channel.
-    const ieee80211com *ic = fController->fHalService->get80211Controller();
+    ieee80211com *ic = fController->fHalService->get80211Controller();
 #ifdef DEBUG
     sampleTxProgress(ic, now);
 #endif
@@ -4985,6 +4997,15 @@ publishDataState()
 }
 
 void AirportItlwmAWDLInterface::
+publishQueues(ieee80211com *ic)
+{
+    char dump[640] = {};
+    if (ic->ic_awdl_dump)
+        ic->ic_awdl_dump(ic, dump, sizeof(dump));
+    setProperty("AWDLQueues", dump);
+}
+
+void AirportItlwmAWDLInterface::
 publishTxState()
 {
     setProperty("AWDLTxPSF", fTxPSF, 64);
@@ -5128,10 +5149,7 @@ publishTxState()
         snprintf(ls, sizeof(ls), "station=%u 149:0x%02x 44:0x%02x 6:0x%02x", ic->ic_awdl_listener_station,
             ic->ic_awdl_listener_why[0], ic->ic_awdl_listener_why[1], ic->ic_awdl_listener_why[2]);
         setProperty("AWDLListenerPick", ls);
-        char dump[640] = {};
-        if (ic->ic_awdl_dump)
-            ic->ic_awdl_dump(ic, dump, sizeof(dump));
-        setProperty("AWDLQueues", dump);
+        publishQueues(ic);
         char hist[900];
         size_t used = 0;
         hist[0] = 0;

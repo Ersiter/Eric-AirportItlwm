@@ -9288,6 +9288,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
 
     bool reclaimedAwdl = false;
     bool mldAwdlUnicastDone = false;
+    bool primaryBa = false;
     const uint32_t done = le16toh(ba_res->done);
     const uint32_t txed = le16toh(ba_res->txed);
     for (i = 0; i < le16toh(ba_res->tfd_cnt); i++) {
@@ -9331,6 +9332,12 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 // Firmware TX_AMPDU_SETUP_IN_HW delivers aggregated ACKs via BA_NOTIF
                 // instead of single-MPDU TX responses; keep rate_ready and data activity in sync.
                 const uint32_t reclaimed = static_cast<uint32_t>(queued - ring->queued);
+                if (qid == sc->sc_awdl_peer_qid && sta == IWX_AWDL_PEER_STA_ID && tid == 0) {
+                    primaryBa = true;
+                    auto &sample = sc->sc_awdl_ba_sample;
+                    sample.peak = MAX(sample.peak, uint32_t(queued));
+                    sample.empty += ring->queued == 0;
+                }
                 const uint32_t acked = MIN(done, reclaimed);
                 const bool unicastSta = sta == IWX_AWDL_PEER_STA_ID ||
                     (sta >= IWX_AWDL_SECONDARY_STA_ID &&
@@ -9365,6 +9372,17 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         }
         iwx_clear_oactive(sc, ring);
     }
+    // Rates and frame counts describe the entire notification, not each TFD.
+    if (primaryBa) {
+        auto &sample = sc->sc_awdl_ba_sample;
+        ++sample.reports;
+        sample.sent += txed;
+        sample.acked += done;
+        sample.retries += ba_res->retry_cnt;
+        sample.rate = le32toh(ba_res->tx_rate);
+        sample.rate_us = iwx_uptime_us();
+        sample.channel = sc->sc_listener_chan;
+    }
     if (reclaimedAwdl) {
         if (!mld && legacyPeer && txed > 1 && legacyOwner->legacy_tx_ba_aggregates++ == 0)
             XYLog("AWDL TX A-MPDU qid=%d sent=%u acked=%u\n", legacyOwner->qid, txed, done);
@@ -9374,13 +9392,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         if (mld && mldAwdlUnicastDone && sc->sc_pcitag) {
             sc->sc_awdl_mld_tx_ba_notifs++;
             sc->sc_awdl_mld_tx_ba_frames += done;
-            if (sc->sc_awdl_mld_tx_ba_notifs == 1 || !(sc->sc_awdl_mld_tx_ba_notifs % 64)) {
-                char baState[64];
-                snprintf(baState, sizeof(baState), "notifs=%llu frames=%llu last_done=%u",
-                    (unsigned long long)sc->sc_awdl_mld_tx_ba_notifs,
-                    (unsigned long long)sc->sc_awdl_mld_tx_ba_frames, done);
-                sc->sc_pcitag->setProperty("AWDLMldTxBa", baState);
-            }
+            sc->sc_awdl_ba_sample.last_done = done;
         }
     }
 }
@@ -17184,6 +17196,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_cache_wipes = 0;
     sc->sc_awdl_mld_tx_ba_notifs = 0;
     sc->sc_awdl_mld_tx_ba_frames = 0;
+    sc->sc_awdl_ba_sample = {};
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     ic->ic_awdl_transfer_busy = false;

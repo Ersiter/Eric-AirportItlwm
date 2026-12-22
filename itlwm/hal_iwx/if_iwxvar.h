@@ -842,6 +842,14 @@ enum iwx_awdl_roc_kind : uint8_t {
 	IWX_AWDL_ROC_AUX_TE,
 };
 
+struct iwx_awdl_ba_sample {
+    uint64_t published_us, handed, rate_us;
+    int16_t qid;
+    uint16_t channel;
+    uint32_t depth, last_done;
+    uint32_t reports, sent, acked, retries, rate, peak, empty;
+};
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -1239,6 +1247,7 @@ struct iwx_softc {
 	uint32_t sc_awdl_peer_cache_wipes; /* op-2 peer-cache flushes that dropped the caps */
 	uint64_t sc_awdl_mld_tx_ba_notifs;
 	uint64_t sc_awdl_mld_tx_ba_frames;
+	struct iwx_awdl_ba_sample sc_awdl_ba_sample;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;

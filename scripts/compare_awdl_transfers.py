@@ -14,7 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from analyze_awdl_diag import parse_props
+from analyze_awdl_diag import parse_props, tx_samples
 
 STAMP = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)')
 REQUEST = re.compile(r'\] (Received|Sending) (ASK|UPLOAD) request(?= |$)', re.I)
@@ -222,6 +222,11 @@ def parse_archive(path):
             z.read('live.txt').splitlines() if 'live.txt' in members else [], path.name)
         timeline = z.read('timeline.txt') if 'timeline.txt' in members else b''
         intervals = list(parse_intervals(timeline.splitlines(), path.name, infra))
+        samples = []
+        for us, kind, value in tx_samples(b, a, timeline):
+            fields = dict(re.findall(r'\b(\w+)=(0x[0-9a-fA-F]+|\d+)\b', value))
+            fields.pop('us', None)
+            samples.append(dict(capture=path.name, us=us, kind=kind, **fields))
         bursts = []
         if 'awdl-transport.txt' in members:
             with z.open('awdl-transport.txt') as traffic:
@@ -247,7 +252,7 @@ def parse_archive(path):
     for key in ('AWDLDataTx', 'AWDLDataTxAmsdu', 'AWDLDataTxNotCommon', 'AWDLTxCompletionFails',
                 'AWDLCoexStaLinkSuspendCount', 'AWDLCoexRewidthCount', 'AirportItlwm-FirmwareErrorCount'):
         run[key] = counter_delta(b, a, key)
-    return run, requests, results, plans, intervals, connections, finishes, bursts
+    return run, requests, results, plans, intervals, connections, finishes, bursts, samples
 
 
 def main():
@@ -260,7 +265,7 @@ def main():
     if not paths or len({p.name for p in paths}) != len(paths):
         parser.error('Provide one or more captures with distinct filenames')
     tables = {k: [] for k in ('captures', 'requests', 'results', 'peer_plans', 'intervals',
-                                'connections', 'send_finish', 'udp_bursts')}
+                                'connections', 'send_finish', 'udp_bursts', 'tx_samples')}
     with ProcessPoolExecutor(max_workers=min(4, len(paths))) as workers:
         for run, *records in workers.map(parse_archive, paths):
             tables['captures'].append(run)
@@ -277,7 +282,10 @@ def main():
     for name, rows in tables.items():
         with (args.out / (name + '.csv')).open('w', encoding='utf-8-sig', newline='') as f:
             if rows:
-                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                columns = list(rows[0])
+                if name == 'tx_samples':
+                    columns = list(dict.fromkeys(k for row in rows for k in row))
+                writer = csv.DictWriter(f, fieldnames=columns)
                 writer.writeheader()
                 writer.writerows(rows)
         print(name, len(rows))
