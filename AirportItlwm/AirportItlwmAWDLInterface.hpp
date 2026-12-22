@@ -281,7 +281,8 @@ private:
     static void peerCacheTimerFired(OSObject *, IOTimerEventSource *);
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
-    void notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received, uint8_t channel = 0);
+    void notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
+                      uint8_t channel = 0, uint32_t rxTsf = 0);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
     uint32_t fEncryptionType;

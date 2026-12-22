@@ -163,6 +163,10 @@ struct PeerCalibration {
         }
         if (best * 100 > binFrames * kPeerCalibrateMaxAwayPercent || second <= best)
             return;
+        // One dense RX burst may reach the sample count in just one EAW.
+        // Require the existing cross-entry check before moving off wire order.
+        if (bestOffset && assumeZero && !refuted)
+            return;
         offset = bestOffset;
         calibrated = true;
         refuted = false;

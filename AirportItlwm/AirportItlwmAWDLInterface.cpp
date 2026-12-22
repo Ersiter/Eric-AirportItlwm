@@ -544,6 +544,11 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     ifnet_t llwIf = nullptr;
 #endif
     ifnet_t awdlIf = getBSDInterface();
+    // A-MSDU subframes share one over-the-air timestamp, including hardware splits.
+    uint32_t rxTsf = rxi && !rxi->rxi_subframe && !IEEE80211_IS_MULTICAST(wh->i_addr1) ?
+        rxi->rxi_tstamp : 0;
+    uint8_t transmitter[IEEE80211_ADDR_LEN];
+    IEEE80211_ADDR_COPY(transmitter, wh->i_addr2);
     const auto deliver = [&](mbuf_t frame, const uint8_t *ethernetHeader) {
         const bool submitted = fDataPlane->deliverRx(frame);
         if (submitted && IEEE80211_ADDR_EQ(ethernetHeader, &fMac)) {
@@ -551,7 +556,9 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             const uint8_t *peerAddr = ethernetHeader + IEEE80211_ADDR_LEN;
             const uint8_t rxChan = ic && rxi ?
                 awdlChannelIndex(ic, rxi->rxi_chan, rxi->rxi_band) : 0;
-            notePeerData(peerAddr, rxNowUs, mbuf_pkthdr_len(frame), true, rxChan);
+            notePeerData(peerAddr, rxNowUs, mbuf_pkthdr_len(frame), true, rxChan,
+                IEEE80211_ADDR_EQ(transmitter, peerAddr) ? rxTsf : 0);
+            rxTsf = 0;
             if (fNativePeerCache)
                 notePeerCacheData(peerAddr, rxNowUs);
         }
@@ -2649,10 +2656,12 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     const bool known = samePeer && old.seenUs;
     auto *ic = fController->fHalService->get80211Controller();
     PeerSchedule peer = samePeer ? old : PeerSchedule{};
-    if (!samePeer)
+    // ADDBA or data can allocate the peer before its first sync.
+    if (!known)
         peer.calib.assumeZero = true;
     const uint64_t now = hostUs();
     if (!peerScheduleFresh(peer, now)) {
+        peer.calib.invalidate();
         peer.socialMap = 0;
         peer.airDropRoles = 0;
     }
@@ -5925,7 +5934,8 @@ publishCoexGateState()
 }
 
 void AirportItlwmAWDLInterface::
-notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received, uint8_t channel)
+notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
+             uint8_t channel, uint32_t rxTsf)
 {
     if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
         return;
@@ -5947,6 +5957,18 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
             (idle && length < kAWDLBulkFrameMin ? kAirDropIdle : kAirDropData);
     }
     if (received) {
+        // Reordered data can arrive after another sync. Use its original RX time
+        // against the current anchor, without changing the sync clock.
+        if (rxTsf && fTsfValid && channel && peerScheduleFresh(peer, now)) {
+            const uint32_t age = uint32_t(now) - (rxTsf + fTsfOffset);
+            if (age <= now - peer.seenUs) {
+                const int64_t delta = int64_t(now - age) - peer.refUs;
+                const int64_t slot = floorDiv(delta, peer.slotUs);
+                const uint16_t seq = uint16_t(peer.refSeq + slot * peer.pm);
+                peer.calib.noteFrame(seq / peer.pm, delta - slot * peer.slotUs,
+                    peer.slotUs, peer.channels, channel);
+            }
+        }
         peer.lastDataRxUs = now;
         peer.lastDataRxChan = channel;
     } else {
