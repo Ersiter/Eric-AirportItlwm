@@ -18558,6 +18558,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
                 iwx_ftm_response(sc, pkt);
                 break;
             case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest):
+                copy_command_response();
+                break;
             case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort):
                 break;
             case IWX_WIDE_ID(IWX_SYSTEM_GROUP, IWX_SHARED_MEM_CFG_CMD):

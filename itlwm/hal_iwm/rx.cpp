@@ -1136,7 +1136,6 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeResponse):
                 iwm_ftm_response(sc, pkt);
                 break;
-            case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest):
             case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeAbort):
                 break;
             case IWM_REPLY_RX_PHY_CMD:
@@ -1340,8 +1339,11 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_REPLY_THERMAL_MNG_BACKOFF:
             case IWM_NVM_ACCESS_CMD:
             case IWM_MCC_UPDATE_CMD:
-            case IWM_TIME_EVENT_CMD: {
+            case IWM_TIME_EVENT_CMD:
+            case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest): {
                 size_t pkt_len;
+                if (code == IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest) && qid != sc->cmdqid)
+                    break;
                 
                 if (sc->sc_cmd_resp_pkt[idx] == NULL)
                     break;
