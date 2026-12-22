@@ -6,6 +6,9 @@
 //  Copyright © 2023 钟先耀. All rights reserved.
 //
 #include "AirportItlwmV2.hpp"
+#ifdef ITL_AWDL_TARGET
+#include "AirportItlwmAWDLInterface.hpp"
+#endif
 #include <HAL/ItlAWDLBootArg.hpp>
 #include "AirportItlwmSkywalkInterface.hpp"
 #include "WCL/WCL.hpp"
@@ -1563,7 +1566,7 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (fRanging.stopping || !fHalService || !instance)
         return kIOReturnNotReady;
     const auto caps = fHalService->ftmCapabilities();
-    if (!ItlFtm::supported(caps))
+    if (!ItlFtm::supported(caps) && operation != RangingOperation::SetStart)
         return kIOReturnUnsupported;
     auto *ic = fHalService->get80211Controller();
     if (!ic)
@@ -1611,6 +1614,10 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
             uint8_t mac[6];
             if (const int error = decodeAuthenticate(bytes, AuthenticateSize, mac))
                 return rangingIOReturn(error);
+#ifdef ITL_AWDL_TARGET
+            if (!caps.secureLtf && instance->fAWDLIf)
+                instance->fAWDLIf->publishRangingSignal(mac, bytes[40]);
+#endif
             uint8_t event[AuthEventSize];
             authSuccess(mac, event);
 #ifdef AIRPORT_WCL
@@ -1627,8 +1634,21 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     }
 
     ItlRangingApple::Start start;
-    if (const int error = decodeStart(bytes, StartSize, start))
+    if (const int error = decodeStart(bytes, StartSize, start)) {
+        XYLog("%s: FTM start rejected error=%d\n", __FUNCTION__, error);
         return rangingIOReturn(error);
+    }
+#ifdef ITL_AWDL_TARGET
+    if (start.enabled && instance->fAWDLIf) {
+        for (unsigned i = 0; i < start.count; ++i) {
+            const auto &peer = start.peers[i];
+            if (!ItlFtm::supported(caps) || (peer.keyLength && !caps.secureLtf))
+                instance->fAWDLIf->publishRangingSignal(peer.mac, peer.channel);
+        }
+    }
+#endif
+    if (!ItlFtm::supported(caps))
+        return kIOReturnUnsupported;
     if (!start.enabled) {
         if (!fRanging.matchesStop(start))
             return kIOReturnSuccess;
@@ -1679,6 +1699,9 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     const auto cookie = fRanging.begin(start);
     request.cookie = cookie;
     const int error = fHalService->startFtm(request, rangingCompletion, this);
+    XYLog("%s: FTM start cookie=%llu peers=%u channel=%u samples=%u timeoutMs=%u error=%d\n",
+          __FUNCTION__, cookie, request.count, request.peers[0].channel, request.peers[0].samples,
+          request.timeoutMs, error);
     if (error) {
         ItlRangingApple::Start discarded;
         fRanging.complete(cookie, discarded);
@@ -1699,10 +1722,21 @@ void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm
         return;
     for (unsigned i = 0; i < request.count; ++i) {
         uint8_t result[PeerSize];
-        if (accums[i].validCount > 0)
-            resultSuccess(request.peers[i], accums[i], result);
-        else
-            resultFailure(request.peers[i], event.end == ItlFtm::End::Cancelled, result);
+        XYLog("%s: FTM result cookie=%llu peer=%u end=%u observations=%u\n",
+              __FUNCTION__, event.cookie, i, unsigned(event.end), accums[i].validCount);
+        const auto &peer = request.peers[i];
+        if (event.end == ItlFtm::End::Complete && accums[i].validCount) {
+            resultSuccess(peer, accums[i], result);
+        } else {
+            int8_t dbm = 0;
+#ifdef ITL_AWDL_TARGET
+            if (!accums[i].validCount && peer.keyLength && event.end != ItlFtm::End::Cancelled &&
+                event.end != ItlFtm::End::Restart && self->instance->fAWDLIf &&
+                !self->fHalService->ftmCapabilities().secureLtf)
+                dbm = self->instance->fAWDLIf->publishRangingSignal(peer.mac, peer.channel);
+#endif
+            resultFailure(peer, event.end == ItlFtm::End::Cancelled, dbm, result);
+        }
 #ifdef AIRPORT_WCL
         self->instance->postMessage(self, ResultEvent, result, sizeof(result), true);
 #else

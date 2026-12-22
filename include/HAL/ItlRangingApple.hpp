@@ -173,7 +173,6 @@ struct Observation {
 struct PeerAccum {
     int64_t distanceMmSum;
     uint64_t varianceSum;
-    uint64_t spreadSum;
     uint32_t validCount;
     uint8_t detailCount;
     Observation details[8];
@@ -194,23 +193,29 @@ inline void resultSuccess(const Peer &peer, const PeerAccum &accum, uint8_t (&ou
     }
     ItlFtm::write16(out + 424, 0x40);
     ItlFtm::write16(out + 426, 0);
-    const int64_t avgMm = accum.validCount ? accum.distanceMmSum / int64_t(accum.validCount) : 0;
-    const float avgMmFloat = float(avgMm >= 0 ? avgMm : 0);
+    const float avgMmFloat = float(accum.distanceMmSum / accum.validCount);
     memcpy(out + 428, &avgMmFloat, sizeof(avgMmFloat));
-    const uint64_t varianceAvg = accum.validCount ? accum.varianceSum / accum.validCount : 0;
-    const uint64_t spreadAvg = accum.validCount ? accum.spreadSum / accum.validCount : 0;
-    const uint64_t sdTenthsNs = varianceAvg > 0 ? integerSqrt64(varianceAvg) / 100 : spreadAvg / 200;
+    const uint64_t varianceAvg = accum.varianceSum / accum.validCount;
+    const uint64_t sdTenthsNs = integerSqrt64(varianceAvg) / 100;
     ItlFtm::write16(out + 432, uint16_t(sdTenthsNs > 65535 ? 65535 : sdTenthsNs));
     out[434] = uint8_t(accum.validCount > 255 ? 255 : accum.validCount);
     out[435] = accum.detailCount > 8 ? 8 : accum.detailCount;
 }
 
-inline void resultFailure(const Peer &peer, bool aborted, uint8_t (&out)[PeerSize])
+inline void resultFailure(const Peer &peer, bool aborted, int8_t dbm, uint8_t (&out)[PeerSize])
 {
     memset(out, 0, sizeof(out));
     ItlFtm::write16(out + 24, peer.token);
     memcpy(out + 26, peer.mac, sizeof(peer.mac));
     ItlFtm::write16(out + 426, aborted ? 4 : 1);
+    if (dbm) {
+        // A signal observation has no valid RTT. Keep the failure status and valid count zero.
+        uint8_t *sample = out + 40;
+        ItlFtm::write16(sample + 6, uint16_t(dbm));
+        ItlFtm::write16(sample + 22, 1);
+        ItlFtm::write16(sample + 28, peer.channel);
+        out[435] = 1;
+    }
 }
 
 struct Session {
@@ -234,16 +239,15 @@ struct Session {
             return;
         for (unsigned i = 0; i < event.count && i < ItlFtm::MaxPeers; ++i) {
             const auto &m = event.peers[i];
-            if (!m.rttValid)
+            if (!m.newObservation || m.rttPs <= 0)
                 continue;
             for (unsigned j = 0; j < start.count && j < MaxStartPeers; ++j) {
                 if (!memcmp(m.peer, start.peers[j].mac, sizeof(Peer::mac))) {
                     auto &acc = accums[j];
                     acc.distanceMmSum += m.distanceMm;
                     acc.varianceSum += m.variance;
-                    acc.spreadSum += m.spreadPs;
                     ++acc.validCount;
-                    if ((m.newObservation && acc.detailCount < 8) || acc.detailCount == 0) {
+                    if (acc.detailCount < 8) {
                         acc.details[acc.detailCount++] = {m.rttPs, m.rssi};
                     }
                     break;

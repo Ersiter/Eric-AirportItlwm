@@ -966,7 +966,7 @@ recordRxMIServiceTLVs(const uint8_t *af, size_t len, const uint8_t *src, uint8_t
 }
 
 void AirportItlwmAWDLInterface::
-noteRxGap(const uint8_t *src, uint64_t nowUs)
+noteRxGap(const uint8_t *src, uint64_t nowUs, int dbm, uint8_t channel)
 {
     RxGap *e = nullptr, *oldest = &fRxGap[0];
     for (unsigned i = 0; i < kRxGapSlots; i++) {
@@ -989,7 +989,29 @@ noteRxGap(const uint8_t *src, uint64_t nowUs)
         memcpy(e->mac, src, 6);
     }
     e->lastUs = nowUs;
+    e->dbm = dbm < 0 && dbm >= -100 ? int8_t(dbm) : 0;
+    e->channel = channel;
     e->count++;
+}
+
+int8_t AirportItlwmAWDLInterface::
+publishRangingSignal(const uint8_t *address, uint8_t channel)
+{
+    // The signal is a proximity estimate only. It has no time-of-flight sample.
+    const uint64_t now = hostUs();
+    for (const auto &e : fRxGap) {
+        if (!e.dbm || !e.channel || (channel && channel != e.channel) ||
+            memcmp(address, e.mac, 6) || now - e.lastUs > 5000000)
+            continue;
+        char sample[112];
+        snprintf(sample, sizeof(sample), "RSSI %s dbm=%d channel=%u ageMs=%u observedUs=%llu",
+                 e.dbm >= -60 ? "near" : "weak", e.dbm, e.channel,
+                 unsigned((now - e.lastUs) / 1000), e.lastUs);
+        setProperty("AWDLRangingSignal", sample);
+        return e.dbm;
+    }
+    setProperty("AWDLRangingSignal", "unavailable");
+    return 0;
 }
 
 enum : uint8_t {
@@ -1045,7 +1067,8 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     if (!IEEE80211_IS_MULTICAST(wh->i_addr1) && IEEE80211_ADDR_EQ(wh->i_addr1, &fMac) &&
         fNativePeerCache)
         notePeerCacheData(wh->i_addr2, hostUs());
-    noteRxGap(wh->i_addr2, hostUs());
+    const int dbm = rxi->rxi_rssi - 100;
+    noteRxGap(wh->i_addr2, hostUs(), dbm, listenChannel);
     uint64_t *chanCount = listenChannel == 6 ? &fRxAFChan6 :
         listenChannel == 44 ? &fRxAFChan44 :
         listenChannel == 149 ? &fRxAFChan149 : &fRxAFChanOther;
@@ -1118,7 +1141,7 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     meta.chan.flags = APPLE80211_C_FLAG_20MHZ | bandFlag;
     // rxi_rssi is normalized to 0..67 (dBm - IWX_MIN_DBM); the peer manager
     // compares dBm against its threshold.
-    meta.rssi = rxi->rxi_rssi - 100;
+    meta.rssi = dbm;
     // Same clock as the AW start times we report: the peer manager subtracts
     // one from the other (IO80211AWDLPeer::calculatePeerTimeDiff).
     meta.tsf = (uint32_t)(timeline ? rxUs : hostUs());
@@ -1310,6 +1333,9 @@ stopAWTimeline(bool stopRadio)
         return;
     setTxReclaimHook(false);
     fAWRunning = false;
+    for (auto &entry : fRxGap)
+        entry.dbm = 0;
+    removeProperty("AWDLRangingSignal");
     fLastSyncRole = 0;
     fMasterResyncPending = false;
     if (fAWTimer)
@@ -1368,6 +1394,9 @@ teardownAW()
     if (wasRunning)
         setTxReclaimHook(false);
     fAWRunning = false;
+    for (auto &entry : fRxGap)
+        entry.dbm = 0;
+    removeProperty("AWDLRangingSignal");
     fLastSyncRole = 0;
     fMasterResyncPending = false;
     fListenAlignedActive = false;

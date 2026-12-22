@@ -62,6 +62,7 @@ public:
     // nullptr when Apple's IO80211AWDLProtocol table has the layout this class was built against,
     // otherwise the reason; awdl0 must not be created on any other table.
     static const char *nativeTableMismatch();
+    int8_t publishRangingSignal(const uint8_t *address, uint8_t channel);
 
     // IO80211VirtualInterface
     bool init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char const *prefix) override;
@@ -352,10 +353,16 @@ private:
     // Per transmitter: when its last AWDL action frame arrived and the longest
     // gap so far. IO80211Family drops a peer from NDP after ~6 s without one
     // (shouldRemovePeerFromNDP, lastAF), which kills a running AirDrop.
-    struct RxGap { uint8_t mac[6]; uint64_t lastUs; uint64_t maxGapUs; uint32_t count; uint32_t over6s; };
+    struct RxGap {
+        uint8_t mac[6];
+        int8_t dbm;
+        uint8_t channel;
+        uint64_t lastUs, maxGapUs;
+        uint32_t count, over6s;
+    };
     enum { kRxGapSlots = 8 };
     RxGap fRxGap[kRxGapSlots];
-    void noteRxGap(const uint8_t *src, uint64_t nowUs);
+    void noteRxGap(const uint8_t *src, uint64_t nowUs, int dbm, uint8_t channel);
     uint64_t fRxAFChan161;          // also counted in Other
     uint64_t fListenOnChan[4];      // listens started on 6, 44, 149, 161
     void publishListenState();
