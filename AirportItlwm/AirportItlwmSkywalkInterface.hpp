@@ -446,6 +446,7 @@ public:
     
     void free() override;
     void stopRanging();
+    void rangingAuthResult(const uint8_t (&address)[6], bool success);
 #ifdef AIRPORT_WCL
     bool initWCL();
     void stopWCL();

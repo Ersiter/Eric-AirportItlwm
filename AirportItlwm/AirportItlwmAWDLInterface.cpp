@@ -18,6 +18,9 @@
 #include <netinet/in.h>
 
 #ifdef ITL_AWDL_TARGET
+#include <net80211/ieee80211_priv.h>
+#include <sys/_arc4random.h>
+#include <HAL/ItlRangingExchange.hpp>
 
 // Match the native-cache activity interval used by ForbiddenItlwm.
 static constexpr uint64_t kPeerCacheActiveUs = 2000000;
@@ -201,6 +204,7 @@ static void freeOwnRegistrationInfo(void *&ownNet, void *&ownEth)
 #define AWDL_LOG(fmt, ...) XYLogE("AWDL %s: " fmt "\n", __FUNCTION__, ##__VA_ARGS__)
 
 static bool awDataAllowed();
+static bool awTxAllowed();
 static uint64_t hostUs();
 static const uint64_t kNdSeedIntervalUs = 30 * 1000000ULL;
 
@@ -504,9 +508,168 @@ duplicateRx(const RxIdentity &frame, bool retry)
     return false;
 }
 
+struct ItlRangingKeys {
+    ItlRangingExchange entries[ItlRangingApple::MaxStartPeers];
+
+    ItlRangingExchange *find(const uint8_t *mac)
+    {
+        for (auto &key : entries)
+            if (key.state != ItlRangingExchange::State::Empty && !memcmp(key.peer, mac, 6))
+                return &key;
+        return nullptr;
+    }
+};
+
+static void removeRangingKey(ItlHalService *hal, ItlRangingExchange &key)
+{
+    if (key.state == ItlRangingExchange::State::Ready) {
+        ItlFtm::PeerKey remove = {};
+        memcpy(remove.source, key.local, 6);
+        memcpy(remove.peer, key.peer, 6);
+        hal->setFtmKey(remove);
+    }
+    ItlFtm::erase(&key, sizeof(key));
+}
+
+void AirportItlwmAWDLInterface::
+clearRangingKeys()
+{
+    if (!fRangingKeys)
+        return;
+    for (auto &key : fRangingKeys->entries)
+        if (key.state != ItlRangingExchange::State::Empty)
+            removeRangingKey(fController->fHalService, key);
+    if (fAWRunning)
+        updatePeerChannels(fController->fHalService->get80211Controller(), hostUs());
+}
+
+int AirportItlwmAWDLInterface::
+beginRangingKey(const uint8_t *address, const uint8_t *hex, bool authenticator, uint8_t channel)
+{
+    if (!fAWRunning || !fTxTimer || !awTxAllowed() || !awDataAllowed() ||
+        !ItlRangingApple::validMac(fMac.octet) || !memcmp(address, fMac.octet, 6))
+        return ENXIO;
+    if (!fRangingKeys) {
+        fRangingKeys = new ItlRangingKeys{};
+        if (!fRangingKeys)
+            return ENOMEM;
+    }
+    auto *key = fRangingKeys->find(address);
+    if (!key) {
+        for (auto &candidate : fRangingKeys->entries)
+            if (candidate.state == ItlRangingExchange::State::Empty ||
+                candidate.state == ItlRangingExchange::State::Failed) {
+                key = &candidate;
+                break;
+            }
+    }
+    if (!key || key->pending())
+        return EBUSY;
+    removeRangingKey(fController->fHalService, *key);
+    const auto now = hostUs();
+    key->start(fMac.octet, address, hex, authenticator, now);
+    key->channel = channel;
+    updatePeerChannels(fController->fHalService->get80211Controller(), now);
+    XYLog("FTM key exchange started auth=%u channel=%u\n", authenticator, channel);
+    if (authenticator)
+        kickDataTx(now, address, ItlRangingExchange::Header);
+    return 0;
+}
+
+int AirportItlwmAWDLInterface::
+rangingKeyStatus(const uint8_t *address, const uint8_t *material, uint16_t length) const
+{
+    auto *key = fRangingKeys ? fRangingKeys->find(address) : nullptr;
+    if (!key)
+        return ENOENT;
+    if (key->state != ItlRangingExchange::State::Ready || hostUs() >= key->deadline ||
+        memcmp(key->local, fMac.octet, 6))
+        return ENXIO;
+    if (length == 32)
+        return timingsafe_bcmp(material, key->pmk, 32) ? EINVAL : 0;
+    if (length == 64) {
+        uint8_t diff = 0;
+        for (unsigned i = 0; i < length; ++i) {
+            const auto c = material[i];
+            if ((c < '0' || c > '9') && ((c | 32) < 'a' || (c | 32) > 'f'))
+                return EINVAL;
+            diff |= key->digit(c) ^ ((key->pmk[i/2] >> ((i & 1) ? 0 : 4)) & 15);
+        }
+        return diff ? EINVAL : 0;
+    }
+    return length ? EINVAL : 0;
+}
+
+void AirportItlwmAWDLInterface::
+finishRangingKey(ItlRangingExchange &key, bool verified)
+{
+    ItlFtm::PeerKey install = {};
+    memcpy(install.source, key.local, 6);
+    memcpy(install.peer, key.peer, 6);
+    int error = ETIMEDOUT;
+    if (verified && !memcmp(key.local, fMac.octet, 6)) {
+        install.cipher = 0; // IWL_LOCATION_CIPHER_CCMP_128
+        install.tkLength = 16;
+        memcpy(install.tk, key.ptk.tk, install.tkLength);
+        error = fController->fHalService->setFtmKey(install);
+        ItlFtm::erase(install.tk, sizeof(install.tk));
+    }
+    if (error) {
+        ItlFtm::erase(&key, sizeof(key));
+        memcpy(key.peer, install.peer, 6);
+        key.state = ItlRangingExchange::State::Failed;
+    } else {
+        key.state = ItlRangingExchange::State::Ready;
+        key.deadline = hostUs() + 5000000;
+        ItlFtm::erase(key.ptk.tk, sizeof(key.ptk.tk));
+        ItlFtm::erase(key.snonce, sizeof(key.snonce));
+        if (key.authenticator)
+            ItlFtm::erase(&key.ptk, sizeof(key.ptk));
+    }
+    XYLog("FTM key exchange complete error=%d\n", error);
+    auto *infra = static_cast<AirportItlwmSkywalkInterface *>(fController->fNetIf);
+    if (infra)
+        infra->rangingAuthResult(install.peer, !error);
+}
+
+bool AirportItlwmAWDLInterface::
+receiveRangingKey(mbuf_t m, size_t offset, const uint8_t *source)
+{
+    auto *key = fRangingKeys->find(source);
+    if (!key || !key->deadline || memcmp(key->local, fMac.octet, 6))
+        return false;
+    uint8_t frame[ItlRangingExchange::Header + ItlRangingExchange::MaxData];
+    const size_t length = mbuf_pkthdr_len(m) - offset;
+    const auto now = hostUs();
+    if (length <= sizeof(frame) && !mbuf_copydata(m, offset, length, frame) &&
+        key->receive(frame, length, now)) {
+        XYLog("FTM key received state=%u\n", unsigned(key->state));
+        if (key->state == ItlRangingExchange::State::Ready && !key->repeatM4)
+            finishRangingKey(*key, true);
+        else
+            kickDataTx(now, key->peer, ItlRangingExchange::Header);
+    }
+    ItlFtm::erase(frame, sizeof(frame));
+    return true;
+}
+
 int AirportItlwmAWDLInterface::
 receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
 {
+    if (fRangingKeys && fAWRunning && mbuf_len(m) >= sizeof(ieee80211_frame)) {
+        const auto *wh = mtod(m, const struct ieee80211_frame *);
+        const size_t header = ieee80211_get_hdrlen(wh);
+        static const uint8_t snap[] = {0xaa,0xaa,3,0,0,0,0x88,0x8e};
+        uint8_t llc[sizeof(snap)];
+        if (mbuf_pkthdr_len(m) >= header + sizeof(llc) + ItlRangingExchange::Header &&
+            !(wh->i_fc[1] & (IEEE80211_FC1_DIR_MASK | IEEE80211_FC1_PROTECTED | IEEE80211_FC1_MORE_FRAG)) &&
+            !memcmp(wh->i_addr1, fMac.octet, 6) && !(wh->i_seq[0] & 15) &&
+            !mbuf_copydata(m, header, sizeof(llc), llc) && !memcmp(llc, snap, sizeof(llc)) &&
+            receiveRangingKey(m, header + sizeof(llc), wh->i_addr2)) {
+            mbuf_freem(m);
+            return 1;
+        }
+    }
     if (!awDataAllowed() || !dataPlaneActive())
         return 0;
     if (mbuf_pullup(&m, mbuf_pkthdr_len(m) < 64 ? mbuf_pkthdr_len(m) : 64) != 0 || !m) {
@@ -1333,6 +1496,7 @@ stopAWTimeline(bool stopRadio)
         return;
     setTxReclaimHook(false);
     fAWRunning = false;
+    clearRangingKeys();
     for (auto &entry : fRxGap)
         entry.dbm = 0;
     removeProperty("AWDLRangingSignal");
@@ -1394,6 +1558,7 @@ teardownAW()
     if (wasRunning)
         setTxReclaimHook(false);
     fAWRunning = false;
+    clearRangingKeys();
     for (auto &entry : fRxGap)
         entry.dbm = 0;
     removeProperty("AWDLRangingSignal");
@@ -1479,6 +1644,21 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
         that->scheduleNextAW(now);
     if (that->fNativePeerCache)
         that->requestNativePeerCache(now);
+    if (that->fRangingKeys) {
+        for (auto &key : that->fRangingKeys->entries) {
+            if (!key.deadline || now < key.deadline)
+                continue;
+            if (key.pending()) {
+                that->finishRangingKey(key, false);
+            } else {
+                uint8_t address[6];
+                memcpy(address, key.peer, 6);
+                removeRangingKey(that->fController->fHalService, key);
+                memcpy(key.peer, address, 6);
+                key.state = ItlRangingExchange::State::Failed;
+            }
+        }
+    }
 }
 
 // IO80211SkywalkInterface::getPeerManager is exported and non-virtual; the peer manager is the object whose vtable is
@@ -2611,6 +2791,12 @@ preferredPeerSchedule(uint64_t now) const
     }
     if (active)
         return active;
+    if (fRangingKeys) {
+        for (const auto &key : fRangingKeys->entries)
+            if (now < key.deadline)
+                if (const auto *ranging = findPeerSchedule(key.peer, now))
+                    return ranging;
+    }
     if (fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs) {
         const auto *address = reinterpret_cast<const uint8_t *>(&fTxPeer);
         if (const auto *peer = findPeerSchedule(address, now))
@@ -2635,6 +2821,18 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
     const auto *peer = preferredPeerSchedule(now);
     ic->ic_awdl_airdrop_active = peer && airDropDataActive(*peer, now);
     ic->ic_awdl_peer_social_map = peer ? peer->socialMap : 0;
+    // AUX can carry discovery but not EAPOL data. Request a data-capable
+    // listener only on a channel this peer actually visits.
+    if (peer && !ic->ic_awdl_airdrop_active && fRangingKeys) {
+        const auto *key = fRangingKeys->find(peer->mac.octet);
+        if (key && now < key->deadline) {
+            const auto channel = key->channel;
+            const auto bit = ItlAWDL::socialBit(channel);
+            if (bit && memchr(peer->channels, channel, sizeof(peer->channels)) &&
+                ItlAWDL::commonSocialMap(bit, peer->socialMap))
+                ic->ic_awdl_peer_social_map = bit;
+        }
+    }
     ic->ic_awdl_peer_cycle_tu = peer ?
         (peer->slotUs / IEEE80211_DUR_TU) * nitems(peer->channels) : 0;
     ic->ic_awdl_local_cycle_tu = fChanSeqValid ?
@@ -3683,6 +3881,45 @@ scheduleTxTimer()
 }
 
 void AirportItlwmAWDLInterface::
+sendRangingKeys(ieee80211com *ic, uint64_t now, uint64_t &retryAt)
+{
+    if (!ic->ic_awdl_tx)
+        return;
+    for (auto &key : fRangingKeys->entries) {
+        if (!key.wantsTx(now) || (key.channel && key.channel != fTxChan) ||
+            memcmp(key.local, fMac.octet, 6))
+            continue;
+        const auto at = dataTxTime(key.peer, fTxChan, now, fTxEndUs, true);
+        if (at != now) {
+            retryAt = MIN(retryAt, at);
+            continue;
+        }
+        static const uint8_t snap[] = {0xaa,0xaa,3,0,0,0,0x88,0x8e};
+        constexpr size_t prefix = sizeof(ieee80211_frame) + sizeof(snap);
+        uint8_t buf[prefix + ItlRangingExchange::Header + 32] = {};
+        auto *wh = reinterpret_cast<ieee80211_frame *>(buf);
+        wh->i_fc[0] = IEEE80211_FC0_TYPE_DATA;
+        memcpy(wh->i_addr1, key.peer, 6);
+        memcpy(wh->i_addr2, key.local, 6);
+        memcpy(wh->i_addr3, ic->ic_awdl_bssid_valid ? ic->ic_awdl_bssid : kAWDLBssid, 6);
+        ItlFtm::write16(wh->i_seq, fTxSeq << 4);
+        memcpy(buf + sizeof(*wh), snap, sizeof(snap));
+        const size_t length = key.compose(ic, buf + prefix);
+        const int error = ic->ic_awdl_tx(ic, fTxChan, buf, prefix + length);
+        ItlFtm::erase(buf, sizeof(buf));
+        if (error) {
+            retryAt = MIN(retryAt, now + 1024);
+            continue;
+        }
+        XYLog("FTM key submitted state=%u channel=%u\n", unsigned(key.state), fTxChan);
+        ++fTxSeq;
+        key.sent(now);
+        if (key.state == ItlRangingExchange::State::SendM4)
+            finishRangingKey(key, true);
+    }
+}
+
+void AirportItlwmAWDLInterface::
 txTimerFired(OSObject *owner, IOTimerEventSource *)
 {
     AirportItlwmAWDLInterface *that = OSDynamicCast(AirportItlwmAWDLInterface, owner);
@@ -3796,6 +4033,8 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         that->fTxBackoffUntilUs = 0;
         uint64_t retryAt = that->fTxEndUs;
         if (awDataAllowed()) {
+            if (that->fRangingKeys)
+                that->sendRangingKeys(ic, now, retryAt);
             that->flushData(ic, true, now, retryAt);
             that->flushData(ic, false, now, retryAt);
             if ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount) {
@@ -5619,12 +5858,15 @@ free()
     AWDL_LOG("calls %llu", fCallCount);
     endDataPlane();
     teardownAW();
+    delete fRangingKeys;
     IO80211AWDLProtocol::free();
 }
 
 IOReturn AirportItlwmAWDLInterface::
 setMacAddress(ether_addr &mac)
 {
+    if (memcmp(&fMac, &mac, sizeof(fMac)))
+        clearRangingKeys();
     memcpy(&fMac, &mac, sizeof(fMac));
     AWDL_LOG("%s", ether_sprintf(mac.octet));
     publishAWDLAddress();

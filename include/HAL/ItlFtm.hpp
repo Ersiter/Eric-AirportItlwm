@@ -211,7 +211,7 @@ struct Session {
     Completion completion;
     void *context;
     int setKey(const PeerKey &key, Capabilities c, int gen) {
-        if (active || radioBusy || (poisoned && key.tkLength)) return EBUSY;
+        if (key.tkLength && (active || radioBusy || poisoned)) return EBUSY;
         unsigned slot = MaxPeers, empty = MaxPeers;
         for (unsigned i = 0; i < MaxPeers; ++i) {
             if (keys[i].valid && keys[i].generation != gen) erase(&keys[i], sizeof(keys[i]));
@@ -220,7 +220,12 @@ struct Session {
         }
         // A zero TK length explicitly removes this authenticated peer's material.
         if (!key.tkLength) {
-            if (slot != MaxPeers) erase(&keys[slot], sizeof(keys[slot]));
+            if (slot != MaxPeers) {
+                if (active)
+                    for (unsigned i = 0; i < request.count; ++i)
+                        if (keySlots[i] == slot) keySlots[i] = MaxPeers;
+                erase(&keys[slot], sizeof(keys[slot]));
+            }
             return 0;
         }
         if (!protectedSupported(c)) return ENOTSUP;

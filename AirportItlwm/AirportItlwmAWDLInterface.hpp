@@ -33,6 +33,8 @@
 class AirportItlwm;
 class AirportItlwmAWDLPlane;
 class AirportItlwmLowLatencyEthernetInterface;
+struct ItlRangingKeys;
+struct ItlRangingExchange;
 struct ieee80211_rxinfo;
 struct ieee80211com;
 
@@ -62,6 +64,9 @@ public:
     // nullptr when Apple's IO80211AWDLProtocol table has the layout this class was built against,
     // otherwise the reason; awdl0 must not be created on any other table.
     static const char *nativeTableMismatch();
+    int beginRangingKey(const uint8_t *address, const uint8_t *hex, bool authenticator, uint8_t channel);
+    int rangingKeyStatus(const uint8_t *address, const uint8_t *material, uint16_t length) const;
+    void clearRangingKeys();
     int8_t publishRangingSignal(const uint8_t *address, uint8_t channel);
 
     // IO80211VirtualInterface
@@ -190,6 +195,10 @@ private:
     bool isSyncMaster() const;
     void publishSyncState();
 
+    ItlRangingKeys *fRangingKeys = nullptr;
+    void finishRangingKey(ItlRangingExchange &key, bool verified);
+    void sendRangingKeys(ieee80211com *ic, uint64_t now, uint64_t &retryAt);
+    bool receiveRangingKey(mbuf_t m, size_t offset, const uint8_t *source);
     IOTimerEventSource *fAWTimer;
     bool fAWRunning;
     bool fMasterResyncPending;

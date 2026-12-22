@@ -1515,6 +1515,21 @@ IOReturn AirportItlwmSkywalkInterface::setRANGING_AUTHENTICATE(apple80211_rangin
     return rangingCommand(RangingOperation::Authenticate, data);
 }
 
+void AirportItlwmSkywalkInterface::rangingAuthResult(const uint8_t (&address)[6], bool success)
+{
+    using namespace ItlRangingApple;
+    uint8_t event[AuthEventSize];
+    if (success)
+        authSuccess(address, event);
+    else
+        authFailure(address, event);
+#ifdef AIRPORT_WCL
+    instance->postMessage(this, AuthEvent, event, sizeof(event), true);
+#else
+    postMessage(AuthEvent, event, sizeof(event), true);
+#endif
+}
+
 static IOReturn rangingIOReturn(int error)
 {
     switch (error) {
@@ -1523,6 +1538,7 @@ static IOReturn rangingIOReturn(int error)
         case ENOTSUP: return kIOReturnUnsupported;
         case EBUSY: return kIOReturnBusy;
         case ENOMEM: return kIOReturnNoMemory;
+        case ENOENT:
         case ENXIO: return kIOReturnNotReady;
         default: return kIOReturnIOError;
     }
@@ -1604,6 +1620,10 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
             bool enabled;
             if (const int error = decodeEnable(bytes, EnableHeaderSize, enabled))
                 return rangingIOReturn(error);
+#ifdef ITL_AWDL_TARGET
+            if (!enabled && instance->fAWDLIf)
+                instance->fAWDLIf->clearRangingKeys();
+#endif
             fRanging.enabled = enabled;
             return (!enabled && fRanging.cookie) ? cancelActive() : kIOReturnSuccess;
         }
@@ -1617,14 +1637,14 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
 #ifdef ITL_AWDL_TARGET
             if (!caps.secureLtf && instance->fAWDLIf)
                 instance->fAWDLIf->publishRangingSignal(mac, bytes[40]);
+            const auto role = ItlFtm::read32(bytes + 4);
+            if (role <= 2 && ItlFtm::protectedSupported(caps)) {
+                if (!instance->fAWDLIf || fRanging.cookie)
+                    return kIOReturnNotReady;
+                return rangingIOReturn(instance->fAWDLIf->beginRangingKey(mac, bytes + 48, role == 1, bytes[40]));
+            }
 #endif
-            uint8_t event[AuthEventSize];
-            authSuccess(mac, event);
-#ifdef AIRPORT_WCL
-            instance->postMessage(this, AuthEvent, event, sizeof(event), true);
-#else
-            postMessage(AuthEvent, event, sizeof(event), true);
-#endif
+            rangingAuthResult(mac, true);
             return kIOReturnSuccess;
         }
         case RangingOperation::SetStart:
@@ -1671,6 +1691,16 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
         if (!isset(ic->ic_chan_active, native.channel) ||
             (!IEEE80211_IS_CHAN_2GHZ(&channel) && !IEEE80211_IS_CHAN_5GHZ(&channel)))
             return kIOReturnUnsupported;
+#ifdef ITL_AWDL_TARGET
+        if (instance->fAWDLIf) {
+            const auto *material = bytes + StartHeaderSize + i * PeerSize + 40;
+            const int status = instance->fAWDLIf->rangingKeyStatus(native.mac, material, native.keyLength);
+            if (status == 0)
+                peer.protection = ItlFtm::Protection::Pmf;
+            else if (status != ENOENT)
+                return rangingIOReturn(status);
+        }
+#endif
         memcpy(peer.address, native.mac, sizeof(peer.address));
         peer.channel = native.channel;
         peer.band = IEEE80211_IS_CHAN_2GHZ(&channel) ? 1 : 0;
