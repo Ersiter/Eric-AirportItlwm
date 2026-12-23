@@ -2892,12 +2892,12 @@ iwx_pnvm_free(struct iwx_fw_info *fw)
 }
 
 void ItlIwx::
-iwx_free_pnvm_dma(struct iwx_softc *sc)
+iwx_free_pnvm_dma(struct iwx_pnvm_dma &dma)
 {
-    for (int i = 0; i < sc->pnvm_seg_count; i++)
-        iwx_dma_contig_free(&sc->pnvm_seg_dma[i]);
-    sc->pnvm_seg_count = 0;
-    iwx_dma_contig_free(&sc->pnvm_dram);
+    for (int i = 0; i < dma.count; i++)
+        iwx_dma_contig_free(&dma.segments[i]);
+    dma.count = 0;
+    iwx_dma_contig_free(&dma.image);
 }
 
 #define IWX_FW_ADDR_CACHE_CONTROL 0xC0000000
@@ -3537,198 +3537,136 @@ out:
     return err;
 }
 
-struct iwx_pnvm_section {
-    uint32_t offset;
-    const uint8_t data[];
+struct iwx_pnvm_sku_package {
+    uint8_t rev;
+    uint32_t total_size;
+    uint8_t n_skus;
+    uint32_t reserved[2];
 } __packed;
 
-int ItlIwx::
-iwx_pnvm_handle_section(struct iwx_softc *sc, const uint8_t *data, size_t len)
+static_assert(sizeof(iwx_pnvm_sku_package) == 14, "Intel UEFI SKU package header");
+
+static int
+iwx_uefi_read_table(bool reduced, void *&buffer, size_t &len)
 {
-    struct iwx_ucode_tlv *tlv;
-    uint32_t sha1 = 0;
-    uint16_t mac_type = 0, rf_id = 0;
-    uint8_t *pnvm_data = NULL, *tmp;
-    bool hw_match = false;
-    uint32_t size = 0;
-    uint32_t segment_offset[IWX_MAX_DRAM_ENTRY], segment_size[IWX_MAX_DRAM_ENTRY];
-    int segment_count = 0;
-    int err = 0;
-    struct iwx_prph_scratch_ctrl_cfg *prph_sc_ctrl;
-    
-    XYLog("Handling PNVM section\n");
-    
-    while (len >= sizeof(*tlv)) {
-        uint32_t tlv_len, tlv_type;
-        
-        len -= sizeof(*tlv);
-        tlv = (struct iwx_ucode_tlv *)data;
-        
-        tlv_len = le32toh(tlv->length);
-        tlv_type = le32toh(tlv->type);
-        
-        if (len < tlv_len) {
-            XYLogE("invalid TLV len: %zd/%u\n",
-                  len, tlv_len);
-            err = -EINVAL;
-            goto out;
-        }
-        
-        data += sizeof(*tlv);
-        
-        switch (tlv_type) {
-            case IWX_UCODE_TLV_PNVM_VERSION:
-                if (tlv_len < sizeof(__le32)) {
-                    XYLogE("Invalid size for IWL_UCODE_TLV_PNVM_VERSION (expected %zd, got %d)\n",
-                          sizeof(__le32), tlv_len);
-                    break;
-                }
-                
-                sha1 = le32_to_cpup((__le32 *)data);
-                
-                XYLog("Got IWL_UCODE_TLV_PNVM_VERSION %0x\n",
-                      sha1);
-                break;
-            case IWX_UCODE_TLV_HW_TYPE:
-                if (tlv_len < 2 * sizeof(__le16)) {
-                    XYLogE("Invalid size for IWL_UCODE_TLV_HW_TYPE (expected %zd, got %d)\n",
-                          2 * sizeof(__le16), tlv_len);
-                    break;
-                }
-                
-                if (hw_match)
-                    break;
+    IORegistryEntry *options = IORegistryEntry::fromPath("IODeviceTree:/options");
+    if (!options)
+        return ENOENT;
+    OSObject *object = options->copyProperty(reduced ?
+        "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlanReducedPower" :
+        "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlanOemSignedPnvm");
+    options->release();
+    if (!object)
+        return ENOENT;
 
-                mac_type = le16_to_cpup((__le16 *)data);
-                rf_id = le16_to_cpup((__le16 *)(data + sizeof(__le16)));
-                
-                XYLog("Got IWL_UCODE_TLV_HW_TYPE mac_type 0x%0x rf_id 0x%0x\n",
-                      mac_type, rf_id);
-                
-                if (mac_type == CSR_HW_REV_TYPE(sc->sc_hw_rev) &&
-                    rf_id == CSR_HW_RFID_TYPE(sc->sc_hw_rf_id))
-                    hw_match = true;
-                break;
-            case IWX_UCODE_TLV_SEC_RT: {
-                if (tlv_len < sizeof(struct iwx_pnvm_section) ||
-                    segment_count == IWX_MAX_DRAM_ENTRY) {
-                    err = EINVAL;
-                    goto out;
-                }
-                struct iwx_pnvm_section *section = (struct iwx_pnvm_section *)data;
-                u32 data_len = tlv_len - sizeof(*section);
-                
-                XYLog("Got IWL_UCODE_TLV_SEC_RT len %d\n",
-                      tlv_len);
-                
-                /* TODO: remove, this is a deprecated separator */
-                if (le32_to_cpup((__le32 *)data) == 0xddddeeee) {
-                    XYLog("Ignoring separator.\n");
-                    break;
-                }
-                
-                XYLog("Adding data (size %d)\n",
-                      data_len);
-                
-                tmp = (uint8_t *)malloc(size + data_len, 0, 0);
-                if (!tmp) {
-                    XYLog("Couldn't allocate (more) pnvm_data\n");
-                    
-                    err = -ENOMEM;
-                    goto out;
-                }
-                if (pnvm_data && size > 0) {
-                    memcpy(tmp, pnvm_data, size);
-                    ::free(pnvm_data);
-                }
-                
-                pnvm_data = tmp;
-                
-                memcpy(pnvm_data + size, section->data, data_len);
-                segment_offset[segment_count] = size;
-                segment_size[segment_count++] = data_len;
-                
-                size += data_len;
-                
-                break;
-            }
-            case IWX_UCODE_TLV_PNVM_SKU:
-                XYLog("New PNVM section started, stop parsing.\n");
-                goto done;
-            default:
-                XYLog("Found TLV 0x%0x, len %d\n",
-                      tlv_type, tlv_len);
-                break;
-        }
-        
-        if (roundup(tlv_len, 4) > len)
-            break;
-        
-        len -= roundup(tlv_len, 4);
-        data += roundup(tlv_len, 4);
+    OSData *package = OSDynamicCast(OSData, object);
+    int err = ENOENT;
+    if (package && package->getLength() > sizeof(iwx_pnvm_sku_package)) {
+        // The packed header leaves TLVs unaligned. Keep an aligned, owned copy.
+        len = package->getLength() - sizeof(iwx_pnvm_sku_package);
+        buffer = malloc(len, 0, 0);
+        if (buffer)
+            memcpy(buffer, package->getBytesNoCopy(sizeof(iwx_pnvm_sku_package), len), len);
+        err = buffer ? 0 : ENOMEM;
     }
-    
-done:
-    if (!hw_match) {
-        XYLog("HW mismatch, skipping PNVM section (need mac_type 0x%x rf_id 0x%x)\n",
-                 CSR_HW_REV_TYPE(sc->sc_hw_rev),
-                 CSR_HW_RFID_TYPE(sc->sc_hw_rf_id));
-        err = -ENOENT;
-        goto out;
-    }
-
-    if (!size) {
-        XYLog("Empty PNVM, skipping.\n");
-        err = -ENOENT;
-        goto out;
-    }
-    
-    XYLogE("loaded PNVM version %08x\n", sha1);
-    
-    prph_sc_ctrl = &((struct iwx_prph_scratch *)sc->prph_scratch_dma.vaddr)->ctrl_cfg;
-    
-    iwx_free_pnvm_dma(sc);
-    err = iwx_dma_contig_alloc(sc->sc_dmat, &sc->pnvm_dram,
-        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG) ?
-        sizeof(struct iwx_pnvm_info_dram) : size, 0);
-    if (err) {
-        XYLog("%s: could not allocate context info DMA memory\n",
-              DEVNAME(sc));
-        goto out;
-    }
-    
-    if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG)) {
-        struct iwx_pnvm_info_dram *info =
-            (struct iwx_pnvm_info_dram *)sc->pnvm_dram.vaddr;
-        memset(info, 0, sizeof(*info));
-        for (int i = 0; i < segment_count; i++) {
-            err = iwx_dma_contig_alloc(sc->sc_dmat, &sc->pnvm_seg_dma[i], segment_size[i], 0);
-            if (err) {
-                iwx_free_pnvm_dma(sc);
-                goto out;
-            }
-            sc->pnvm_seg_count++;
-            memcpy(sc->pnvm_seg_dma[i].vaddr, pnvm_data + segment_offset[i], segment_size[i]);
-            info->pnvm_img[i] = htole64(sc->pnvm_seg_dma[i].paddr);
-        }
-    } else
-        memcpy(sc->pnvm_dram.vaddr, pnvm_data, size);
-    
-    prph_sc_ctrl->pnvm_cfg.pnvm_base_addr =
-        htole64(sc->pnvm_dram.paddr);
-    prph_sc_ctrl->pnvm_cfg.pnvm_size =
-        htole32(size);
-    
-out:
-    ::free(pnvm_data);
-    
+    object->release();
     return err;
 }
 
 int ItlIwx::
-iwx_read_pnvm(struct iwx_softc *sc)
+iwx_pnvm_handle_section(struct iwx_softc *sc, const uint8_t *data, size_t len, bool reduced)
 {
-    int err = 0;
+    const uint8_t *chunks[IWX_MAX_DRAM_ENTRY];
+    uint32_t sizes[IWX_MAX_DRAM_ENTRY];
+    unsigned count = 0;
+    uint32_t size = 0;
+    bool hw_match = false;
+    uint32_t version = 0;
+
+    while (len >= sizeof(iwx_ucode_tlv)) {
+        auto *tlv = (const iwx_ucode_tlv *)data;
+        uint32_t type = le32toh(tlv->type);
+        if (type == IWX_UCODE_TLV_PNVM_SKU)
+            break;
+        uint32_t n = le32toh(tlv->length);
+        size_t padded = roundup((size_t)n, 4);
+        if (padded > len - sizeof(*tlv))
+            return EINVAL;
+        const uint8_t *payload = data + sizeof(*tlv);
+        data = payload + padded;
+        len -= sizeof(*tlv) + padded;
+
+        if (type == IWX_UCODE_TLV_MEM_DESC) {
+            if (n < 8 || le32_to_cpup((const __le32 *)(payload + 4)) != n - 8)
+                return EINVAL;
+            payload += 8;
+            n -= 8;
+        } else if (!reduced && type == IWX_UCODE_TLV_SEC_RT) {
+            if (n < 4)
+                return EINVAL;
+            if (le32_to_cpup((const __le32 *)payload) == 0xddddeeee)
+                continue;
+            payload += 4;
+            n -= 4;
+        } else {
+            if (!reduced && type == IWX_UCODE_TLV_PNVM_VERSION && n >= 4)
+                version = le32_to_cpup((const __le32 *)payload);
+            if (!reduced && type == IWX_UCODE_TLV_HW_TYPE && n >= 4 &&
+                le16_to_cpup((const __le16 *)payload) == CSR_HW_REV_TYPE(sc->sc_hw_rev) &&
+                le16_to_cpup((const __le16 *)(payload + 2)) == CSR_HW_RFID_TYPE(sc->sc_hw_rf_id))
+                hw_match = true;
+            continue;
+        }
+        if (!n || count == IWX_MAX_DRAM_ENTRY || n > UINT32_MAX - size)
+            return EINVAL;
+        chunks[count] = payload;
+        sizes[count++] = n;
+        size += n;
+    }
+    if (!count || (!reduced && !hw_match))
+        return ENOENT;
+
+    const bool fragmented = isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG);
+    if (!fragmented && count != 2)
+        return EINVAL;
+    auto &dma = reduced ? sc->reduced_power_dma : sc->pnvm_dma;
+    int err = iwx_dma_contig_alloc(sc->sc_dmat, &dma.image,
+        fragmented ? sizeof(iwx_pnvm_info_dram) : size, 0);
+    if (err)
+        return err;
+    if (fragmented) {
+        auto *info = (iwx_pnvm_info_dram *)dma.image.vaddr;
+        memset(info, 0, sizeof(*info));
+        for (unsigned i = 0; i < count; i++) {
+            err = iwx_dma_contig_alloc(sc->sc_dmat, &dma.segments[i], sizes[i], 0);
+            if (err) {
+                iwx_free_pnvm_dma(dma);
+                return err;
+            }
+            dma.count++;
+            memcpy(dma.segments[i].vaddr, chunks[i], sizes[i]);
+            info->pnvm_img[i] = htole64(dma.segments[i].paddr);
+        }
+    } else {
+        memcpy(dma.image.vaddr, chunks[0], sizes[0]);
+        memcpy((uint8_t *)dma.image.vaddr + sizes[0], chunks[1], sizes[1]);
+    }
+    auto &ctrl = ((iwx_prph_scratch *)sc->prph_scratch_dma.vaddr)->ctrl_cfg;
+    if (reduced) {
+        ctrl.reduce_power_cfg.base_addr = htole64(dma.image.paddr);
+        ctrl.reduce_power_cfg.size = htole32(size);
+    } else {
+        XYLogE("loaded PNVM version %08x\n", version);
+        ctrl.pnvm_cfg.pnvm_base_addr = htole64(dma.image.paddr);
+        ctrl.pnvm_cfg.pnvm_size = htole32(size);
+    }
+    return 0;
+}
+
+int ItlIwx::
+iwx_read_pnvm(struct iwx_softc *sc, bool reduced)
+{
+    int err = ENOENT;
     struct iwx_fw_info *fw = &sc->sc_fw;
     char fwname_copy[64];
     char pnvm_name[64];
@@ -3738,9 +3676,25 @@ iwx_read_pnvm(struct iwx_softc *sc)
     const char *find;
     if (fw->pnvm_rawdata != NULL)
         iwx_pnvm_free(fw);
-    bool embedded = sc->sc_be.family != IwxBE::None && !sc->sc_be.pnvm[0];
-    if (embedded) {
-        // Borrow the validated firmware buffer. Only external files belong to pnvm_rawdata.
+    // Linux iwl_select_pnvm_source treats a zero third SKU word as Intel.
+    if (reduced || sc->sku_id[2])
+        err = iwx_uefi_read_table(reduced, fw->pnvm_rawdata, fw->pnvm_rawsize);
+    if (err && (reduced || err != ENOENT))
+        return err;
+    if (err == ENOENT && sc->sc_device_family == IWX_DEVICE_FAMILY_AX210 &&
+        CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) != IWL_CFG_RF_TYPE_GF) {
+        sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", "none");
+        return 0;
+    }
+    bool embedded = err && sc->sc_be.family != IwxBE::None && !sc->sc_be.pnvm[0];
+    if (!err) {
+        data = (uint8_t *)fw->pnvm_rawdata;
+        len = fw->pnvm_rawsize;
+        if (!reduced)
+            sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", "UefiCnvWlanOemSignedPnvm");
+    } else if (embedded) {
+        sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", "embedded");
+        // Borrow the validated firmware buffer. External and UEFI tables use pnvm_rawdata.
         auto *header = (struct iwx_tlv_ucode_header *)fw->fw_rawdata;
         data = header->data;
         len = fw->fw_rawsize - sizeof(*header);
@@ -3772,11 +3726,10 @@ iwx_read_pnvm(struct iwx_softc *sc)
         tlv_len = le32toh(tlv->length);
         tlv_type = le32toh(tlv->type);
 
-        if (len < tlv_len || roundup(tlv_len, 4) > len) {
+        if (len < tlv_len || roundup((size_t)tlv_len, 4) > len) {
             XYLogE("invalid TLV len: %zd/%u\n",
                 len, tlv_len);
-            err = -EINVAL;
-            goto out;
+            return EINVAL;
         }
 
         if (embedded && tlv_type == IWX_UCODE_TLV_PNVM_DATA) {
@@ -3798,32 +3751,25 @@ iwx_read_pnvm(struct iwx_softc *sc)
                      le32toh(sku_id->data[1]),
                      le32toh(sku_id->data[2]));
 
-            data += sizeof(*tlv) + roundup(tlv_len, 4);
-            len -= roundup(tlv_len, 4);
+            data += sizeof(*tlv) + roundup((size_t)tlv_len, 4);
+            len -= roundup((size_t)tlv_len, 4);
 
             if (sc->sku_id[0] == le32toh(sku_id->data[0]) &&
                 sc->sku_id[1] == le32toh(sku_id->data[1]) &&
                 sc->sku_id[2] == le32toh(sku_id->data[2])) {
 
-                err = iwx_pnvm_handle_section(sc, data, len);
-                if (!err)
-                    goto out;
+                err = iwx_pnvm_handle_section(sc, data, len, reduced);
+                if (err != ENOENT)
+                    return err;
             } else {
                 XYLog("SKU ID didn't match!\n");
             }
         } else {
-            data += sizeof(*tlv) + roundup(tlv_len, 4);
-            len -= roundup(tlv_len, 4);
+            data += sizeof(*tlv) + roundup((size_t)tlv_len, 4);
+            len -= roundup((size_t)tlv_len, 4);
         }
     }
-    
-    XYLog("PNVM parse done\n");
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-        err = ENOENT;
-    
-out:
-    
-    return err;
+    return ENOENT;
 }
 
 int ItlIwx::
@@ -3837,11 +3783,22 @@ iwx_load_pnvm(struct iwx_softc *sc)
     if (!sc->sku_id[0] && !sc->sku_id[1] && !sc->sku_id[2])
         return 0;
     
-    int read_err = iwx_read_pnvm(sc);
-    if (read_err) {
-        sc->sc_pcitag->setProperty("AirportItlwm-PNVMReadError", read_err, 32);
-        XYLogE("%s: PNVM image unavailable (error %d), notifying firmware\n",
-            DEVNAME(sc), read_err);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
+        auto &ctrl = ((iwx_prph_scratch *)sc->prph_scratch_dma.vaddr)->ctrl_cfg;
+        ctrl.pnvm_cfg = {};
+        ctrl.reduce_power_cfg = {};
+        iwx_free_pnvm_dma(sc->pnvm_dma);
+        iwx_free_pnvm_dma(sc->reduced_power_dma);
+        sc->sc_pcitag->removeProperty("AirportItlwm-PNVMReadError");
+        int read_err = iwx_read_pnvm(sc, false);
+        if (read_err) {
+            sc->sc_pcitag->setProperty("AirportItlwm-PNVMReadError", read_err, 32);
+            XYLogE("%s: PNVM image unavailable (error %d), notifying firmware\n",
+                DEVNAME(sc), read_err);
+        }
+        int power_err = iwx_read_pnvm(sc, true);
+        sc->sc_pcitag->setProperty("AirportItlwm-ReducedPowerStatus", power_err, 32);
+        iwx_pnvm_free(&sc->sc_fw);
     }
     sc->sc_init_complete &= ~IWX_PNVM_COMPLETE;
     sc->sc_pnvm_status = UINT32_MAX;
@@ -3857,7 +3814,6 @@ iwx_load_pnvm(struct iwx_softc *sc)
     if (err == ENXIO)
         return err;
     
-    iwx_pnvm_free(&sc->sc_fw);
     // Match linux-iwlwifi (iwl_pnvm_complete_fn): validate payload size and log
     // non-zero status without aborting firmware startup.
     if (!err && sc->sc_pnvm_payload_len != sizeof(uint32_t))
@@ -5376,7 +5332,8 @@ iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc, bool free_fw_mon)
     iwx_dma_contig_free(&sc->prph_info_dma);
     iwx_dma_contig_free(&sc->prph_scratch_dma);
     iwx_dma_contig_free(&sc->iml_dma);
-    iwx_free_pnvm_dma(sc);
+    iwx_free_pnvm_dma(sc->pnvm_dma);
+    iwx_free_pnvm_dma(sc->reduced_power_dma);
     sc->sc_mld_link_active = 0;
     sc->sc_mld_phy_active = 0;
     sc->sc_mld_active_links = 0;

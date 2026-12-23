@@ -340,6 +340,12 @@ struct iwx_dma_info {
     IODMACommand *cmd;
 };
 
+struct iwx_pnvm_dma {
+    struct iwx_dma_info image;
+    struct iwx_dma_info segments[IWX_MAX_DRAM_ENTRY];
+    int count;
+};
+
 #define IWX_TX_TRACE_COUNT 48
 /* One TX_CMD as it went to the ring: enough to tell which frame a firmware assert named by queue and index. */
 struct iwx_tx_trace {
@@ -943,9 +949,8 @@ struct iwx_softc {
     struct iwx_dma_info prph_scratch_dma;
     struct iwx_dma_info prph_info_dma;
     struct iwx_dma_info iml_dma;
-    struct iwx_dma_info pnvm_dram;
-    struct iwx_dma_info pnvm_seg_dma[IWX_MAX_DRAM_ENTRY];
-    int pnvm_seg_count;
+    struct iwx_pnvm_dma pnvm_dma;
+    struct iwx_pnvm_dma reduced_power_dma;
     uint32_t sc_pnvm_status;
     uint32_t sc_pnvm_payload_len;
     int sc_use_mld_api;

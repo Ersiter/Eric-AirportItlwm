@@ -1593,6 +1593,7 @@ struct iwx_ucode_header {
 #define IWX_UCODE_TLV_BOOT        5
 #define IWX_UCODE_TLV_PROBE_MAX_LEN    6 /* a uint32_t value */
 #define IWX_UCODE_TLV_PAN        7
+#define IWX_UCODE_TLV_MEM_DESC   7 /* PNVM and reduced power tables */
 #define IWX_UCODE_TLV_RUNT_EVTLOG_PTR    8
 #define IWX_UCODE_TLV_RUNT_EVTLOG_SIZE    9
 #define IWX_UCODE_TLV_RUNT_ERRLOG_PTR    10

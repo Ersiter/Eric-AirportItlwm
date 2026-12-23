@@ -310,12 +310,12 @@ public:
     int    iwx_set_default_calib(struct iwx_softc *, const void *);
     void    iwx_fw_info_free(struct iwx_fw_info *);
     void    iwx_pnvm_free(struct iwx_fw_info *);
-    void    iwx_free_pnvm_dma(struct iwx_softc *);
+    void    iwx_free_pnvm_dma(struct iwx_pnvm_dma &);
     int    iwx_read_firmware(struct iwx_softc *);
     int    iwx_read_firmware_file(struct iwx_softc *);
-    int    iwx_read_pnvm(struct iwx_softc *);
+    int    iwx_read_pnvm(struct iwx_softc *, bool reduced);
     int     iwx_load_pnvm(struct iwx_softc *);
-    int     iwx_pnvm_handle_section(struct iwx_softc *, const uint8_t *, size_t);
+    int     iwx_pnvm_handle_section(struct iwx_softc *, const uint8_t *, size_t, bool reduced);
     uint32_t iwx_read_prph_unlocked(struct iwx_softc *, uint32_t);
     uint32_t iwx_read_prph(struct iwx_softc *, uint32_t);
     uint32_t iwx_read_umac_prph(struct iwx_softc *, uint32_t);
