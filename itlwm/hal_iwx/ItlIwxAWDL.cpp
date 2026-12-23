@@ -215,6 +215,12 @@ bool iwx_awdl_standalone_roc(const struct iwx_softc *sc)
 {
     const auto state = sc->sc_ic.ic_state;
     const auto next = sc->ns_nstate;
+#ifdef AIRPORT_WCL
+    // IFF_RUNNING precedes the initial SCAN. Listener setup can otherwise
+    // consume the queued INIT -> SCAN transition while iwx_init waits for it.
+    if (state == IEEE80211_S_INIT && sc->sc_ic.ic_event_handler && !sc->sc_driver_ready)
+        return false;
+#endif
     return (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
         (state == IEEE80211_S_INIT || state == IEEE80211_S_SCAN) &&
         (next == IEEE80211_S_INIT || next == IEEE80211_S_SCAN);
