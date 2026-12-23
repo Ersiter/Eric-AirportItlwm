@@ -3163,14 +3163,35 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
         // Outside transfers, keep both pairs of Wi-Fi slots.
         if (stationPair)
             return 0;
-        // Capability for 44 does not mean the phone visits it. Keep entry zero
-        // on the standing channel and use native 149 slots to hear its 5 GHz AF.
+        // Two peers can number the same physical window differently before
+        // election settles. Map the discovery entries on the peer's clock.
         const auto passive = ic->ic_awdl_passive_chan;
-        if (idx && passive && c->channel == passive && awPeerListenAllowed() &&
-            ic->ic_awdl_peer_cycle_tu && ic->ic_awdl_peer_channel_slots[0] &&
-            !ic->ic_awdl_peer_channel_slots[1] && !ic->ic_awdl_sta_link_suspended &&
-            !ic->ic_awdl_airdrop_active)
-            return passive;
+        if (idx && passive && awPeerListenAllowed() && ic->ic_awdl_peer_cycle_tu &&
+            ic->ic_awdl_peer_channel_slots[0] && !ic->ic_awdl_peer_channel_slots[1] &&
+            !ic->ic_awdl_sta_link_suspended && !ic->ic_awdl_airdrop_active) {
+            const auto *idle = preferredPeerSchedule(nowUs);
+            // Infrastructure entries can still carry data even when excluded
+            // from the social preference counts.
+            if (idle && memchr(idle->channels, ic->ic_awdl_listener_chan, sizeof(idle->channels)))
+                return ic->ic_awdl_listener_chan;
+            if (idle && idle->calib.known() && idle->slotUs == slotUs() &&
+                idle->pm == presenceMode() && idle->pm == fChanSeq[kChanSeqStep] + 1 &&
+                fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries) {
+                const int64_t slot = idle->slotUs;
+                const int64_t start = fRefUs + (int64_t(idx) - channelSequenceIndex(fRefSeq)) * slot;
+                const int64_t k = floorDiv(start + slot / 2 - idle->refUs, slot);
+                const unsigned entry = (idle->refSeq / idle->pm + k + idle->calib.entryOffset()) &
+                    (ItlAWDL::kPeerSeqEntries - 1);
+                const auto target = idle->channels[entry];
+                // Retain the native discovery budget even for a dense peer plan.
+                if (target == passive && channels[entry].channel == passive)
+                    return passive;
+                if (target == 6 && ic->ic_awdl_listener_rx_chan == 6)
+                    return 6;
+            } else if (c->channel == passive) {
+                return passive;
+            }
+        }
         return ic->ic_awdl_listener_chan;
     }
     /*
@@ -3402,6 +3423,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
         uint8_t channel;
         bool peer;
     };
+    const auto *native = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
     const auto findListen = [&](uint64_t searchFrom, uint64_t notBefore) -> ListenWindow {
         int64_t k = resumeSlot ? floorDiv((int64_t)searchFrom - fRefUs, slot) :
             floorDiv((int64_t)searchFrom + lead - fRefUs, slot) + 1;
@@ -3416,7 +3438,10 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             const bool passiveSlot = passive && chan == passive;
             if (passiveSlot && (!usePeer || transferring))
                 continue;
-            const bool peerWindow = usePeer && (passiveSlot || homeOnly || !chan || (chan == home && !allowHome));
+            const bool peerDiscovery = passive && rxChannel && chan == rxChannel &&
+                native[channelSequenceIndex(seq)].channel != chan;
+            const bool peerWindow = usePeer && (passiveSlot || peerDiscovery || homeOnly ||
+                !chan || (chan == home && !allowHome));
             const bool observedWindow = !chan && observedTrafficChannel;
             if (observedWindow) {
                 // ADDBA can reveal the peer's channel before we have its AW sequence.
@@ -3429,7 +3454,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](int64_t t) { return peerChannelAt(*peer, (uint64_t)t); },
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
-                            (passiveSlot ? pc == passive :
+                            (passiveSlot || peerDiscovery ? pc == chan :
                                 (!listener || pc == listener || (!transferring && pc == rxChannel)));
                     });
                 chan = overlap.channel;
@@ -3445,7 +3470,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             if (!peerWindow && !observedWindow) {
                 unsigned run = 1;
-                while (run < 16 && ownChannelAt((uint16_t)(seq + run * pm), now) == chan)
+                while (run < 16 && !(passive && chan == rxChannel) &&
+                    ownChannelAt((uint16_t)(seq + run * pm), now) == chan)
                     run++;
                 listenEnd = slotStart + run * slot;
             }
