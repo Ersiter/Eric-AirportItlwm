@@ -119,9 +119,10 @@ def hardware_rows(t, md_):
         ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx GL · 92 / 86'),
         ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx BZ · c107 / c106 / 92'),
         ('Wi-Fi 7', 'BE211, BE213', code_list('6E70 D240 D340 E340 E440 9327'), 'iwx SC / SC2 · c107'),
-        ('Wi-Fi 6E', 'AX210, AX211, AX411', code_list('2725 2726 7A70 7AF0 51F0 51F1 54F0 7F70'), 'iwx, API 68'),
-        ('Wi-Fi 6 / 6E', 'AX201 (HR2), AX211 (GF / GF4)', code_list('2729 7E40'), 'iwx MA-B0 · API 89 (β)'),
-        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 2720 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
+        ('Wi-Fi 6E', 'AX210, Killer AX1675x/w', code_list('2725'), 'iwx Ty · API 68'),
+        ('Wi-Fi 6E', 'AX211, AX411', code_list('7A70 7AF0 51F0 51F1 54F0 7F70'), 'iwx, API 68'),
+        ('Wi-Fi 6 / 6E', 'AX201 (HR2), AX211 (GF), AX411 (GF4)', code_list('2729 7E40'), 'iwx MA-B0 · API 89 (β)'),
+        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
         ('Wi-Fi 5', '9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160', md_(t['see_plist']), 'iwm'),
         ('Wi-Fi 4', '6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135', md_(t['see_plist']), 'iwn'),
     ]

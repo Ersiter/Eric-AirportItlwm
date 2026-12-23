@@ -46,13 +46,14 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · 92 / 86 |
 | Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · c107 / c106 / 92 |
 | Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC / SC2 · c107 |
-| Wi-Fi 6E | AX210, AX211, AX411 | `2725` `2726` `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx, API 68 |
-| Wi-Fi 6 / 6E | AX201 (HR2), AX211 (GF / GF4) | `2729` `7E40` | iwx MA-B0 · API 89 (β) |
-| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `2720` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 68 |
+| Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 68 |
+| Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx, API 68 |
+| Wi-Fi 6 / 6E | AX201 (HR2), AX211 (GF), AX411 (GF4) | `2729` `7E40` | iwx MA-B0 · API 89 (β) |
+| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 68 |
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
-按 [PCI ID](AirportItlwm/WCL/Info.plist) 核对型号。BE201 和 SC / SC2 仍处于实验阶段。[Intel Wi-Fi 7 技术笔记 · 固件、MLO 与 AWDL](docs/Intel-Wi-Fi-7.md)
+按 [PCI ID](AirportItlwm/WCL/Info.plist) 核对型号。BE201 和 SC / SC2 仍处于实验阶段。固件还要按射频型号选择。QnJ（2720）和 SnJ（2726）有 PCI 匹配项，但此版本未包含对应固件。[Intel Wi-Fi 7 技术笔记 · 固件、MLO 与 AWDL](docs/Intel-Wi-Fi-7.md)
 
 <a id="install"></a>
 

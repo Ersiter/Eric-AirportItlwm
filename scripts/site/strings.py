@@ -124,7 +124,7 @@ S['en-US'] = dict(
     cards_h2='Supported cards',
     th_cards=['Generation', 'Cards', 'PCI device IDs (`8086:xxxx`)', 'HAL / firmware'],
     see_plist='see [Info.plist](plist)',
-    cards_p='Check the [PCI IDs](plist). BE201 startup and SC / SC2 hardware are still under test. [Intel Wi-Fi 7 · Firmware, MLO and AWDL](be)',
+    cards_p='Check the [PCI IDs](plist). BE201 startup and SC / SC2 hardware are still under test. The radio also determines the firmware. QnJ (2720) and SnJ (2726) have PCI entries but no matching firmware in this build. [Intel Wi-Fi 7 · Firmware, MLO and AWDL](be)',
     install_h2='Install',
     steps=[
         'Choose the matching build from [Releases](releases). The layout changes at 14.4, 15.4 and 26.4. Sequoia starts at 15.2.',
@@ -246,7 +246,7 @@ S['zh-Hans'] = dict(
     cards_h2='支持的网卡',
     th_cards=['代际', '型号', 'PCI 设备 ID（`8086:xxxx`）', '驱动层 / 固件'],
     see_plist='见 [Info.plist](plist)',
-    cards_p='按 [PCI ID](plist) 核对型号。BE201 和 SC / SC2 仍处于实验阶段。[Intel Wi-Fi 7 技术笔记 · 固件、MLO 与 AWDL](be)',
+    cards_p='按 [PCI ID](plist) 核对型号。BE201 和 SC / SC2 仍处于实验阶段。固件还要按射频型号选择。QnJ（2720）和 SnJ（2726）有 PCI 匹配项，但此版本未包含对应固件。[Intel Wi-Fi 7 技术笔记 · 固件、MLO 与 AWDL](be)',
     install_h2='安装',
     steps=[
         '在 [Releases](releases) 按系统小版本选包。14.4、15.4、26.4 前后分包，Sequoia 从 15.2 起支持。',
@@ -368,7 +368,7 @@ S['zh-Hant'] = dict(
     cards_h2='支援的網卡',
     th_cards=['世代', '型號', 'PCI 裝置 ID（`8086:xxxx`）', '驅動層 / 韌體'],
     see_plist='請見 [Info.plist](plist)',
-    cards_p='請核對 [PCI ID](plist)。BE201 啟用及 SC / SC2 實機相容性仍待驗證。[Intel Wi-Fi 7 技術筆記 · 韌體、MLO 與 AWDL](be)',
+    cards_p='請核對 [PCI ID](plist)。BE201 啟用及 SC / SC2 實機相容性仍待驗證。韌體也須依射頻型號選擇。QnJ（2720）和 SnJ（2726）有 PCI 匹配項，但此版本未包含對應韌體。[Intel Wi-Fi 7 技術筆記 · 韌體、MLO 與 AWDL](be)',
     install_h2='安裝',
     steps=[
         '在 [Releases](releases) 依系統小版本選擇套件。14.4、15.4、26.4 前後分包，Sequoia 從 15.2 起支援。',
@@ -490,7 +490,7 @@ S['de'] = dict(
     cards_h2='Unterstützte Karten',
     th_cards=['Generation', 'Karten', 'PCI-Geräte-IDs (`8086:xxxx`)', 'HAL / Firmware'],
     see_plist='siehe [Info.plist](plist)',
-    cards_p='[PCI-ID](plist) prüfen. Der Start der BE201 und der Betrieb von SC / SC2 müssen noch bestätigt werden. [Intel Wi-Fi 7 · Firmware, MLO und AWDL](be)',
+    cards_p='[PCI-ID](plist) prüfen. Der Start der BE201 und der Betrieb von SC / SC2 müssen noch bestätigt werden. Die Firmware hängt auch vom Funkmodul ab. Für QnJ (2720) und SnJ (2726) gibt es PCI-Einträge, aber keine passende Firmware in dieser Version. [Intel Wi-Fi 7 · Firmware, MLO und AWDL](be)',
     install_h2='Installation',
     steps=[
         'Unter [Releases](releases) die passende Version wählen. Eigene Pakete gelten ab 14.4, 15.4 und 26.4. Sequoia ab 15.2.',
@@ -612,7 +612,7 @@ S['fr'] = dict(
     cards_h2='Cartes prises en charge',
     th_cards=['Génération', 'Cartes', 'ID de périphérique PCI (`8086:xxxx`)', 'HAL / micrologiciel'],
     see_plist='voir [Info.plist](plist)',
-    cards_p='Vérifiez [l’identifiant PCI](plist). Le démarrage de la BE201 et les cartes SC / SC2 restent à valider. [Intel Wi-Fi 7 · Micrologiciels, MLO et AWDL](be)',
+    cards_p='Vérifiez [l’identifiant PCI](plist). Le démarrage de la BE201 et les cartes SC / SC2 restent à valider. Le module radio détermine aussi le micrologiciel. Cette version répertorie QnJ (2720) et SnJ (2726) dans les entrées PCI sans inclure leur micrologiciel. [Intel Wi-Fi 7 · Micrologiciels, MLO et AWDL](be)',
     install_h2='Installation',
     steps=[
         'Choisissez le paquet adapté dans [Releases](releases). Le format change à partir de 14.4, 15.4 et 26.4. Sequoia est pris en charge dès 15.2.',
@@ -734,7 +734,7 @@ S['ru'] = dict(
     cards_h2='Поддерживаемые карты',
     th_cards=['Поколение', 'Карты', 'PCI-идентификаторы (`8086:xxxx`)', 'HAL / прошивка'],
     see_plist='см. [Info.plist](plist)',
-    cards_p='Сверьте [PCI ID](plist). Запуск BE201 и работа SC / SC2 требуют проверки. [Intel Wi-Fi 7 · Прошивки, MLO и AWDL](be)',
+    cards_p='Сверьте [PCI ID](plist). Запуск BE201 и работа SC / SC2 требуют проверки. Выбор прошивки зависит и от радиомодуля. Для QnJ (2720) и SnJ (2726) есть записи PCI, но подходящих прошивок в сборке нет. [Intel Wi-Fi 7 · Прошивки, MLO и AWDL](be)',
     install_h2='Установка',
     steps=[
         'Выберите пакет в [Releases](releases). Формат меняется с 14.4, 15.4 и 26.4. Sequoia поддерживается с 15.2.',
