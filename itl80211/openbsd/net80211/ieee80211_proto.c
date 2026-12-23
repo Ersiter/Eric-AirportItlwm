@@ -2079,7 +2079,9 @@ ieee80211_auth_sae(struct ieee80211com *ic, const struct ieee80211_frame *wh,
 		}
 		memcpy(ni->ni_pmkid, ni->ni_sae.sae_pmkid,
 		    sizeof(ni->ni_pmkid));
-		ni->ni_flags |= IEEE80211_NODE_PMKID;
+		/* Fresh SAE, not a PMKSA cache request. Keep the local PMKID
+		 * but omit it from both the association RSNE and message 2. */
+		ni->ni_flags &= ~IEEE80211_NODE_PMKID;
 		ic->ic_mgt_timer = 0;
 		ieee80211_new_state(ic, IEEE80211_S_ASSOC,
 		    wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK);
