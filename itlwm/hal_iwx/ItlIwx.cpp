@@ -152,6 +152,8 @@ static bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
 }
 #endif
 
+static const iwl_cfg_trans_params *iwx_pci_transport(IOPCIDevice *);
+static bool iwx_requires_mld(const struct iwx_softc *);
 static bool iwx_valid_mcc(const char *mcc);
 static bool iwx_resolved_mcc(const char *mcc);
 static void iwx_setkey_queue_reset(struct iwx_softc *sc);
@@ -337,11 +339,12 @@ bool ItlIwx::attach(IOPCIDevice *device)
     wowSupported = device->hasPCIPowerManagement(
         kPCIPMCPMESupportFromD3Hot) ||
         device->hasPCIPowerManagement(kPCIPMCPMESupportFromD3Cold);
+    com.sc_cfg_params = iwx_pci_transport(device);
+    if (!com.sc_cfg_params)
+        return false;
 #ifdef AIRPORT_VTD
-    // GL/BZ/SC are the MLD families and need the larger arena. Every iwx card is gen2 and upstream applies the
-    // TB 4 GiB workaround to all of them, so the boundary is enforced for AX as well.
-    const bool mldFamily = IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None;
-    if (!prepareDma(device, 36, mldFamily ? 64 : 32, true))
+    // Size for the firmware queue model, keeping the gen2 TB boundary on all devices.
+    if (!prepareDma(device, 36, iwx_requires_mld(&com) ? 64 : 32, true))
         return false;
     pci.pa_dmat = dmaArena;
 #endif
@@ -2920,12 +2923,6 @@ iwx_free_pnvm_dma(struct iwx_pnvm_dma &dma)
 static bool iwx_is_ma(const struct iwx_softc *sc)
 {
     return CSR_HW_REV_TYPE(sc->sc_hw_rev) == IWL_CFG_MAC_TYPE_MA;
-}
-
-// MA uses the AX210 transport, but its B-step firmware assigns queues through MLD.
-static bool iwx_requires_mld(const struct iwx_softc *sc)
-{
-    return sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ || iwx_is_ma(sc);
 }
 
 int ItlIwx::
@@ -5692,7 +5689,8 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
             if (err) {
                 XYLog("%s: could not create TX buf DMA map\n",
                       DEVNAME(sc));
-                err = -EIO;
+                // No command submitted yet. Preserve ENOMEM for the smaller-ring retry.
+                err = -err;
                 goto fail;
             }
         }
@@ -20566,6 +20564,24 @@ static const struct iwl_dev_info iwl_dev_info_table[] = {
                   iwlax210_2ax_cfg_so_jf_b0, iwl9462_name)
 };
 
+static const iwl_cfg_trans_params *
+iwx_pci_transport(IOPCIDevice *device)
+{
+    void *params = nullptr;
+    pci_match(PCI_VENDOR_INTEL, device->configRead16(kIOPCIConfigDeviceID),
+        device->configRead16(kIOPCIConfigSubSystemVendorID),
+        device->configRead16(kIOPCIConfigSubSystemID),
+        iwx_devices, nitems(iwx_devices), &params);
+    return static_cast<const iwl_cfg_trans_params *>(params);
+}
+
+// MA uses the AX210 transport, but its B-step firmware assigns queues through MLD.
+static bool iwx_requires_mld(const struct iwx_softc *sc)
+{
+    return sc->sc_cfg_params->device_family >= IWX_DEVICE_FAMILY_BZ ||
+        sc->sc_cfg_params == &iwl_ma_trans_cfg;
+}
+
 int ItlIwx::
 iwx_match(IOPCIDevice *device)
 {
@@ -20853,14 +20869,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     sc->sc_hw_rf_id = IWX_READ(sc, IWX_CSR_HW_RF_ID);
     uint16_t device = sc->sc_pcitag->configRead16(kIOPCIConfigDeviceID);
     uint16_t subsystem_device = sc->sc_pcitag->configRead16(kIOPCIConfigSubSystemID);
-    uint16_t subsystem_vendor = sc->sc_pcitag->configRead16(kIOPCIConfigSubSystemVendorID);
     sc->sc_hw_id = (device << 16) + subsystem_device;
-    pci_match(PCI_VENDOR_INTEL, device, subsystem_vendor, subsystem_device, iwx_devices,
-              nitems(iwx_devices), (void **)&com.sc_cfg_params);
-    if (!com.sc_cfg_params) {
-        XYLogE("%s: Why??? unknown adapter type\n", DEVNAME(sc));
-        return false;
-    }
     if ((sc->sc_cfg_params == &iwl_ma_trans_cfg) != iwx_is_ma(sc)) {
         XYLogE("MA PCI/MAC mismatch: device=%04x HW_REV=0x%x\n", device, sc->sc_hw_rev);
         return false;
