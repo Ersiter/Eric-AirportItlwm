@@ -1096,6 +1096,9 @@ enum iwx_fw_ini_allocation_id {
 #define IWX_RFIC_REG_RD                0xad0470
 #define IWX_WFPM_CTRL_REG            0xa03030
 #define IWX_CNVI_AUX_MISC_CHIP       0xa200b0
+#define IWX_WFPM_RSRCS_4PHS_REQ_STTS 0xa033f8
+#define IWX_WFPM_RSRCS_4PHS_ACK_STTS 0xa033fc
+#define IWX_RSRC_CNVR_TOP             (1U << 6)
 #define IWX_SD_REG_VER_GEN2          0xa2b800
 #define IWX_WFPM_OTP_CFG1_ADDR       0xa03098
 #define IWX_WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK    0x80000000
@@ -1635,6 +1638,7 @@ struct iwx_ucode_header {
 #define IWX_UCODE_PHY_INTEGRATION_VERSION 61
 #define IWX_UCODE_TLV_PNVM_VERSION        62
 #define IWX_UCODE_TLV_PNVM_SKU            64
+#define IWX_UCODE_TLV_PNVM_DATA           74
 
 #define IWX_UCODE_TLV_DEBUG_BASE    0x1000005
 #define IWX_UCODE_TLV_CONST_BASE    0x100

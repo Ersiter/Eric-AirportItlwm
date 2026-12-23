@@ -255,7 +255,7 @@ public:
         const uint8_t link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
         const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
         return (mac >= 2 && mac <= 4) &&
-            (link == IWX_FW_CMD_VER_UNKNOWN || link == 1 || link == 2 || link == 8) &&
+            (link == IWX_FW_CMD_VER_UNKNOWN || link == 1 || link == 2 || link == 7 || link == 8) &&
             (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 3));
     }
     inline bool iwx_fw_supports_mld_emlsr(struct iwx_softc *sc) {

@@ -42,6 +42,10 @@ inline uint32_t mappedRF(unsigned crf, unsigned cnvi, unsigned otp)
 {
     unsigned type;
     switch (crf & 0xfff) {
+    case 0x501: type = IWL_CFG_RF_TYPE_HR1; break;
+    case 0x503:
+    case 0x504: type = IWL_CFG_RF_TYPE_HR2; break;
+    case 0xa10: type = IWL_CFG_RF_TYPE_WH; break;
     case 0x910: type = IWL_CFG_RF_TYPE_FM; break;
     case 0x410: type = IWL_CFG_RF_TYPE_GF; break;
     default: return 0;
@@ -86,22 +90,26 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
         family = selection.family == GL ? "gl" : "bz";
     switch (rf_type) {
     case IWL_CFG_RF_TYPE_FM: rf = "fm"; break;
+    case IWL_CFG_RF_TYPE_HR1:
+    case IWL_CFG_RF_TYPE_HR2:
+        if (selection.family != BZ || cdb)
+            return false;
+        rf = "hr";
+        rfstep = 1;
+        break;
     case IWL_CFG_RF_TYPE_WH:
-        /* Phase 1 ships WH only for SC/SC2; BZ keeps its FM/GF table. */
-        if (selection.family != SC)
+        if (selection.family == GL || rfstep != 1 || cdb)
             return false;
         rf = "wh";
         break;
     case IWL_CFG_RF_TYPE_GF:
-        /* SC c10x GF assets are not bundled in Phase 1. */
-        if (selection.family == SC)
+        if (selection.family == SC && mac != IWL_CFG_MAC_TYPE_SC)
             return false;
         rf = "gf";
+        rfstep = 0;
         break;
     default: return false;
     }
-    if (rf_type == IWL_CFG_RF_TYPE_WH && rfstep == 0)
-        return false;
     if (selection.family == GL &&
             (rf_type != IWL_CFG_RF_TYPE_FM || cdb))
         return false;
@@ -115,8 +123,20 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
 inline unsigned apiAt(const Selection &selection, unsigned index)
 {
     unsigned limit = selection.max_api;
+    if (strcmp(selection.prefix, "iwlwifi-bz-b0-hr-b0") == 0) {
+        const unsigned hr[] = {100, 93};
+        for (unsigned api : hr) {
+            if ((!limit || api <= limit) && index-- == 0)
+                return api;
+        }
+        return 0;
+    }
+    if (strcmp(selection.prefix, "iwlwifi-sc-a0-gf-a0") == 0)
+        return !index && (!limit || limit >= 100) ? 100 : 0;
+    if (strcmp(selection.prefix, "iwlwifi-bz-b0-wh-b0") == 0)
+        return !index && (!limit || limit >= 107) ? 107 : 0;
     if (selection.family == SC) {
-        /* SC/SC2 have no 92 (or 86) assets: core API only, no shipped fallback. */
+        /* The remaining SC/SC2 radios use core firmware. */
         if (!limit)
             limit = 107;
         if (limit < 102)
@@ -153,6 +173,17 @@ inline unsigned apiAt(const Selection &selection, unsigned index)
     return 0;
 }
 
+inline unsigned fallbackApi(const Selection &selection)
+{
+    if (selection.family != BZ)
+        return 0;
+    if (selection.selected_api == 100)
+        return 93;
+    if (selection.selected_api >= 102 && strcmp(selection.prefix, "iwlwifi-bz-b0-fm-c0") == 0)
+        return 92;
+    return 0;
+}
+
 inline bool candidate(Selection &selection, unsigned index)
 {
     unsigned api = apiAt(selection, index);
@@ -160,12 +191,12 @@ inline bool candidate(Selection &selection, unsigned index)
         return false;
     selection.selected_api = api;
     const char *prefix = selection.prefix;
-    if (api >= 100)
+    if (api >= 102)
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
     else
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", prefix, api);
-    if (selection.family == SC) {
-        /* SC/SC2 publish no external PNVM; the ucode carries no TLV 62. */
+    if (selection.family == SC || api == 100 || strcmp(prefix, "iwlwifi-bz-b0-wh-b0") == 0) {
+        // These images carry PNVM in TLV 74. No independent file is published.
         selection.pnvm[0] = '\0';
         return true;
     }
@@ -194,11 +225,15 @@ inline bool compatible(unsigned api, bool mld, Lookup version, Family family = N
     const unsigned baid = version(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD);
     const unsigned rlc = version(IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD);
     const unsigned scd = version(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD);
+    if (api == 100)
+        return (family == BZ || family == SC) && phy == 4 && mac == 3 &&
+            link == 7 && sta == 2 && rlc == 3 && sec == 1 && scd == 3 && baid == 2 &&
+            version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17;
+    if (api == 93)
+        return family == BZ && phy == 4 && mac == 2 && link == 2 &&
+            sta == IWX_FW_CMD_VER_UNKNOWN && rlc == 2 && sec == 1 && scd == 3 &&
+            baid == 2 && version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17;
     if (family == SC) {
-        /*
-         * Phase 1: c102/103/106/107 only. LINK v7 (c101/GF-100) and
-         * LINK v9 (c108/c109) have no matching command layout yet.
-         */
         return api >= 102 && api <= 107 &&
             phy >= 3 && phy <= 6 &&
             mac >= 2 && mac <= 4 &&
