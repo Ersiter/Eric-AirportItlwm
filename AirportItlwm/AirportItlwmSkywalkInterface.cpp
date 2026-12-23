@@ -1791,7 +1791,10 @@ void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm
         XYLog("%s: FTM result cookie=%llu peer=%u end=%u observations=%u\n",
               __FUNCTION__, event.cookie, i, unsigned(event.end), accums[i].validCount);
         const auto &peer = request.peers[i];
-        if (event.end == ItlFtm::End::Complete && accums[i].validCount) {
+        // A batch can finish with only a subset of its protected peers complete.
+        const bool needsProtection = peer.keyLength || (event.protectedPeers & (1U << i));
+        const bool finished = !needsProtection || (event.finishedProtectedPeers & (1U << i));
+        if (event.end == ItlFtm::End::Complete && finished && accums[i].validCount) {
             resultSuccess(peer, accums[i], result);
         } else {
             int8_t dbm = 0;

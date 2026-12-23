@@ -58,6 +58,8 @@ struct Event {
     uint64_t cookie;
     End end;
     uint8_t count;
+    // Indexed by the original request, independent of firmware report order.
+    uint8_t protectedPeers, finishedProtectedPeers;
     Measurement peers[MaxPeers];
 };
 using Completion = void (*)(void *, const Event &);
@@ -222,9 +224,13 @@ struct Session {
         // A zero TK length explicitly removes this authenticated peer's material.
         if (!key.tkLength) {
             if (slot != MaxPeers) {
-                if (active)
-                    for (unsigned i = 0; i < request.count; ++i)
-                        if (keySlots[i] == slot) keySlots[i] = MaxPeers;
+                if (active) {
+                    for (unsigned i = 0; i < request.count; ++i) {
+                        if (keySlots[i] != slot) continue;
+                        keySlots[i] = MaxPeers;
+                        finalPnPeers &= ~(1U << i);
+                    }
+                }
                 erase(&keys[slot], sizeof(keys[slot]));
             }
             return 0;
@@ -406,10 +412,21 @@ struct Session {
             auto &key = keys[keySlots[peer]].key;
             if (comparePn(p + 60, key.rxPn) > 0) memcpy(key.rxPn, p + 60, 6);
             if (comparePn(p + 66, key.txPn) > 0) memcpy(key.txPn, p + 66, 6);
-            if (p[22]) finalPnPeers |= 1U << peer;
+            if (parsed.peers[i].final) {
+                if (parsed.peers[i].rttValid)
+                    finalPnPeers |= 1U << peer;
+                else
+                    finalPnPeers &= ~(1U << peer);
+            }
             static const uint8_t exhausted[6] = {255,255,255,255,255,255};
             if (!memcmp(key.rxPn, exhausted, 6) || !memcmp(key.txPn, exhausted, 6))
                 keys[keySlots[peer]].blocked = true;
+        }
+        if (parsed.end == End::Complete) {
+            for (unsigned i = 0; i < request.count; ++i)
+                if (request.peers[i].protection != Protection::None)
+                    parsed.protectedPeers |= 1U << i;
+            parsed.finishedProtectedPeers = finalPnPeers;
         }
         validResults |= anyValid;
         memcpy(observations, nextObservations, sizeof(observations));
