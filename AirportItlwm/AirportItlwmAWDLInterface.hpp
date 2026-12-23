@@ -68,6 +68,10 @@ public:
     int rangingKeyStatus(const uint8_t *address, const uint8_t *material, uint16_t length) const;
     void clearRangingKeys();
     int8_t publishRangingSignal(const uint8_t *address, uint8_t channel);
+    bool lookupRangingRssi(const uint8_t *address, int8_t &dbm, uint8_t &channel,
+                           uint32_t &ageMs, uint64_t maxAgeUs = 5000000) const;
+    void publishRangingSimSignal(const char *status, int8_t dbm, uint8_t channel,
+                                 uint32_t ageMs, int8_t thresholdDbm, uint32_t distanceMm);
     bool recentTimingPeer(uint8_t (&peer)[6]) const;
 
     // IO80211VirtualInterface

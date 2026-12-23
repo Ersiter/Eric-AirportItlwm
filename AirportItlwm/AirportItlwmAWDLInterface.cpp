@@ -1178,6 +1178,40 @@ publishRangingSignal(const uint8_t *address, uint8_t channel)
     return 0;
 }
 
+bool AirportItlwmAWDLInterface::
+lookupRangingRssi(const uint8_t *address, int8_t &dbm, uint8_t &channel,
+                  uint32_t &ageMs, uint64_t maxAgeUs) const
+{
+    const uint64_t now = hostUs();
+    for (const auto &e : fRxGap) {
+        if (!e.dbm || !e.lastUs || memcmp(address, e.mac, 6) ||
+            now < e.lastUs || now - e.lastUs > maxAgeUs)
+            continue;
+        dbm = e.dbm;
+        channel = e.channel;
+        ageMs = uint32_t((now - e.lastUs) / 1000);
+        return true;
+    }
+    return false;
+}
+
+void AirportItlwmAWDLInterface::
+publishRangingSimSignal(const char *status, int8_t dbm, uint8_t channel,
+                        uint32_t ageMs, int8_t thresholdDbm, uint32_t distanceMm)
+{
+    char sample[128];
+    if (dbm) {
+        snprintf(sample, sizeof(sample),
+                 "RSSI-sim %s dbm=%d thresh=%d channel=%u ageMs=%u distMm=%u",
+                 status, int(dbm), int(thresholdDbm), channel, ageMs, distanceMm);
+    } else {
+        snprintf(sample, sizeof(sample),
+                 "RSSI-sim %s unavailable thresh=%d",
+                 status, int(thresholdDbm));
+    }
+    setProperty("AWDLRangingSignal", sample);
+}
+
 enum : uint8_t {
     kTxPendingData = 1 << 0,
     kTxPendingBA = 1 << 1,

@@ -8,6 +8,39 @@ constexpr size_t PeerSize = 448, StartHeaderSize = 24, AuthenticateSize = 456;
 constexpr uint32_t AuthEvent = 0x54, ResultEvent = 0x55;
 constexpr size_t AuthEventSize = 20;
 constexpr unsigned MaxStartPeers = (StartSize - StartHeaderSize) / PeerSize;
+constexpr int8_t DefaultRssiThresholdDbm = -60;
+constexpr int8_t MinRssiThresholdDbm = -90;
+constexpr int8_t MaxRssiThresholdDbm = -30;
+constexpr uint64_t RssiSimMaxAgeUs = 5000000;
+constexpr uint64_t RssiSimSettleUs = 500000;
+constexpr uint64_t RssiSimWaitUs = 1500000;
+constexpr uint32_t RssiSimPollMs = 50;
+constexpr uint32_t RssiSimAuthDelayMs = 50;
+
+struct RssiSimConfig {
+    bool enabled;
+    int8_t thresholdDbm;
+};
+
+inline RssiSimConfig parseRssiSimConfig(bool hasFlag, bool hasValue, int value)
+{
+    RssiSimConfig cfg = {false, DefaultRssiThresholdDbm};
+    if (hasValue) {
+        if (value == 0)
+            return cfg;
+        cfg.enabled = true;
+        if (value < 0) {
+            if (value < MinRssiThresholdDbm)
+                value = MinRssiThresholdDbm;
+            else if (value > MaxRssiThresholdDbm)
+                value = MaxRssiThresholdDbm;
+            cfg.thresholdDbm = int8_t(value);
+        }
+        return cfg;
+    }
+    cfg.enabled = hasFlag;
+    return cfg;
+}
 
 inline uint16_t read16(const uint8_t *p)
 {
@@ -38,10 +71,10 @@ inline uint32_t integerSqrt64(uint64_t x)
     return uint32_t(res);
 }
 
-inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t flags,
+inline bool capabilities(bool supported, uint8_t channel, uint32_t flags,
                          uint8_t (&out)[CapsSize])
 {
-    if (!ItlFtm::supported(caps))
+    if (!supported)
         return false;
     memset(out, 0, sizeof(out));
     ItlFtm::write32(out, Version);
@@ -54,6 +87,12 @@ inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t fl
         ItlFtm::write32(out + 20, flags);
     }
     return true;
+}
+
+inline bool capabilities(ItlFtm::Capabilities caps, uint8_t channel, uint32_t flags,
+                         uint8_t (&out)[CapsSize])
+{
+    return capabilities(ItlFtm::supported(caps), channel, flags, out);
 }
 
 inline int decodeEnable(const uint8_t *bytes, size_t size, bool &enabled)
@@ -191,7 +230,7 @@ inline void resultSuccess(const Peer &peer, const PeerAccum &accum, uint8_t (&ou
         ItlFtm::write32(sample + 24, uint32_t(accum.details[k].rttPs / 100));
         ItlFtm::write16(sample + 28, peer.channel);
     }
-    ItlFtm::write16(out + 424, 0x40);
+    ItlFtm::write16(out + 424, 0x50);
     ItlFtm::write16(out + 426, 0);
     const float avgMmFloat = float(accum.distanceMmSum / accum.validCount);
     memcpy(out + 428, &avgMmFloat, sizeof(avgMmFloat));
@@ -200,6 +239,63 @@ inline void resultSuccess(const Peer &peer, const PeerAccum &accum, uint8_t (&ou
     ItlFtm::write16(out + 432, uint16_t(sdTenthsNs > 65535 ? 65535 : sdTenthsNs));
     out[434] = uint8_t(accum.validCount > 255 ? 255 : accum.validCount);
     out[435] = accum.detailCount > 8 ? 8 : accum.detailCount;
+}
+
+inline uint32_t rssiSimDistanceMm(int8_t dbm)
+{
+    if (dbm >= -45) return 300;
+    if (dbm >= -55) return 500;
+    if (dbm >= -65) return 800;
+    return 1200;
+}
+
+inline uint32_t rssiSimDistanceMmBits(int8_t dbm)
+{
+    // IEEE-754 float bit patterns for 300/500/800/1200 mm (avoids SSE float ops in kext).
+    if (dbm >= -45) return 0x43960000u; // 300.0f mm (0.3 m)
+    if (dbm >= -55) return 0x43fa0000u; // 500.0f mm (0.5 m)
+    if (dbm >= -65) return 0x44480000u; // 800.0f mm (0.8 m)
+    return 0x44960000u;                 // 1200.0f mm (1.2 m)
+}
+
+inline uint32_t rssiSimRttTenthsNs(int8_t dbm)
+{
+    if (dbm >= -45) return 20;
+    if (dbm >= -55) return 33;
+    if (dbm >= -65) return 53;
+    return 80;
+}
+
+inline void resultRssiSimSuccess(const Peer &peer, int8_t dbm, uint8_t seenChannel,
+                                 uint8_t (&out)[PeerSize])
+{
+    memset(out, 0, sizeof(out));
+    ItlFtm::write16(out + 24, peer.token);
+    memcpy(out + 26, peer.mac, sizeof(peer.mac));
+    uint8_t cnt = peer.samples;
+    if (!cnt)
+        cnt = 4;
+    if (cnt > 8)
+        cnt = 8;
+    const uint8_t ch = seenChannel ? seenChannel : (peer.channel ? peer.channel : 6);
+    const int16_t snr = dbm > -95 ? int16_t(dbm + 95) : int16_t(10);
+    const uint32_t baseRtt = rssiSimRttTenthsNs(dbm);
+    for (uint8_t k = 0; k < cnt; ++k) {
+        uint8_t *sample = out + 40 + k * 48;
+        ItlFtm::write16(sample + 6, uint16_t(int16_t(dbm)));
+        ItlFtm::write16(sample + 8, uint16_t(snr));
+        ItlFtm::write16(sample + 10, uint16_t(snr));
+        ItlFtm::write16(sample + 20, 0x40);
+        ItlFtm::write16(sample + 22, 0);
+        ItlFtm::write32(sample + 24, baseRtt + uint32_t(k) * 2u);
+        ItlFtm::write16(sample + 28, ch);
+    }
+    ItlFtm::write16(out + 424, 0x00f0);
+    ItlFtm::write16(out + 426, 0);
+    ItlFtm::write32(out + 428, rssiSimDistanceMmBits(dbm));
+    ItlFtm::write16(out + 432, 10);
+    out[434] = cnt;
+    out[435] = cnt;
 }
 
 inline void resultFailure(const Peer &peer, bool aborted, int8_t dbm, uint8_t (&out)[PeerSize])

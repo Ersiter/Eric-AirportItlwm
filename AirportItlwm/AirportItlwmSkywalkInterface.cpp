@@ -321,6 +321,13 @@ initProvider(IOService *provider, bool setupWCL, const ether_addr *macOverride)
     fRangingPrimary = !macOverride;
     this->fHalService = instance->fHalService;
     this->scanSource = instance->scanSource;
+    if (fRangingPrimary) {
+        int flag = 0, val = 0;
+        const bool hasFlag = PE_parse_boot_argn("-itlrangingrssi", &flag, sizeof(flag)) != 0;
+        const bool hasVal = PE_parse_boot_argn("itlrangingrssi", &val, sizeof(val)) != 0;
+        fRangingRssiSim = ItlRangingApple::parseRssiSimConfig(hasFlag, hasVal, val);
+        publishRangingMode(fHalService ? fHalService->ftmCapabilities() : ItlFtm::Capabilities{});
+    }
 #ifdef AIRPORT_WCL
     IOEthernetAddress address;
     if (macOverride)
@@ -1469,10 +1476,199 @@ IOReturn AirportItlwmSkywalkInterface::getHW_ADDR(apple80211_hw_mac_address *)
 }
 #endif
 
+static uint64_t rangingHostUs()
+{
+    uint64_t now = 0, ns = 0;
+    clock_get_uptime(&now);
+    absolutetime_to_nanoseconds(now, &ns);
+    return ns / 1000ULL;
+}
+
+void AirportItlwmSkywalkInterface::postRangingMessage(uint32_t event, void *data, size_t size)
+{
+#ifdef AIRPORT_WCL
+    if (instance)
+        instance->postMessage(this, event, data, size, true);
+#else
+    postMessage(event, data, size, true);
+#endif
+}
+
+void AirportItlwmSkywalkInterface::publishRangingMode(ItlFtm::Capabilities caps)
+{
+    if (fRangingRssiSim.enabled) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "rssi-sim(thresh=%d,hw=%u)",
+                 int(fRangingRssiSim.thresholdDbm), ItlFtm::supported(caps) ? 1u : 0u);
+        setProperty("AirportItlwm-RangingMode", buf);
+    } else if (ItlFtm::supported(caps)) {
+        setProperty("AirportItlwm-RangingMode", "hardware-ftm");
+    } else {
+        setProperty("AirportItlwm-RangingMode", "unsupported");
+    }
+}
+
+bool AirportItlwmSkywalkInterface::ensureRangingSimTimer()
+{
+    if (fRangingSimTimer)
+        return true;
+    IOWorkLoop *loop = _fCommandGate ? _fCommandGate->getWorkLoop() :
+        (instance ? instance->getWorkLoop() : nullptr);
+    if (!loop)
+        return false;
+    IOTimerEventSource *timer = IOTimerEventSource::timerEventSource(this, rangingSimTimerFired);
+    if (!timer)
+        return false;
+    if (loop->addEventSource(timer) != kIOReturnSuccess) {
+        timer->release();
+        return false;
+    }
+    fRangingSimTimer = timer;
+    return true;
+}
+
+void AirportItlwmSkywalkInterface::teardownRangingSimTimer()
+{
+    if (!fRangingSimTimer)
+        return;
+    fRangingSimTimer->cancelTimeout();
+    if (IOWorkLoop *loop = fRangingSimTimer->getWorkLoop())
+        loop->removeEventSource(fRangingSimTimer);
+    OSSafeReleaseNULL(fRangingSimTimer);
+}
+
+void AirportItlwmSkywalkInterface::armRangingSimTimer(uint64_t nowUs)
+{
+    if (!fRangingSimTimer)
+        return;
+    uint64_t delayUs = 0;
+    bool need = false;
+    if (fRangingSimAuthPending) {
+        delayUs = fRangingSimAuthAtUs > nowUs ? (fRangingSimAuthAtUs - nowUs) : 1000ULL;
+        need = true;
+    }
+    if (fRangingSimActive) {
+        const uint64_t elapsedUs = nowUs >= fRangingSimStartUs ? (nowUs - fRangingSimStartUs) : 0;
+        const uint64_t pollUs = elapsedUs < ItlRangingApple::RssiSimSettleUs ?
+            (ItlRangingApple::RssiSimSettleUs - elapsedUs) :
+            uint64_t(ItlRangingApple::RssiSimPollMs) * 1000ULL;
+        if (!need || pollUs < delayUs)
+            delayUs = pollUs;
+        need = true;
+    }
+    if (!need) {
+        fRangingSimTimer->cancelTimeout();
+        return;
+    }
+    uint32_t delayMs = uint32_t((delayUs + 999ULL) / 1000ULL);
+    if (!delayMs)
+        delayMs = 1;
+    fRangingSimTimer->setTimeoutMS(delayMs);
+}
+
+void AirportItlwmSkywalkInterface::rangingSimTimerFired(OSObject *owner, IOTimerEventSource *)
+{
+    if (auto *self = OSDynamicCast(AirportItlwmSkywalkInterface, owner))
+        self->serviceRangingSim();
+}
+
+void AirportItlwmSkywalkInterface::serviceRangingSim()
+{
+    using namespace ItlRangingApple;
+    if (fRanging.stopping || !instance)
+        return;
+    const uint64_t nowUs = rangingHostUs();
+    if (fRangingSimAuthPending && nowUs >= fRangingSimAuthAtUs) {
+        uint8_t mac[6];
+        memcpy(mac, fRangingSimAuthMac, sizeof(mac));
+        fRangingSimAuthPending = false;
+        rangingAuthResult(mac, true);
+    }
+    if (fRangingSimActive) {
+        const uint64_t elapsedUs = nowUs >= fRangingSimStartUs ? (nowUs - fRangingSimStartUs) : 0;
+        if (elapsedUs >= RssiSimSettleUs) {
+            const uint32_t count = fRanging.start.count;
+            bool fresh[MaxStartPeers] = {};
+            int8_t dbm[MaxStartPeers] = {};
+            uint8_t seenCh[MaxStartPeers] = {};
+            uint32_t ageMs[MaxStartPeers] = {};
+            bool allPass = count > 0;
+            for (uint32_t i = 0; i < count && i < MaxStartPeers; ++i) {
+#ifdef ITL_AWDL_TARGET
+                if (auto *awdl = instance->fAWDLIf) {
+                    fresh[i] = awdl->lookupRangingRssi(fRanging.start.peers[i].mac,
+                                                       dbm[i], seenCh[i], ageMs[i],
+                                                       RssiSimMaxAgeUs);
+                }
+#endif
+                if (!fresh[i] || dbm[i] < fRangingRssiSim.thresholdDbm)
+                    allPass = false;
+            }
+            if (allPass || elapsedUs >= RssiSimWaitUs) {
+                fRangingSimActive = false;
+                ItlRangingApple::Start request;
+                if (fRanging.complete(fRanging.cookie, request)) {
+                    for (uint32_t i = 0; i < request.count && i < MaxStartPeers; ++i) {
+                        uint8_t result[PeerSize];
+                        const auto &peer = request.peers[i];
+                        const bool pass = fresh[i] && dbm[i] >= fRangingRssiSim.thresholdDbm;
+                        if (pass) {
+                            resultRssiSimSuccess(peer, dbm[i], seenCh[i], result);
+                            const uint8_t ch = seenCh[i] ? seenCh[i] : (peer.channel ? peer.channel : 6);
+                            const uint32_t distMm = rssiSimDistanceMm(dbm[i]);
+#ifdef ITL_AWDL_TARGET
+                            if (auto *awdl = instance->fAWDLIf)
+                                awdl->publishRangingSimSignal("ok", dbm[i], ch, ageMs[i],
+                                                              fRangingRssiSim.thresholdDbm, distMm);
+#endif
+                            XYLog("%s: RSSI-sim OK peer=%u rssi=%d thresh=%d ch=%u ageMs=%u distMm=%u n=%u\n",
+                                  __FUNCTION__, i, int(dbm[i]), int(fRangingRssiSim.thresholdDbm),
+                                  ch, ageMs[i], distMm, unsigned(result[434]));
+                        } else {
+                            resultFailure(peer, false, fresh[i] ? dbm[i] : 0, result);
+#ifdef ITL_AWDL_TARGET
+                            if (auto *awdl = instance->fAWDLIf)
+                                awdl->publishRangingSimSignal("deny", fresh[i] ? dbm[i] : 0,
+                                                              seenCh[i], ageMs[i],
+                                                              fRangingRssiSim.thresholdDbm, 0);
+#endif
+                            XYLog("%s: RSSI-sim DENY peer=%u fresh=%u rssi=%d thresh=%d ageMs=%u awdl=%u\n",
+                                  __FUNCTION__, i, fresh[i] ? 1u : 0u, int(dbm[i]),
+                                  int(fRangingRssiSim.thresholdDbm), ageMs[i],
+#ifdef ITL_AWDL_TARGET
+                                  instance->fAWDLIf ? 1u : 0u
+#else
+                                  0u
+#endif
+                                  );
+                        }
+                        postRangingMessage(ResultEvent, result, sizeof(result));
+                    }
+                    postRangingMessage(ResultEvent, nullptr, 0);
+                }
+            }
+        }
+    }
+    armRangingSimTimer(nowUs);
+}
+
 void AirportItlwmSkywalkInterface::stopRanging()
 {
-    if (fRangingPrimary && !fRanging.stopping)
-        rangingCommand(RangingOperation::Stop, nullptr);
+    if (!fRangingPrimary)
+        return;
+    if (!fRanging.stopping) {
+        if (_fCommandGate) {
+            rangingCommand(RangingOperation::Stop, nullptr);
+        } else {
+            fRanging.stopping = true;
+            fRanging.enabled = false;
+            fRangingSimActive = false;
+            fRangingSimAuthPending = false;
+            teardownRangingSimTimer();
+        }
+    } else {
+        teardownRangingSimTimer();
+    }
 }
 
 void AirportItlwmSkywalkInterface::free()
@@ -1523,11 +1719,7 @@ void AirportItlwmSkywalkInterface::rangingAuthResult(const uint8_t (&address)[6]
         authSuccess(address, event);
     else
         authFailure(address, event);
-#ifdef AIRPORT_WCL
-    instance->postMessage(this, AuthEvent, event, sizeof(event), true);
-#else
-    postMessage(AuthEvent, event, sizeof(event), true);
-#endif
+    postRangingMessage(AuthEvent, event, sizeof(event));
 }
 
 static IOReturn rangingIOReturn(int error)
@@ -1569,11 +1761,15 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (operation == RangingOperation::Stop) {
         fRanging.stopping = true;
         fRanging.enabled = false;
+        const bool wasSim = fRangingSimActive;
+        fRangingSimActive = false;
+        fRangingSimAuthPending = false;
+        teardownRangingSimTimer();
         if (fHalService)
             fHalService->observeTiming(nullptr);
         const auto cookie = fRanging.cookie;
         ItlRangingApple::Start discarded;
-        if (fRanging.complete(cookie, discarded) && fHalService) {
+        if (fRanging.complete(cookie, discarded) && !wasSim && fHalService) {
             IOReturn cancelRet = fHalService->cancelFtm(cookie);
             if (cancelRet != kIOReturnSuccess)
                 XYLogE("%s: cancelFtm failed ret=0x%x\n", __FUNCTION__, cancelRet);
@@ -1584,7 +1780,11 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (fRanging.stopping || !fHalService || !instance)
         return kIOReturnNotReady;
     const auto caps = fHalService->ftmCapabilities();
-    if (!ItlFtm::supported(caps) && operation != RangingOperation::SetStart) {
+    const bool hwFtm = ItlFtm::supported(caps);
+    const bool useRssiSim = fRangingRssiSim.enabled;
+    if (operation == RangingOperation::Caps || operation == RangingOperation::SetEnable)
+        publishRangingMode(caps);
+    if (!hwFtm && !useRssiSim && operation != RangingOperation::SetStart) {
         // ENABLE has no peer address. Observe only a recently heard sync master.
         // This does not make the radio rangeable or authenticate a peer.
         if (operation == RangingOperation::SetEnable) {
@@ -1626,10 +1826,15 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
             const auto *channel = &ic->ic_channels[index];
             const bool validChannel = index && isset(ic->ic_chan_active, index) &&
                 (!IEEE80211_IS_CHAN_6GHZ(channel) || (index == homeIndex && caps.requestVersion >= 13));
-            const uint32_t flags = validChannel ?
+            uint8_t capChannel = validChannel ? ieee80211_chan2number(ic, channel) : 0;
+            uint32_t flags = validChannel ?
                 ieeeChanFlag2apple(channel->ic_flags, IEEE80211_CHAN_WIDTH_20) : 0;
+            if (useRssiSim && !capChannel) {
+                capChannel = 6;
+                flags = APPLE80211_C_FLAG_2GHZ | APPLE80211_C_FLAG_20MHZ | APPLE80211_C_FLAG_ACTIVE;
+            }
             uint8_t result[CapsSize];
-            capabilities(caps, validChannel ? ieee80211_chan2number(ic, channel) : 0, flags, result);
+            capabilities(hwFtm || useRssiSim, capChannel, flags, result);
             memcpy(bytes, result, sizeof(result));
             return kIOReturnSuccess;
         }
@@ -1646,6 +1851,17 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
                 instance->fAWDLIf->clearRangingKeys();
 #endif
             fRanging.enabled = enabled;
+            if (useRssiSim) {
+                if (!enabled) {
+                    fRangingSimAuthPending = false;
+                    fRangingSimActive = false;
+                    ItlRangingApple::Start discarded;
+                    fRanging.complete(fRanging.cookie, discarded);
+                    if (fRangingSimTimer)
+                        fRangingSimTimer->cancelTimeout();
+                }
+                return kIOReturnSuccess;
+            }
             return (!enabled && fRanging.cookie) ? cancelActive() : kIOReturnSuccess;
         }
         case RangingOperation::GetStart:
@@ -1664,6 +1880,16 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
             // An additional Event84 would start the same burst a second time.
             if (role == 3 || role == 4)
                 return kIOReturnSuccess;
+            if (useRssiSim) {
+                if (!ensureRangingSimTimer())
+                    return kIOReturnNoMemory;
+                memcpy(fRangingSimAuthMac, mac, sizeof(fRangingSimAuthMac));
+                const uint64_t nowUs = rangingHostUs();
+                fRangingSimAuthAtUs = nowUs + uint64_t(RssiSimAuthDelayMs) * 1000ULL;
+                fRangingSimAuthPending = true;
+                armRangingSimTimer(nowUs);
+                return kIOReturnSuccess;
+            }
 #ifdef ITL_AWDL_TARGET
             if (ItlFtm::protectedSupported(caps)) {
                 if (!instance->fAWDLIf || fRanging.cookie)
@@ -1686,17 +1912,43 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
         return rangingIOReturn(error);
     }
 #ifdef ITL_AWDL_TARGET
-    if (start.enabled && instance->fAWDLIf) {
+    if (start.enabled && instance->fAWDLIf && !useRssiSim) {
         for (unsigned i = 0; i < start.count; ++i) {
             const auto &peer = start.peers[i];
-            if (!ItlFtm::supported(caps) || (peer.keyLength && !caps.secureLtf))
+            if (!hwFtm || (peer.keyLength && !caps.secureLtf))
                 instance->fAWDLIf->publishRangingSignal(peer.mac, peer.channel);
         }
     }
 #endif
-    if (!ItlFtm::supported(caps)) {
+    if (!hwFtm && !useRssiSim) {
         fHalService->observeTiming(start.enabled && start.count == 1 ? start.peers[0].mac : nullptr);
         return kIOReturnUnsupported;
+    }
+    if (useRssiSim) {
+        if (!start.enabled) {
+            if (fRangingSimActive && fRanging.matchesStop(start)) {
+                fRangingSimActive = false;
+                ItlRangingApple::Start discarded;
+                fRanging.complete(fRanging.cookie, discarded);
+                armRangingSimTimer(rangingHostUs());
+            }
+            return kIOReturnSuccess;
+        }
+        if (!fRanging.enabled)
+            return kIOReturnNotReady;
+        if (fRanging.cookie)
+            return kIOReturnBusy;
+        if (!ensureRangingSimTimer())
+            return kIOReturnNoMemory;
+        const auto cookie = fRanging.begin(start);
+        const uint64_t nowUs = rangingHostUs();
+        fRangingSimActive = true;
+        fRangingSimStartUs = nowUs;
+        armRangingSimTimer(nowUs);
+        XYLog("%s: RSSI-sim start cookie=%llu peers=%u channel=%u samples=%u thresh=%d\n",
+              __FUNCTION__, cookie, start.count, start.peers[0].channel,
+              start.peers[0].samples, int(fRangingRssiSim.thresholdDbm));
+        return kIOReturnSuccess;
     }
     if (!start.enabled) {
         if (!fRanging.matchesStop(start))
@@ -1806,10 +2058,9 @@ void AirportItlwmSkywalkInterface::rangingCompletion(void *context, const ItlFtm
 #endif
             resultFailure(peer, event.end == ItlFtm::End::Cancelled, dbm, result);
         }
-#ifdef AIRPORT_WCL
-        self->instance->postMessage(self, ResultEvent, result, sizeof(result), true);
-#else
-        self->postMessage(ResultEvent, result, sizeof(result), true);
-#endif
+        self->postRangingMessage(ResultEvent, result, sizeof(result));
     }
+    // IO80211RangingManager::rangingResult requires a trailing NULL Event 0x55
+    // to finalize the burst and post Event 0x53 (measurement-done).
+    self->postRangingMessage(ResultEvent, nullptr, 0);
 }
