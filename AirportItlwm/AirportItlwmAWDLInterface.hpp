@@ -494,9 +494,9 @@ private:
     uint64_t fNextPsfUs = 0, fPsfRetryUs = 0;
     int64_t fNextMiSlotK = 0;
     uint32_t fTxMIOffsetUs;
-    uint64_t fTxMIRetryUs = 0;
     uint32_t fTxMIBitmap;
-    bool fMIFresh;                  // the MI content changed and has not gone out yet
+    uint64_t fTxMIRetryUs = 0;
+    uint64_t fMIChangedUs;          // pending native service announcement, zero once submitted
     uint64_t fTxMIFirst;            // changed MIs sent at the start of a window
     uint64_t fTxSlotUs;
     uint16_t fTxSeq;                // 802.11 sequence number

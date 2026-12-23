@@ -3812,12 +3812,17 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
 {
     if (!awTxAllowed() || !fTxTimer || !fAWRunning)
         return;
+    // Send the native service MI at the first shared discovery visit even
+    // when the template was already broadcast on an unshared 5 GHz channel.
+    const bool entering = fTxChan != chan;
     fTxChan = chan;
     fTxSlotUs = slotStartUs;
     fTxEndUs = windowEndUs;
     fTxDataUs = kTxDataAtUs;
     fPeerPauseUs = 0;
     const auto *ic = fController->fHalService->get80211Controller();
+    if (entering && chan == 6 && ic->ic_awdl_discovery_data && fMITmplLen && !fMIChangedUs)
+        fMIChangedUs = hostUs();
     if (ic->ic_awdl_peer_pause)
         fPeerPauseUs = hostUs();
     fTxPollUs = 0;
@@ -3910,20 +3915,20 @@ nextMiTxUs(uint64_t now)
     if (!fMITmplLen || !fChanSeqValid || !fTxMIBitmap || now >= fTxEndUs)
         return fTxEndUs;
     const auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
-    const bool discoveryChan = ic && ic->ic_awdl_listener_tx_chan &&
-        fTxChan == ic->ic_awdl_listener_tx_chan;
+    const bool discoveryChan = ic && fTxChan == 6 &&
+        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44);
     uint32_t period = fSyncParams.availability_window_period;
     if (period < 4 || period > 64)
         period = 16;
     const uint64_t awUs = uint64_t(period) * 1024;
     const uint64_t maxAwOffset = awUs > 4096 ? awUs - 4096 : kTxPSFAtUs;
     const uint64_t minAwOffset = kTxPSFAtUs + 2048;
-    const uint64_t miOffsetUs = (fMIFresh || discoveryChan) ? kTxPSFAtUs :
+    const uint64_t miOffsetUs = (fMIChangedUs || discoveryChan) ? kTxPSFAtUs :
         (fTxMIOffsetUs ? MIN(MAX(uint64_t(fTxMIOffsetUs), minAwOffset), maxAwOffset) : minAwOffset);
     const int64_t slot = int64_t(slotUs());
     // With periodic PSF suppressed, aim the existing MI at an idle peer's
     // first awake AW on the data channel. Keep macOS's bitmap and retry delay.
-    const auto *idle = fTxPeriodicSync && !fMIFresh && fAfTxMode == 3 && !isSyncMaster() &&
+    const auto *idle = fTxPeriodicSync && !fMIChangedUs && fAfTxMode == 3 && !isSyncMaster() &&
         (fTxChan == 44 || fTxChan == 149) ? preferredPeerSchedule(now) : nullptr;
     if (idle && (!idle->calib.known() || !ItlAWDL::isPeerDozing(toScheduleView(*idle), fTxChan, now)))
         idle = nullptr;
@@ -4063,9 +4068,9 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     uint64_t elapsed = now >= that->fTxSlotUs ? now - that->fTxSlotUs : 0;
     // An announcement whose content changed (or any ch 6 discovery window) goes
     // out at the start of the window before PSF; otherwise inside the AW after PSF.
-    const bool discoveryChan = ic && ic->ic_awdl_listener_tx_chan &&
-        that->fTxChan == ic->ic_awdl_listener_tx_chan;
-    const bool miFirst = that->fMIFresh || (discoveryChan && that->fMITmplLen > 0);
+    const bool discoveryChan = ic && that->fTxChan == 6 &&
+        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44);
+    const bool miFirst = that->fMIChangedUs || (discoveryChan && that->fMITmplLen > 0);
     bool miSentThisTick = false;
     auto announce = [&]() {
         const uint64_t txUs = hostUs();
@@ -4087,8 +4092,8 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         }
         if (!err) {
             miSentThisTick = true;
-            if (that->fMIFresh) {
-                that->fMIFresh = false;
+            if (that->fMIChangedUs) {
+                that->fMIChangedUs = 0;
                 that->fTxMIFirst++;
             }
         }
@@ -4818,6 +4823,16 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 return EINPROGRESS;
             }
             ItlAWDL::SendGateReason gateReason = ItlAWDL::SendGateReason::Open;
+            // ForbiddenItlwm awdlMiDue: publish the service before its mDNS
+            // traffic, including when the management queue was busy.
+            constexpr uint64_t miHoldUs = 300000;
+            if (group && !lowLatency && awdlBonjourGroup(eh) &&
+                fMIChangedUs && fMITmplLen && fTxMIBitmap &&
+                txUs < fMIChangedUs + miHoldUs) {
+                const uint64_t next = nextMiTxUs(txUs);
+                frameRetryAt = MIN(fMIChangedUs + miHoldUs, MAX(next, txUs + 1024));
+                return EAGAIN;
+            }
             frameRetryAt = dataTxTime(eh, fTxChan, txUs, fTxEndUs, false, &gateReason, marginUs);
             // Peer hold limits must still leave room for the frame in our own dwell.
             if (!group && fTxEndUs - txUs >= marginUs) {
@@ -5917,7 +5932,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fTxMIOffsetUs = 0;
     fTxMIRetryUs = 0;
     fTxMIBitmap = 0;
-    fMIFresh = false;
+    fMIChangedUs = 0;
     fTxMIFirst = 0;
     fTxSlotUs = fTxEndUs = fTxDataUs = fTxPollUs = fPeerPauseUs = fTxBackoffUntilUs = 0;
     fTxSeq = 0;
@@ -6662,6 +6677,8 @@ recordOOB(const void *req, bool autoReq)
         memcpy(&bitmap, raw + 16, sizeof(bitmap));
         fOOBAutoSets++;
         fMITmplLen = 0;
+        if (!len)
+            fMIChangedUs = 0;
         fTxMIOffsetUs = offsetUs;
         fTxMIBitmap = bitmap;
         setProperty("AWDLTxOOBAutoSets", fOOBAutoSets, 64);
@@ -6683,13 +6700,13 @@ recordOOB(const void *req, bool autoReq)
     setProperty(autoReq ? "AWDLTxOOBAutoType2Len" : "AWDLTxOOBType2Len", type2Length, 32);
     setProperty(autoReq ? "AWDLTxOOBAutoLen" : "AWDLTxOOBLen", len, 32);
     if (autoReq) {
-        if (oldMILen != len || memcmp(fMITmpl, p, len))
-            fMIFresh = true;
+        if (!fMIChangedUs && (oldMILen != len || memcmp(fMITmpl, p, len)))
+            fMIChangedUs = hostUs();
         memcpy(fMITmpl, p, len);
         fMITmplLen = len;
         const uint64_t now = hostUs();
         if (fAWRunning && fTxTimer && now < fTxEndUs) {
-            if (fMIFresh) {
+            if (fMIChangedUs) {
                 const uint64_t slotTime = fTxPeriodicSync ? MAX(now, fTxSlotUs) : fTxSlotUs;
                 fNextMiSlotK = floorDiv(int64_t(slotTime) - fRefUs, int64_t(slotUs()));
                 fTxMIRetryUs = 0;
