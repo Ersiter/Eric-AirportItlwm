@@ -82,7 +82,7 @@ inline uint8_t commonSocialMap(uint8_t local, uint8_t peer)
 
 // ForbiddenItlwm #21/#35: distinguish the peer's infrastructure pairs
 // from its AWDL channel. Keep the original sequence for timed rendezvous.
-inline void peerSocialSlots(const uint8_t (&channels)[16], uint8_t (&slots)[3])
+inline uint8_t peerSocialSlots(const uint8_t (&channels)[16], uint8_t (&slots)[3])
 {
     uint8_t infrastructure = 0;
     slots[0] = slots[1] = slots[2] = 0;
@@ -97,11 +97,13 @@ inline void peerSocialSlots(const uint8_t (&channels)[16], uint8_t (&slots)[3])
         else if (channel == 44)
             ++slots[1];
     }
+    const uint8_t visits = infrastructure | (slots[0] ? kSocial149 : 0) | (slots[1] ? kSocial44 : 0);
     if (infrastructure & kSocial149)
         slots[0] = 0;
     // A peer on a 44 WLAN can also run AWDL on 44 when it doesn't name 149.
     if (slots[0] && (infrastructure & kSocial44))
         slots[1] = 0;
+    return visits;
 }
 
 // Indexed like ic_awdl_peer_channel_slots. Keep a working channel when counts tie.
@@ -122,23 +124,34 @@ inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
     return best;
 }
 
-inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current, uint8_t home)
+// A station slot can sustain an established exchange without being a
+// preference. For a new exchange, follow macOS only among peer choices.
+inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current,
+    uint8_t home, uint8_t visits, uint8_t macChannel, uint8_t liveChannel)
 {
-    if (slots[1] && (common & kSocial44))
-        return 44;
-    return preferred5GHz(common, slots, current, home);
+    if (current == liveChannel && (common & visits & socialBit(current)))
+        return current;
+    const uint8_t named = (slots[0] ? kSocial149 : 0) | (slots[1] ? kSocial44 : 0);
+    uint8_t choices = common & named;
+    if (!choices)
+        choices = common & visits;
+    if (!choices)
+        choices = common;
+    if (choices & socialBit(macChannel))
+        return macChannel;
+    return preferred5GHz(choices, slots, current, home);
 }
 
 // AC and pre-MLD AX must hear a peer's discovery window before committing
 // their only data context to a 5 GHz channel the peer has not visited yet.
 inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t current,
-    uint8_t data, bool auxiliary, bool discovery, bool peerHas44)
+    uint8_t data, bool auxiliary, bool discovery, uint8_t visits)
 {
     if (!common)
         return 0;
     if (!data)
         return 6;
-    if (!(common & kSocial6) || (data == 149 ? slots[0] : slots[1] || peerHas44))
+    if (!(common & kSocial6) || (visits & socialBit(data)) || (data == 149 ? slots[0] : slots[1]))
         return data;
     if (slots[2])
         return 6;

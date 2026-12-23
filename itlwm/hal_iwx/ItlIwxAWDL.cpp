@@ -781,11 +781,8 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 
     const uint8_t common = ItlAWDL::commonSocialMap(local, ic.ic_awdl_peer_social_map);
     const auto &slots = ic.ic_awdl_peer_channel_slots;
-    const bool scheduled = slots[0] || slots[1] || slots[2];
-    const uint8_t fallback = home ? home : preferred;
-    const uint8_t data = scheduled ?
-        ItlAWDL::peer5GHz(common, slots, sc->sc_listener_chan, fallback) :
-        ItlAWDL::preferred5GHz(common, ic.ic_awdl_local_channel_slots, sc->sc_listener_chan, fallback);
+    const uint8_t data = ItlAWDL::peer5GHz(common, slots, sc->sc_listener_chan,
+        home ? home : preferred, ic.ic_awdl_peer_5g_visits, ic.ic_awdl_pick_5g, ic.ic_awdl_live_5g);
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
@@ -5059,7 +5056,8 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
         return common ? only : 0;
     const auto &slots = ic->ic_awdl_peer_channel_slots;
     const auto current = sc->sc_listener_chan;
-    const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, stationNum);
+    const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, stationNum,
+        ic->ic_awdl_peer_5g_visits, ic->ic_awdl_pick_5g, ic->ic_awdl_live_5g);
     if (dataTarget)
         *dataTarget = data;
     // Pre-MLD AUX cannot carry directed data on 6.
@@ -5068,7 +5066,7 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
         slots[0] && slots[2] && (ic->ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
         (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
     const uint8_t selected = offer44 ? data :
-        ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6, ic->ic_awdl_peer_has_44);
+        ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6, ic->ic_awdl_peer_5g_visits);
     for (unsigned i = 0; i < nitems(kOrder); i++)
         if (selected == kOrder[i])
             why[i] |= 0x80;

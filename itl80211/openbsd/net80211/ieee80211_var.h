@@ -776,13 +776,14 @@ struct ieee80211com {
     uint32_t        ic_awdl_ba_req;
     uint32_t        ic_awdl_ba_resp_sent;
     uint8_t         ic_awdl_peer_channel_slots[3]; /* slots on 149, 44, 6 */
-    uint8_t         ic_awdl_local_channel_slots[3]; /* same channels, in the native sequence */
+    uint8_t         ic_awdl_pick_5g;     /* native secondary master or AWDL plan */
+    uint8_t         ic_awdl_live_5g;     /* recent unicast RX on the standing link */
     uint16_t        ic_awdl_local_cycle_tu;
     uint16_t        ic_awdl_peer_cycle_tu; /* zero without a fresh selected schedule */
     bool            ic_awdl_sta_link_suspended; /* confirmed firmware state, not the request */
     uint8_t         ic_awdl_peer_social_map; /* TLV 12 of the selected peer, zero if unknown */
     bool            ic_awdl_peer_needs_6; /* directed data, peer visits 6 but not 44 */
-    bool            ic_awdl_peer_has_44; /* includes actual visits in infrastructure entries */
+    uint8_t         ic_awdl_peer_5g_visits; /* raw 44/149 mask including station slots */
     bool            ic_awdl_discovery_data; /* selected peer needs a data-capable discovery link */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);

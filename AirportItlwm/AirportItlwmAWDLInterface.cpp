@@ -1532,10 +1532,10 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             ic->ic_awdl_peer_social_map = 0;
             ic->ic_awdl_peer_needs_6 = false;
-            ic->ic_awdl_peer_has_44 = false;
+            ic->ic_awdl_peer_5g_visits = 0;
             ic->ic_awdl_discovery_data = false;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
-            memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
+            ic->ic_awdl_pick_5g = ic->ic_awdl_live_5g = 0;
             if (stopRadio && ic->ic_awdl_stop)
                 ic->ic_awdl_stop(ic);
         }
@@ -2896,16 +2896,19 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
             slots[2]++;
     };
     ic->ic_awdl_peer_needs_6 = false;
-    ic->ic_awdl_peer_has_44 = peer && memchr(peer->channels, 44, sizeof(peer->channels));
+    ic->ic_awdl_peer_5g_visits = 0;
+    ic->ic_awdl_live_5g = 0;
     ic->ic_awdl_discovery_data = false;
     if (peer) {
-        ItlAWDL::peerSocialSlots(peer->channels, slots);
+        ic->ic_awdl_peer_5g_visits = ItlAWDL::peerSocialSlots(peer->channels, slots);
         // A Wi-Fi slot is not a channel preference, but is still a rendezvous.
         const bool directed = fTxPeerUs && now >= fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs &&
             IEEE80211_ADDR_EQ(&fTxPeer, &peer->mac);
         const bool received = peer->lastDataRxUs && peer->lastDataRxUs <= now &&
             now - peer->lastDataRxUs <= kPeerCacheActiveUs;
-        const bool onlySix = slots[2] && !ic->ic_awdl_peer_has_44 &&
+        if (received && (peer->lastDataRxChan == 149 || peer->lastDataRxChan == 44))
+            ic->ic_awdl_live_5g = peer->lastDataRxChan;
+        const bool onlySix = slots[2] && !(ic->ic_awdl_peer_5g_visits & ItlAWDL::kSocial44) &&
             !(received && peer->lastDataRxChan == 44);
         ic->ic_awdl_peer_needs_6 = onlySix && (directed || received);
         if (onlySix && !ic->ic_awdl_sta_link_suspended && ic->ic_awdl_listener_chan != 149) {
@@ -2925,14 +2928,25 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
         count(slots, observedPeerChannel(now));
     }
 
-    auto &local = ic->ic_awdl_local_channel_slots;
-    memset(local, 0, sizeof(local));
+    // ForbiddenItlwm awdlSchedMacChan: the secondary master comes first.
+    // A router channel in the station pairs is not a native AWDL vote.
+    if (fSecondaryMasterChannel == 149 || fSecondaryMasterChannel == 44) {
+        ic->ic_awdl_pick_5g = (uint8_t)fSecondaryMasterChannel;
+        return;
+    }
+    ic->ic_awdl_pick_5g = 0;
     if (!fChanSeqValid)
         return;
     const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
-    for (unsigned i = 0; i < fChanSeq[kChanSeqCount]; i++)
+    uint8_t local[3] = {};
+    for (unsigned i = 0; i < fChanSeq[kChanSeqCount]; i++) {
+        if (fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries && i % 8 >= 6)
+            continue;
         if (!(channels[i].flags & APPLE80211_C_FLAG_6GHZ))
             count(local, channels[i].channel);
+    }
+    if (local[0] != local[1])
+        ic->ic_awdl_pick_5g = local[0] > local[1] ? 149 : 44;
 }
 
 void AirportItlwmAWDLInterface::

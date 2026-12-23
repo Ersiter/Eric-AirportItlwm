@@ -3340,9 +3340,10 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         return EAGAIN;
     const uint8_t current = sc->sc_awdl_listener_chan;
     const auto &slots = ic->ic_awdl_peer_channel_slots;
-    const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, home);
+    const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, home,
+        ic->ic_awdl_peer_5g_visits, ic->ic_awdl_pick_5g, ic->ic_awdl_live_5g);
     const uint8_t target = ItlAWDL::legacyListener(common, slots, current, data, false, chan == 6,
-        ic->ic_awdl_peer_has_44);
+        ic->ic_awdl_peer_5g_visits);
 
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
