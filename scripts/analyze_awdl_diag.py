@@ -13,7 +13,7 @@ import sys
 import zipfile
 
 KEY_PROPS = [
-    "AirportItlwm-Commit",
+    "AirportItlwm-Commit", "AirportItlwm-FirmwareMCC", "AWDLBaRequestParams",
     "AWDLRxChan6", "AWDLRxChan44", "AWDLRxChan149", "AWDLRxChanOther",
     "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
     "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",

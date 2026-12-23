@@ -6032,7 +6032,7 @@ iwx_mcc_channel_restrictions(uint32_t cap, uint8_t version, bool is_2ghz)
 
 void ItlIwx::
 iwx_init_channel_map(struct iwx_softc *sc, uint16_t *channel_profile_v3,
-uint32_t *channel_profile_v4, int nchan_profile, const char *source)
+uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char *mcc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_nvm_data *data = &sc->sc_nvm;
@@ -6169,14 +6169,13 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source)
     }
 
     /*
-     * What the firmware's profile said, per channel, for the diagnostic collector: raw NVM flags (1 valid, 2 active,
-     * 4 radar, 8 IBSS-only/wide ... as iwx_nvm_channel_flags) of the channels AWDL may use, with the source of the
-     * profile. Written once per profile.
+     * Publish the country from this profile. sc_fw_mcc still describes the
+     * previous response until iwx_mcc_update runs.
      */
     {
         static const uint8_t kShown[] = { 1, 6, 11, 36, 40, 44, 48, 52, 64, 100, 116, 132, 144, 149, 153, 157, 161, 165 };
-        char text[400];
-        size_t used = snprintf(text, sizeof(text), "%s mcc=%s", source ? source : "?", sc->sc_fw_mcc);
+        char text[512];
+        size_t used = snprintf(text, sizeof(text), "%s mcc=%s", source, mcc);
         for (unsigned i = 0; i < nitems(kShown) && used < sizeof(text) - 24; i++) {
             const uint8_t want = kShown[i];
             unsigned found = 0;
@@ -7255,11 +7254,11 @@ iwx_nvm_get(struct iwx_softc *sc)
     if (v4 || nvm_ver >= 4) {
         const int nchan = (nvm_ver == 5) ? IWX_NUM_CHANNELS_V3 : IWX_NUM_CHANNELS;
         iwx_init_channel_map(sc, NULL,
-                             rsp->regulatory.channel_profile, nchan, "nvm");
+                             rsp->regulatory.channel_profile, nchan, "nvm", sc->sc_fw_mcc);
     } else {
         rsp_v3 = (struct iwx_nvm_get_info_rsp_v3 *)rsp;
         iwx_init_channel_map(sc, rsp_v3->regulatory.channel_profile,
-                             NULL, IWX_NUM_CHANNELS_V1, "nvm");
+                             NULL, IWX_NUM_CHANNELS_V1, "nvm", sc->sc_fw_mcc);
     }
 out:
     iwx_free_resp(sc, &hcmd);
@@ -13024,6 +13023,7 @@ iwx_mcc_update(struct iwx_softc *sc, struct iwx_mcc_chub_notif *notif)
     snprintf(sc->sc_fw_mcc, sizeof(sc->sc_fw_mcc), "%c%c",
              (le16toh(notif->mcc) & 0xff00) >> 8, le16toh(notif->mcc) & 0xff);
     sc->sc_fw_mcc_int = notif->mcc;
+    sc->sc_pcitag->setProperty("AirportItlwm-FirmwareMCC", sc->sc_fw_mcc);
     if (!sc->sc_mcc_fixed && notif->source_id != IWX_MCC_SOURCE_MCC_API &&
         iwx_resolved_mcc(sc->sc_fw_mcc)) {
         memcpy(sc->sc_mcc_last, sc->sc_fw_mcc, sizeof(sc->sc_mcc_last));
@@ -13035,8 +13035,6 @@ iwx_mcc_update(struct iwx_softc *sc, struct iwx_mcc_chub_notif *notif)
         DPRINTFN(3, ("%s: firmware has detected regulatory domain '%s' "
                "(0x%x)\n", DEVNAME(sc), sc->sc_fw_mcc, le16toh(notif->mcc)));
     }
-
-   /* TODO: Schedule a task to send MCC_UPDATE_CMD? */
 }
 
 uint8_t ItlIwx::
@@ -16351,7 +16349,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     if (applyProfile) {
         struct ieee80211com *ic = &sc->sc_ic;
         iwx_init_channel_map(sc, NULL,
-            const_cast<uint32_t *>(response.channels), response.n_channels, "mcc");
+            const_cast<uint32_t *>(response.channels), response.n_channels, "mcc", effectiveMcc);
         for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {
             auto channel = &ic->ic_channels[i];
             if (!channel->ic_freq)
@@ -16513,7 +16511,8 @@ iwx_process_mcc_request(struct iwx_softc *sc, const char *alpha2,
     if ((sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING)) ||
         sc->ns_nstate == IEEE80211_S_AUTH || sc->ns_nstate == IEEE80211_S_ASSOC)
         return EAGAIN;
-    if (sourceId == IWX_MCC_SOURCE_MCC_API)
+    // GET_CURRENT uses ZZ as a query, even when a previous country is cached.
+    if (sourceId == IWX_MCC_SOURCE_MCC_API || sourceId == IWX_MCC_SOURCE_GET_CURRENT)
         return iwx_send_update_mcc_cmd(sc, "ZZ", IWX_MCC_SOURCE_GET_CURRENT);
     if (!iwx_resolved_mcc(alpha2) && sc->sc_mcc_last_valid) {
         alpha2 = sc->sc_mcc_last;

@@ -241,6 +241,7 @@ def parse_archive(path):
                successes=' '.join(r['direction'] for r in ok), failed_metrics=len(results)-len(ok),
                **counts)
     run['mcc'] = next(iter(re.findall(r'mcc=([A-Z0-9]{2})', a.get('AirportItlwm-ChanProfile', ''))), None)
+    run['firmware_mcc'] = a.get('AirportItlwm-FirmwareMCC', '').strip('"')
     run['country_after'] = country[1] if country else None
     run['coex_arg'] = coex[1] if coex else None
     run['coex'] = a.get('AWDLCoexMode')
