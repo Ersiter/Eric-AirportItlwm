@@ -2020,12 +2020,13 @@ syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs)
 
             // The MI cursor is relative to fRefUs. A normal sync can move the
             // anchor several slots without changing the next physical MI.
-            const bool live = fTxPeriodicSync && rxUs < fTxEndUs;
+            const bool live = rxUs < fTxEndUs;
             if (live) {
                 if (slot == slotUs() && pm == configuredPm && !seqErr)
                     fNextMiSlotK -= k;
                 else
-                    fNextMiSlotK = ItlAWDL::slotFloor(int64_t(MAX(rxUs, fTxSlotUs)) - boundary, slot);
+                    fNextMiSlotK = ItlAWDL::slotFloor(int64_t(fTxPeriodicSync ?
+                        MAX(rxUs, fTxSlotUs) : fTxSlotUs) - boundary, slot);
             }
             fRefUs = boundary;
             fRefSeq = seq;
