@@ -18,7 +18,7 @@ do
 done
 
 script_file="${PROJECT_DIR}/scripts/zlib_compress_fw.py"
-if [ -f "$target_file" ] && [ -z "$(find "$fw_files" "$script_file" "$0" -type f -newer "$target_file" -print -quit)" ]; then
+if [ -f "$target_file" ] && [ -z "$(find "$fw_files" "$script_file" "$0" -newer "$target_file" -print -quit)" ]; then
     exit 0
 fi
 python3 "${script_file}" "${target_file}" "${fw_files}"
