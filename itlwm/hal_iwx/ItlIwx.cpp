@@ -7947,6 +7947,10 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
         chanidx = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);
     
     wh = mtod(m, struct ieee80211_frame *);
+    if (ic == &sc->sc_ic && (wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION ||
+        wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION_NOACK))
+        recordRxTiming(sc->sc_pcitag, ic, m, rxi->rxi_chan, ItlRxTiming::Clock::Gp2,
+                       device_timestamp);
     /*
      * ForbiddenItlwm forwards AWDL management frames from the receive entry
      * point, before net80211 makes station/BSS decisions. The generic vendor

@@ -1518,6 +1518,7 @@ stopAWTimeline(bool stopRadio)
     for (auto &entry : fRxGap)
         entry.dbm = 0;
     removeProperty("AWDLRangingSignal");
+    removeProperty("AWDLRxHardwareClock");
     fLastSyncRole = 0;
     fMasterResyncPending = false;
     if (fAWTimer)
@@ -1569,8 +1570,10 @@ stopAWTimeline(bool stopRadio)
     closeAW();
     AWDL_LOG("starts %llu syncs %llu", fAWStarts, fSyncUpdates);
     publishSyncState();
-    if (fController)
+    if (fController) {
+        fController->fHalService->clearAwdlRxClock();
         fController->fHalService->observeTiming(nullptr);
+    }
 }
 
 void AirportItlwmAWDLInterface::
@@ -1584,11 +1587,13 @@ teardownAW()
     for (auto &entry : fRxGap)
         entry.dbm = 0;
     removeProperty("AWDLRangingSignal");
+    removeProperty("AWDLRxHardwareClock");
     fLastSyncRole = 0;
     fMasterResyncPending = false;
     fListenAlignedActive = false;
     fListenAlignedAtUs = 0;
     if (wasRunning && fController) {
+        fController->fHalService->clearAwdlRxClock();
         fController->fHalService->observeTiming(nullptr);
         ieee80211com *ic = fController->fHalService->get80211Controller();
         ic->ic_awdl_airdrop_active = false;
@@ -2332,6 +2337,15 @@ publishListenState()
     ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     if (!ic)
         return;
+    const auto stamp = fController->fHalService->awdlRxClock();
+    if (fAWRunning && stamp.channel && stamp.addressGeneration == ic->ic_awdl_addr_gen) {
+        char value[80];
+        snprintf(value, sizeof(value), "channel=%u %s=%llu", stamp.channel,
+                 ItlRxTiming::name(stamp.source), stamp.us);
+        setProperty("AWDLRxHardwareClock", value);
+    } else {
+        removeProperty("AWDLRxHardwareClock");
+    }
     setProperty("AWDLListenDone", ic->ic_awdl_listen_done, 32);
     setProperty("AWDLPeerPauses", ic->ic_awdl_peer_pauses, 32);
     setProperty("AWDLListenRxAll", ic->ic_awdl_listen_rx_all, 32);

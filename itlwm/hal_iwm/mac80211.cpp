@@ -972,6 +972,10 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
         chanidx = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);
     
     wh = mtod(m, struct ieee80211_frame *);
+    if (ic == &sc->sc_ic && (wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION ||
+        wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION_NOACK))
+        recordRxTiming(sc->sc_pcitag, ic, m, rxi->rxi_chan, ItlRxTiming::Clock::Gp2,
+                       device_timestamp);
     ni = ieee80211_find_rxnode(ic, wh);
     if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
         iwm_ccmp_decap(sc, m, ni, rxi, ic) != 0) {

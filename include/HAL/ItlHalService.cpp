@@ -13,6 +13,7 @@
 */
 
 #include "ItlHalService.hpp"
+#include "ItlAWDLRx.hpp"
 
 #define super OSObject
 OSDefineMetaClassAndAbstractStructors(ItlHalService, OSObject)
@@ -37,6 +38,37 @@ initWithController(IOEthernetController *controller, IOWorkLoop *workloop, IOCom
     this->inner_gp = lck_grp_alloc_init("itlwm_tsleep", this->inner_gp_attr);
     this->inner_lock = lck_mtx_alloc_init(this->inner_gp, this->inner_attr);
     return true;
+}
+
+void ItlHalService::
+recordRxTiming(IOPCIDevice *device, const ieee80211com *ic, mbuf_t m, uint8_t channel,
+               ItlRxTiming::Clock clock, uint64_t timestamp)
+{
+    const size_t len = mbuf_len(m);
+    if (ic->ic_opmode != IEEE80211_M_STA || len < sizeof(ieee80211_frame))
+        return;
+    const auto *wh = mtod(m, const ieee80211_frame *);
+    if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED)
+        return;
+    if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+        if (ic->ic_awdl_action_handler && IEEE80211_ADDR_EQ(wh->i_addr3, itlAWDLBssid(ic)) &&
+            itlAWDLClassifyGroupRx(ic, wh, len, 0) == ItlAWDLGroupRx::Sync)
+            lastSyncClock = {timestamp, ic->ic_awdl_addr_gen, channel, clock};
+        return;
+    }
+    const auto kind = ItlRxTiming::response(mtod(m, const uint8_t *), len);
+    if (kind == ItlRxTiming::Kind::None || IEEE80211_IS_MULTICAST(wh->i_addr2))
+        return;
+    const bool awdl = ic->ic_awdl_addr_gen && IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_awdl_addr);
+    if (!awdl && !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr))
+        return;
+
+    // Single local RX clock, separate from paired TX/ACK or calibrated range reports.
+    char sample[96];
+    snprintf(sample, sizeof(sample), "%s %s channel=%u %s=%llu",
+             awdl ? "AWDL" : "STA", kind == ItlRxTiming::Kind::Ftm ? "FTM" : "TM",
+             channel, ItlRxTiming::name(clock), timestamp);
+    device->setProperty("AirportItlwm-RxTiming", sample);
 }
 
 struct ItlHalService::EapolWork {

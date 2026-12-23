@@ -28,6 +28,7 @@
 #endif
 
 #include "ItlFtm.hpp"
+#include "ItlRxTiming.hpp"
 #include "ItlDriverInfo.hpp"
 #include "ItlDriverController.hpp"
 #include "ItlSap.hpp"
@@ -120,9 +121,13 @@ public:
     virtual bool initWithController(IOEthernetController *controller, IOWorkLoop *workloop, IOCommandGate *commandGate);
     // Passive hardware timestamps are independent of FTM initiation. Null stops observation.
     virtual void observeTiming(const uint8_t *) {}
+    const ItlRxTiming::SyncClock &awdlRxClock() const { return lastSyncClock; }
+    void clearAwdlRxClock() { lastSyncClock = {}; }
     
 protected:
     
+    void recordRxTiming(IOPCIDevice *, const ieee80211com *, mbuf_t, uint8_t channel,
+                        ItlRxTiming::Clock, uint64_t timestamp);
     void enableEapolWorker(struct taskq *queue);
     void enableEapolWorker(struct ieee80211com *ic, struct taskq *queue);
     int tsleep_nsec(void *ident, int priority, const char *wmesg, uint64_t nsecs);
@@ -160,6 +165,7 @@ private:
     lck_grp_attr_t *inner_gp_attr;
     lck_attr_t *inner_attr;
     lck_mtx_t *inner_lock;
+    ItlRxTiming::SyncClock lastSyncClock{};
 };
 
 #endif /* ItlHalService_hpp */

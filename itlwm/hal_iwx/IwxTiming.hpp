@@ -3,6 +3,7 @@
  */
 #pragma once
 #include <HAL/ItlFtm.hpp>
+#include <HAL/ItlRxTiming.hpp>
 
 namespace IwxTiming {
 constexpr uint8_t Config = 0x04, Receive = 0x67, Confirm = 0x68;
@@ -38,13 +39,12 @@ struct Session {
     void record(const uint8_t *frame, size_t len, bool tx, const uint8_t *local,
                 int gen, uint64_t now)
     {
-        if (!active || gen != generation || now >= deadline || len < 38 ||
-            frame[0] != 0xd0 || (frame[1] & 0xc7) || (frame[22] & 15))
+        if (!active || gen != generation || now >= deadline)
             return;
-        // Only unfragmented Action responses, never a request or vendor AWDL beacon.
-        const bool ftm = frame[24] == 4 && frame[25] == 33;
-        if (ftm ? len < 44 : (frame[24] != 11 || frame[25] != 1))
+        const auto kind = ItlRxTiming::response(frame, len);
+        if (kind == ItlRxTiming::Kind::None)
             return;
+        const bool ftm = kind == ItlRxTiming::Kind::Ftm;
         if (memcmp(frame + (tx ? 4 : 10), peer, 6) ||
             memcmp(frame + (tx ? 10 : 4), local, 6))
             return;

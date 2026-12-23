@@ -2564,6 +2564,10 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     rxi.rxi_band = chan > 14 ? IEEE80211_CHAN_5GHZ : IEEE80211_CHAN_2GHZ;
     if (panFrame)
         rxi.rxi_tstamp = (uint32_t)letoh64(stat->tstamp);
+    if (wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION ||
+        wh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION_NOACK)
+        recordRxTiming(sc->sc_pcitag, ic, m, rxi.rxi_chan, ItlRxTiming::Clock::Tsf,
+                       letoh64(stat->tstamp));
     ieee80211_inputm(ifp, m, ni, &rxi, ml);
 
     /* Node is no longer needed. */
