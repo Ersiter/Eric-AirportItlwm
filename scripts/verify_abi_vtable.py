@@ -23,6 +23,7 @@ VTDIFF = os.path.join(ABI_DIR, "vtdiff.py")
 BASELINES_DIR = os.path.join(ABI_DIR, "baselines")
 
 TARGET_BASELINE = {
+    "AirportItlwm-Sequoia": "24H326",
     "AirportItlwm-Sonoma14.4": "23J631",
     "AirportItlwm-Tahoe": "25E246",
     "AirportItlwm-GoldenGate": "26B131",
@@ -46,6 +47,12 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
         print(f"[abi-vtable] error: kext binary not found: {kext_bin}", file=sys.stderr)
         return 1
 
+    if target == "AirportItlwm-Sequoia" and not baseline_override:
+        flags = os.environ.get("OTHER_CPLUSPLUSFLAGS", "").split()
+        if any(flag.split("=")[0] == "-DITL_SEQUOIA_24D_ABI" for flag in flags):
+            print("[abi-vtable] 15.2–15.3 uses the earlier 24D ABI, skipping 24H326")
+            return 0
+
     baseline_name = baseline_override or TARGET_BASELINE.get(target, "")
     if not baseline_name:
         print(f"[abi-vtable] skipping target '{target}' (no KDK baseline mapped)")
@@ -57,6 +64,9 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
         else os.path.join(BASELINES_DIR, baseline_name)
     )
     if not os.path.isdir(baseline_dir):
+        if target == "AirportItlwm-Sequoia":
+            print("[abi-vtable] missing Sequoia baseline", file=sys.stderr)
+            return 1
         print(f"[abi-vtable] skipping target '{target}' (baseline dir missing: {baseline_dir})")
         return 0
 
@@ -79,6 +89,12 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
             if os.path.isfile(ours_vt) and os.path.isfile(apple_vt):
                 active_pairs.append(f"{ours}={apple}")
 
+        if target == "AirportItlwm-Sequoia" and not baseline_override:
+            required = {"IO80211Controller", "IO80211InfraProtocol", "IO80211AWDLProtocol"}
+            missing = required - {pair.split("=")[1] for pair in active_pairs}
+            if missing:
+                print(f"[abi-vtable] missing comparisons: {sorted(missing)}", file=sys.stderr)
+                return 1
         if not active_pairs:
             print(f"[abi-vtable] warning: no matching AirportItlwm* vtables found in {kext_bin}")
             return 0

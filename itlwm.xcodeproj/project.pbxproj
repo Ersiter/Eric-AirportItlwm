@@ -2597,6 +2597,7 @@
 				AFFBDFD057C2402C908ECB89 /* Sources */,
 				1A48D424B8D644E591B45862 /* Frameworks */,
 				9BBFC49C29994E6CA78F1847 /* Resources */,
+				E2A1B10000000000000024A3 /* Verify ABI Vtables (AirportItlwm-Sequoia) */,
 			);
 			buildRules = (
 			);
@@ -2775,6 +2776,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "scripts/fw_gen.sh -P \"${PROJECT_DIR}/itlwm/firmware/\"\n";
+		};
+		E2A1B10000000000000024A3 /* Verify ABI Vtables (AirportItlwm-Sequoia) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Verify ABI Vtables";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/scripts/verify_abi_vtable.py\" --target \"$TARGET_NAME\" --kext \"$BUILT_PRODUCTS_DIR/$EXECUTABLE_PATH\"\n";
 		};
 		E2A1B10000000000000025E2 /* Verify ABI Vtables (AirportItlwm-Tahoe) */ = {
 			isa = PBXShellScriptBuildPhase;
