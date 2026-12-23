@@ -38,15 +38,12 @@ inline size_t socialMapOffset(const uint8_t *value, size_t size)
     return (flags & hasMap) && size >= offset + sizeof(uint16_t) ? offset : 0;
 }
 
-inline uint8_t peerSocialMap(const uint8_t *value, size_t size)
+inline size_t socialExtensionOffset(const uint8_t *value, size_t size, size_t map)
 {
     // IO80211AWDLPeer checks the extension bit before using the map.
     constexpr uint16_t infraInfo = 1U << 0, infraAddress = 1U << 1,
         awdlAddress = 1U << 2, umi = 1U << 4, unicastOptions = 1U << 12,
-        extensions = 1U << 15, supportsMap = 1U << 3;
-    const size_t map = socialMapOffset(value, size);
-    if (!map)
-        return 0;
+        extensions = 1U << 15;
     const uint16_t flags = readChannelWord(value);
     if (!(flags & extensions))
         return 0;
@@ -64,7 +61,16 @@ inline uint8_t peerSocialMap(const uint8_t *value, size_t size)
             return 0;
         offset += sizeof(uint16_t) + readChannelWord(value + offset);
     }
-    if (size < offset + sizeof(uint16_t) || !(readChannelWord(value + offset) & supportsMap))
+    return size >= offset + sizeof(uint16_t) ? offset : 0;
+}
+
+constexpr uint16_t kSupportsSocialMap = 1U << 3;
+
+inline uint8_t peerSocialMap(const uint8_t *value, size_t size)
+{
+    const size_t map = socialMapOffset(value, size);
+    const size_t ext = map ? socialExtensionOffset(value, size, map) : 0;
+    if (!ext || !(readChannelWord(value + ext) & kSupportsSocialMap))
         return 0;
     return readChannelWord(value + map) & kSocialMask;
 }

@@ -4330,7 +4330,9 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
     const uint8_t currentChannel = count ? chanAt(seq) : 0;
     v[0] = channelNumber(chan == 6 ? 6 : (currentChannel ? currentChannel : chan));
     put16(v + 1, down);                     // tx_down_counter
-    v[3] = chan == 6 ? 6 : masterChan;
+    // The current radio visit and the elected master's channel are distinct
+    // fields in TLV 4. An AUX visit on 6 must not move a 44 master to 6.
+    v[3] = masterChan;
     v[4] = 0;                               // guard time
     put16(v + 5, (uint16_t)period);         // aw_period
     put16(v + 7, (uint16_t)(fSyncParams.synchronization_frame_period ?: IEEE80211_AWDL_DEFAULT_SYNC_PERIOD_TU));
@@ -4373,8 +4375,12 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
             const uint8_t advertised = ItlAWDL::socialBit(listenerChan) |
                 ItlAWDL::socialBit(ic->ic_awdl_listener_rx_chan) |
                 ItlAWDL::socialBit(ic->ic_awdl_target_5g_chan);
-            if (map && advertised)
+            if (map && advertised) {
                 put16(dv + map, advertised);
+                const size_t ext = ItlAWDL::socialExtensionOffset(dv, dataPathLen, map);
+                if (ext)
+                    dv[ext] |= ItlAWDL::kSupportsSocialMap;
+            }
         }
     }
     return need;
