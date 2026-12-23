@@ -107,14 +107,16 @@
 </ol>
 <h3>Boot arguments</h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Enable experimental AirDrop and the LLW interface.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>On eligible BE links, prioritize AirDrop. <span class="nw">Wi-Fi</span> may pause.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlcoex</code></td><td>On eligible BE links, prioritize AirDrop. <span class="nw">Wi-Fi</span> may pause.</td></tr>
+<tr><td><code>-itlrangingrssi</code></td><td>Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires <code>-itlawdl</code> and Bluetooth; default <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Testing and diagnostics</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Temporarily request the specified <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">country code</a>. Leave unset for automatic detection.<br><small class="snote">Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Timing and sources</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>Verbose logs. Debug already includes them.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Disable HE and EHT on WCL targets.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Prefer WPA2 on eligible transition networks.</td></tr>
 <tr><td><code>itlbzcore=92</code></td><td>Test BZ firmware 92 on BE201.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>Limit GL firmware to API 86.</td></tr></tbody></table></div>
+<tr><td><code>itlwm_gl_api=86</code></td><td>Limit GL firmware to API 86.</td></tr>
+<tr><td><code>itlrangingrssi=-60</code></td><td>Enable <span class="nw">RSSI-simulated</span> ranging with a custom threshold in dBm (<code>-90</code> to <code>-30</code>), or <code>0</code> to disable.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></p>
@@ -155,6 +157,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>: AWDL interface groundwork and the BlueToolFixup BLE patches</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> contributors and Apple: Golden Gate 802.1X component inputs, <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> source, and the <span class="nw">Apple-signed</span> awdl_d2d bundle from Tahoe 26.7.3.</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>: open AWDL implementation used as a protocol reference</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/watchthelight-labs/WTLWireless"><span class="nw">watchthelight-labs</span>/WTLWireless</a>: <span class="nw">RSSI-simulated</span> FTM ranging reference for Apple Watch unlock</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>: MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
 <li>Mieze, for macOS <span class="nw">receive-path</span> guidance</li>
 <li>The projects itlwm credits: <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> and others</li>

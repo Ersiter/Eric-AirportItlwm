@@ -78,6 +78,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | --- | --- |
 | **`-itlawdl`** | 启用实验性隔空投送和 LLW 接口。 |
 | `-itlawdlcoex` | 支持的 BE 单链路优先传输，普通 Wi-Fi 可能暂时中断。 |
+| `-itlrangingrssi` | 实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。 |
 
 <details>
 <summary>测试与排查参数</summary>
@@ -90,6 +91,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | `-itlwpa2transition` | 在兼容的过渡网络上优先选择 WPA2。 |
 | `itlbzcore=92` | BE201 测试 BZ 92 固件。 |
 | `itlwm_gl_api=86` | GL 固件限制到 API 86。 |
+| `itlrangingrssi=-60` | 启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。 |
 
 </details>
 
@@ -160,6 +162,7 @@ scripts/build.sh
 - [crazyhulk](https://github.com/crazyhulk)：AWDL 接口的前期工作和 BlueToolFixup 的 BLE 补丁
 - [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) 贡献者与 Apple：Golden Gate 802.1X 组件输入、[Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) 源码，以及 Tahoe 26.7.3 附带的 Apple 签名 awdl_d2d.bundle。
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl)：开源 AWDL 实现，用作协议参照
+- [watchthelight-labs/WTLWireless](https://github.com/watchthelight-labs/WTLWireless)：Apple Watch 解锁所用的 RSSI 模拟 FTM 测距设计参考
 - [Acidanthera](https://github.com/acidanthera)：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup
 - Mieze：macOS 接收路径方面的指导
 - itlwm 原有致谢的项目：[Black80211-Catalina](https://github.com/AppleIntelWiFi/Black80211-Catalina)、[black80211](https://github.com/rpeshkov/black80211)、[Voodoo80211](https://github.com/mercurysquad/Voodoo80211)、usr-sse2 等

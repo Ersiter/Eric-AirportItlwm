@@ -97,9 +97,9 @@ def attr(s):
     return html.escape(s, quote=True)
 
 
-BOOT_CODES = ('-itlawdl', '-itlawdlcoex')
+BOOT_CODES = ('-itlawdl', '-itlawdlcoex', '-itlrangingrssi')
 TEST_CODES = ('itlwm_cc=XX', 'itlwm_log=1', 'itlwm_he=0', '-itlwpa2transition',
-              'itlbzcore=92', 'itlwm_gl_api=86')
+              'itlbzcore=92', 'itlwm_gl_api=86', 'itlrangingrssi=-60')
 BUILD_COMMANDS = """git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py

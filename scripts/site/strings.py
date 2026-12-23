@@ -23,6 +23,7 @@ URLS = {
     'goldengate': 'https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md',
     'crazyhulk': 'https://github.com/crazyhulk',
     'owl': 'https://github.com/seemoo-lab/owl',
+    'wtlwireless': 'https://github.com/watchthelight-labs/WTLWireless',
     'acidanthera': 'https://github.com/acidanthera',
     'bpr': 'https://github.com/acidanthera/BrcmPatchRAM',
     'blackcat': 'https://github.com/AppleIntelWiFi/Black80211-Catalina',
@@ -95,6 +96,7 @@ S['en-US'] = dict(
         '[crazyhulk](crazyhulk): AWDL interface groundwork and the BlueToolFixup BLE patches',
         '[SimpleBCM](simplebcm) contributors and Apple: Golden Gate 802.1X component inputs, [Apple EAP8021X](apple_eap8021x) source, and the Apple-signed awdl_d2d bundle from Tahoe 26.7.3.',
         '[seemoo-lab/owl](owl): open AWDL implementation used as a protocol reference',
+        '[watchthelight-labs/WTLWireless](wtlwireless): RSSI-simulated FTM ranging reference for Apple Watch unlock',
         '[Acidanthera](acidanthera): MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup',
         'Mieze, for macOS receive-path guidance',
         'The projects itlwm credits: [Black80211-Catalina](blackcat), [black80211](black80211), [Voodoo80211](voodoo), usr-sse2 and others',
@@ -141,6 +143,7 @@ S['en-US'] = dict(
     boot=[
         'Enable experimental AirDrop and the LLW interface.',
         'On eligible BE links, prioritize AirDrop. Wi-Fi may pause.',
+        'Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`).',
     ],
     test_h3='Testing and diagnostics',
     test_boot=[
@@ -150,6 +153,7 @@ S['en-US'] = dict(
         'Prefer WPA2 on eligible transition networks.',
         'Test BZ firmware 92 on BE201.',
         'Limit GL firmware to API 86.',
+        'Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable.',
     ],
     cooldown='Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. [Timing and sources](regulatory)',
     cont_h2='Continuity',
@@ -217,6 +221,7 @@ S['zh-Hans'] = dict(
         '[crazyhulk](crazyhulk)：AWDL 接口的前期工作和 BlueToolFixup 的 BLE 补丁',
         '[SimpleBCM](simplebcm) 贡献者与 Apple：Golden Gate 802.1X 组件输入、[Apple EAP8021X](apple_eap8021x) 源码，以及 Tahoe 26.7.3 附带的 Apple 签名 awdl_d2d.bundle。',
         '[seemoo-lab/owl](owl)：开源 AWDL 实现，用作协议参照',
+        '[watchthelight-labs/WTLWireless](wtlwireless)：Apple Watch 解锁所用的 RSSI 模拟 FTM 测距设计参考',
         '[Acidanthera](acidanthera)：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup',
         'Mieze：macOS 接收路径方面的指导',
         'itlwm 原有致谢的项目：[Black80211-Catalina](blackcat)、[black80211](black80211)、[Voodoo80211](voodoo)、usr-sse2 等',
@@ -263,6 +268,7 @@ S['zh-Hans'] = dict(
     boot=[
         '启用实验性隔空投送和 LLW 接口。',
         '支持的 BE 单链路优先传输，普通 Wi-Fi 可能暂时中断。',
+        '实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。',
     ],
     test_h3='测试与排查参数',
     test_boot=[
@@ -272,6 +278,7 @@ S['zh-Hans'] = dict(
         '在兼容的过渡网络上优先选择 WPA2。',
         'BE201 测试 BZ 92 固件。',
         'GL 固件限制到 API 86。',
+        '启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。',
     ],
     cooldown='部分 Intel 固件在测试模式下约 2 小时后可能断连，随后约 15 分钟内可能搜不到网络。时长仅供参考。 [时长与出处](regulatory)',
     cont_h2='接续互通',
@@ -339,6 +346,7 @@ S['zh-Hant'] = dict(
         '[crazyhulk](crazyhulk)：AWDL 介面的前期工作與 BlueToolFixup 的 BLE 修補',
         '[SimpleBCM](simplebcm) 貢獻者與 Apple：Golden Gate 802.1X 元件輸入、[Apple EAP8021X](apple_eap8021x) 原始碼，以及 Tahoe 26.7.3 隨附的 Apple 簽署 awdl_d2d.bundle。',
         '[seemoo-lab/owl](owl)：開源 AWDL 實作，作為協定參照',
+        '[watchthelight-labs/WTLWireless](wtlwireless)：Apple Watch 解鎖所用的 RSSI 模擬 FTM 測距設計參考',
         '[Acidanthera](acidanthera)：MacKernelSDK、Lilu、BrcmPatchRAM / BlueToolFixup',
         'Mieze：macOS 接收路徑方面的指導',
         'itlwm 原有致謝的專案：[Black80211-Catalina](blackcat)、[black80211](black80211)、[Voodoo80211](voodoo)、usr-sse2 等',
@@ -385,6 +393,7 @@ S['zh-Hant'] = dict(
     boot=[
         '啟用實驗性 AirDrop 與 LLW 介面。',
         '支援的 BE 單一連結優先傳輸，Wi-Fi 可能短暫中斷。',
+        '實驗性 Apple Watch 解鎖：以 AWDL RSSI 模擬 FTM 測距（預設關閉，須搭配 `-itlawdl` 與藍牙，預設閾值 `-60 dBm`）。',
     ],
     test_h3='測試與診斷參數',
     test_boot=[
@@ -394,6 +403,7 @@ S['zh-Hant'] = dict(
         '過渡網路優先使用 WPA2。',
         'BE201 測試 BZ 92 韌體。',
         '將 GL 韌體限制為 API 86。',
+        '啟用 RSSI 模擬測距並指定閾值（`-90` 至 `-30` dBm），設為 `0` 關閉。',
     ],
     cooldown='部分 Intel 韌體在測試模式下約 2 小時後可能斷線，接著約 15 分鐘內可能搜尋不到網路。時間僅供參考。 [時間與出處](regulatory)',
     cont_h2='連續互通',
@@ -461,6 +471,7 @@ S['de'] = dict(
         '[crazyhulk](crazyhulk): Vorarbeit an der AWDL-Schnittstelle und die BLE-Patches für BlueToolFixup',
         '[SimpleBCM](simplebcm)-Mitwirkende und Apple: Golden-Gate-802.1X-Komponenten, [Apple-EAP8021X-Quellcode](apple_eap8021x) und das von Apple signierte awdl_d2d.bundle aus Tahoe 26.7.3.',
         '[seemoo-lab/owl](owl): offene AWDL-Implementierung als Protokollreferenz',
+        '[watchthelight-labs/WTLWireless](wtlwireless): Referenz für RSSI-simuliertes FTM-Ranging zum Entsperren mit der Apple Watch',
         '[Acidanthera](acidanthera): MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup',
         'Mieze, für Hinweise zum Empfangspfad unter macOS',
         'Die Projekte, die itlwm nennt: [Black80211-Catalina](blackcat), [black80211](black80211), [Voodoo80211](voodoo), usr-sse2 und andere',
@@ -507,6 +518,7 @@ S['de'] = dict(
     boot=[
         'Experimentelles AirDrop und LLW aktivieren.',
         'AirDrop auf geeigneten BE-Einzelverbindungen priorisieren. WLAN kann pausieren.',
+        'Experimentelles Entsperren per Apple Watch: FTM-Ranging über AWDL-RSSI simulieren (standardmäßig aus; erfordert `-itlawdl` und Bluetooth; Standard `-60 dBm`).',
     ],
     test_h3='Tests und Diagnose',
     test_boot=[
@@ -516,6 +528,7 @@ S['de'] = dict(
         'WPA2 in kompatiblen Übergangsnetzen bevorzugen.',
         'BZ-Firmware 92 für BE201 testen.',
         'GL-Firmware auf API 86 begrenzen.',
+        'RSSI-simuliertes Ranging mit eigenem Schwellenwert in dBm aktivieren (`-90` bis `-30`), `0` schaltet es aus.',
     ],
     cooldown='Einige Intel-Firmwareversionen trennen im Testmodus nach etwa 2 Stunden die Verbindung. Es kann rund 15 Minuten dauern, bis wieder Netzwerke erscheinen. [Dauer und Quellen](regulatory)',
     cont_h2='Continuity',
@@ -583,6 +596,7 @@ S['fr'] = dict(
         "[crazyhulk](crazyhulk) : travaux préparatoires sur l'interface AWDL et correctifs BLE de BlueToolFixup",
         'Contributeurs de [SimpleBCM](simplebcm) et Apple : composants 802.1X de Golden Gate, source [EAP8021X d’Apple](apple_eap8021x) et bundle awdl_d2d signé par Apple depuis Tahoe 26.7.3.',
         "[seemoo-lab/owl](owl) : implémentation ouverte d'AWDL, utilisée comme référence du protocole",
+        '[watchthelight-labs/WTLWireless](wtlwireless) : référence de télémétrie FTM simulée par RSSI pour le déverrouillage avec l’Apple Watch',
         '[Acidanthera](acidanthera) : MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup',
         'Mieze, pour ses conseils sur le chemin de réception sous macOS',
         "Les projets cités par itlwm : [Black80211-Catalina](blackcat), [black80211](black80211), [Voodoo80211](voodoo), usr-sse2 et d'autres",
@@ -629,6 +643,7 @@ S['fr'] = dict(
     boot=[
         'Activer AirDrop expérimental et LLW.',
         'Donner priorité à AirDrop sur les liaisons BE simples compatibles. Le Wi-Fi peut s’interrompre.',
+        'Déverrouillage expérimental avec l’Apple Watch : simuler le FTM à partir du RSSI AWDL (désactivé par défaut ; nécessite `-itlawdl` et le Bluetooth ; seuil par défaut `-60 dBm`).',
     ],
     test_h3='Tests et diagnostic',
     test_boot=[
@@ -638,6 +653,7 @@ S['fr'] = dict(
         'Préférer WPA2 sur les réseaux mixtes compatibles.',
         'Tester le micrologiciel BZ 92 sur BE201.',
         'Limiter GL à l’API 86.',
+        'Activer la simulation RSSI avec un seuil personnalisé en dBm (`-90` à `-30`), ou `0` pour désactiver.',
     ],
     cooldown='En mode test, certains micrologiciels Intel peuvent couper la connexion après environ 2 heures. Le retour à la normale peut prendre une quinzaine de minutes. [Durées et sources](regulatory)',
     cont_h2='Continuité',
@@ -705,6 +721,7 @@ S['ru'] = dict(
         '[crazyhulk](crazyhulk): предварительная работа над интерфейсом AWDL и BLE-патчи для BlueToolFixup',
         'Участники [SimpleBCM](simplebcm) и Apple: компоненты Golden Gate 802.1X, исходный код [Apple EAP8021X](apple_eap8021x) и подписанный Apple bundle awdl_d2d из Tahoe 26.7.3.',
         '[seemoo-lab/owl](owl): открытая реализация AWDL, использованная как справочник по протоколу',
+        '[watchthelight-labs/WTLWireless](wtlwireless): справочная реализация имитации FTM-измерения по RSSI для разблокировки с Apple Watch',
         '[Acidanthera](acidanthera): MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup',
         'Mieze — за советы по пути приёма в macOS',
         'Проекты, которые упоминает itlwm: [Black80211-Catalina](blackcat), [black80211](black80211), [Voodoo80211](voodoo), usr-sse2 и другие',
@@ -751,6 +768,7 @@ S['ru'] = dict(
     boot=[
         'Включить экспериментальный AirDrop и LLW.',
         'На совместимых BE с одним соединением отдать приоритет AirDrop. Возможна пауза Wi-Fi.',
+        'Экспериментальная разблокировка с Apple Watch: имитация FTM по RSSI кадров AWDL (по умолчанию выкл.; требуются `-itlawdl` и Bluetooth; порог `-60 dBm`).',
     ],
     test_h3='Проверка и диагностика',
     test_boot=[
@@ -760,6 +778,7 @@ S['ru'] = dict(
         'Предпочитать WPA2 в совместимых смешанных сетях.',
         'Проверить прошивку BZ 92 на BE201.',
         'Ограничить GL версией API 86.',
+        'Включить имитацию FTM по RSSI с порогом в dBm (`-90`..`-30`) или `0` для отключения.',
     ],
     cooldown='В тестовом режиме некоторые прошивки Intel могут отключать сеть примерно через 2 часа. Восстановление может занять около 15 минут. [Время и источники](regulatory)',
     cont_h2='Continuity',

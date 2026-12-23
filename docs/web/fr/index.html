@@ -106,14 +106,16 @@
 </ol>
 <h3>Arguments de démarrage</h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effet</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Activer AirDrop expérimental et LLW.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>Donner priorité à AirDrop sur les liaisons BE simples compatibles. Le <span class="nw">Wi-Fi</span> peut s’interrompre.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlcoex</code></td><td>Donner priorité à AirDrop sur les liaisons BE simples compatibles. Le <span class="nw">Wi-Fi</span> peut s’interrompre.</td></tr>
+<tr><td><code>-itlrangingrssi</code></td><td>Déverrouillage expérimental avec l’Apple Watch : simuler le FTM à partir du RSSI AWDL (désactivé par défaut ; nécessite <code>-itlawdl</code> et le Bluetooth ; seuil par défaut <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Tests et diagnostic</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effet</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Demander temporairement le <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">code pays</a> choisi. Laisser vide pour la détection automatique.<br><small class="snote">En mode test, certains micrologiciels Intel peuvent couper la connexion après environ 2 heures. Le retour à la normale peut prendre une quinzaine de minutes. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Durées et sources</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>Journaux détaillés, déjà actifs en Debug.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Désactiver HE et EHT avec WCL.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Préférer WPA2 sur les réseaux mixtes compatibles.</td></tr>
 <tr><td><code>itlbzcore=92</code></td><td>Tester le micrologiciel BZ 92 sur BE201.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>Limiter GL à l’API 86.</td></tr></tbody></table></div>
+<tr><td><code>itlwm_gl_api=86</code></td><td>Limiter GL à l’API 86.</td></tr>
+<tr><td><code>itlrangingrssi=-60</code></td><td>Activer la simulation RSSI avec un seuil personnalisé en dBm (<code>-90</code> à <code>-30</code>), ou <code>0</code> pour désactiver.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuité</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Fonctionne</span></p>
@@ -154,6 +156,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a> : travaux préparatoires sur l'interface AWDL et correctifs BLE de BlueToolFixup</li>
 <li>Contributeurs de <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> et Apple : composants 802.1X de Golden Gate, source <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">EAP8021X d’Apple</a> et bundle awdl_d2d signé par Apple depuis Tahoe 26.7.3.</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a> : implémentation ouverte d'AWDL, utilisée comme référence du protocole</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/watchthelight-labs/WTLWireless"><span class="nw">watchthelight-labs</span>/WTLWireless</a> : référence de télémétrie FTM simulée par RSSI pour le déverrouillage avec l’Apple Watch</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a> : MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
 <li>Mieze, pour ses conseils sur le chemin de réception sous macOS</li>
 <li>Les projets cités par itlwm : <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> et d'autres</li>

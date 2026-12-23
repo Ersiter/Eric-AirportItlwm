@@ -106,14 +106,16 @@
 </ol>
 <h3><span class="nw">Boot-Argumente</span></h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Wirkung</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Experimentelles AirDrop und LLW aktivieren.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>AirDrop auf geeigneten <span class="nw">BE-Einzelverbindungen</span> priorisieren. WLAN kann pausieren.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlcoex</code></td><td>AirDrop auf geeigneten <span class="nw">BE-Einzelverbindungen</span> priorisieren. WLAN kann pausieren.</td></tr>
+<tr><td><code>-itlrangingrssi</code></td><td>Experimentelles Entsperren per Apple Watch: <span class="nw">FTM-Ranging</span> über <span class="nw">AWDL-RSSI</span> simulieren (standardmäßig aus; erfordert <code>-itlawdl</code> und Bluetooth; Standard <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Tests und Diagnose</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Wirkung</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Den gewählten <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">Ländercode</a> vorübergehend anfordern. Für Automatik leer lassen.<br><small class="snote">Einige <span class="nw">Intel-Firmwareversionen</span> trennen im Testmodus nach etwa 2 Stunden die Verbindung. Es kann rund 15 Minuten dauern, bis wieder Netzwerke erscheinen. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Dauer und Quellen</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>Ausführliche Protokolle. Bei Debug bereits aktiv.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>HE und EHT bei WCL abschalten.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>WPA2 in kompatiblen Übergangsnetzen bevorzugen.</td></tr>
 <tr><td><code>itlbzcore=92</code></td><td><span class="nw">BZ-Firmware</span> 92 für BE201 testen.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td><span class="nw">GL-Firmware</span> auf API 86 begrenzen.</td></tr></tbody></table></div>
+<tr><td><code>itlwm_gl_api=86</code></td><td><span class="nw">GL-Firmware</span> auf API 86 begrenzen.</td></tr>
+<tr><td><code>itlrangingrssi=-60</code></td><td><span class="nw">RSSI-simuliertes</span> Ranging mit eigenem Schwellenwert in dBm aktivieren (<code>-90</code> bis <code>-30</code>), <code>0</code> schaltet es aus.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Funktioniert</span></p>
@@ -154,6 +156,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>: Vorarbeit an der <span class="nw">AWDL-Schnittstelle</span> und die <span class="nw">BLE-Patches</span> für BlueToolFixup</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a>-Mitwirkende und Apple: <span class="nw">Golden-Gate-802</span>.<span class="nw">1X-Komponenten</span>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f"><span class="nw">Apple-EAP8021X-Quellcode</span></a> und das von Apple signierte awdl_d2d.bundle aus Tahoe 26.7.3.</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>: offene <span class="nw">AWDL-Implementierung</span> als Protokollreferenz</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/watchthelight-labs/WTLWireless"><span class="nw">watchthelight-labs</span>/WTLWireless</a>: Referenz für <span class="nw">RSSI-simuliertes</span> <span class="nw">FTM-Ranging</span> zum Entsperren mit der Apple Watch</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>: MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
 <li>Mieze, für Hinweise zum Empfangspfad unter macOS</li>
 <li>Die Projekte, die itlwm nennt: <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> und andere</li>

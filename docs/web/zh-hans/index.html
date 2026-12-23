@@ -106,14 +106,16 @@
 </ol>
 <h3>启动<wbr>参数</h3>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>启用<wbr>实验性<wbr>隔空<wbr>投送<wbr>和<wbr> LLW <wbr>接口。</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>支持<wbr>的<wbr> BE 单链路<wbr>优先<wbr>传输，<wbr>普通 <wbr><span class="nw">Wi-Fi</span> <wbr>可能<wbr>暂时<wbr>中断。</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlcoex</code></td><td>支持<wbr>的<wbr> BE 单链路<wbr>优先<wbr>传输，<wbr>普通 <wbr><span class="nw">Wi-Fi</span> <wbr>可能<wbr>暂时<wbr>中断。</td></tr>
+<tr><td><code>-itlrangingrssi</code></td><td>实验性<wbr> Apple Watch <wbr>解锁：<wbr>用 AWDL RSSI 模拟 FTM 测<wbr>距<wbr>（默认关闭，<wbr>需配<wbr>合 <code>-itlawdl</code> <wbr>与<wbr>蓝牙，<wbr>默认<wbr>阈值<wbr> <code>-60 dBm</code>）。</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>测试<wbr>与<wbr>排查<wbr>参数</summary>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>临时<wbr>请<wbr>求<wbr>所<wbr>设<a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">国家<wbr>码</a>，<wbr>日用<wbr>留空<wbr>自动<wbr>识别。<br><small class="snote">部分<wbr> Intel <wbr>固件<wbr>在<wbr>测试<wbr>模式<wbr>下约<wbr> 2 <wbr>小时<wbr>后<wbr>可能<wbr>断连，<wbr>随后<wbr>约<wbr> 15 <wbr>分钟<wbr>内<wbr>可能<wbr>搜<wbr>不<wbr>到<wbr>网络。<wbr>时长<wbr>仅<wbr>供<wbr>参考。<wbr> <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">时长<wbr>与<wbr>出处</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>详细日志，<wbr>Debug <wbr>已<wbr>开启。</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>在<wbr> WCL <wbr>系统<wbr>上<wbr>关闭 HE <wbr>和<wbr> EHT。</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>在<wbr>兼容<wbr>的<wbr>过渡<wbr>网络<wbr>上<wbr>优先<wbr>选择<wbr> WPA2。</td></tr>
 <tr><td><code>itlbzcore=92</code></td><td>BE201<wbr> 测试 BZ 92 <wbr>固件。</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>GL <wbr>固件<wbr>限制<wbr>到<wbr> API <wbr>86。</td></tr></tbody></table></div>
+<tr><td><code>itlwm_gl_api=86</code></td><td>GL <wbr>固件<wbr>限制<wbr>到<wbr> API <wbr>86。</td></tr>
+<tr><td><code>itlrangingrssi=-60</code></td><td>启用<wbr> RSSI 模<wbr>拟测<wbr>距并<wbr>指定<wbr>阈值<wbr>（<code>-90</code> <wbr>至<wbr> <code>-30</code> dBm），<wbr>设为<wbr> <code>0</code> <wbr>关闭。</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>接续<wbr>互<wbr>通</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></p>
@@ -154,6 +156,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>：<wbr>AWDL <wbr>接口<wbr>的<wbr>前期<wbr>工作<wbr>和<wbr> BlueToolFixup <wbr>的<wbr> BLE 补丁</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> 贡献者<wbr>与<wbr> Apple：<wbr>Golden Gate 802.1X <wbr>组件<wbr>输入、<a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> 源码，<wbr>以及<wbr> Tahoe 26.7.3 <wbr>附带<wbr>的<wbr> Apple <wbr>签名<wbr> awdl_d2d.bundle。</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>：<wbr>开源<wbr> AWDL <wbr>实现，<wbr>用作<wbr>协议<wbr>参照</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/watchthelight-labs/WTLWireless"><span class="nw">watchthelight-labs</span>/WTLWireless</a>：<wbr>Apple Watch 解锁<wbr>所用<wbr>的<wbr> RSSI 模拟 FTM 测<wbr>距<wbr>设计<wbr>参考</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>：<wbr>MacKernelSDK、<wbr>Lilu、<wbr>BrcmPatchRAM / BlueToolFixup</li>
 <li>Mieze：<wbr>macOS 接<wbr>收路<wbr>径<wbr>方面<wbr>的<wbr>指导</li>
 <li>itlwm <wbr>原<wbr>有<wbr>致谢<wbr>的<wbr>项目：<a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>、<a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>、<wbr><span class="nw">usr-sse2</span> <wbr>等</li>

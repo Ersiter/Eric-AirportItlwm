@@ -106,14 +106,16 @@
 </ol>
 <h3>Аргументы загрузки</h3>
 <div class="table-wrap"><table><thead><tr><th>Аргумент</th><th>Действие</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Включить экспериментальный AirDrop и LLW.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>На совместимых BE с одним соединением отдать приоритет AirDrop. Возможна пауза <span class="nw">Wi-Fi</span>.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlcoex</code></td><td>На совместимых BE с одним соединением отдать приоритет AirDrop. Возможна пауза <span class="nw">Wi-Fi</span>.</td></tr>
+<tr><td><code>-itlrangingrssi</code></td><td>Экспериментальная разблокировка с Apple Watch: имитация FTM по RSSI кадров AWDL (по умолчанию выкл.; требуются <code>-itlawdl</code> и Bluetooth; порог <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Проверка и диагностика</summary>
 <div class="table-wrap"><table><thead><tr><th>Аргумент</th><th>Действие</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Временно запросить указанный <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">код страны</a>. По умолчанию определяется автоматически.<br><small class="snote">В тестовом режиме некоторые прошивки Intel могут отключать сеть примерно через 2 часа. Восстановление может занять около 15 минут. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Время и источники</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>Подробные журналы. В Debug уже включены.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Отключить HE и EHT на WCL.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Предпочитать WPA2 в совместимых смешанных сетях.</td></tr>
 <tr><td><code>itlbzcore=92</code></td><td>Проверить прошивку BZ 92 на BE201.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>Ограничить GL версией API 86.</td></tr></tbody></table></div>
+<tr><td><code>itlwm_gl_api=86</code></td><td>Ограничить GL версией API 86.</td></tr>
+<tr><td><code>itlrangingrssi=-60</code></td><td>Включить имитацию FTM по RSSI с порогом в dBm (<code>-90</code>..<code>-30</code>) или <code>0</code> для отключения.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Работает</span></p>
@@ -154,6 +156,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>: предварительная работа над интерфейсом AWDL и <span class="nw">BLE-патчи</span> для BlueToolFixup</li>
 <li>Участники <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> и Apple: компоненты Golden Gate 802.1X, исходный код <a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> и подписанный Apple bundle awdl_d2d из Tahoe 26.7.3.</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>: открытая реализация AWDL, использованная как справочник по протоколу</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/watchthelight-labs/WTLWireless"><span class="nw">watchthelight-labs</span>/WTLWireless</a>: справочная реализация имитации <span class="nw">FTM-измерения</span> по RSSI для разблокировки с Apple Watch</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/acidanthera">Acidanthera</a>: MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup</li>
 <li>Mieze — за советы по пути приёма в macOS</li>
 <li>Проекты, которые упоминает itlwm: <a target="_blank" rel="noopener noreferrer" href="https://github.com/AppleIntelWiFi/Black80211-Catalina"><span class="nw">Black80211-Catalina</span></a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/rpeshkov/black80211">black80211</a>, <a target="_blank" rel="noopener noreferrer" href="https://github.com/mercurysquad/Voodoo80211">Voodoo80211</a>, <span class="nw">usr-sse2</span> и другие</li>

@@ -78,6 +78,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | --- | --- |
 | **`-itlawdl`** | Enable experimental AirDrop and the LLW interface. |
 | `-itlawdlcoex` | On eligible BE links, prioritize AirDrop. Wi-Fi may pause. |
+| `-itlrangingrssi` | Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`). |
 
 <details>
 <summary>Testing and diagnostics</summary>
@@ -90,6 +91,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | `-itlwpa2transition` | Prefer WPA2 on eligible transition networks. |
 | `itlbzcore=92` | Test BZ firmware 92 on BE201. |
 | `itlwm_gl_api=86` | Limit GL firmware to API 86. |
+| `itlrangingrssi=-60` | Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable. |
 
 </details>
 
@@ -160,6 +162,7 @@ Run from the repository root for Tahoe Debug. See [Golden Gate](AirportItlwm/WCL
 - [crazyhulk](https://github.com/crazyhulk): AWDL interface groundwork and the BlueToolFixup BLE patches
 - [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) contributors and Apple: Golden Gate 802.1X component inputs, [Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) source, and the Apple-signed awdl_d2d bundle from Tahoe 26.7.3.
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl): open AWDL implementation used as a protocol reference
+- [watchthelight-labs/WTLWireless](https://github.com/watchthelight-labs/WTLWireless): RSSI-simulated FTM ranging reference for Apple Watch unlock
 - [Acidanthera](https://github.com/acidanthera): MacKernelSDK, Lilu, BrcmPatchRAM / BlueToolFixup
 - Mieze, for macOS receive-path guidance
 - The projects itlwm credits: [Black80211-Catalina](https://github.com/AppleIntelWiFi/Black80211-Catalina), [black80211](https://github.com/rpeshkov/black80211), [Voodoo80211](https://github.com/mercurysquad/Voodoo80211), usr-sse2 and others

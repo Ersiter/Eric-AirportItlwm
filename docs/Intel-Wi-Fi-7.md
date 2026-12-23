@@ -62,6 +62,14 @@ Compare `AWDLAdvertisedChanSeq` with `AWDLPeerChanSeq` and `AWDLListenByChan`. A
 
 **A channel 36 trace.** In a Tahoe 25G229 capture, the phone-to-Mac transfer finished while Wi-Fi was on 36 and AWDL on 44. The infrastructure link went down before the reverse transfer began. Both transfers succeeded, but only the first measured coexistence. The capture did not identify the cause of the disconnect.
 
+### Ranging and Apple Watch unlock
+
+macOS Auto Unlock with Apple Watch requests peer ranging through `IO80211RangingManager` (`RANGING_CAPS`, `RANGING_ENABLE`, `RANGING_AUTHENTICATE`, `RANGING_START`, Event `0x54` and Event `0x55`).
+
+- **Hardware FTM (default when supported).** Firmware images declaring Intel `FTM_CALIBRATED` (such as IWM 9260, AX200/AX201/AX210/AX211 and SC/SC2) take the hardware FTM path automatically when no RSSI simulation boot argument is set. After posting per-peer Event `0x55` records, the driver posts the terminating NULL Event `0x55` expected by `IO80211RangingManager::rangingResult` to finalize the burst and emit Event `0x53`.
+- **Non-FTM cards (default).** BE200 GL/BZ firmware and older adapters without `FTM_CALIBRATED` return `kIOReturnUnsupported` by default and never submit unimplemented LOCATION commands (`0x0800`/`0x0802`) to firmware.
+- **Opt-in RSSI-simulated FTM (`-itlrangingrssi` / `itlrangingrssi=<dBm>`).** Off by default. When enabled alongside `-itlawdl` and working Bluetooth, the interface answers native ranging requests asynchronously without touching firmware FTM commands (following the proximity mapping in [WTLWireless `9558b3b`](https://github.com/watchthelight-labs/WTLWireless/blob/9558b3b/src/native/WTLWirelessNativeReq.cpp)). After a 500 ms settle delay (up to 1.5 s max wait), it checks each requested peer’s latest AWDL Action frame within 5 s against the RSSI threshold (default `-60 dBm`; custom values clamped to `-90..-30 dBm`; `itlrangingrssi=0` forces off). Fresh peers meeting the threshold report 300/500/800/1200 mm; stale, absent or weak peers fail closed with zero valid RTT samples. Check `AirportItlwm-RangingMode` and `AWDLRangingSignal` in IORegistry. Real-hardware Apple Watch unlock remains experimental and pending on-device verification.
+
 ## Country codes
 
 Leave `itlwm_cc` unset for daily use. [Intel describes automatic regulatory selection](https://community.intel.com/t/wifi-6e-6-ghz-support-in-germany/102895/6). On supported firmware a manual request can enter a time-limited OEM test mode. [The driver](../include/HAL/ItlCountryBootArg.hpp) gates the attempt on firmware support and prior use. IWX reads back the effective country after the request.
