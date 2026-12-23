@@ -44,8 +44,8 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 代际 | 型号 | PCI 设备 ID（`8086:xxxx`） | 驱动层 / 固件 |
 | --- | --- | --- | --- |
 | Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · 92 / 86 |
-| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · c107 / c106 / 92 |
-| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC / SC2 · c107 |
+| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107 |
+| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC · FM / WH c107 · GF 100 · SC2 WH c107 |
 | Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 68 |
 | Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx, API 68 |
 | Wi-Fi 6 / 6E | AX201 (HR2), AX211 (GF), AX411 (GF4) | `2729` `7E40` | iwx MA-B0 · API 89 (β) |

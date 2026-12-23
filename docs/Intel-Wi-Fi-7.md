@@ -13,10 +13,10 @@ The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. 
 | Family | PCI IDs | Bundled candidates |
 |---|---|---|
 | GL · BE200 / BE202 | `272B` | GL FM 92, 86 |
-| BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107, c106, 92. BZ GF 92 |
-| SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c107 |
+| BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107, c106, 92. BZ GF 92. BZ HR 100 or 93. BZ WH c107 |
+| SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c107. SC GF 100 |
 
-The [firmware selector](../itlwm/hal_iwx/iwx_be_config.h) also recognizes BZ c103 and c102. The [bundled files](../itlwm/firmware) determine which candidates can actually load. BE201 and SC / SC2 remain experimental.
+The [firmware selector](../itlwm/hal_iwx/iwx_be_config.h) also recognizes BZ c103 and c102. The [bundled files](../itlwm/firmware) determine which candidates can actually load. The PCI ID identifies the platform. The radio type and stepping determine the image. BZ HR 100, BZ WH c107 and the listed SC / SC2 images carry their own PNVM calibration data. BZ HR 93 uses a separate PNVM file. SC GF support is limited to SC A0. BE201 and SC / SC2 remain experimental.
 
 **BE201 case study.** A report from a `7740` system stopped while waiting for the firmware’s ALIVE notification. Replaying the hardware IDs selected BZ FM c107 and the c10x PNVM and exposed the image loader (IML) section. A replay can verify image selection and parsing. The remaining test is a cold boot on BE201 followed by a successful scan and association. For a disabled Wi-Fi switch, compare `AirportItlwm-StartupStage`, `AirportItlwm-BZCoreSource`, IML size and ALIVE before investigating the macOS network list.
 
