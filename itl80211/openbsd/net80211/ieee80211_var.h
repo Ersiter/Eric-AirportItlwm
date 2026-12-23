@@ -782,6 +782,8 @@ struct ieee80211com {
     bool            ic_awdl_sta_link_suspended; /* confirmed firmware state, not the request */
     uint8_t         ic_awdl_peer_social_map; /* TLV 12 of the selected peer, zero if unknown */
     bool            ic_awdl_peer_needs_6; /* directed data, peer visits 6 but not 44 */
+    bool            ic_awdl_peer_has_44; /* includes actual visits in infrastructure entries */
+    bool            ic_awdl_discovery_data; /* selected peer needs a data-capable discovery link */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);

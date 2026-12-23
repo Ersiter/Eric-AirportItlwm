@@ -132,13 +132,13 @@ inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current, u
 // AC and pre-MLD AX must hear a peer's discovery window before committing
 // their only data context to a 5 GHz channel the peer has not visited yet.
 inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t current,
-    uint8_t data, bool auxiliary, bool discovery)
+    uint8_t data, bool auxiliary, bool discovery, bool peerHas44)
 {
     if (!common)
         return 0;
     if (!data)
         return 6;
-    if (!(common & kSocial6) || (data == 149 ? slots[0] : slots[1]))
+    if (!(common & kSocial6) || (data == 149 ? slots[0] : slots[1] || peerHas44))
         return data;
     if (slots[2])
         return 6;

@@ -1532,6 +1532,8 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             ic->ic_awdl_peer_social_map = 0;
             ic->ic_awdl_peer_needs_6 = false;
+            ic->ic_awdl_peer_has_44 = false;
+            ic->ic_awdl_discovery_data = false;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             memset(ic->ic_awdl_local_channel_slots, 0, sizeof(ic->ic_awdl_local_channel_slots));
             if (stopRadio && ic->ic_awdl_stop)
@@ -2843,6 +2845,24 @@ preferredPeerSchedule(uint64_t now) const
     return peerScheduleFresh(peer, now) ? &peer : nullptr;
 }
 
+static bool awdlBonjourGroup(const uint8_t *dst)
+{
+    static const uint8_t group[] = {0x33, 0x33, 0, 0, 0, 0xfb};
+    return IEEE80211_ADDR_EQ(dst, group);
+}
+
+// awdl0 carries Bonjour over IPv6. A query can be the first queued packet,
+// before there is a peer address for a directed MI or a TCP connection.
+static bool awdlBonjourQuery(const uint8_t *frame, size_t len)
+{
+    static const uint8_t mdns[16] = {0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb};
+    if (len < 14 + 40 + 8 + 12 || !awdlBonjourGroup(frame) || frame[12] != 0x86 || frame[13] != 0xdd)
+        return false;
+    const uint8_t *ip = frame + 14, *udp = ip + 40;
+    return ip[6] == 17 && !memcmp(ip + 24, mdns, sizeof(mdns)) &&
+        ((udp[2] << 8) | udp[3]) == 5353 && !(udp[8 + 2] & 0x80);
+}
+
 void AirportItlwmAWDLInterface::
 updatePeerChannels(ieee80211com *ic, uint64_t now) const
 {
@@ -2876,6 +2896,8 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
             slots[2]++;
     };
     ic->ic_awdl_peer_needs_6 = false;
+    ic->ic_awdl_peer_has_44 = peer && memchr(peer->channels, 44, sizeof(peer->channels));
+    ic->ic_awdl_discovery_data = false;
     if (peer) {
         ItlAWDL::peerSocialSlots(peer->channels, slots);
         // A Wi-Fi slot is not a channel preference, but is still a rendezvous.
@@ -2883,8 +2905,22 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
             IEEE80211_ADDR_EQ(&fTxPeer, &peer->mac);
         const bool received = peer->lastDataRxUs && peer->lastDataRxUs <= now &&
             now - peer->lastDataRxUs <= kPeerCacheActiveUs;
-        ic->ic_awdl_peer_needs_6 = slots[2] && !memchr(peer->channels, 44, sizeof(peer->channels)) &&
-            (directed || received) && !(received && peer->lastDataRxChan == 44);
+        const bool onlySix = slots[2] && !ic->ic_awdl_peer_has_44 &&
+            !(received && peer->lastDataRxChan == 44);
+        ic->ic_awdl_peer_needs_6 = onlySix && (directed || received);
+        if (onlySix && !ic->ic_awdl_sta_link_suspended && ic->ic_awdl_listener_chan != 149) {
+            // A cached TX destination alone must not tear down a working 44 link.
+            bool need = (received && peer->lastDataRxChan == 6) ||
+                ((peer->airDropRoles & (kAirDropLocal | kAirDropRemote)) &&
+                 !(peer->airDropRoles & (kAirDropIdle | kAirDropData)));
+            for (unsigned i = 0; !need && fDataPlane && i < fDataPlane->txCount(); ++i) {
+                size_t len;
+                uint64_t due;
+                const auto *frame = fDataPlane->txFrameAt(i, len, due);
+                need = frame && (IEEE80211_ADDR_EQ(frame, &peer->mac) || awdlBonjourQuery(frame, len));
+            }
+            ic->ic_awdl_discovery_data = need;
+        }
     } else {
         count(slots, observedPeerChannel(now));
     }
@@ -3229,7 +3265,7 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     // Announce the 5 GHz target during discovery, keeping slot 8 on channel 6.
     // The peer decides whether and when to add the target to its sequence.
     if (ic && ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan) {
-        if (idx == 8)
+        if (idx == 8 || (idx == 0 && ic->ic_awdl_discovery_data))
             ch = 6;
         else if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
             ch = 0;

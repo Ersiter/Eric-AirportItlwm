@@ -789,9 +789,16 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
     if (!data)
         return (common & ItlAWDL::kSocial6) ? 6 : 0;
 
-    // MLD keeps AUX discovery on 6 while the standing link advertises 44.
-    // A phone can wait for that advertisement before adding its first 44 slot.
-    // Do not tear down 44 when its idle sequence drops the slot again.
+    // AUX on 6 carries management only. With no shared data slot, use a
+    // real IBSS for Bonjour and the first directed exchange, still offering 44.
+    // A peer naming 44 again clears discovery_data, even for an infra entry.
+    if (sc->sc_use_mld_api && data == 44 && !(local & ItlAWDL::kSocial149) &&
+        (common & ItlAWDL::kSocial6) && ic.ic_awdl_discovery_data &&
+        (sc->sc_listener_chan != 44 || (!sc->sc_awdl_ba_pending &&
+         !sc->sc_awdl_ba_reply_pending && !iwx_awdl_recent_data(sc, iwx_uptime_us()))))
+        return 6;
+
+    // Without a new exchange, keep offering 44 across idle plan changes.
     if (data == 44 && !(local & ItlAWDL::kSocial149) && (common & ItlAWDL::kSocial6) &&
         !ic.ic_awdl_peer_cycle_tu && !slots[1] &&
         (sc->sc_listener_chan != data || !iwx_awdl_recent_data(sc, iwx_uptime_us())))
@@ -5051,11 +5058,12 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
     if (dataTarget)
         *dataTarget = data;
     // Pre-MLD AUX cannot carry directed data on 6.
-    const bool offer44 = aux6 && !ic->ic_awdl_peer_needs_6 && ic->ic_awdl_peer_cycle_tu &&
+    const bool offer44 = aux6 && !ic->ic_awdl_peer_needs_6 && !ic->ic_awdl_discovery_data &&
+        ic->ic_awdl_peer_cycle_tu &&
         slots[0] && slots[2] && (ic->ic_awdl_peer_social_map & ItlAWDL::kSocial44) &&
         (common & ItlAWDL::kSocial44) && !(common & ItlAWDL::kSocial149);
     const uint8_t selected = offer44 ? data :
-        ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6);
+        ItlAWDL::legacyListener(common, slots, current, data, aux6, !aux6, ic->ic_awdl_peer_has_44);
     for (unsigned i = 0; i < nitems(kOrder); i++)
         if (selected == kOrder[i])
             why[i] |= 0x80;
