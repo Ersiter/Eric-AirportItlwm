@@ -3858,6 +3858,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         memcpy(&desc->tbs[i + 2].addr, &paddr, sizeof(paddr));
     }
 
+    if (sc->sc_timing.active && tx_frame[0] == IEEE80211_FC0_SUBTYPE_ACTION)
+        sc->sc_timing.record(tx_frame, len, true, ic->ic_awdl_addr, sc->sc_generation, iwx_uptime_us());
     iwx_tx_update_byte_tbl(sc, ring, idx, len, num_tbs);
     ring->cur = (ring->cur + 1) % getTxQueueSize();
     IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, ring->qid << 16 | ring->cur);

@@ -561,6 +561,9 @@ public:
     int abortFtm(uint64_t, ItlFtm::End);
     static void iwx_ftm_timeout(void *);
     void iwx_ftm_response(struct iwx_softc *, struct iwx_rx_packet *);
+    void observeTiming(const uint8_t *peer) override;
+    static void iwx_timing_timeout(void *);
+    void iwx_timing_notification(struct iwx_softc *, struct iwx_rx_packet *);
     int iwx_sap_setup(struct iwx_softc *);
     int iwx_sap_setup_legacy(struct iwx_softc *);
     int iwx_sap_teardown(struct iwx_softc *);

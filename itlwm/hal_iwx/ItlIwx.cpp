@@ -407,6 +407,9 @@ detach(IOPCIDevice *device)
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     timeout_del(&sc->sc_ftm_timer);
     timeout_free(&sc->sc_ftm_timer);
+    timeout_del(&sc->sc_timing_timer);
+    timeout_free(&sc->sc_timing_timer);
+    sc->sc_timing = {};
     timeout_del(&sc->sc_mld_tpt_timer);
     timeout_free(&sc->sc_mld_tpt_timer);
 #ifdef AIRPORT_VTD
@@ -5234,6 +5237,12 @@ iwx_stop_device(struct iwx_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     int qid, err;
 
+    if (sc->sc_timing.active || sc->sc_timing.configuring) {
+        timeout_del(&sc->sc_timing_timer);
+        sc->sc_timing = {};
+        sc->sc_pcitag->setProperty("AirportItlwm-Timing", "reset");
+        sc->sc_pcitag->removeProperty("AirportItlwm-TimingSample");
+    }
     iwx_disable_interrupts(sc);
     sc->sc_flags &= ~IWX_FLAG_USE_ICT;
 
@@ -8782,6 +8791,14 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         mbuf_adj(m, 2);
     }
     
+    if (sc->sc_timing.active && !sapFrame) {
+        const auto *frame = static_cast<const uint8_t *>(mbuf_data(m));
+        if (frame[0] == IEEE80211_FC0_SUBTYPE_ACTION) {
+            const auto *local = awdlUc ? ic->ic_awdl_addr : ic->ic_myaddr;
+            sc->sc_timing.record(frame, mbuf_len(m), false, local, sc->sc_generation, iwx_uptime_us());
+        }
+    }
+
     memset(&rxi, 0, sizeof(rxi));
     
     /*
@@ -11304,6 +11321,17 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
             start = le64toh(start);
             if ((start >> 32) != ((start + le16toh(desc->tbs[tb].tb_len)) >> 32))
                 trace->cross4g |= 1 << tb;
+        }
+    }
+    if (sc->sc_timing.active && type == IEEE80211_FC0_TYPE_MGT &&
+        subtype == IEEE80211_FC0_SUBTYPE_ACTION && totlen >= 38) {
+        // The MAC header was trimmed from the mbuf after copying it into the command.
+        uint8_t frame[44];
+        const size_t n = MIN(sizeof(frame), totlen);
+        if (hdrlen == sizeof(ieee80211_frame) &&
+            !mbuf_copydata(m, 0, n - hdrlen, frame + hdrlen)) {
+            memcpy(frame, cmd->data + cmd_size, hdrlen);
+            sc->sc_timing.record(frame, n, true, ic->ic_myaddr, sc->sc_generation, iwx_uptime_us());
         }
     }
     /* Kick TX ring. */
@@ -18591,6 +18619,11 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             case IWX_WIDE_ID(IWX_SYSTEM_GROUP, IWX_INIT_EXTENDED_CFG_CMD):
                 break;
                 
+            case IwxTiming::Receive:
+            case IwxTiming::Confirm:
+                if ((qid & 0x80) && sc->sc_timing.active)
+                    iwx_timing_notification(sc, pkt);
+                break;
             case IWX_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeResponse):
                 iwx_ftm_response(sc, pkt);
                 break;
@@ -21146,6 +21179,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         "iwx_mld_active_link_task");
     task_set(&sc->mld_tpt_task, iwx_mld_tpt_task, sc, "iwx_mld_tpt_task");
     timeout_set(&sc->sc_ftm_timer, iwx_ftm_timeout, sc);
+    timeout_set(&sc->sc_timing_timer, iwx_timing_timeout, sc);
     timeout_set(&sc->sc_mld_tpt_timer, iwx_mld_tpt_timer, sc);
     task_set(&sc->sc_scan_task, iwx_scan_task, sc, "iwx_scan_task");
     task_set(&sc->sc_scan_abort_task, iwx_scan_abort_task, sc, "iwx_scan_abort_task");
@@ -21422,6 +21456,115 @@ iwx_activate(struct iwx_softc *sc, int act)
             break;
     }
     return 0;
+}
+
+void ItlIwx::observeTiming(const uint8_t *peer)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
+            static_cast<ItlIwx *>(owner)->observeTiming(static_cast<const uint8_t *>(arg));
+            return kIOReturnSuccess;
+        }, const_cast<uint8_t *>(peer));
+        return;
+    }
+    auto *sc = &com;
+    auto &session = sc->sc_timing;
+    if (session.configuring) {
+        if (!peer)
+            session.cancel = true;
+        return;
+    }
+    if (!peer && !session.active)
+        return;
+    if (!(sc->sc_ic.ic_if.if_flags & IFF_RUNNING) ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+        if (session.active) {
+            timeout_del(&sc->sc_timing_timer);
+            session = {};
+            sc->sc_pcitag->setProperty("AirportItlwm-Timing", "radio down");
+            sc->sc_pcitag->removeProperty("AirportItlwm-TimingSample");
+        }
+        return;
+    }
+
+    IwxTiming::Command cmd = {};
+    if (peer) {
+        if (!iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TIME_SYNC_BOTH_FTM_TM) ||
+            iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_FTM_CALIBRATED) ||
+            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IwxTiming::Config) != 1)
+            return;
+        // Earlier images omit the legacy notification versions from the TLV.
+        for (uint8_t id = IwxTiming::Receive; id <= IwxTiming::Confirm; ++id) {
+            const auto ver = iwx_lookup_notif_ver(sc, IWX_LEGACY_GROUP, id);
+            if (ver != 1 && ver != IWX_FW_CMD_VER_UNKNOWN)
+                return;
+        }
+        // A second request cannot take over the firmware's only timing slot.
+        if (session.active)
+            return;
+        cmd.protocols[0] = 3; // TM and FTM
+        memcpy(cmd.peer, peer, 6);
+        sc->sc_pcitag->removeProperty("AirportItlwm-TimingSample");
+    } else {
+        timeout_del(&sc->sc_timing_timer);
+        memcpy(cmd.peer, session.peer, 6);
+    }
+
+    const int generation = sc->sc_generation;
+    session.active = false;
+    session.configuring = true;
+    const int error = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IwxTiming::Config),
+        0, sizeof(cmd), &cmd);
+    // commandSleep drops the gate. A reset invalidates the command and the peer.
+    if (generation != sc->sc_generation || !session.configuring)
+        return;
+    const bool cancel = session.cancel;
+    const auto frames = session.frames, matched = session.matched;
+    session = {};
+    if (!peer || error) {
+        char status[104];
+        snprintf(status, sizeof(status), "%s error=%d frames=%u matched=%u",
+                 peer ? "enable" : "disable", error, frames, matched);
+        sc->sc_pcitag->setProperty("AirportItlwm-Timing", status);
+        return;
+    }
+
+    memcpy(session.peer, cmd.peer, 6);
+    session.generation = generation;
+    session.deadline = iwx_uptime_us() + IwxTiming::WindowMs * 1000ULL;
+    session.active = true;
+    if (cancel || !timeout_add_msec(&sc->sc_timing_timer, IwxTiming::WindowMs)) {
+        observeTiming(nullptr);
+        return;
+    }
+    sc->sc_pcitag->setProperty("AirportItlwm-Timing", "observing");
+}
+
+void ItlIwx::iwx_timing_timeout(void *arg)
+{
+    auto *sc = static_cast<iwx_softc *>(arg);
+    auto *that = container_of(sc, ItlIwx, com);
+    that->getMainCommandGate()->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+        auto *driver = static_cast<ItlIwx *>(owner);
+        const auto &s = driver->com.sc_timing;
+        if (s.active && iwx_uptime_us() >= s.deadline)
+            driver->observeTiming(nullptr);
+        return kIOReturnSuccess;
+    });
+}
+
+void ItlIwx::iwx_timing_notification(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
+{
+    IwxTiming::Sample sample;
+    auto &session = sc->sc_timing;
+    if (!session.consume(pkt->data, iwx_rx_packet_payload_len(pkt),
+                         pkt->hdr.cmd == IwxTiming::Confirm, sc->sc_generation, iwx_uptime_us(), sample))
+        return;
+    char status[176];
+    snprintf(status, sizeof(status), "gen=%u %s %s ticks10ns=%llu,%llu maxError10ns=%u,%u matched=%u",
+             sc->sc_generation, sample.ftm ? "FTM" : "TM", sample.tx ? "TX-T1/T4" : "RX-T2/T3",
+             sample.first, sample.second, sample.firstError, sample.secondError, session.matched);
+    sc->sc_pcitag->setProperty("AirportItlwm-TimingSample", status);
 }
 
 ItlFtm::Capabilities ItlIwx::ftmCapabilities()

@@ -716,6 +716,7 @@ struct iwx_awdl_key {
 
 #include "iwx_be_config.h"
 #include <HAL/ItlFtm.hpp>
+#include "IwxTiming.hpp"
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -1323,6 +1324,8 @@ struct iwx_softc {
 	int			sc_txtap_len;
 #endif
 	struct iwx_tx_pool_slot *sc_tx_pool;
+    IwxTiming::Session sc_timing;
+    CTimeout *sc_timing_timer;
 };
 
 inline bool iwx_awdl_listener_is_up(const struct iwx_softc *sc)

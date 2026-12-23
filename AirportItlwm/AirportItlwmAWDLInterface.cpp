@@ -1436,6 +1436,22 @@ isSyncMaster() const
     return !memcmp(&fSyncMaster, &zero, sizeof(zero)) || !memcmp(&fSyncMaster, &fMac, sizeof(fMac));
 }
 
+bool AirportItlwmAWDLInterface::
+recentTimingPeer(uint8_t (&peer)[6]) const
+{
+    if (!fAWRunning || isSyncMaster() || (fSyncMaster.octet[0] & 1))
+        return false;
+    const uint64_t now = hostUs();
+    for (const auto &e : fRxGap) {
+        if (e.dbm && e.channel && now - e.lastUs <= 5000000 &&
+            !memcmp(e.mac, fSyncMaster.octet, 6)) {
+            memcpy(peer, e.mac, 6);
+            return true;
+        }
+    }
+    return false;
+}
+
 void AirportItlwmAWDLInterface::
 startAWTimeline()
 {
@@ -1553,6 +1569,8 @@ stopAWTimeline(bool stopRadio)
     closeAW();
     AWDL_LOG("starts %llu syncs %llu", fAWStarts, fSyncUpdates);
     publishSyncState();
+    if (fController)
+        fController->fHalService->observeTiming(nullptr);
 }
 
 void AirportItlwmAWDLInterface::
@@ -1571,6 +1589,7 @@ teardownAW()
     fListenAlignedActive = false;
     fListenAlignedAtUs = 0;
     if (wasRunning && fController) {
+        fController->fHalService->observeTiming(nullptr);
         ieee80211com *ic = fController->fHalService->get80211Controller();
         ic->ic_awdl_airdrop_active = false;
         if (ic->ic_awdl_stop)

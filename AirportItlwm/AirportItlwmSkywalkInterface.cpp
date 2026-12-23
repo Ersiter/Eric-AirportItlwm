@@ -1569,6 +1569,8 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (operation == RangingOperation::Stop) {
         fRanging.stopping = true;
         fRanging.enabled = false;
+        if (fHalService)
+            fHalService->observeTiming(nullptr);
         const auto cookie = fRanging.cookie;
         ItlRangingApple::Start discarded;
         if (fRanging.complete(cookie, discarded) && fHalService) {
@@ -1582,8 +1584,25 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (fRanging.stopping || !fHalService || !instance)
         return kIOReturnNotReady;
     const auto caps = fHalService->ftmCapabilities();
-    if (!ItlFtm::supported(caps) && operation != RangingOperation::SetStart)
+    if (!ItlFtm::supported(caps) && operation != RangingOperation::SetStart) {
+        // ENABLE has no peer address. Observe only a recently heard sync master.
+        // This does not make the radio rangeable or authenticate a peer.
+        if (operation == RangingOperation::SetEnable) {
+            bool enabled;
+            if (const int error = decodeEnable(bytes, EnableHeaderSize, enabled))
+                return rangingIOReturn(error);
+            if (!enabled)
+                fHalService->observeTiming(nullptr);
+#ifdef ITL_AWDL_TARGET
+            else {
+                uint8_t peer[6];
+                if (instance->fAWDLIf && instance->fAWDLIf->recentTimingPeer(peer))
+                    fHalService->observeTiming(peer);
+            }
+#endif
+        }
         return kIOReturnUnsupported;
+    }
     auto *ic = fHalService->get80211Controller();
     if (!ic)
         return kIOReturnNotReady;
@@ -1675,8 +1694,10 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
         }
     }
 #endif
-    if (!ItlFtm::supported(caps))
+    if (!ItlFtm::supported(caps)) {
+        fHalService->observeTiming(start.enabled && start.count == 1 ? start.peers[0].mac : nullptr);
         return kIOReturnUnsupported;
+    }
     if (!start.enabled) {
         if (!fRanging.matchesStop(start))
             return kIOReturnSuccess;

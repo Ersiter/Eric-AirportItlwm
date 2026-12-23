@@ -68,6 +68,7 @@ public:
     int rangingKeyStatus(const uint8_t *address, const uint8_t *material, uint16_t length) const;
     void clearRangingKeys();
     int8_t publishRangingSignal(const uint8_t *address, uint8_t channel);
+    bool recentTimingPeer(uint8_t (&peer)[6]) const;
 
     // IO80211VirtualInterface
     bool init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char const *prefix) override;
