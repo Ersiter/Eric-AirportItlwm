@@ -19382,7 +19382,7 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 const struct iwl_cfg_trans_params iwl_qu_trans_cfg = {
     .device_family = IWX_DEVICE_FAMILY_22000,
     .integrated = 1,
-    .xtal_latency = 5000,
+    .xtal_latency = 500,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_200,
 };
 
@@ -19409,6 +19409,11 @@ const struct iwl_cfg_trans_params iwl_snj_trans_cfg = {
     .device_family = IWX_DEVICE_FAMILY_AX210,
 };
 
+const struct iwl_cfg_trans_params iwl_ty_trans_cfg = {
+    .device_family = IWX_DEVICE_FAMILY_AX210,
+    .xtal_latency = 500,
+};
+
 const struct iwl_cfg_trans_params iwl_so_trans_cfg = {
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .integrated = 1,
@@ -19419,6 +19424,7 @@ const struct iwl_cfg_trans_params iwl_so_trans_cfg = {
 const struct iwl_cfg_trans_params iwl_so_long_latency_trans_cfg = {
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .integrated = 1,
+    .low_latency_xtal = true,
     .xtal_latency = 12000,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_2500,
 };
@@ -19645,8 +19651,8 @@ static const struct pci_matchid iwx_devices[] = {
 
     {IWL_PCI_DEVICE(0x2723, PCI_ANY_ID, iwl_ax200_trans_cfg)},
     
-    /* So devices */
-    {IWL_PCI_DEVICE(0x2725, PCI_ANY_ID, iwl_so_trans_cfg)},
+    /* Ty and So devices */
+    {IWL_PCI_DEVICE(0x2725, PCI_ANY_ID, iwl_ty_trans_cfg)},
     {IWL_PCI_DEVICE(0x2726, PCI_ANY_ID, iwl_snj_trans_cfg)},
     {IWL_PCI_DEVICE(0x7A70, PCI_ANY_ID, iwl_so_long_latency_trans_cfg)},
     {IWL_PCI_DEVICE(0x7AF0, PCI_ANY_ID, iwl_so_trans_cfg)},
@@ -20104,19 +20110,8 @@ static const struct iwl_dev_info iwl_dev_info_table[] = {
     IWL_DEV_INFO(0x06f0, 0x1551, iwl9560_quz_a0_jf_b0_cfg, iwl9560_killer_1550s_160_name),
     IWL_DEV_INFO(0x06f0, 0x1552, iwl9560_quz_a0_jf_b0_cfg, iwl9560_killer_1550i_160_name),
 
-    /* So with HR */
-    IWL_DEV_INFO(0x2725, 0x0090, iwlax211_2ax_cfg_so_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x0020, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x2020, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x0024, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x0310, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x0510, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x0A10, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0xE020, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0xE024, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x4020, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x6020, iwlax210_2ax_cfg_ty_gf_a0, NULL),
-    IWL_DEV_INFO(0x2725, 0x6024, iwlax210_2ax_cfg_ty_gf_a0, NULL),
+    /* Discrete AX210 uses Ty/GF regardless of the OEM subsystem. */
+    IWL_DEV_INFO(0x2725, IWL_CFG_ANY, iwlax210_2ax_cfg_ty_gf_a0, NULL),
     IWL_DEV_INFO(0x2725, 0x1673, iwlax210_2ax_cfg_ty_gf_a0, iwl_ax210_killer_1675w_name),
     IWL_DEV_INFO(0x2725, 0x1674, iwlax210_2ax_cfg_ty_gf_a0, iwl_ax210_killer_1675x_name),
     IWL_DEV_INFO(0x7A70, 0x0090, iwlax211_2ax_cfg_so_gf_a0_long, NULL),
@@ -20133,7 +20128,6 @@ static const struct iwl_dev_info iwl_dev_info_table[] = {
     IWL_DEV_INFO(0x7AF0, 0x0A10, iwlax211_2ax_cfg_so_gf_a0, NULL),
     
     /* SnJ with HR */
-    IWL_DEV_INFO(0x2725, 0x00B0, iwlax411_2ax_cfg_sosnj_gf4_a0, NULL),
     IWL_DEV_INFO(0x2726, 0x0090, iwlax211_cfg_snj_gf_a0, NULL),
     IWL_DEV_INFO(0x2726, 0x0098, iwlax211_cfg_snj_gf_a0, NULL),
     IWL_DEV_INFO(0x2726, 0x00B0, iwlax411_2ax_cfg_sosnj_gf4_a0, NULL),
@@ -20968,7 +20962,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
      * here.  But if we detect that the MAC type is actually SnJ,
      * we should switch to it here to avoid problems later.
      */
-    if (CSR_HW_REV_TYPE(sc->sc_hw_rev) == IWL_CFG_MAC_TYPE_SNJ)
+    // Ty and SnJ share MAC type 0x42. Keep Ty on its discrete transport.
+    if (sc->sc_cfg_params != &iwl_ty_trans_cfg &&
+        CSR_HW_REV_TYPE(sc->sc_hw_rev) == IWL_CFG_MAC_TYPE_SNJ)
         sc->sc_cfg_params = &iwl_so_trans_cfg;
     
     /*
