@@ -2917,6 +2917,17 @@ iwx_free_pnvm_dma(struct iwx_softc *sc)
 //    XYLog("onLoadFW wakeupOn");
 //}
 
+static bool iwx_is_ma(const struct iwx_softc *sc)
+{
+    return CSR_HW_REV_TYPE(sc->sc_hw_rev) == IWL_CFG_MAC_TYPE_MA;
+}
+
+// MA uses the AX210 transport, but its B-step firmware assigns queues through MLD.
+static bool iwx_requires_mld(const struct iwx_softc *sc)
+{
+    return sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ || iwx_is_ma(sc);
+}
+
 int ItlIwx::
 iwx_read_firmware(struct iwx_softc *sc)
 {
@@ -3462,6 +3473,10 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     }
     
 parse_out:
+    if (!err && iwx_is_ma(sc) && (sc->sc_fw_api != 89 ||
+        !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) ||
+        iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) != 17))
+        err = ENOTSUP;
     // Reject an incomplete candidate before it becomes the cached boot image.
     if (!err && (!fw->fw_sects[IWX_UCODE_TYPE_REGULAR].fw_count ||
         (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && !sc->sc_iml_len)))
@@ -4346,8 +4361,7 @@ iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
     bus_size_t size;
     int i, err;
 
-    /* BZ uses firmware-assigned queues for every station, including management. */
-    const int lastFixedQueue = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+    const int lastFixedQueue = iwx_requires_mld(sc) ?
         IWX_DQA_CMD_QUEUE : IWX_QID_MGMT;
     if (qid > lastFixedQueue) {
         ring->qid = IWX_INVALID_QUEUE;
@@ -7376,10 +7390,12 @@ iwx_load_firmware(struct iwx_softc *sc)
         XYLog("%s: could not load firmware\n", DEVNAME(sc));
     }
     
-    iwx_ctxt_info_free_fw_img(sc);
-    
-    iwx_dma_contig_free(&sc->iml_dma);
-    
+    // MA may still read boot DMA until the PNVM handshake completes.
+    if (err || !iwx_is_ma(sc)) {
+        iwx_ctxt_info_free_fw_img(sc);
+        iwx_dma_contig_free(&sc->iml_dma);
+    }
+
     if (err)
         return err;
     
@@ -7480,12 +7496,19 @@ iwx_load_ucode_wait_alive(struct iwx_softc *sc)
         return err;
     
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "start-firmware");
+    const int generation = sc->sc_generation;
     err = iwx_start_fw(sc);
     if (err)
         return err;
     
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "load-pnvm");
     err = iwx_load_pnvm(sc);
+    if (iwx_is_ma(sc)) {
+        if (generation != sc->sc_generation)
+            return err ? err : ENXIO;
+        iwx_ctxt_info_free_fw_img(sc);
+        iwx_dma_contig_free(&sc->iml_dma);
+    }
     if (err)
         return err;
     
@@ -7522,7 +7545,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     if (sc->sc_tx_with_siso_diversity)
         init_cfg.init_flags |= htole32(IWX_INIT_PHY);
 
-    sc->sc_use_mld_api = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+    sc->sc_use_mld_api = iwx_requires_mld(sc) &&
         iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
     sc->first_data_qid = IWX_INVALID_QUEUE;
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
@@ -7540,8 +7563,8 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
 #ifdef AIRPORT_VTD
     sc->sc_ic.ic_authorize_sta = sc->sc_use_mld_api ? iwx_mld_authorize_sta : NULL;
 #endif
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ && !sc->sc_use_mld_api) {
-        XYLog("BE200 firmware does not advertise the required MLD API\n");
+    if (iwx_requires_mld(sc) && !sc->sc_use_mld_api) {
+        XYLogE("Device firmware does not advertise the required MLD API\n");
         return ENOTSUP;
     }
 
@@ -19549,36 +19572,21 @@ const struct iwl_cfg iwl_cfg_snj_a0_jf_b0 = {
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
-const struct iwl_cfg iwl_cfg_ma_a0_hr_b0 = {
-    .fwname = "iwlwifi-ma-a0-hr-b0-63.ucode",
+const struct iwl_cfg iwl_cfg_ma_b0_hr_b0 = {
+    .fwname = "iwlwifi-ma-b0-hr-b0-89.ucode",
+    .device_family = IWX_DEVICE_FAMILY_AX210,
+    .num_rbds = IWL_NUM_RBDS_AX210_HE,
+};
+
+const struct iwl_cfg iwl_cfg_ma_b0_gf_a0 = {
+    .fwname = "iwlwifi-ma-b0-gf-a0-89.ucode",
     .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
-const struct iwl_cfg iwl_cfg_ma_a0_gf_a0 = {
-    .fwname = "iwlwifi-ma-a0-gf-a0-63.ucode",
-    .uhb_supported = 1,
-    .device_family = IWX_DEVICE_FAMILY_AX210,
-    .num_rbds = IWL_NUM_RBDS_AX210_HE,
-};
-
-const struct iwl_cfg iwl_cfg_ma_a0_gf4_a0 = {
-    .fwname = "iwlwifi-ma-a0-gf4-a0-63.ucode",
-    .uhb_supported = 1,
-    .device_family = IWX_DEVICE_FAMILY_AX210,
-    .num_rbds = IWL_NUM_RBDS_AX210_HE,
-};
-
-const struct iwl_cfg iwl_cfg_ma_a0_mr_a0 = {
-    .fwname = "iwlwifi-ma-a0-mr-a0-63.ucode",
-    .uhb_supported = 1,
-    .device_family = IWX_DEVICE_FAMILY_AX210,
-    .num_rbds = IWL_NUM_RBDS_AX210_HE,
-};
-
-const struct iwl_cfg iwl_cfg_ma_a0_fm_a0 = {
-    .fwname = "iwlwifi-ma-a0-fm-a0-63.ucode",
+const struct iwl_cfg iwl_cfg_ma_b0_gf4_a0 = {
+    .fwname = "iwlwifi-ma-b0-gf4-a0-89.ucode",
     .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -19709,7 +19717,6 @@ const char iwl_ax201_name[] = "Intel(R) Wi-Fi 6 AX201 160MHz";
 const char iwl_ax203_name[] = "Intel(R) Wi-Fi 6 AX203";
 const char iwl_ax211_name[] = "Intel(R) Wi-Fi 6E AX211 160MHz";
 const char iwl_ax221_name[] = "Intel(R) Wi-Fi 6E AX221 160MHz";
-const char iwl_ax231_name[] = "Intel(R) Wi-Fi 6E AX231 160MHz";
 const char iwl_ax411_name[] = "Intel(R) Wi-Fi 6E AX411 160MHz";
 const char iwl_bz_name[] = "Intel(R) TBD Bz device";
 
@@ -20156,8 +20163,6 @@ static const struct iwl_dev_info iwl_dev_info_table[] = {
     IWL_DEV_INFO(0x7F70, 0x1672, iwlax211_2ax_cfg_so_gf_a0, iwl_ax211_killer_1675i_name),
 
     /* MA with GF2 */
-    IWL_DEV_INFO(0x7E40, 0x1671, iwl_cfg_ma_a0_gf_a0, iwl_ax211_killer_1675s_name),
-    IWL_DEV_INFO(0x7E40, 0x1672, iwl_cfg_ma_a0_gf_a0, iwl_ax211_killer_1675i_name),
 
     /* Qu with Jf */
     /* Qu B step */
@@ -20428,30 +20433,21 @@ static const struct iwl_dev_info iwl_dev_info_table[] = {
     
     /* Ma */
     _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
-                  IWL_CFG_MAC_TYPE_MA, IWL_CFG_ANY,
+                  IWL_CFG_MAC_TYPE_MA, IWX_SILICON_B_STEP,
                   IWL_CFG_RF_TYPE_HR2, IWL_CFG_ANY,
                   IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_NO_CDB,
-                  iwl_cfg_ma_a0_hr_b0, iwl_ax201_name),
+                  iwl_cfg_ma_b0_hr_b0, iwl_ax201_name),
     _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
-                  IWL_CFG_MAC_TYPE_MA, IWL_CFG_ANY,
+                  IWL_CFG_MAC_TYPE_MA, IWX_SILICON_B_STEP,
                   IWL_CFG_RF_TYPE_GF, IWL_CFG_ANY,
                   IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_NO_CDB,
-                  iwl_cfg_ma_a0_gf_a0, iwl_ax211_name),
+                  iwl_cfg_ma_b0_gf_a0, iwl_ax211_name),
     _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
-                  IWL_CFG_MAC_TYPE_MA, IWL_CFG_ANY,
+                  IWL_CFG_MAC_TYPE_MA, IWX_SILICON_B_STEP,
                   IWL_CFG_RF_TYPE_GF, IWL_CFG_ANY,
                   IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_CDB,
-                  iwl_cfg_ma_a0_gf4_a0, iwl_ax211_name),
-    _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
-                  IWL_CFG_MAC_TYPE_MA, IWL_CFG_ANY,
-                  IWL_CFG_RF_TYPE_MR, IWL_CFG_ANY,
-                  IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_NO_CDB,
-                  iwl_cfg_ma_a0_mr_a0, iwl_ax221_name),
-    _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
-                  IWL_CFG_MAC_TYPE_MA, IWL_CFG_ANY,
-                  IWL_CFG_RF_TYPE_FM, IWL_CFG_ANY,
-                  IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_NO_CDB,
-                  iwl_cfg_ma_a0_fm_a0, iwl_ax231_name),
+                  iwl_cfg_ma_b0_gf4_a0, iwl_ax211_name),
+
     _IWL_DEV_INFO(IWL_CFG_ANY, IWL_CFG_ANY,
                   IWL_CFG_MAC_TYPE_SNJ, IWL_CFG_ANY,
                   IWL_CFG_RF_TYPE_MR, IWL_CFG_ANY,
@@ -20880,6 +20876,10 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         XYLogE("%s: Why??? unknown adapter type\n", DEVNAME(sc));
         return false;
     }
+    if ((sc->sc_cfg_params == &iwl_ma_trans_cfg) != iwx_is_ma(sc)) {
+        XYLogE("MA PCI/MAC mismatch: device=%04x HW_REV=0x%x\n", device, sc->sc_hw_rev);
+        return false;
+    }
     sc->sc_device_family = sc->sc_cfg_params->device_family;
 #ifdef AIRPORT_WCL
     sc->sc_be.family = IwxBE::pciFamily(device);
@@ -20903,8 +20903,8 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         }
     }
 #endif
-    sc->sc_eht_supported = 1;
-    sc->sc_uhb_320_supported = 1;
+    sc->sc_eht_supported = !iwx_is_ma(sc);
+    sc->sc_uhb_320_supported = !iwx_is_ma(sc);
 #ifdef AIRPORT_WCL
     /*
      * Upstream rf-wh.c: AX221 (0x0514/0x4514) is WH without EHT; BE213 and
@@ -21002,6 +21002,8 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         return false;
     }
     sc->sc_fwname = sc->sc_cfg->fwname;
+    if (iwx_is_ma(sc))
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareName", sc->sc_fwname);
     if (sc->sc_be.family == IwxBE::GL) {
         int gl_api = 0;
         PE_parse_boot_argn("itlwm_gl_api", &gl_api, sizeof(gl_api));
