@@ -1588,8 +1588,9 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     if (!ic)
         return kIOReturnNotReady;
     const auto *home = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ? ic->ic_bss->ni_chan : nullptr;
-    const uint8_t homeChannel = home && home != IEEE80211_CHAN_ANYC ?
+    const uint8_t homeIndex = home && home != IEEE80211_CHAN_ANYC ?
         ieee80211_chan2ieee(ic, home) : 0;
+    const bool home6 = homeIndex && IEEE80211_IS_CHAN_6GHZ(home);
     const auto cancelActive = [&]() -> IOReturn {
         const auto cookie = fRanging.cookie;
         const int error = fHalService->cancelFtm(cookie);
@@ -1602,13 +1603,14 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     };
     switch (operation) {
         case RangingOperation::Caps: {
-            const uint8_t channel = ic->ic_awdl_listen_chan ? ic->ic_awdl_listen_chan : homeChannel;
-            const bool validChannel = channel && isset(ic->ic_chan_active, channel) &&
-                !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[channel]);
+            const uint8_t index = ic->ic_awdl_listen_chan ? ic->ic_awdl_listen_chan : homeIndex;
+            const auto *channel = &ic->ic_channels[index];
+            const bool validChannel = index && isset(ic->ic_chan_active, index) &&
+                (!IEEE80211_IS_CHAN_6GHZ(channel) || (index == homeIndex && caps.requestVersion >= 13));
             const uint32_t flags = validChannel ?
-                ieeeChanFlag2apple(ic->ic_channels[channel].ic_flags, IEEE80211_CHAN_WIDTH_20) : 0;
+                ieeeChanFlag2apple(channel->ic_flags, IEEE80211_CHAN_WIDTH_20) : 0;
             uint8_t result[CapsSize];
-            capabilities(caps, validChannel ? channel : 0, flags, result);
+            capabilities(caps, validChannel ? ieee80211_chan2number(ic, channel) : 0, flags, result);
             memcpy(bytes, result, sizeof(result));
             return kIOReturnSuccess;
         }
@@ -1693,9 +1695,16 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
     for (unsigned i = 0; i < start.count; ++i) {
         const auto &native = start.peers[i];
         auto &peer = request.peers[i];
-        const auto &channel = ic->ic_channels[native.channel];
-        if (!isset(ic->ic_chan_active, native.channel) ||
-            (!IEEE80211_IS_CHAN_2GHZ(&channel) && !IEEE80211_IS_CHAN_5GHZ(&channel)))
+        // Native peer records carry a channel number without a band. Only the
+        // associated BSSID disambiguates an overlapping 6 GHz channel.
+        const bool associated = homeIndex && !memcmp(native.mac, ic->ic_bss->ni_bssid, 6);
+        if (associated && (native.keyLength || native.channel != ieee80211_chan2number(ic, home)))
+            return kIOReturnUnsupported;
+        const uint8_t index = associated ? homeIndex : native.channel;
+        const auto &channel = ic->ic_channels[index];
+        if (!isset(ic->ic_chan_active, index) ||
+            (!IEEE80211_IS_CHAN_2GHZ(&channel) && !IEEE80211_IS_CHAN_5GHZ(&channel) &&
+             !(associated && home6 && caps.requestVersion >= 13)))
             return kIOReturnUnsupported;
 #ifdef ITL_AWDL_TARGET
         if (instance->fAWDLIf) {
@@ -1709,12 +1718,12 @@ IOReturn AirportItlwmSkywalkInterface::rangingCommandGated(RangingOperation oper
 #endif
         memcpy(peer.address, native.mac, sizeof(peer.address));
         peer.channel = native.channel;
-        peer.band = IEEE80211_IS_CHAN_2GHZ(&channel) ? 1 : 0;
+        peer.band = IEEE80211_IS_CHAN_2GHZ(&channel) ? 1 : IEEE80211_IS_CHAN_6GHZ(&channel) ? 2 : 0;
         peer.widthMHz = native.width;
         peer.samples = native.samples ? native.samples : 8;
         if (native.width != 20) {
             const auto width = native.width == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_80;
-            bool fallback20 = !home || native.channel != homeChannel || ic->ic_bss->ni_chw != width;
+            bool fallback20 = index != homeIndex || ic->ic_bss->ni_chw != width;
             if (!fallback20) {
                 const int offset = home->ic_freq - home->ic_center_freq1;
                 const int distance = abs(offset);

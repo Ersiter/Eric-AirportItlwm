@@ -21463,8 +21463,30 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
         return EBUSY;
     if (!request.count || request.count > ItlFtm::MaxPeers)
         return EINVAL;
+    unsigned ap = request.count;
+    if (ic->ic_state == IEEE80211_S_RUN && ic->ic_bss) {
+        for (unsigned i = 0; i < request.count; ++i) {
+            if (!memcmp(request.peers[i].address, ic->ic_bss->ni_bssid, 6)) {
+                ap = i;
+                break;
+            }
+        }
+    }
+    uint8_t staId = IWX_STATION_ID;
+    if (ap < request.count) {
+        // The associated AP shares PMF counters with STA traffic.
+        if (request.peers[ap].protection != ItlFtm::Protection::None) return ENOTSUP;
+        if (!(sc->sc_flags & IWX_FLAG_STA_ACTIVE) || iwx_awdl_window_active(sc) ||
+            sc->sc_awdl_discovery_ready) return EBUSY;
+        if (sc->sc_use_mld_api) {
+            // ic_bss is link slot zero, even when another link is primary.
+            staId = sc->sc_mld_sta_ids[0];
+            if (staId >= 32 || !(sc->sc_mld_active_sta_mask & (1U << staId))) return EBUSY;
+        }
+    }
     const uint8_t channel = request.peers[0].channel;
-    const bool awdl = iwx_awdl_listener_is_up(sc);
+    uint8_t channelIndex = channel;
+    const bool awdl = ap == request.count && iwx_awdl_listener_is_up(sc);
     const bool roc = iwx_awdl_roc_busy(sc);
     const auto caps = ftmCapabilities();
     auto radioRequest = request;
@@ -21493,21 +21515,19 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     } else {
         if (roc || ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN ||
             !ic->ic_bss || !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC ||
-            channel != ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan))
+            channel != ieee80211_chan2number(ic, ic->ic_bss->ni_chan))
             return EBUSY;
+        channelIndex = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
         memcpy(radioRequest.bssid, ic->ic_bss->ni_bssid, 6);
     }
     const auto *source = awdl ? ic->ic_awdl_addr : ic->ic_myaddr;
     if (!request.useRadioSource && memcmp(source, request.source, 6)) return EINVAL;
+    if (!isset(ic->ic_chan_active, channelIndex)) return EBUSY;
+    const auto &chan = ic->ic_channels[channelIndex];
+    const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
     for (unsigned i = 0; i < request.count; ++i) {
-        const auto &peer = request.peers[i];
-        // The associated AP shares PMF counters with STA traffic; it cannot use the off-STA key slot.
-        if (peer.protection != ItlFtm::Protection::None && ic->ic_state == IEEE80211_S_RUN &&
-            ic->ic_bss && !memcmp(peer.address, ic->ic_bss->ni_bssid, 6)) return ENOTSUP;
-        if (peer.channel != channel || !isset(ic->ic_chan_active, channel)) return EBUSY;
-        const auto &chan = ic->ic_channels[channel];
-        const uint8_t band = IEEE80211_IS_CHAN_2GHZ(&chan) ? 1 : IEEE80211_IS_CHAN_6GHZ(&chan) ? 2 : 0;
-        if (peer.band != band) return EINVAL;
+        if (request.peers[i].channel != channel) return EBUSY;
+        if (request.peers[i].band != band) return EINVAL;
     }
     if (request.useRadioSource)
         memcpy(radioRequest.source, source, 6);
@@ -21517,6 +21537,12 @@ int ItlIwx::startFtm(const ItlFtm::Request &request, ItlFtm::Completion completi
     int error = session.begin(radioRequest, caps, sc->sc_generation, now,
         completion, context, command, length);
     if (error) return error;
+    if (ap < request.count) {
+        if (caps.requestVersion == 13)
+            command.v13.ap[ap].sta_id = staId;
+        else if (caps.requestVersion >= 14)
+            command.v14.ap[ap].sta_id = staId;
+    }
     const int generation = sc->sc_generation;
     const uint8_t token = session.token;
     uint32_t status = 0;

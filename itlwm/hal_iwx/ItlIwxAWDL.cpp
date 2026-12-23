@@ -1014,8 +1014,13 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
-    if (sc->sc_ftm.active && sc->sc_ftm.request.peers[0].channel != chan)
-        that->cancelFtm(sc->sc_ftm.request.cookie);
+    if (sc->sc_ftm.active) {
+        const auto &peer = sc->sc_ftm.request.peers[0];
+        const auto *next = &ic->ic_channels[chan];
+        if (peer.channel != ieee80211_chan2number(ic, next) ||
+            (peer.band == IWX_PHY_BAND_6) != !!IEEE80211_IS_CHAN_6GHZ(next))
+            that->cancelFtm(sc->sc_ftm.request.cookie);
+    }
     if (ftmGeneration != sc->sc_generation) return ENXIO;
     int err;
     const bool passive = chan == ic->ic_awdl_passive_chan;
