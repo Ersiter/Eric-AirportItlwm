@@ -843,10 +843,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             }
             offset += (consumed + 3) & ~size_t(3);
         }
-        if (deliveredAWDL) {
+        if (deliveredAWDL)
             fDataRxAmsdu++;
-            publishDataState();
-        }
         mbuf_freem(m);
         return 1;
     }
@@ -914,13 +912,16 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     eh[13] = ethType[1];
     if (awdlIf)
         mbuf_pkthdr_setrcvif(m, awdlIf);
+    // Hardware splits clear the QoS A-MSDU bit. Index 1 identifies one aggregate.
+    if (rxi && rxi->rxi_subframe == 1)
+        ++fDataRxAmsdu;
     fDataRx++;
     fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(m);
     fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
     seedNeighbor(m);
     recordRxIp(m);
     deliver(m, eh);
-    if (fDataRx <= 4 || (fDataRx & 0x1f) == 0)
+    if (fDataRx <= 4)
         publishDataState();
     return 1;
 }
@@ -1196,6 +1197,7 @@ inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi)
     const uint8_t *af = frame + hdr;
     if (len >= hdr + 9 && af[0] == IEEE80211_CATEG_BA &&
         af[1] == IEEE80211_ACTION_ADDBA_REQ) {
+        setProperty("AWDLBaRequestParams", af[3] | (af[4] << 8), 16);
         // A directed ADDBA can be the first frame we hear from this peer.
         if (channel) {
             notePeerChannel(wh->i_addr2, channel);
@@ -1837,6 +1839,7 @@ sampleTxProgress(ieee80211com *ic, uint64_t now)
         unsigned(ic->ic_awdl_peer_needs_6), fDataTxAmsdu, fPeerPhaseJumps, raw149, raw44,
         unsigned(peer && peer->calib.calibrated));
     setProperty(name, sample);
+    publishDataState();
     publishQueues(ic);
 }
 #endif

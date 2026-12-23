@@ -780,6 +780,9 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 rsp[sizeof(*rh) + 2] = body[2];                 /* dialog token */
                 if (accept_ba) {
                     uint16_t bp = (params & 0x003e) | ((ic->ic_awdl_rx_ba ? winsize : 1) << 6);
+                    // Only a real RX BA session can accept the peer's A-MSDU offer.
+                    if (ic->ic_awdl_rx_ba && (ic->ic_caps & IEEE80211_C_AMSDU_IN_AMPDU))
+                        bp |= params & IEEE80211_ADDBA_AMSDU;
                     rsp[sizeof(*rh) + 3] = IEEE80211_STATUS_SUCCESS & 0xff;
                     rsp[sizeof(*rh) + 4] = IEEE80211_STATUS_SUCCESS >> 8;
                     rsp[sizeof(*rh) + 5] = bp & 0xff;
@@ -800,6 +803,7 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                     if (ba_result) {
                         rsp[sizeof(*rh) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
                         rsp[sizeof(*rh) + 4] = IEEE80211_STATUS_REFUSED >> 8;
+                        rsp[sizeof(*rh) + 5] &= ~IEEE80211_ADDBA_AMSDU;
                     }
                 }
                 if (awdl_chan && (*ic->ic_awdl_tx)(ic, awdl_chan, rsp, sizeof(rsp)) == 0)

@@ -2963,6 +2963,7 @@ iwm_awdl_ba_task(void *arg)
         if (err) {
             request.reply[sizeof(struct ieee80211_frame) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
             request.reply[sizeof(struct ieee80211_frame) + 4] = IEEE80211_STATUS_REFUSED >> 8;
+            request.reply[sizeof(struct ieee80211_frame) + 5] &= ~IEEE80211_ADDBA_AMSDU;
         }
         if (iwm_awdl_tx(ic, request.chan, request.reply, sizeof(request.reply)) == 0)
             ic->ic_awdl_ba_resp_sent++;

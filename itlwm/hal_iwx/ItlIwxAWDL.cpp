@@ -2441,6 +2441,7 @@ answer:
     if (err && r.awdl_ba_reply_pending) {
         r.awdl_ba_reply[sizeof(struct ieee80211_frame) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
         r.awdl_ba_reply[sizeof(struct ieee80211_frame) + 4] = IEEE80211_STATUS_REFUSED >> 8;
+        r.awdl_ba_reply[sizeof(struct ieee80211_frame) + 5] &= ~IEEE80211_ADDBA_AMSDU;
     }
 done:
     sc->sc_awdl_peer_busy = 0;
@@ -3301,6 +3302,7 @@ done:
         if (err && (sc->sc_awdl_ba_reply_pending & bit)) {
             r.reply[sizeof(struct ieee80211_frame) + 3] = IEEE80211_STATUS_REFUSED & 0xff;
             r.reply[sizeof(struct ieee80211_frame) + 4] = IEEE80211_STATUS_REFUSED >> 8;
+            r.reply[sizeof(struct ieee80211_frame) + 5] &= ~IEEE80211_ADDBA_AMSDU;
         }
     }
     sc->sc_awdl_peer_busy = 0;
