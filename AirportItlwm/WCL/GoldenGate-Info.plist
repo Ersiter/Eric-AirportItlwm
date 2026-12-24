@@ -18,6 +18,8 @@
 	<string>$(MODULE_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(MODULE_VERSION)</string>
+	<key>AirportItlwmBuild</key>
+	<string>$(AIRPORTITLWM_BUILD)</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>GoldenGateComponents</key>
