@@ -14148,7 +14148,8 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
         cfg_cmd.max_mpdu_len = htole16(amsdu ? 3839 : 0);
     else
         cfg_cmd.max_mpdu_len = htole16(IEEE80211_MAX_LEN);
-    in->in_max_mpdu_len = le16toh(cfg_cmd.max_mpdu_len);
+    if (!awdlPeer)
+        in->in_max_mpdu_len = le16toh(cfg_cmd.max_mpdu_len);
     cfg_cmd.chains = iwx_rs_fw_set_active_chains(iwx_fw_valid_tx_ant(sc));
     cfg_cmd.flags = iwx_rs_fw_get_config_flags(sc, ni);
     if ((ni->ni_flags & IEEE80211_NODE_HE) == 0) {
@@ -14244,12 +14245,14 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
         return iwx_send_cmd_pdu(sc, cmd_id, IWX_CMD_ASYNC,
                                 sizeof(cfg_cmd), &cfg_cmd);
     } else if (cmdver < 4 || cmdver == IWX_FW_CMD_VER_UNKNOWN) {
+        if (awdlPeer && iwx_awdl_tx_amsdu_enabled())
+            cfg_cmd.max_mpdu_len = htole16(kAwdlAmsduMaxMpdu);
         struct iwl_tlc_config_cmd_v3 cfg_cmd_v3 = {
             .sta_id = cfg_cmd.sta_id,
             .max_ch_width = cfg_cmd.max_ch_width,
             .mode = cfg_cmd.mode,
             .chains = cfg_cmd.chains,
-            .amsdu = awdlPeer ? iwx_awdl_tx_amsdu_enabled() : !!(ic->ic_caps & IEEE80211_C_TX_AMSDU),
+            .amsdu = cfg_cmd.mode != IWX_TLC_MNG_MODE_NON_HT && cfg_cmd.max_mpdu_len != 0,
             .flags = cfg_cmd.flags,
             .non_ht_rates = cfg_cmd.non_ht_rates,
             .ht_rates[0][0] = cfg_cmd.ht_rates[0][0],
