@@ -10849,8 +10849,10 @@ iwx_tx_amsdu(struct iwx_softc *sc, mbuf_t packet, struct ieee80211_node *ni,
     bool enabled = tx_in->in_amsdu_generation == sc->sc_generation &&
         (tx_in->in_amsdu_tids & (1U << tid));
     splx(s);
-    /* Leave room for the CCMP IV, MIC and FCS added by the existing TX path. */
-    size_t overhead = hdrlen + 8 + 8 + 4;
+    const size_t crypto = ni->ni_rsncipher == IEEE80211_CIPHER_GCMP_256 ?
+        IEEE80211_GCMP_HDRLEN + IEEE80211_GCMP_MICLEN :
+        IEEE80211_CCMP_HDRLEN + IEEE80211_CCMP_MICLEN;
+    const size_t overhead = hdrlen + crypto + IEEE80211_CRC_LEN;
     if (!enabled || limit < 2000 || max_mpdu <= overhead)
         return packet;
     limit = MIN(limit, max_mpdu - overhead);
@@ -14136,11 +14138,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     }
     cfg_cmd.sta_id = sta_id;
     cfg_cmd.max_ch_width = update ? iwx_rs_fw_bw_from_sta_bw(ni->ni_chw) : IWX_RATE_MCS_CHAN_WIDTH_20;
-    /*
-     * The host builds A-MSDUs only for CCMP (iwx_tx_amsdu). Telling the firmware's rate scaling that this station
-     * takes them on a network where it never sends one leaves the two with different ideas of the link, and
-     * Linux likewise starts a station at 1 until the first rate notification allows more.
-     */
+    // Match the protected STA ciphers accepted by iwx_tx_amsdu.
     const bool amsdu = ni->ni_rsncipher == IEEE80211_CIPHER_CCMP ||
         ni->ni_rsncipher == IEEE80211_CIPHER_GCMP_256;
     if (ni->ni_flags & (IEEE80211_NODE_HE | IEEE80211_NODE_EHT |
