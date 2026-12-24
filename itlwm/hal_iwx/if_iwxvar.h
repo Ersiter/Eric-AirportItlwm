@@ -464,7 +464,7 @@ struct iwx_rx_ring {
 	int			count;
 	int			cur;
 	int			write;
-	bool			next_fragment;
+	bool			discard_fragments;
 };
 
 #define IWX_FLAG_USE_ICT	0x01	/* using Interrupt Cause Table */

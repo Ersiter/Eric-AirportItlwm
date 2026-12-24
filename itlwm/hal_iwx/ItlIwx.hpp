@@ -771,7 +771,7 @@ int    iwx_send_lari_config_cmd(struct iwx_softc *);
     int    iwx_rx_pkt_valid(struct iwx_rx_packet *);
     size_t iwx_rx_buf_used(struct iwx_softc *, const uint8_t *);
     void    iwx_rx_pkt(struct iwx_softc *, struct iwx_rx_data *,
-            struct mbuf_list *);
+            struct mbuf_list *, mbuf_t joined);
     void    iwx_notif_intr(struct iwx_softc *);
     static int    iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count);
