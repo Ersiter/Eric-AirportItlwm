@@ -3422,13 +3422,16 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
         (!listener || standingLimit || rxChannel);
     const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
-    const bool resumeSlot = mldRoc || protectOwnSlots || standingLimit || rxChannel;
     const bool protectedListen = standingLimit || mldRoc || rxChannel;
     const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
     uint64_t now = hostUs();
     const auto *peer = preferredPeerSchedule(now);
+    const bool usePeer = awPeerListenAllowed() && peer;
+    // A standing listener is already tuned. Advancing by the ROC lead plus
+    // one slot can skip the entire peer overlap just after our dwell ends.
+    const bool resumeSlot = protectedListen || protectOwnSlots || (listener && usePeer);
     ic->ic_awdl_want_data = peer || peerScheduleFresh(fPeers[fListenPeer], now);
     updatePeerChannels(ic, now);
     const uint64_t from = MAX(afterUs, now);
@@ -3526,11 +3529,6 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     }
     const int64_t slot = (int64_t)slotUs();
     const uint16_t pm = presenceMode();
-    // The peer we track (the phone during AirDrop) must be heard at least every
-    // few seconds or IO80211Family drops it from NDP (lastAF ~6 s). When our own
-    // slot keeps us home (or off AWDL) but the peer's slot at that time is on a
-    // non-home channel, listen there instead (on unless -itlawdlnopeerlisten).
-    const bool usePeer = awPeerListenAllowed() && peer;
     const bool transferring = fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
         listenerTransfer(ic, now);
     const uint32_t halfCycleTU = uint32_t(slot / IEEE80211_DUR_TU) * (ItlAWDL::kPeerSeqEntries / 2);
@@ -3557,6 +3555,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 continue;
             const bool peerDiscovery = passive && rxChannel && chan == rxChannel &&
                 native[channelSequenceIndex(seq)].channel != chan;
+            // Keep receiving peer sync during local gaps so IO80211 retains the peer.
             const bool peerWindow = usePeer && (passiveSlot || peerDiscovery || homeOnly ||
                 !chan || (chan == home && !allowHome));
             const bool observedWindow = !chan && observedTrafficChannel;
@@ -3616,7 +3615,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             }
             if (standingLimit)
                 dwell = MIN(dwell, standingLimit);
-            const uint64_t txStart = protectedListen ? (uint64_t)listenStart :
+            const uint64_t txStart = protectedListen || (listener && peerWindow) ? (uint64_t)listenStart :
                 (peerWindow || observedWindow) ? 0 : (uint64_t)slotStart;
             return { (uint64_t)start, (uint64_t)listenEnd, txStart, dwell, chan, peerWindow };
         }
