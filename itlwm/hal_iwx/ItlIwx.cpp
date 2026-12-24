@@ -11711,6 +11711,60 @@ iwx_power_update_device(struct iwx_softc *sc)
                             IWX_POWER_TABLE_CMD, 0, sizeof(cmd), &cmd);
 }
 
+#ifdef ITL_MACOS27
+IOReturn ItlIwx::
+setStationPowerSave(bool enabled)
+{
+    auto &ic = com.sc_ic;
+    if (ic.ic_opmode != IEEE80211_M_STA)
+        return kIOReturnUnsupported;
+    if (updatingStationPower)
+        return kIOReturnBusy;
+    const uint32_t prior = ic.ic_flags & IEEE80211_F_PMGTON;
+    if (bool(prior) == enabled)
+        return kIOReturnSuccess;
+
+    // Both RUN paths consume the requested policy during association.
+    const bool connected = ic.ic_state == IEEE80211_S_RUN;
+    if (ic.ic_state > IEEE80211_S_SCAN && (!connected || !ic.ic_bss->ni_port_valid))
+        return kIOReturnBusy;
+    if (connected && (com.sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)))
+        return kIOReturnNotReady;
+    ic.ic_flags = (ic.ic_flags & ~IEEE80211_F_PMGTON) | (enabled ? IEEE80211_F_PMGTON : 0);
+    if (!connected)
+        return kIOReturnSuccess;
+
+    // Firmware waits release the controller gate. Never program a replacement link.
+    const int generation = com.sc_generation;
+    auto *bss = ic.ic_bss;
+    uint8_t address[IEEE80211_ADDR_LEN];
+    IEEE80211_ADDR_COPY(address, bss->ni_bssid);
+    const auto current = [&] {
+        return generation == com.sc_generation && ic.ic_state == IEEE80211_S_RUN &&
+            ic.ic_bss == bss && IEEE80211_ADDR_EQ(address, bss->ni_bssid) &&
+            !(com.sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR));
+    };
+    const auto apply = [&] {
+        int error = iwx_power_update_device(&com);
+        if (!error && current())
+            error = iwx_power_mac_update_mode(&com, reinterpret_cast<iwx_node *>(bss));
+        return error;
+    };
+    updatingStationPower = true;
+    const int error = apply();
+    const bool active = current();
+    if (error || !active) {
+        ic.ic_flags = (ic.ic_flags & ~IEEE80211_F_PMGTON) | prior;
+        if (active && apply())
+            XYLogE("Could not restore station power policy after error %d\n", error);
+    }
+    updatingStationPower = false;
+    if (!active)
+        return kIOReturnNotReady;
+    return error ? kIOReturnIOError : kIOReturnSuccess;
+}
+#endif
+
 int ItlIwx::
 iwx_enable_beacon_filter(struct iwx_softc *sc, struct iwx_node *in)
 {

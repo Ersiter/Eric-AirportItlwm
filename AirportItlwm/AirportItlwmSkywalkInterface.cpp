@@ -873,10 +873,29 @@ getNOISE(struct apple80211_noise_data *nd)
 IOReturn AirportItlwmSkywalkInterface::
 getPOWERSAVE(struct apple80211_powersave_data *pd)
 {
+#ifdef ITL_MACOS27
+    if (!pd)
+        return kIOReturnBadArgument;
+    return runWCLCommand(17, pd);
+#else
     pd->version = APPLE80211_VERSION;
     pd->powersave_level = APPLE80211_POWERSAVE_MODE_DISABLED;
     return kIOReturnSuccess;
+#endif
 }
+
+#ifdef ITL_MACOS27
+IOReturn AirportItlwmSkywalkInterface::
+setPOWERSAVE(apple80211_powersave_data *pd)
+{
+    if (!pd)
+        return kIOReturnBadArgument;
+    if (pd->powersave_level != APPLE80211_POWERSAVE_MODE_DISABLED &&
+        pd->powersave_level != APPLE80211_POWERSAVE_MODE_80211)
+        return kIOReturnUnsupported;
+    return runWCLCommand(18, pd);
+}
+#endif
 
 IOReturn AirportItlwmSkywalkInterface::
 getNSS(struct apple80211_nss_data *data)

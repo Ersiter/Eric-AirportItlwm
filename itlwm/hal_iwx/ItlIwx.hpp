@@ -180,6 +180,9 @@ public:
     IOReturn exitD3Wowlan() override;
     bool wowlanEntered() const override;
 #ifdef AIRPORT_WCL
+#ifdef ITL_MACOS27
+    IOReturn setStationPowerSave(bool enabled) override;
+#endif
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
         return kIOReturnSuccess;
@@ -790,6 +793,9 @@ int    iwx_send_lari_config_cmd(struct iwx_softc *);
     bool wowInD3;
     bool wowD3EndNotified;
     bool wowInfoProcessed;
+#ifdef ITL_MACOS27
+    bool updatingStationPower = false;
+#endif
     
 public:
     IOInterruptEventSource* fInterrupt;

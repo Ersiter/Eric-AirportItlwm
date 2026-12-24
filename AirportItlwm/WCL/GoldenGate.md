@@ -31,3 +31,17 @@ paths. Check the boot log for both "GoldenGate ... overlay before launchd
 mounted (0)" messages, then verify configd's authentication and AirDrop discovery
 and transfers on the target system. The overlay makes no changes to the system
 volume.
+
+## Station power policy
+
+On Golden Gate, IWX accepts the standard disabled and 802.11 power-save modes.
+A request before association supplies the policy for device and MAC setup.
+A connected station updates both firmware tables. A rejected update returns
+an error and restores the previous policy. Vendor-specific modes remain
+unsupported. This control is independent of the optional system components.
+
+The x86_64 26B131 KDK baseline and the [26B123 Skywalk profile](https://github.com/laobamac/SimpleBCM/blob/71854753a/Resources/NativeABI/GoldenGate.json)
+agree on all 358 Ethernet, 338 network and 51 packet buffer pool entries.
+[SimpleBCM also documents a 353-entry Ethernet layout](https://github.com/laobamac/SimpleBCM/blob/71854753a/Docs/Native-Universal.md)
+on Darwin 27. The Golden Gate target uses the 358-entry layout. The OS build
+number alone does not establish which layout is present.

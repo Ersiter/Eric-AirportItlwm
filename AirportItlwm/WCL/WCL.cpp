@@ -448,6 +448,18 @@ IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *, void *a0, void *a1
     if (self->isWCLStopping())
         return kIOReturnNotReady;
     switch (uintptr_t(a1)) {
+#ifdef ITL_MACOS27
+        case 17: {
+            auto *power = static_cast<apple80211_powersave_data *>(a2);
+            power->version = APPLE80211_VERSION;
+            power->powersave_level = (self->fHalService->get80211Controller()->ic_flags & IEEE80211_F_PMGTON) ?
+                APPLE80211_POWERSAVE_MODE_80211 : APPLE80211_POWERSAVE_MODE_DISABLED;
+            return kIOReturnSuccess;
+        }
+        case 18:
+            return self->fHalService->setStationPowerSave(
+                static_cast<apple80211_powersave_data *>(a2)->powersave_level == APPLE80211_POWERSAVE_MODE_80211);
+#endif
 #if __IO80211_TARGET == __MAC_15_2
         case 16: return self->startWCLScan(*static_cast<AirportWCL::ScanRequest *>(a2));
 #endif

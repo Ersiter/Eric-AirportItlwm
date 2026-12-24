@@ -55,6 +55,9 @@ public:
     virtual struct ieee80211com *get80211Controller() = 0;
 #ifdef AIRPORT_WCL
     virtual IOReturn setScanHomeAwayTime(uint32_t) { return kIOReturnUnsupported; }
+#ifdef ITL_MACOS27
+    virtual IOReturn setStationPowerSave(bool) { return kIOReturnUnsupported; }
+#endif
 #endif
     virtual IOReturn applyMacAddress() { return kIOReturnUnsupported; }
     virtual void leaveNetwork() {}
