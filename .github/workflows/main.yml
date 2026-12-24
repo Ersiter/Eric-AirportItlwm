@@ -59,6 +59,16 @@ jobs:
               flags+=('OTHER_CPLUSPLUSFLAGS=$(inherited) -DITL_TAHOE_25D2140')
             elif [[ "$variant" == Sequoia-15.2-15.3 ]]; then
               flags+=('OTHER_CPLUSPLUSFLAGS=$(inherited) -DITL_SEQUOIA_24D_ABI')
+            elif [[ "$variant" == GoldenGate-27 ]]; then
+              inputs="$RUNNER_TEMP/SimpleBCM/Resources/GoldenGate"
+              components="$RUNNER_TEMP/goldengate-data"
+              mkdir -p "$inputs"
+              for file in EAPOLKernelABI.hpp.gz EAPOLPayload.hpp.gz EAP8021X-APPLE_LICENSE; do
+                curl -fsSL --retry 2 -o "$inputs/$file" \
+                  "https://raw.githubusercontent.com/laobamac/SimpleBCM/fcec84c2afb00d28ff85d33e241afd826dfb5ae0/Resources/GoldenGate/$file"
+              done
+              python3 scripts/prepare_goldengate_components.py "$RUNNER_TEMP/SimpleBCM" "$components"
+              flags+=("ITL_GOLDENGATE_COMPONENTS_DIR=$components")
             fi
             scripts/build.sh -target "AirportItlwm-$platform" \
               -configuration "$CONFIGURATION" -jobs 3 ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
@@ -77,6 +87,10 @@ jobs:
             package="$PWD/artifacts/AirportItlwm-$variant-$CONFIGURATION.zip"
             ditto -c -k --keepParent "$product" "$package"
             zip -q -j "$package" "$collector" "$metadata/UUID.txt" logs/source-commit.txt LICENSE iwlwifi-firmware-license
+            if [[ "$variant" == GoldenGate-27 ]]; then
+              grep -aFq 'GoldenGate overlay ABI did not match' "$product/Contents/MacOS/AirportItlwm"
+              zip -q -j "$package" "$components/EAP8021X-APPLE_LICENSE"
+            fi
             unzip -tq "$package"
           done
       - name: Upload compiler logs
