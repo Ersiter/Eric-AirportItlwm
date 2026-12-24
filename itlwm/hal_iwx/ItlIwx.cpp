@@ -18156,7 +18156,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             bus_dmamap_read_used(data->map, data->m, iwx_rx_buf_used(sc, rxbuf), IWX_RBUF_SIZE) :
             bus_dmamap_read(data->map, data->m, IWX_RBUF_SIZE);
         if (!ok) {
-            ifp->netStat->inputErrors++;
+            if (ifp->netStat)
+                ifp->netStat->inputErrors++;
             return;
         }
     }
@@ -19176,15 +19177,15 @@ iwx_notif_intr(struct iwx_softc *sc)
         sc->sc_rx_frag_count += fragments;
         if (ring.discard_fragments || group.more) {
             // Drain an overlong group through its terminator, counting one error.
-            if (!ring.discard_fragments)
+            if (!ring.discard_fragments && sc->sc_ic.ic_if.netStat)
                 sc->sc_ic.ic_if.netStat->inputErrors++;
             ring.discard_fragments = group.more;
         } else {
             mbuf_t joined = group.count > 1 ? iwx_join_rx_buffers(ring, group, bz) : nullptr;
-            if (group.count > 1 && !joined)
-                sc->sc_ic.ic_if.netStat->inputErrors++;
-            else
+            if (group.count == 1 || joined)
                 iwx_rx_pkt(sc, &ring.data[group.ids[0] - int(bz)], &ml, joined);
+            else if (sc->sc_ic.ic_if.netStat)
+                sc->sc_ic.ic_if.netStat->inputErrors++;
         }
         if (generation != sc->sc_generation ||
             (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))) {
