@@ -11,6 +11,25 @@ namespace ItlAWDL {
  * logic compiled into the kext.
  */
 
+constexpr uint16_t legacyDiscoveryMaxTU = 128;
+
+struct LegacyDiscoveryWindow {
+    uint16_t budgetTU;
+    uint16_t durationTU;
+};
+
+inline LegacyDiscoveryWindow legacyDiscoveryWindow(uint64_t remainingTU, uint16_t startDelayTU,
+                                                    bool active) {
+    constexpr uint16_t minTU = 16;
+    if (remainingTU < minTU)
+        return {};
+    const uint16_t limit = active ? legacyDiscoveryMaxTU : 64;
+    const uint16_t budget = remainingTU < limit ? uint16_t(remainingTU) : limit;
+    // Firmware counts from START. Keep at least minTU after the measured command delay.
+    const uint16_t duration = startDelayTU < budget - minTU ? budget - startDelayTU : minTU;
+    return {budget, duration};
+}
+
 // Zero is the idle state, including after the driver clears the softc.
 // Probe limits follow ForbiddenItlwm AWDLBaTxRules.hpp (3caa21bc, GPL-2.0).
 struct LegacyProbe {

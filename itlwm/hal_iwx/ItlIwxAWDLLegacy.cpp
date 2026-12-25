@@ -781,19 +781,14 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
     cmd.id_and_color = htole32(context);
     cmd.action = htole32(IWX_FW_CTXT_ACTION_ADD);
     cmd.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION);
-    constexpr uint16_t minTU = 16;
     const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
-    if (remainingTU < minTU)
+    const auto window = ItlAWDL::legacyDiscoveryWindow(remainingTU, sc->sc_awdl_discovery_start_delay_tu,
+        sc->sc_awdl_low_latency || iwx_awdl_transfer_active(sc, now));
+    if (!window.budgetTU)
         return EAGAIN;
-    const uint16_t maxTU = !sc->sc_awdl_low_latency &&
-        !iwx_awdl_transfer_active(sc, now) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
-    const uint16_t budgetTU = MIN(remainingTU, maxTU);
-    // Firmware counts duration from START. Reserve the measured command-to-START delay.
-    const uint16_t reserveTU = MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU);
-    const uint16_t durationTU = budgetTU - reserveTU;
-    cmd.duration_tu = htole32(durationTU);
-    sc->sc_awdl_discovery_deadline_us = now + uint64_t(budgetTU) * IEEE80211_DUR_TU;
-    sc->sc_awdl_discovery_duration_tu = durationTU;
+    cmd.duration_tu = htole32(window.durationTU);
+    sc->sc_awdl_discovery_deadline_us = now + uint64_t(window.budgetTU) * IEEE80211_DUR_TU;
+    sc->sc_awdl_discovery_duration_tu = window.durationTU;
     sc->sc_awdl_discovery_request_us = now;
     sc->sc_awdl_discovery_context = context;
     sc->sc_awdl_discovery_start_us = 0;
@@ -1391,7 +1386,7 @@ iwx_legacy_protection_setup(struct iwx_softc *sc)
         sc->sc_awdl_cdb_separate_lmac = listenerSeparateLmac;
         if (sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLCdbSeparateLmac", listenerSeparateLmac);
-        ic->ic_awdl_listener_dwell_limit_tu = iwx_awdl_legacy_protection_context(sc, chan) ? kIWXAWDLDiscoveryMaxTU : 0;
+        ic->ic_awdl_listener_dwell_limit_tu = iwx_awdl_legacy_protection_context(sc, chan) ? ItlAWDL::legacyDiscoveryMaxTU : 0;
         struct iwx_phy_ctxt *six = &sc->sc_phyctxt[IWX_P2P_PHY_IDX];
         const auto *in = reinterpret_cast<const iwx_node *>(ic->ic_bss);
         if (chan != 6 && !sc->sc_sap.stack && in && in->in_phyctxt != six &&

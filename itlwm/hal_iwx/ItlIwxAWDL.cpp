@@ -1166,7 +1166,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             const uint8_t context = iwx_awdl_legacy_protection_context(sc, chan);
             if (!receiveOnly && sc->sc_ic.ic_awdl_legacy_protection) {
                 const bool separate = iwx_awdl_separate_lmac(sc, chan);
-                ic->ic_awdl_listener_dwell_limit_tu = context ? kIWXAWDLDiscoveryMaxTU : 0;
+                ic->ic_awdl_listener_dwell_limit_tu = context ? ItlAWDL::legacyDiscoveryMaxTU : 0;
                 if (sc->sc_awdl_cdb_separate_lmac != separate && sc->sc_pcitag)
                     sc->sc_pcitag->setProperty("AWDLCdbSeparateLmac", separate);
                 sc->sc_awdl_cdb_separate_lmac = separate;
