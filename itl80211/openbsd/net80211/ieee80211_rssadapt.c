@@ -91,24 +91,30 @@ static const struct ieee80211_rssadapt_expavgctl master_expavgctl = {
 	.rc_avgrssi_old		= 4
 };
 
+static unsigned
+rssadapt_bucket(unsigned len)
+{
+    unsigned i = 0;
+    unsigned top = IEEE80211_RSSADAPT_BKT0;
+    while (i + 1 < IEEE80211_RSSADAPT_BKTS && len > top) {
+        ++i;
+        top <<= IEEE80211_RSSADAPT_BKTPOWER;
+    }
+    return i;
+}
+
 int
 ieee80211_rssadapt_choose(struct ieee80211_rssadapt *ra,
     const struct ieee80211_rateset *rs, const struct ieee80211_frame *wh,
     u_int len, int fixed_rate, const char *dvname, int do_not_adapt)
 {
 	u_int16_t (*thrs)[IEEE80211_RATE_SIZE];
-	int flags = 0, i, rateidx = 0, thridx, top;
+	int flags = 0, i, rateidx = 0, thridx;
 
 	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL)
 		flags |= IEEE80211_RATE_BASIC;
 
-	for (i = 0, top = IEEE80211_RSSADAPT_BKT0;
-	     i < IEEE80211_RSSADAPT_BKTS;
-	     i++, top <<= IEEE80211_RSSADAPT_BKTPOWER) {
-		thridx = i;
-		if (len <= top)
-			break;
-	}
+	thridx = rssadapt_bucket(len);
 
 	thrs = &ra->ra_rate_thresh[thridx];
 
@@ -191,7 +197,7 @@ ieee80211_rssadapt_lower_rate(struct ieee80211com *ic,
 {
 	const struct ieee80211_rateset *rs = &ni->ni_rates;
 	u_int16_t last_thr;
-	u_int i, thridx, top;
+	u_int thridx;
 
 	ra->ra_nfail++;
 
@@ -203,13 +209,7 @@ ieee80211_rssadapt_lower_rate(struct ieee80211com *ic,
 		return;
 	}
 
-	for (i = 0, top = IEEE80211_RSSADAPT_BKT0;
-	     i < IEEE80211_RSSADAPT_BKTS;
-	     i++, top <<= IEEE80211_RSSADAPT_BKTPOWER) {
-		thridx = i;
-		if (id->id_len <= top)
-			break;
-	}
+	thridx = rssadapt_bucket(id->id_len);
 
 	last_thr = ra->ra_rate_thresh[thridx][id->id_rateidx];
 	ra->ra_rate_thresh[thridx][id->id_rateidx] =
@@ -231,7 +231,7 @@ ieee80211_rssadapt_raise_rate(struct ieee80211com *ic,
 	u_int16_t (*thrs)[IEEE80211_RATE_SIZE], newthr, oldthr;
 	const struct ieee80211_node *ni = id->id_node;
 	const struct ieee80211_rateset *rs = &ni->ni_rates;
-	int i, rate, top;
+	int i, rate;
 #ifdef IEEE80211_DEBUG
 	int j;
 #endif
@@ -241,13 +241,8 @@ ieee80211_rssadapt_raise_rate(struct ieee80211com *ic,
 	if (!ratecheck(&ra->ra_last_raise, &ra->ra_raise_interval))
 		return;
 
-	for (i = 0, top = IEEE80211_RSSADAPT_BKT0;
-	     i < IEEE80211_RSSADAPT_BKTS;
-	     i++, top <<= IEEE80211_RSSADAPT_BKTPOWER) {
-		thrs = &ra->ra_rate_thresh[i];
-		if (id->id_len <= top)
-			break;
-	}
+	i = rssadapt_bucket(id->id_len);
+	thrs = &ra->ra_rate_thresh[i];
 
 	if (id->id_rateidx + 1 < rs->rs_nrates &&
 	    (*thrs)[id->id_rateidx + 1] > (*thrs)[id->id_rateidx]) {

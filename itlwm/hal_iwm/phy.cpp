@@ -212,8 +212,8 @@ iwm_send_phy_db_cmd(struct iwm_softc *sc, uint16_t type, uint16_t length,
     XYLog("%s\n", __FUNCTION__);
     struct iwm_phy_db_cmd phy_db_cmd;
     struct iwm_host_cmd cmd = {
-        .id = IWM_PHY_DB_CMD,
         .flags = IWM_CMD_ASYNC,
+        .id = IWM_PHY_DB_CMD,
     };
     
     phy_db_cmd.type = le16toh(type);
@@ -306,9 +306,9 @@ iwm_send_time_event_cmd(struct iwm_softc *sc,
     struct iwm_rx_packet *pkt;
     struct iwm_time_event_resp *resp;
     struct iwm_host_cmd hcmd = {
-        .id = IWM_TIME_EVENT_CMD,
-        .flags = IWM_CMD_WANT_RESP,
         .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        .flags = IWM_CMD_WANT_RESP,
+        .id = IWM_TIME_EVENT_CMD,
     };
     uint32_t resp_len;
     int err;
@@ -738,10 +738,10 @@ iwm_send_cmd_pdu(struct iwm_softc *sc, uint32_t id, uint32_t flags,
                  uint16_t len, const void *data)
 {
     struct iwm_host_cmd cmd = {
-        .id = id,
-        .len = { len, },
         .data = { data, },
         .flags = flags,
+        .len = { len, },
+        .id = id,
     };
     
     return iwm_send_cmd(sc, &cmd);
@@ -787,9 +787,9 @@ iwm_send_cmd_pdu_status(struct iwm_softc *sc, uint32_t id, uint16_t len,
                         const void *data, uint32_t *status)
 {
     struct iwm_host_cmd cmd = {
-        .id = id,
-        .len = { len, },
         .data = { data, },
+        .len = { len, },
+        .id = id,
     };
     
     return iwm_send_cmd_status(sc, &cmd, status);

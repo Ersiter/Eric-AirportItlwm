@@ -1147,7 +1147,7 @@ iwn_eeprom_unlock(struct iwn_softc *sc)
 int ItlIwn::
 iwn_init_otprom(struct iwn_softc *sc)
 {
-    uint16_t prev, base, next;
+    uint16_t prev = 0, base, next;
     int count, error;
 
     /* Wait for clock stabilization before accessing prph. */
@@ -1200,7 +1200,7 @@ int ItlIwn::
 iwn_read_prom_data(struct iwn_softc *sc, uint32_t addr, void *data, int count)
 {
     uint8_t *out = (uint8_t *)data;
-    uint32_t val, tmp;
+    uint32_t val = 0, tmp;
     int ntries;
 
     addr += sc->prom_base;

@@ -88,8 +88,6 @@ ieee80211_wep_delete_key(struct ieee80211com *ic, struct ieee80211_key *k)
 }
 
 /* shortcut */
-#define IEEE80211_WEP_HDRLEN	\
-	(IEEE80211_WEP_IVLEN + IEEE80211_WEP_KIDLEN)
 
 mbuf_t
 ieee80211_wep_encrypt(struct ieee80211com *ic, mbuf_t m0,

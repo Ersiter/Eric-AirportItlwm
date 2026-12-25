@@ -489,10 +489,10 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
     XYLog("%s\n", __FUNCTION__);
     struct iwm_mcc_update_cmd mcc_cmd;
     struct iwm_host_cmd hcmd = {
-        .id = IWM_MCC_UPDATE_CMD,
-        .flags = IWM_CMD_WANT_RESP,
-        .resp_pkt_len = IWM_CMD_RESP_MAX,
         .data = { &mcc_cmd },
+        .resp_pkt_len = IWM_CMD_RESP_MAX,
+        .flags = IWM_CMD_WANT_RESP,
+        .id = IWM_MCC_UPDATE_CMD,
     };
     struct iwm_rx_packet *pkt;
     uint32_t status, count;
@@ -677,9 +677,9 @@ iwm_tt_tx_backoff(struct iwm_softc *sc, uint32_t backoff)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_host_cmd cmd = {
-        .id = IWM_REPLY_THERMAL_MNG_BACKOFF,
-        .len = { sizeof(uint32_t), },
         .data = { &backoff, },
+        .len = { sizeof(uint32_t), },
+        .id = IWM_REPLY_THERMAL_MNG_BACKOFF,
     };
     
     int err = iwm_send_cmd(sc, &cmd);

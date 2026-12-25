@@ -385,10 +385,10 @@ iwm_lmac_scan(struct iwm_softc *sc, int bgscan)
 #endif
 
     struct iwm_host_cmd hcmd = {
-        .id = IWM_SCAN_OFFLOAD_REQUEST_CMD,
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = IWM_SCAN_OFFLOAD_REQUEST_CMD,
     };
     struct iwm_scan_req_lmac *req;
     struct iwm_scan_probe_req_v1 *preq;
@@ -530,8 +530,8 @@ iwm_config_umac_scan(struct iwm_softc *sc)
     size_t cmd_size;
     struct ieee80211_channel *c;
     struct iwm_host_cmd hcmd = {
-        .id = iwm_cmd_id(IWM_SCAN_CFG_CMD, IWM_LONG_GROUP, 0),
         .flags = 0,
+        .id = iwm_cmd_id(IWM_SCAN_CFG_CMD, IWM_LONG_GROUP, 0),
     };
     static const uint32_t rates = (IWM_SCAN_CONFIG_RATE_1M |
                                    IWM_SCAN_CONFIG_RATE_2M | IWM_SCAN_CONFIG_RATE_5M |
@@ -683,10 +683,10 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
 #endif
 
     struct iwm_host_cmd hcmd = {
-        .id = iwm_cmd_id(IWM_SCAN_REQ_UMAC, IWM_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = iwm_cmd_id(IWM_SCAN_REQ_UMAC, IWM_LONG_GROUP, 0),
     };
     struct iwm_scan_req_umac *req;
     void *cmd_data, *tail_data;

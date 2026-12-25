@@ -97,7 +97,7 @@
 #define LINK_STATE_IS_UP(_s)    \
         ((_s) >= LINK_STATE_UP || (_s) == LINK_STATE_UNKNOWN)
 
-#define splassert(x) (x)
+#define splassert(x) ((void)(x))
 
 
 /*

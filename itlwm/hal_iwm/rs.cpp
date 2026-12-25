@@ -1014,10 +1014,8 @@ static u16 rs_get_adjacent_rate(struct iwm_softc *sc, u8 index, u16 rate_mask,
 
         /* Find the previous rate that is in the rate mask */
         i = index - 1;
-        if (i >= 0)
-            mask = BIT(i);
-        for (; i >= 0; i--, mask >>= 1) {
-            if (rate_mask & mask) {
+        for (; i >= 0; i--) {
+            if (rate_mask & BIT(i)) {
                 low = i;
                 break;
             }
@@ -1556,10 +1554,10 @@ int iwl_mvm_send_lq_cmd(struct iwm_softc *sc, struct iwm_lq_cmd *lq)
     ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     struct iwm_host_cmd cmd = {
-        .id = IWM_LQ_CMD,
-        .len = { sizeof(struct iwm_lq_cmd), },
-        .flags = IWM_CMD_ASYNC,
         .data = { lq, },
+        .flags = IWM_CMD_ASYNC,
+        .len = { sizeof(struct iwm_lq_cmd), },
+        .id = IWM_LQ_CMD,
     };
 
     return that->iwm_send_cmd(sc, &cmd);;
@@ -1641,7 +1639,7 @@ static enum rs_column rs_get_next_column(struct iwm_softc *sc,
                      struct iwl_scale_tbl_info *tbl)
 {
     int i, j, max_rate;
-    enum rs_column next_col_id;
+    enum rs_column next_col_id = RS_COLUMN_INVALID;
     const struct rs_tx_column *curr_col = &rs_tx_columns[tbl->column];
     const struct rs_tx_column *next_col;
     allow_column_func_t allow_func;
@@ -3598,7 +3596,7 @@ static void rs_fill_lq_cmd(struct iwm_softc *mvm,
 int rs_pretty_print_rate(char *buf, int bufsz, const u32 rate)
 {
 
-    char *type, *bw;
+    const char *type, *bw;
     u8 mcs = 0, nss = 0;
     u8 ant = (rate & RATE_MCS_ANT_ABC_MSK) >> RATE_MCS_ANT_POS;
 

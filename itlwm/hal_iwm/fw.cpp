@@ -238,7 +238,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     struct iwm_ucode_tlv tlv;
     uint32_t usniffer_img;
     uint32_t paging_mem_size;
-    uint32_t tlv_type;
+    uint32_t tlv_type = 0;
     uint8_t *data;
     int err = 0;
     size_t len;

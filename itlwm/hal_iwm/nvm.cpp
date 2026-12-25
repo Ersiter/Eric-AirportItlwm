@@ -158,10 +158,10 @@ iwm_nvm_read_chunk(struct iwm_softc *sc, uint16_t section, uint16_t offset,
     struct iwm_nvm_access_resp *nvm_resp;
     struct iwm_rx_packet *pkt;
     struct iwm_host_cmd cmd = {
-        .id = IWM_NVM_ACCESS_CMD,
-        .flags = (IWM_CMD_WANT_RESP | IWM_CMD_SEND_IN_RFKILL),
-        .resp_pkt_len = IWM_CMD_RESP_MAX,
         .data = { &nvm_access_cmd, },
+        .resp_pkt_len = IWM_CMD_RESP_MAX,
+        .flags = (IWM_CMD_WANT_RESP | IWM_CMD_SEND_IN_RFKILL),
+        .id = IWM_NVM_ACCESS_CMD,
     };
     int err, offset_read;
     size_t bytes_read;

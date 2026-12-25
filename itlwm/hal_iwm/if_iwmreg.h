@@ -4929,12 +4929,6 @@ struct iwm_mac_beacon_cmd {
     struct ieee80211_frame frame[0];
 } __packed;
 
-struct iwm_beacon_notif {
-    struct iwm_tx_resp beacon_notify_hdr;
-    uint64_t tsf;
-    uint32_t ibss_mgr_status;
-} __packed;
-
 /**
  * dump (flush) control flags
  * @IWM_DUMP_TX_FIFO_FLUSH: Dump MSDUs until the FIFO is empty

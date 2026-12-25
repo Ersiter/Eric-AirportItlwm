@@ -95,8 +95,9 @@ ieee80211_mark_m4(mbuf_t m, uint64_t cookie)
 	void *data;
 	int error = ieee80211_tx_policy_tag_id(&tag_id);
 
-	if (error == 0)
-		error = mbuf_tag_allocate(m, tag_id, IEEE80211_TX_M4_TAG_TYPE,
+	if (error)
+		return error;
+	error = mbuf_tag_allocate(m, tag_id, IEEE80211_TX_M4_TAG_TYPE,
 		    sizeof(cookie), MBUF_DONTWAIT, &data);
 	if (error == 0)
 		memcpy(data, &cookie, sizeof(cookie));
@@ -587,52 +588,10 @@ ieee80211_encap(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node **pni)
 	struct ieee80211_frame *wh;
 	struct ieee80211_node *ni = NULL;
 	struct llc *llc;
-	mbuf_tag_id_t mtag;
-	u_int8_t *addr;
-	u_int dlt, hdrlen;
+	u_int hdrlen;
 	int addqos, tid = 0, no_encrypt = 0;
     uint64_t m4_cookie = 0;
 
-	/* Handle raw frames if mbuf is tagged as 802.11 */
-    if (0) {
-//    if (mbuf_tag_find(m, mtag, (mbuf_tag_type_t)PACKET_TAG_DLT, &tag_len, (void**)&tag_data) == 0) {
-//	if ((mtag = m_tag_find(m, PACKET_TAG_DLT, NULL)) != NULL) {
-		dlt = *(u_int *)(mtag + 1);
-
-		if (!(dlt == DLT_IEEE802_11 || dlt == DLT_IEEE802_11_RADIO))
-			goto fallback;
-
-		wh = mtod(m, struct ieee80211_frame *);
-		switch (wh->i_fc[1] & IEEE80211_FC1_DIR_MASK) {
-		case IEEE80211_FC1_DIR_NODS:
-		case IEEE80211_FC1_DIR_FROMDS:
-			addr = wh->i_addr1;
-			break;
-		case IEEE80211_FC1_DIR_DSTODS:
-		case IEEE80211_FC1_DIR_TODS:
-			addr = wh->i_addr3;
-			break;
-		default:
-			goto bad;
-		}
-
-		ni = ieee80211_find_txnode(ic, addr);
-		if (ni == NULL)
-			ni = ieee80211_ref_node(ic->ic_bss);
-		if (ni == NULL) {
-			XYLog("%s: no node for dst %s, "
-			    "discard raw tx frame\n", ifp->if_xname,
-			    ether_sprintf(addr));
-			ic->ic_stats.is_tx_nonode++;
-			goto bad;
-		}
-		ni->ni_inact = 0;
-
-		*pni = ni;
-		return (m);
-	}
-
-fallback:
     if (mbuf_len(m) < sizeof(struct ether_header)) {
         mbuf_pullup(&m, sizeof(struct ether_header));
         if (m == NULL) {
