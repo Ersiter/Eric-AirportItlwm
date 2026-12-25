@@ -713,6 +713,7 @@ struct iwx_awdl_key {
 #include "IwxTiming.hpp"
 #include "AWDLSchedRestart.hpp"
 #include "AWDLDroppedSessions.hpp"
+#include <HAL/ItlAWDLLegacyPolicy.hpp>
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -1280,6 +1281,7 @@ struct iwx_softc {
     uint32_t sc_awdl_ba_pending;
     uint32_t sc_awdl_ba_reply_pending;
     ItlAWDL::DroppedSessions sc_awdl_dropped;
+    ItlAWDL::SameChannelProbe sc_awdl_same_chan_probe;
     uint32_t sc_awdl_delba_suppressed;
     uint32_t sc_awdl_delba_addr_gen;
     uint64_t sc_awdl_primary_use_us;

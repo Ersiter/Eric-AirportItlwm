@@ -12,6 +12,7 @@
 #include "AirportItlwmSkywalkInterface.hpp"
 #include "AirportItlwmSapInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/ItlAWDLLegacyPolicy.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
 #include <HAL/ItlAWDLPeerCounts.hpp>
 #include <HAL/AWDLChannelMix.hpp>
@@ -2874,7 +2875,8 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
 
-    const bool bypassDoze = shortFrame || marginOverrideUs == kShortDataMarginUs;
+    const bool bypassDoze = ItlAWDL::shortFrameBypassesDoze(
+        shortFrame, marginOverrideUs, kShortDataMarginUs);
     const ItlAWDL::SendGateResult gate = ItlAWDL::evaluateSendGate(
         toScheduleView(*peer), chan, now, end, marginUs, bypassDoze);
     if (reasonOut)

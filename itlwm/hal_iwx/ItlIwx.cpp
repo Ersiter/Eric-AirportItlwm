@@ -9499,7 +9499,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 (le16toh(tx_resp->frame_ctrl) & 0x0c) == 0x08) {
                 if (st == IWX_TX_STATUS_SUCCESS) {
                     if (++sc->sc_awdl_rate_ok >= 48) {
-                        if (sc->sc_awdl_rate_step < 2)
+                        if (sc->sc_awdl_rate_step < 4)
                             sc->sc_awdl_rate_step++;
                         sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
                     }

@@ -24,6 +24,7 @@ extern int iwx_debug;
 #define DPRINTFN(n, x)    do { if (iwx_debug >= (n)) XYLog x; } while (0)
 #else
 #define DPRINTFN(n, x)    do { ; } while (0)
+
 #endif
 
 inline uint8_t iwx_num_of_ant(uint8_t mask)
@@ -72,5 +73,47 @@ int iwx_awdl_dump(struct ieee80211com *, char *, size_t);
 int iwx_awdl_tx_ready(struct ieee80211com *, uint8_t);
 bool iwx_awdl_transfer_active(const struct iwx_softc *, uint64_t);
 void iwx_awdl_sync_sta_data_pause(struct iwx_softc *, uint64_t);
+
+// Shared constants across ItlIwxAWDL.cpp / ItlIwxAWDLLegacy.cpp / ItlIwxAWDLMld.cpp
+static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+static constexpr uint16_t kAwdlGoBeaconInterval = 100;
+static constexpr unsigned kSmartFifoOffload = 68;
+static constexpr uint64_t kAwdlSchedSettleUS = 3000000ULL;
+static constexpr uint16_t kIWXAWDLDiscoveryMaxTU = 128;
+static constexpr uint16_t kIWXAWDLDiscoveryLightMaxTU = 64;
+static constexpr unsigned kLegacyTxBaWindow = 64;
+static constexpr unsigned kAwdlCoexBaTxQueuedMax = 128;
+static constexpr unsigned kP2pRocWaitLimit = 64;
+
+// Cross-TU helpers shared across ItlIwxAWDL.cpp / ItlIwxAWDLLegacy.cpp / ItlIwxAWDLMld.cpp
+void iwx_awdl_cancel_sta_drain(struct iwx_softc *sc);
+bool iwx_awdl_channel_allows_ibss(const struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc);
+bool iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan);
+uint32_t iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool twoAntennas);
+bool iwx_awdl_dedicated_transfer(const ieee80211com &ic, uint64_t nowUs);
+uint8_t iwx_awdl_discovery_target(const struct iwx_softc *sc);
+bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan);
+void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan, uint8_t &width, uint16_t &center);
+void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center);
+bool iwx_awdl_has_discovered_peer(const struct ieee80211com *ic);
+uint8_t iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only = 0, bool aux6 = false, uint8_t *target = nullptr);
+void iwx_awdl_listener_rates(struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_mld_has_peer(const struct iwx_softc *sc);
+int iwx_awdl_mld_sync_promisc(struct iwx_softc *sc);
+void iwx_awdl_p2p_address(const struct ieee80211com *ic, bool handle, uint8_t *address);
+bool iwx_awdl_peer_addr_invalid(const struct iwx_softc *sc, const uint8_t *addr);
+bool iwx_awdl_peer_retry_pending(struct iwx_softc *sc);
+void iwx_awdl_peer_retry_schedule(struct iwx_softc *sc, uint64_t &retryUs, int error);
+void iwx_awdl_record_peer(struct ieee80211com *ic, uint8_t event, const uint8_t *addr, int err);
+bool iwx_awdl_separate_lmac(struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_sta_authorized(const struct ieee80211com &ic);
+bool iwx_awdl_standing_ready(const struct iwx_softc *sc);
+bool iwx_awdl_want_ibss(const struct iwx_softc *sc);
+bool iwx_legacy_ba_established(const struct iwx_softc *sc);
+bool iwx_legacy_handle_ready(const struct iwx_softc *sc, uint64_t now);
+iwx_phy_ctxt iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan);
+bool iwx_legacy_peers_idle(struct iwx_softc *sc);
 
 #endif
