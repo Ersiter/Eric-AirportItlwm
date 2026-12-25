@@ -111,7 +111,6 @@ bool iwx_awdl_separate_lmac(struct iwx_softc *sc, uint8_t chan);
 bool iwx_awdl_sta_authorized(const struct ieee80211com &ic);
 bool iwx_awdl_standing_ready(const struct iwx_softc *sc);
 bool iwx_awdl_want_ibss(const struct iwx_softc *sc);
-bool iwx_legacy_ba_established(const struct iwx_softc *sc);
 bool iwx_legacy_handle_ready(const struct iwx_softc *sc, uint64_t now);
 iwx_phy_ctxt iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan);
 bool iwx_legacy_peers_idle(struct iwx_softc *sc);

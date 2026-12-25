@@ -748,6 +748,9 @@ struct iwx_legacy_peer {
 	uint32_t legacy_tx_ba_aggregates;
     iwx_legacy_ba_request requests[8];
     bool used, paused;
+    uint8_t resume_failures;
+    uint64_t resume_us;
+    ItlAWDL::LegacyProbe probe;
     uint8_t station;
     int generation;
     uint32_t epoch;
@@ -1281,12 +1284,13 @@ struct iwx_softc {
     uint32_t sc_awdl_ba_pending;
     uint32_t sc_awdl_ba_reply_pending;
     ItlAWDL::DroppedSessions sc_awdl_dropped;
-    ItlAWDL::SameChannelProbe sc_awdl_same_chan_probe;
+    ItlAWDL::LegacyFilter sc_legacy_filter;
+    CTimeout *sc_legacy_timer;
     uint32_t sc_awdl_delba_suppressed;
     uint32_t sc_awdl_delba_addr_gen;
     uint64_t sc_awdl_primary_use_us;
     int sc_awdl_ba_error;
-	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 54 Mbit/s OFDM */
+	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 24 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;
 	uint8_t sc_listener_tries;
 	struct iwx_phy_ctxt sc_listener_phy;

@@ -414,6 +414,8 @@ detach(IOPCIDevice *device)
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     timeout_del(&sc->sc_ftm_timer);
     timeout_free(&sc->sc_ftm_timer);
+    timeout_del(&sc->sc_legacy_timer);
+    timeout_free(&sc->sc_legacy_timer);
     timeout_del(&sc->sc_timing_timer);
     timeout_free(&sc->sc_timing_timer);
     sc->sc_timing = {};
@@ -5459,7 +5461,10 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     fwqid = le16toh(resp->queue_number);
     wr_idx = le16toh(resp->write_pointer);
 queue_assigned:
-    if (!ownerCurrent()) {
+    // REMOVE_STA owns a queue already accepted by firmware. A cache eviction
+    // during ADD must not free its DMA ring before the station is removed.
+    if (owner && (!owner->used || owner->generation != sc->sc_generation ||
+        owner->epoch != ownerEpoch || owner->station != sta_id)) {
         err = -ENXIO;
         goto fail;
     }
@@ -9499,7 +9504,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 (le16toh(tx_resp->frame_ctrl) & 0x0c) == 0x08) {
                 if (st == IWX_TX_STATUS_SUCCESS) {
                     if (++sc->sc_awdl_rate_ok >= 48) {
-                        if (sc->sc_awdl_rate_step < 4)
+                        if (sc->sc_awdl_rate_step < ItlAWDL::legacyMaxRateStep(sc->sc_listener_width,
+                            iwx_num_of_ant(iwx_fw_valid_tx_ant(sc)) >= 2))
                             sc->sc_awdl_rate_step++;
                         sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
                     }
@@ -17005,6 +17011,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_flags |= IWX_FLAG_SHUTDOWN; /* Disallow new tasks. */
     sc->sc_flags &= ~(IWX_FLAG_INIT_HW | IWX_FLAG_AWDL_DRAIN);
     timeout_del(&sc->sc_ftm_timer);
+    timeout_del(&sc->sc_legacy_timer);
     sc->sc_ftm.poisoned = true;
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     sc->sc_ftm = {};
@@ -17092,6 +17099,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_p2p_sta = 0;
     sc->sc_p2p_queue = 0;
     memset(sc->sc_legacy_peers, 0, sizeof(sc->sc_legacy_peers));
+    sc->sc_legacy_filter = {};
     sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
     sc->sc_listener_go = 0;
     sc->sc_listener_ibss = false;
@@ -21165,6 +21173,11 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         "iwx_mld_active_link_task");
     task_set(&sc->mld_tpt_task, iwx_mld_tpt_task, sc, "iwx_mld_tpt_task");
     timeout_set(&sc->sc_ftm_timer, iwx_ftm_timeout, sc);
+    timeout_set(&sc->sc_legacy_timer, [](void *arg) {
+        auto *sc = static_cast<iwx_softc *>(arg);
+        if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN))
+            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    }, sc);
     timeout_set(&sc->sc_timing_timer, iwx_timing_timeout, sc);
     timeout_set(&sc->sc_mld_tpt_timer, iwx_mld_tpt_timer, sc);
     task_set(&sc->sc_scan_task, iwx_scan_task, sc, "iwx_scan_task");
