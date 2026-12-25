@@ -32,6 +32,7 @@
 #ifndef _NET80211_IEEE80211_PRIV_H_
 #define _NET80211_IEEE80211_PRIV_H_
 
+#undef DPRINTF
 #ifdef IEEE80211_DEBUG
 extern int ieee80211_debug;
 #define DPRINTF(X) do {				\

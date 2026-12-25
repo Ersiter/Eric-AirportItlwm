@@ -2717,6 +2717,7 @@ int
 ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
     int type, int arg1, int arg2)
 {
+#undef senderr
 #define	senderr(_x, _v)	do { ic->ic_stats._v++; ret = _x; goto bad; } while (0)
 	struct _ifnet *ifp = &ic->ic_if;
 	mbuf_t m;

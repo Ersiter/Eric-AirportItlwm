@@ -327,7 +327,7 @@ static inline uint64_t field_mask(uint64_t field)
 #define ____MAKE_OP(type,base,to,from)                    \
 static inline __##type type##_encode_bits(base v, base field)    \
 {                                    \
-    return to((v & field_mask(field)) * field_multiplier(field));    \
+    return to((base)((v & field_mask(field)) * field_multiplier(field)));    \
 }                                    \
 static inline __##type type##_replace_bits(__##type old,    \
                     base val, base field)        \

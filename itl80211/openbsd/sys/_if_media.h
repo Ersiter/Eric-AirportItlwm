@@ -68,6 +68,8 @@
 #ifndef _NET2_IF_MEDIA_H_
 #define _NET2_IF_MEDIA_H_
 
+/* BSD_IFM_* names keep the private 64-bit encoding separate from Darwin media words. */
+
 #include <sys/queue.h>
 
 #include <IOKit/IOLib.h>
@@ -162,7 +164,7 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 /*
  * Ethernet
  */
-#define IFM_ETHER    0x0000000000000100ULL
+#define BSD_IFM_ETHER    0x0000000000000100ULL
 #define    IFM_10_T    3        /* 10BaseT - RJ45 */
 #define    IFM_10_2    4        /* 10Base2 - Thinnet */
 #define    IFM_10_5    5        /* 10Base5 - AUI */
@@ -179,44 +181,44 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 #define    IFM_1000_T    16        /* 1000baseT - 4 pair cat 5 */
 #define    IFM_1000_TX    IFM_1000_T    /* for backwards compatibility */
 #define    IFM_HPNA_1    17        /* HomePNA 1.0 (1Mb/s) */
-#define    IFM_10G_LR    18        /* 10GBase-LR - single-mode fiber */
-#define    IFM_10G_SR    19        /* 10GBase-SR - multi-mode fiber */
+#define    BSD_IFM_10G_LR    18        /* 10GBase-LR - single-mode fiber */
+#define    BSD_IFM_10G_SR    19        /* 10GBase-SR - multi-mode fiber */
 #define    IFM_10G_CX4    20        /* 10GBase-CX4 - copper */
-#define    IFM_2500_SX    21        /* 2500baseSX - multi-mode fiber */
-#define    IFM_10G_T    22        /* 10GbaseT cat 6 */
+#define    BSD_IFM_2500_SX    21        /* 2500baseSX - multi-mode fiber */
+#define    BSD_IFM_10G_T    22        /* 10GbaseT cat 6 */
 #define    IFM_10G_SFP_CU    23        /* 10G SFP+ direct attached cable */
-#define    IFM_10G_LRM    24        /* 10GBase-LRM 850nm Multi-mode */
-#define    IFM_40G_CR4    25        /* 40GBase-CR4 */
-#define    IFM_40G_SR4    26        /* 40GBase-SR4 */
-#define    IFM_40G_LR4    27        /* 40GBase-LR4 */
-#define    IFM_1000_KX    28        /* 1000Base-KX backplane */
-#define    IFM_10G_KX4    29        /* 10GBase-KX4 backplane */
-#define    IFM_10G_KR    30        /* 10GBase-KR backplane */
-#define    IFM_10G_CR1    31        /* 10GBase-CR1 Twinax splitter */
-#define    IFM_20G_KR2    32        /* 20GBase-KR2 backplane */
-#define    IFM_2500_KX    33        /* 2500Base-KX backplane */
-#define    IFM_2500_T    34        /* 2500Base-T - RJ45 (NBaseT) */
-#define    IFM_5000_T    35        /* 5000Base-T - RJ45 (NBaseT) */
-#define    IFM_1000_SGMII    36        /* 1G media interface */
-#define    IFM_10G_SFI    37        /* 10G media interface */
-#define    IFM_40G_XLPPI    38        /* 40G media interface */
-#define    IFM_1000_CX_SGMII 39        /* 1000Base-CX-SGMII */
-#define    IFM_40G_KR4    40        /* 40GBase-KR4 */
-#define    IFM_10G_ER    41        /* 10GBase-ER */
-#define    IFM_100G_CR4    42        /* 100GBase-CR4 */
-#define    IFM_100G_SR4    43        /* 100GBase-SR4 */
-#define    IFM_100G_KR4    44        /* 100GBase-KR4 */
-#define    IFM_100G_LR4    45        /* 100GBase-LR4 */
-#define    IFM_56G_R4    46        /* 56GBase-R4 */
-#define    IFM_25G_CR    47        /* 25GBase-CR */
-#define    IFM_25G_KR    48        /* 25GBase-KR */
-#define    IFM_25G_SR    49        /* 25GBase-SR */
-#define    IFM_50G_CR2    50        /* 50GBase-CR2 */
-#define    IFM_50G_KR2    51        /* 50GBase-KR2 */
-#define    IFM_25G_LR    52        /* 25GBase-LR */
+#define    BSD_IFM_10G_LRM    24        /* 10GBase-LRM 850nm Multi-mode */
+#define    BSD_IFM_40G_CR4    25        /* 40GBase-CR4 */
+#define    BSD_IFM_40G_SR4    26        /* 40GBase-SR4 */
+#define    BSD_IFM_40G_LR4    27        /* 40GBase-LR4 */
+#define    BSD_IFM_1000_KX    28        /* 1000Base-KX backplane */
+#define    BSD_IFM_10G_KX4    29        /* 10GBase-KX4 backplane */
+#define    BSD_IFM_10G_KR    30        /* 10GBase-KR backplane */
+#define    BSD_IFM_10G_CR1    31        /* 10GBase-CR1 Twinax splitter */
+#define    BSD_IFM_20G_KR2    32        /* 20GBase-KR2 backplane */
+#define    BSD_IFM_2500_KX    33        /* 2500Base-KX backplane */
+#define    BSD_IFM_2500_T    34        /* 2500Base-T - RJ45 (NBaseT) */
+#define    BSD_IFM_5000_T    35        /* 5000Base-T - RJ45 (NBaseT) */
+#define    BSD_IFM_1000_SGMII    36        /* 1G media interface */
+#define    BSD_IFM_10G_SFI    37        /* 10G media interface */
+#define    BSD_IFM_40G_XLPPI    38        /* 40G media interface */
+#define    BSD_IFM_1000_CX_SGMII 39        /* 1000Base-CX-SGMII */
+#define    BSD_IFM_40G_KR4    40        /* 40GBase-KR4 */
+#define    BSD_IFM_10G_ER    41        /* 10GBase-ER */
+#define    BSD_IFM_100G_CR4    42        /* 100GBase-CR4 */
+#define    BSD_IFM_100G_SR4    43        /* 100GBase-SR4 */
+#define    BSD_IFM_100G_KR4    44        /* 100GBase-KR4 */
+#define    BSD_IFM_100G_LR4    45        /* 100GBase-LR4 */
+#define    BSD_IFM_56G_R4    46        /* 56GBase-R4 */
+#define    BSD_IFM_25G_CR    47        /* 25GBase-CR */
+#define    BSD_IFM_25G_KR    48        /* 25GBase-KR */
+#define    BSD_IFM_25G_SR    49        /* 25GBase-SR */
+#define    BSD_IFM_50G_CR2    50        /* 50GBase-CR2 */
+#define    BSD_IFM_50G_KR2    51        /* 50GBase-KR2 */
+#define    BSD_IFM_25G_LR    52        /* 25GBase-LR */
 #define    IFM_25G_ER    53        /* 25GBase-ER */
-#define    IFM_10G_AOC    54        /* 10G Active Optical Cable */
-#define    IFM_25G_AOC    55        /* 25G Active Optical Cable */
+#define    BSD_IFM_10G_AOC    54        /* 10G Active Optical Cable */
+#define    BSD_IFM_25G_AOC    55        /* 25G Active Optical Cable */
 #define    IFM_40G_AOC    56        /* 40G Active Optical Cable */
 #define    IFM_100G_AOC    57        /* 100G Active Optical Cable */
 
@@ -227,7 +229,7 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 /*
  * FDDI
  */
-#define    IFM_FDDI    0x0000000000000300ULL
+#define    BSD_IFM_FDDI    0x0000000000000300ULL
 #define    IFM_FDDI_SMF    3        /* Single-mode fiber */
 #define    IFM_FDDI_MMF    4        /* Multi-mode fiber */
 #define IFM_FDDI_UTP    5        /* CDDI / UTP */
@@ -236,7 +238,7 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 /*
  * IEEE 802.11 Wireless
  */
-#define    IFM_IEEE80211    0x0000000000000400ULL
+#define    BSD_IFM_IEEE80211    0x0000000000000400ULL
 #define    IFM_IEEE80211_FH1    3    /* Frequency Hopping 1Mbps */
 #define    IFM_IEEE80211_FH2    4    /* Frequency Hopping 2Mbps */
 #define    IFM_IEEE80211_DS2    5    /* Direct Sequence 2Mbps */
@@ -341,7 +343,7 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 #define IFM_IEEE80211_VHT_MCS8    104    /* 11ac MCS 8 */
 #define IFM_IEEE80211_VHT_MCS9    105    /* 11ac MCS 9 */
 
-#define    IFM_IEEE80211_ADHOC    0x0000000000010000ULL    /* Operate in Adhoc mode */
+#define    BSD_IFM_IEEE80211_ADHOC    0x0000000000010000ULL    /* Operate in Adhoc mode */
 #define    IFM_IEEE80211_HOSTAP    0x0000000000020000ULL    /* Operate in Host AP mode */
 #define    IFM_IEEE80211_IBSS    0x0000000000040000ULL    /* Operate in IBSS mode */
 #define    IFM_IEEE80211_IBSSMASTER 0x0000000000080000ULL    /* Operate as an IBSS master */
@@ -394,68 +396,68 @@ static inline void ifmedia_init(struct ifmedia *ifm, uint64_t dontcare_mask)
 /*
  * Shared media sub-types
  */
-#define    IFM_AUTO    0ULL        /* Autoselect best media */
-#define    IFM_MANUAL    1ULL        /* Jumper/dipswitch selects media */
-#define    IFM_NONE    2ULL        /* Deselect all media */
+#define    BSD_IFM_AUTO    0ULL        /* Autoselect best media */
+#define    BSD_IFM_MANUAL    1ULL        /* Jumper/dipswitch selects media */
+#define    BSD_IFM_NONE    2ULL        /* Deselect all media */
 
 /*
  * Shared options
  */
-#define IFM_FDX        0x0000010000000000ULL    /* Force full duplex */
-#define    IFM_HDX        0x0000020000000000ULL    /* Force half duplex */
-#define    IFM_FLOW    0x0000040000000000ULL    /* enable hardware flow control */
-#define IFM_FLAG0    0x0000100000000000ULL    /* Driver defined flag */
-#define IFM_FLAG1    0x0000200000000000ULL    /* Driver defined flag */
-#define IFM_FLAG2    0x0000400000000000ULL    /* Driver defined flag */
-#define    IFM_LOOP    0x0000800000000000ULL    /* Put hardware in loopback */
+#define BSD_IFM_FDX        0x0000010000000000ULL    /* Force full duplex */
+#define    BSD_IFM_HDX        0x0000020000000000ULL    /* Force half duplex */
+#define    BSD_IFM_FLOW    0x0000040000000000ULL    /* enable hardware flow control */
+#define BSD_IFM_FLAG0    0x0000100000000000ULL    /* Driver defined flag */
+#define BSD_IFM_FLAG1    0x0000200000000000ULL    /* Driver defined flag */
+#define BSD_IFM_FLAG2    0x0000400000000000ULL    /* Driver defined flag */
+#define    BSD_IFM_LOOP    0x0000800000000000ULL    /* Put hardware in loopback */
 
 /*
  * Masks
  */
-#define    IFM_NMASK    0x000000000000ff00ULL    /* Network type */
+#define    BSD_IFM_NMASK    0x000000000000ff00ULL    /* Network type */
 #define    IFM_NSHIFT    8            /* Network type shift */
-#define    IFM_TMASK    0x00000000000000ffULL    /* Media sub-type */
+#define    BSD_IFM_TMASK    0x00000000000000ffULL    /* Media sub-type */
 #define    IFM_TSHIFT    0            /* Sub-type shift */
-#define    IFM_IMASK    0xff00000000000000ULL    /* Instance */
-#define    IFM_ISHIFT    56            /* Instance shift */
-#define    IFM_OMASK    0x00000000ffff0000ULL    /* Type specific options */
+#define    BSD_IFM_IMASK    0xff00000000000000ULL    /* Instance */
+#define    BSD_IFM_ISHIFT    56            /* Instance shift */
+#define    BSD_IFM_OMASK    0x00000000ffff0000ULL    /* Type specific options */
 #define    IFM_OSHIFT    16            /* Specific options shift */
 #define    IFM_MMASK    0x000000ff00000000ULL    /* Mode */
 #define    IFM_MSHIFT    32            /* Mode shift */
-#define    IFM_GMASK    0x00ffff0000000000ULL    /* Global options */
+#define    BSD_IFM_GMASK    0x00ffff0000000000ULL    /* Global options */
 #define    IFM_GSHIFT    40            /* Global options shift */
 
 /* Ethernet flow control mask */
-#define    IFM_ETH_FMASK    (IFM_FLOW|IFM_ETH_RXPAUSE|IFM_ETH_TXPAUSE)
+#define    IFM_ETH_FMASK    (BSD_IFM_FLOW|IFM_ETH_RXPAUSE|IFM_ETH_TXPAUSE)
 
-#define    IFM_NMIN    IFM_ETHER    /* lowest Network type */
-#define    IFM_NMAX    IFM_NMASK    /* highest Network type */
+#define    IFM_NMIN    BSD_IFM_ETHER    /* lowest Network type */
+#define    IFM_NMAX    BSD_IFM_NMASK    /* highest Network type */
 
 /*
  * Status bits
  */
-#define    IFM_AVALID    0x0000000000000001ULL    /* Active bit valid */
-#define    IFM_ACTIVE    0x0000000000000002ULL    /* Interface attached to working net */
+#define    BSD_IFM_AVALID    0x0000000000000001ULL    /* Active bit valid */
+#define    BSD_IFM_ACTIVE    0x0000000000000002ULL    /* Interface attached to working net */
 
 /* Mask of "status valid" bits, for ifconfig(8). */
-#define    IFM_STATUS_VALID    IFM_AVALID
+#define    IFM_STATUS_VALID    BSD_IFM_AVALID
 
 /* List of "status valid" bits, for ifconfig(8). */
 #define    IFM_STATUS_VALID_LIST {                        \
-IFM_AVALID,                            \
+BSD_IFM_AVALID,                            \
 0                                \
 }
 
 /*
  * Macros to extract various bits of information from the media word.
  */
-#define    IFM_TYPE(x)    ((x) & IFM_NMASK)
-#define    IFM_SUBTYPE(x)    ((x) & IFM_TMASK)
-#define    IFM_INST(x)    (((x) & IFM_IMASK) >> IFM_ISHIFT)
-#define    IFM_OPTIONS(x)    ((x) & (IFM_OMASK|IFM_GMASK))
+#define    BSD_IFM_TYPE(x)    ((x) & BSD_IFM_NMASK)
+#define    BSD_IFM_SUBTYPE(x)    ((x) & BSD_IFM_TMASK)
+#define    BSD_IFM_INST(x)    (((x) & BSD_IFM_IMASK) >> BSD_IFM_ISHIFT)
+#define    BSD_IFM_OPTIONS(x)    ((x) & (BSD_IFM_OMASK|BSD_IFM_GMASK))
 #define    IFM_MODE(x)    ((x) & IFM_MMASK)
 
-#define    IFM_INST_MAX    IFM_INST(IFM_IMASK)
+#define    BSD_IFM_INST_MAX    BSD_IFM_INST(BSD_IFM_IMASK)
 #define    IFM_INST_ANY    ((uint64_t) -1)
 
 /*
@@ -463,9 +465,9 @@ IFM_AVALID,                            \
  * All arguments are IFM_* macros, except 'instance' which is a 64-bit integer.
  * XXX 'operating mode' is not included here?!?
  */
-#define    IFM_MAKEWORD(type, subtype, options, instance)            \
+#define    BSD_IFM_MAKEWORD(type, subtype, options, instance)            \
 ((type) | (subtype) | (options) | \
-((uint64_t)(instance) << IFM_ISHIFT))
+((uint64_t)(instance) << BSD_IFM_ISHIFT))
 
 /*
  * Add a media configuration to the list of supported media
@@ -505,256 +507,256 @@ ifmedia_add(struct ifmedia *ifm, uint64_t mword, int data, void *aux)
 //    const char    *ifmt_string;    /* description */
 //};
 
-#define    IFM_TYPE_DESCRIPTIONS {                        \
-{ IFM_ETHER,            "Ethernet" },            \
-{ IFM_ETHER,            "ether" },            \
-{ IFM_FDDI,            "FDDI" },            \
-{ IFM_IEEE80211,        "IEEE802.11" },            \
+#define    BSD_IFM_TYPE_DESCRIPTIONS {                        \
+{ BSD_IFM_ETHER,            "Ethernet" },            \
+{ BSD_IFM_ETHER,            "ether" },            \
+{ BSD_IFM_FDDI,            "FDDI" },            \
+{ BSD_IFM_IEEE80211,        "IEEE802.11" },            \
 { IFM_TDM,            "TDM" },            \
 { IFM_CARP,            "CARP" },            \
 { 0, NULL },                            \
 }
 
 #define    IFM_TYPE_MATCH(dt, t)                        \
-(IFM_TYPE((dt)) == 0 || IFM_TYPE((dt)) == IFM_TYPE((t)))
+(BSD_IFM_TYPE((dt)) == 0 || BSD_IFM_TYPE((dt)) == BSD_IFM_TYPE((t)))
 
 #define    IFM_SUBTYPE_DESCRIPTIONS {                    \
-{ IFM_AUTO,            "autoselect" },            \
-{ IFM_AUTO,            "auto" },            \
-{ IFM_MANUAL,            "manual" },            \
-{ IFM_NONE,            "none" },            \
+{ BSD_IFM_AUTO,            "autoselect" },            \
+{ BSD_IFM_AUTO,            "auto" },            \
+{ BSD_IFM_MANUAL,            "manual" },            \
+{ BSD_IFM_NONE,            "none" },            \
 \
-{ IFM_ETHER|IFM_10_T,        "10baseT" },            \
-{ IFM_ETHER|IFM_10_T,        "10baseT/UTP" },        \
-{ IFM_ETHER|IFM_10_T,        "UTP" },            \
-{ IFM_ETHER|IFM_10_T,        "10UTP" },            \
-{ IFM_ETHER|IFM_10_2,        "10base2" },            \
-{ IFM_ETHER|IFM_10_2,        "10base2/BNC" },        \
-{ IFM_ETHER|IFM_10_2,        "BNC" },            \
-{ IFM_ETHER|IFM_10_2,        "10BNC" },            \
-{ IFM_ETHER|IFM_10_5,        "10base5" },            \
-{ IFM_ETHER|IFM_10_5,        "10base5/AUI" },        \
-{ IFM_ETHER|IFM_10_5,        "AUI" },            \
-{ IFM_ETHER|IFM_10_5,        "10AUI" },            \
-{ IFM_ETHER|IFM_100_TX,        "100baseTX" },            \
-{ IFM_ETHER|IFM_100_TX,        "100TX" },            \
-{ IFM_ETHER|IFM_100_FX,        "100baseFX" },            \
-{ IFM_ETHER|IFM_100_FX,        "100FX" },            \
-{ IFM_ETHER|IFM_100_T4,        "100baseT4" },            \
-{ IFM_ETHER|IFM_100_T4,        "100T4" },            \
-{ IFM_ETHER|IFM_100_VG,        "100baseVG" },            \
-{ IFM_ETHER|IFM_100_VG,        "100VG" },            \
-{ IFM_ETHER|IFM_100_T2,        "100baseT2" },            \
-{ IFM_ETHER|IFM_100_T2,        "100T2" },            \
-{ IFM_ETHER|IFM_1000_SX,    "1000baseSX" },            \
-{ IFM_ETHER|IFM_1000_SX,    "1000SX" },            \
-{ IFM_ETHER|IFM_10_STP,        "10baseSTP" },            \
-{ IFM_ETHER|IFM_10_STP,        "STP" },            \
-{ IFM_ETHER|IFM_10_STP,        "10STP" },            \
-{ IFM_ETHER|IFM_10_FL,        "10baseFL" },            \
-{ IFM_ETHER|IFM_10_FL,        "FL" },                \
-{ IFM_ETHER|IFM_10_FL,        "10FL" },            \
-{ IFM_ETHER|IFM_1000_LX,    "1000baseLX" },            \
-{ IFM_ETHER|IFM_1000_LX,    "1000LX" },            \
-{ IFM_ETHER|IFM_1000_CX,    "1000baseCX" },            \
-{ IFM_ETHER|IFM_1000_CX,    "1000CX" },            \
-{ IFM_ETHER|IFM_1000_T,        "1000baseT" },            \
-{ IFM_ETHER|IFM_1000_T,        "1000T" },            \
-{ IFM_ETHER|IFM_1000_T,        "1000baseTX" },            \
-{ IFM_ETHER|IFM_1000_T,        "1000TX" },            \
-{ IFM_ETHER|IFM_HPNA_1,        "HomePNA1" },            \
-{ IFM_ETHER|IFM_HPNA_1,        "HPNA1" },            \
-{ IFM_ETHER|IFM_10G_LR,        "10GbaseLR" },            \
-{ IFM_ETHER|IFM_10G_LR,        "10GLR" },            \
-{ IFM_ETHER|IFM_10G_LR,        "10GBASE-LR" },            \
-{ IFM_ETHER|IFM_10G_SR,        "10GbaseSR" },            \
-{ IFM_ETHER|IFM_10G_SR,        "10GSR" },            \
-{ IFM_ETHER|IFM_10G_SR,        "10GBASE-SR" },            \
-{ IFM_ETHER|IFM_10G_CX4,    "10GbaseCX4" },            \
-{ IFM_ETHER|IFM_10G_CX4,    "10GCX4" },            \
-{ IFM_ETHER|IFM_10G_CX4,    "10GBASE-CX4" },        \
-{ IFM_ETHER|IFM_2500_SX,    "2500baseSX" },            \
-{ IFM_ETHER|IFM_2500_SX,    "2500SX" },            \
-{ IFM_ETHER|IFM_10G_T,        "10GbaseT" },            \
-{ IFM_ETHER|IFM_10G_T,        "10GT" },            \
-{ IFM_ETHER|IFM_10G_T,        "10GBASE-T" },            \
-{ IFM_ETHER|IFM_10G_SFP_CU,    "10GSFP+Cu" },            \
-{ IFM_ETHER|IFM_10G_SFP_CU,    "10GCu" },            \
-{ IFM_ETHER|IFM_10G_LRM,    "10GbaseLRM" },            \
-{ IFM_ETHER|IFM_10G_LRM,    "10GBASE-LRM" },        \
-{ IFM_ETHER|IFM_40G_CR4,    "40GbaseCR4" },            \
-{ IFM_ETHER|IFM_40G_CR4,    "40GBASE-CR4" },        \
-{ IFM_ETHER|IFM_40G_SR4,    "40GbaseSR4" },            \
-{ IFM_ETHER|IFM_40G_SR4,    "40GBASE-SR4" },        \
-{ IFM_ETHER|IFM_40G_LR4,    "40GbaseLR4" },            \
-{ IFM_ETHER|IFM_40G_LR4,    "40GBASE-LR4" },        \
-{ IFM_ETHER|IFM_1000_KX,    "1000base-KX" },        \
-{ IFM_ETHER|IFM_1000_KX,    "1000BASE-KX" },        \
-{ IFM_ETHER|IFM_10G_KX4,    "10GbaseKX4" },            \
-{ IFM_ETHER|IFM_10G_KX4,    "10GBASE-KX4" },        \
-{ IFM_ETHER|IFM_10G_KR,        "10GbaseKR" },            \
-{ IFM_ETHER|IFM_10G_KR,        "10GBASE-KR" },            \
-{ IFM_ETHER|IFM_10G_CR1,    "10GbaseCR1" },            \
-{ IFM_ETHER|IFM_10G_CR1,    "10GBASE-CR1" },        \
-{ IFM_ETHER|IFM_10G_AOC,    "10G-AOC" },            \
-{ IFM_ETHER|IFM_20G_KR2,    "20GbaseKR2" },            \
-{ IFM_ETHER|IFM_20G_KR2,    "20GBASE-KR2" },        \
-{ IFM_ETHER|IFM_2500_KX,    "2500baseKX" },            \
-{ IFM_ETHER|IFM_2500_KX,    "2500BASE-KX" },        \
-{ IFM_ETHER|IFM_2500_T,        "2500baseT" },            \
-{ IFM_ETHER|IFM_2500_T,        "2500BASE-T" },            \
-{ IFM_ETHER|IFM_5000_T,        "5000baseT" },            \
-{ IFM_ETHER|IFM_5000_T,        "5000BASE-T" },            \
-{ IFM_ETHER|IFM_1000_SGMII,    "1000base-SGMII" },        \
-{ IFM_ETHER|IFM_1000_SGMII,    "1000BASE-SGMII" },        \
-{ IFM_ETHER|IFM_10G_SFI,    "10GbaseSFI" },            \
-{ IFM_ETHER|IFM_10G_SFI,    "10GBASE-SFI" },        \
-{ IFM_ETHER|IFM_40G_XLPPI,    "40GbaseXLPPI" },        \
-{ IFM_ETHER|IFM_40G_XLPPI,    "40GBASE-XLPPI" },        \
-{ IFM_ETHER|IFM_1000_CX_SGMII,    "1000baseCX-SGMII" },        \
-{ IFM_ETHER|IFM_1000_CX_SGMII,    "1000BASE-CX-SGMII" },        \
-{ IFM_ETHER|IFM_40G_KR4,    "40GbaseKR4" },            \
-{ IFM_ETHER|IFM_40G_KR4,    "40GBASE-KR4" },        \
-{ IFM_ETHER|IFM_40G_AOC,    "40G-AOC" },            \
-{ IFM_ETHER|IFM_10G_ER,        "10GbaseER" },            \
-{ IFM_ETHER|IFM_10G_ER,        "10GBASE-ER" },            \
-{ IFM_ETHER|IFM_100G_CR4,    "100GbaseCR4" },        \
-{ IFM_ETHER|IFM_100G_CR4,    "100GBASE-CR4" },        \
-{ IFM_ETHER|IFM_100G_SR4,    "100GbaseSR4" },        \
-{ IFM_ETHER|IFM_100G_SR4,    "100GBASE-SR4" },        \
-{ IFM_ETHER|IFM_100G_KR4,    "100GbaseKR4" },        \
-{ IFM_ETHER|IFM_100G_KR4,    "100GBASE-KR4" },        \
-{ IFM_ETHER|IFM_100G_LR4,    "100GbaseLR4" },        \
-{ IFM_ETHER|IFM_100G_LR4,    "100GBASE-LR4" },        \
-{ IFM_ETHER|IFM_100G_AOC,    "100G-AOC" },            \
-{ IFM_ETHER|IFM_56G_R4,        "56GbaseR4" },            \
-{ IFM_ETHER|IFM_56G_R4,        "56GBASE-R4" },            \
-{ IFM_ETHER|IFM_25G_CR,        "25GbaseCR" },            \
-{ IFM_ETHER|IFM_25G_CR,        "25GBASE-CR" },            \
-{ IFM_ETHER|IFM_25G_KR,        "25GbaseKR" },            \
-{ IFM_ETHER|IFM_25G_KR,        "25GBASE-KR" },            \
-{ IFM_ETHER|IFM_25G_SR,        "25GbaseSR" },            \
-{ IFM_ETHER|IFM_25G_SR,        "25GBASE-SR" },            \
-{ IFM_ETHER|IFM_25G_LR,        "25GbaseLR" },            \
-{ IFM_ETHER|IFM_25G_LR,        "25GBASE-LR" },            \
-{ IFM_ETHER|IFM_25G_ER,        "25GbaseER" },            \
-{ IFM_ETHER|IFM_25G_ER,        "25GBASE-ER" },            \
-{ IFM_ETHER|IFM_25G_AOC,    "25G-AOC" },            \
-{ IFM_ETHER|IFM_50G_CR2,    "50GbaseCR2" },            \
-{ IFM_ETHER|IFM_50G_CR2,    "50GBASE-CR2" },        \
-{ IFM_ETHER|IFM_50G_KR2,    "50GbaseKR2" },            \
-{ IFM_ETHER|IFM_50G_KR2,    "50GBASE-KR2" },        \
+{ BSD_IFM_ETHER|IFM_10_T,        "10baseT" },            \
+{ BSD_IFM_ETHER|IFM_10_T,        "10baseT/UTP" },        \
+{ BSD_IFM_ETHER|IFM_10_T,        "UTP" },            \
+{ BSD_IFM_ETHER|IFM_10_T,        "10UTP" },            \
+{ BSD_IFM_ETHER|IFM_10_2,        "10base2" },            \
+{ BSD_IFM_ETHER|IFM_10_2,        "10base2/BNC" },        \
+{ BSD_IFM_ETHER|IFM_10_2,        "BNC" },            \
+{ BSD_IFM_ETHER|IFM_10_2,        "10BNC" },            \
+{ BSD_IFM_ETHER|IFM_10_5,        "10base5" },            \
+{ BSD_IFM_ETHER|IFM_10_5,        "10base5/AUI" },        \
+{ BSD_IFM_ETHER|IFM_10_5,        "AUI" },            \
+{ BSD_IFM_ETHER|IFM_10_5,        "10AUI" },            \
+{ BSD_IFM_ETHER|IFM_100_TX,        "100baseTX" },            \
+{ BSD_IFM_ETHER|IFM_100_TX,        "100TX" },            \
+{ BSD_IFM_ETHER|IFM_100_FX,        "100baseFX" },            \
+{ BSD_IFM_ETHER|IFM_100_FX,        "100FX" },            \
+{ BSD_IFM_ETHER|IFM_100_T4,        "100baseT4" },            \
+{ BSD_IFM_ETHER|IFM_100_T4,        "100T4" },            \
+{ BSD_IFM_ETHER|IFM_100_VG,        "100baseVG" },            \
+{ BSD_IFM_ETHER|IFM_100_VG,        "100VG" },            \
+{ BSD_IFM_ETHER|IFM_100_T2,        "100baseT2" },            \
+{ BSD_IFM_ETHER|IFM_100_T2,        "100T2" },            \
+{ BSD_IFM_ETHER|IFM_1000_SX,    "1000baseSX" },            \
+{ BSD_IFM_ETHER|IFM_1000_SX,    "1000SX" },            \
+{ BSD_IFM_ETHER|IFM_10_STP,        "10baseSTP" },            \
+{ BSD_IFM_ETHER|IFM_10_STP,        "STP" },            \
+{ BSD_IFM_ETHER|IFM_10_STP,        "10STP" },            \
+{ BSD_IFM_ETHER|IFM_10_FL,        "10baseFL" },            \
+{ BSD_IFM_ETHER|IFM_10_FL,        "FL" },                \
+{ BSD_IFM_ETHER|IFM_10_FL,        "10FL" },            \
+{ BSD_IFM_ETHER|IFM_1000_LX,    "1000baseLX" },            \
+{ BSD_IFM_ETHER|IFM_1000_LX,    "1000LX" },            \
+{ BSD_IFM_ETHER|IFM_1000_CX,    "1000baseCX" },            \
+{ BSD_IFM_ETHER|IFM_1000_CX,    "1000CX" },            \
+{ BSD_IFM_ETHER|IFM_1000_T,        "1000baseT" },            \
+{ BSD_IFM_ETHER|IFM_1000_T,        "1000T" },            \
+{ BSD_IFM_ETHER|IFM_1000_T,        "1000baseTX" },            \
+{ BSD_IFM_ETHER|IFM_1000_T,        "1000TX" },            \
+{ BSD_IFM_ETHER|IFM_HPNA_1,        "HomePNA1" },            \
+{ BSD_IFM_ETHER|IFM_HPNA_1,        "HPNA1" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LR,        "10GbaseLR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LR,        "10GLR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LR,        "10GBASE-LR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SR,        "10GbaseSR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SR,        "10GSR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SR,        "10GBASE-SR" },            \
+{ BSD_IFM_ETHER|IFM_10G_CX4,    "10GbaseCX4" },            \
+{ BSD_IFM_ETHER|IFM_10G_CX4,    "10GCX4" },            \
+{ BSD_IFM_ETHER|IFM_10G_CX4,    "10GBASE-CX4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_2500_SX,    "2500baseSX" },            \
+{ BSD_IFM_ETHER|BSD_IFM_2500_SX,    "2500SX" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_T,        "10GbaseT" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_T,        "10GT" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_T,        "10GBASE-T" },            \
+{ BSD_IFM_ETHER|IFM_10G_SFP_CU,    "10GSFP+Cu" },            \
+{ BSD_IFM_ETHER|IFM_10G_SFP_CU,    "10GCu" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LRM,    "10GbaseLRM" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LRM,    "10GBASE-LRM" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_CR4,    "40GbaseCR4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_40G_CR4,    "40GBASE-CR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_SR4,    "40GbaseSR4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_40G_SR4,    "40GBASE-SR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_LR4,    "40GbaseLR4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_40G_LR4,    "40GBASE-LR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_1000_KX,    "1000base-KX" },        \
+{ BSD_IFM_ETHER|BSD_IFM_1000_KX,    "1000BASE-KX" },        \
+{ BSD_IFM_ETHER|BSD_IFM_10G_KX4,    "10GbaseKX4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_KX4,    "10GBASE-KX4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_10G_KR,        "10GbaseKR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_KR,        "10GBASE-KR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_CR1,    "10GbaseCR1" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_CR1,    "10GBASE-CR1" },        \
+{ BSD_IFM_ETHER|BSD_IFM_10G_AOC,    "10G-AOC" },            \
+{ BSD_IFM_ETHER|BSD_IFM_20G_KR2,    "20GbaseKR2" },            \
+{ BSD_IFM_ETHER|BSD_IFM_20G_KR2,    "20GBASE-KR2" },        \
+{ BSD_IFM_ETHER|BSD_IFM_2500_KX,    "2500baseKX" },            \
+{ BSD_IFM_ETHER|BSD_IFM_2500_KX,    "2500BASE-KX" },        \
+{ BSD_IFM_ETHER|BSD_IFM_2500_T,        "2500baseT" },            \
+{ BSD_IFM_ETHER|BSD_IFM_2500_T,        "2500BASE-T" },            \
+{ BSD_IFM_ETHER|BSD_IFM_5000_T,        "5000baseT" },            \
+{ BSD_IFM_ETHER|BSD_IFM_5000_T,        "5000BASE-T" },            \
+{ BSD_IFM_ETHER|BSD_IFM_1000_SGMII,    "1000base-SGMII" },        \
+{ BSD_IFM_ETHER|BSD_IFM_1000_SGMII,    "1000BASE-SGMII" },        \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SFI,    "10GbaseSFI" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SFI,    "10GBASE-SFI" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_XLPPI,    "40GbaseXLPPI" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_XLPPI,    "40GBASE-XLPPI" },        \
+{ BSD_IFM_ETHER|BSD_IFM_1000_CX_SGMII,    "1000baseCX-SGMII" },        \
+{ BSD_IFM_ETHER|BSD_IFM_1000_CX_SGMII,    "1000BASE-CX-SGMII" },        \
+{ BSD_IFM_ETHER|BSD_IFM_40G_KR4,    "40GbaseKR4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_40G_KR4,    "40GBASE-KR4" },        \
+{ BSD_IFM_ETHER|IFM_40G_AOC,    "40G-AOC" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_ER,        "10GbaseER" },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_ER,        "10GBASE-ER" },            \
+{ BSD_IFM_ETHER|BSD_IFM_100G_CR4,    "100GbaseCR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_CR4,    "100GBASE-CR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_SR4,    "100GbaseSR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_SR4,    "100GBASE-SR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_KR4,    "100GbaseKR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_KR4,    "100GBASE-KR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_LR4,    "100GbaseLR4" },        \
+{ BSD_IFM_ETHER|BSD_IFM_100G_LR4,    "100GBASE-LR4" },        \
+{ BSD_IFM_ETHER|IFM_100G_AOC,    "100G-AOC" },            \
+{ BSD_IFM_ETHER|BSD_IFM_56G_R4,        "56GbaseR4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_56G_R4,        "56GBASE-R4" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_CR,        "25GbaseCR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_CR,        "25GBASE-CR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_KR,        "25GbaseKR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_KR,        "25GBASE-KR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_SR,        "25GbaseSR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_SR,        "25GBASE-SR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_LR,        "25GbaseLR" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_LR,        "25GBASE-LR" },            \
+{ BSD_IFM_ETHER|IFM_25G_ER,        "25GbaseER" },            \
+{ BSD_IFM_ETHER|IFM_25G_ER,        "25GBASE-ER" },            \
+{ BSD_IFM_ETHER|BSD_IFM_25G_AOC,    "25G-AOC" },            \
+{ BSD_IFM_ETHER|BSD_IFM_50G_CR2,    "50GbaseCR2" },            \
+{ BSD_IFM_ETHER|BSD_IFM_50G_CR2,    "50GBASE-CR2" },        \
+{ BSD_IFM_ETHER|BSD_IFM_50G_KR2,    "50GbaseKR2" },            \
+{ BSD_IFM_ETHER|BSD_IFM_50G_KR2,    "50GBASE-KR2" },        \
 \
-{ IFM_FDDI|IFM_FDDI_SMF,    "Single-mode" },        \
-{ IFM_FDDI|IFM_FDDI_SMF,    "SMF" },            \
-{ IFM_FDDI|IFM_FDDI_MMF,    "Multi-mode" },            \
-{ IFM_FDDI|IFM_FDDI_MMF,    "MMF" },            \
-{ IFM_FDDI|IFM_FDDI_UTP,    "UTP" },            \
-{ IFM_FDDI|IFM_FDDI_UTP,    "CDDI" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_SMF,    "Single-mode" },        \
+{ BSD_IFM_FDDI|IFM_FDDI_SMF,    "SMF" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_MMF,    "Multi-mode" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_MMF,    "MMF" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_UTP,    "UTP" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_UTP,    "CDDI" },            \
 \
-{ IFM_IEEE80211|IFM_IEEE80211_FH1,    "FH1" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_FH2,    "FH2" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS2,    "DS2" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS5,    "DS5" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS11,    "DS11" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS1,    "DS1" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS22,    "DS22" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM6,    "OFDM6" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM9,    "OFDM9" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM12,    "OFDM12" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM18,    "OFDM18" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM24,    "OFDM24" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM36,    "OFDM36" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM48,    "OFDM48" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM54,    "OFDM54" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM72,    "OFDM72" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS0,    "HT-MCS0" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS1,    "HT-MCS1" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS2,    "HT-MCS2" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS3,    "HT-MCS3" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS4,    "HT-MCS4" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS5,    "HT-MCS5" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS6,    "HT-MCS6" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS7,    "HT-MCS7" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS8,    "HT-MCS8" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS9,    "HT-MCS9" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS10,    "HT-MCS10" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS11,    "HT-MCS11" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS12,    "HT-MCS12" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS13,    "HT-MCS13" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS14,    "HT-MCS14" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS15,    "HT-MCS15" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS16,    "HT-MCS16" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS17,    "HT-MCS17" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS18,    "HT-MCS18" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS19,    "HT-MCS19" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS20,    "HT-MCS20" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS21,    "HT-MCS21" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS22,    "HT-MCS22" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS23,    "HT-MCS23" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS24,    "HT-MCS24" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS25,    "HT-MCS25" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS26,    "HT-MCS26" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS27,    "HT-MCS27" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS28,    "HT-MCS28" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS29,    "HT-MCS29" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS30,    "HT-MCS30" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS31,    "HT-MCS31" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS32,    "HT-MCS32" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS33,    "HT-MCS33" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS34,    "HT-MCS34" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS35,    "HT-MCS35" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS36,    "HT-MCS36" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS37,    "HT-MCS37" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS38,    "HT-MCS38" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS39,    "HT-MCS39" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS40,    "HT-MCS40" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS41,    "HT-MCS41" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS42,    "HT-MCS42" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS43,    "HT-MCS43" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS44,    "HT-MCS44" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS45,    "HT-MCS45" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS46,    "HT-MCS46" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS47,    "HT-MCS47" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS48,    "HT-MCS48" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS49,    "HT-MCS49" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS50,    "HT-MCS50" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS51,    "HT-MCS51" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS52,    "HT-MCS52" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS53,    "HT-MCS53" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS54,    "HT-MCS54" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS55,    "HT-MCS55" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS56,    "HT-MCS56" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS57,    "HT-MCS57" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS58,    "HT-MCS58" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS59,    "HT-MCS59" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS60,    "HT-MCS60" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS61,    "HT-MCS61" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS62,    "HT-MCS62" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS63,    "HT-MCS63" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS64,    "HT-MCS64" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS65,    "HT-MCS65" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS66,    "HT-MCS66" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS67,    "HT-MCS67" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS68,    "HT-MCS68" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS69,    "HT-MCS69" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS70,    "HT-MCS70" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS71,    "HT-MCS71" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS72,    "HT-MCS72" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS73,    "HT-MCS73" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS74,    "HT-MCS74" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS75,    "HT-MCS75" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS76,    "HT-MCS76" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS0,    "VHT-MCS0" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS1,    "VHT-MCS1" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS2,    "VHT-MCS2" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS3,    "VHT-MCS3" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS4,    "VHT-MCS4" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS5,    "VHT-MCS5" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS6,    "VHT-MCS6" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS7,    "VHT-MCS7" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS8,    "VHT-MCS8" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS9,    "VHT-MCS9" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_FH1,    "FH1" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_FH2,    "FH2" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS2,    "DS2" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS5,    "DS5" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS11,    "DS11" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS1,    "DS1" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS22,    "DS22" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM6,    "OFDM6" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM9,    "OFDM9" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM12,    "OFDM12" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM18,    "OFDM18" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM24,    "OFDM24" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM36,    "OFDM36" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM48,    "OFDM48" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM54,    "OFDM54" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM72,    "OFDM72" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS0,    "HT-MCS0" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS1,    "HT-MCS1" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS2,    "HT-MCS2" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS3,    "HT-MCS3" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS4,    "HT-MCS4" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS5,    "HT-MCS5" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS6,    "HT-MCS6" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS7,    "HT-MCS7" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS8,    "HT-MCS8" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS9,    "HT-MCS9" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS10,    "HT-MCS10" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS11,    "HT-MCS11" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS12,    "HT-MCS12" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS13,    "HT-MCS13" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS14,    "HT-MCS14" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS15,    "HT-MCS15" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS16,    "HT-MCS16" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS17,    "HT-MCS17" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS18,    "HT-MCS18" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS19,    "HT-MCS19" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS20,    "HT-MCS20" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS21,    "HT-MCS21" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS22,    "HT-MCS22" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS23,    "HT-MCS23" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS24,    "HT-MCS24" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS25,    "HT-MCS25" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS26,    "HT-MCS26" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS27,    "HT-MCS27" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS28,    "HT-MCS28" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS29,    "HT-MCS29" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS30,    "HT-MCS30" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS31,    "HT-MCS31" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS32,    "HT-MCS32" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS33,    "HT-MCS33" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS34,    "HT-MCS34" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS35,    "HT-MCS35" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS36,    "HT-MCS36" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS37,    "HT-MCS37" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS38,    "HT-MCS38" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS39,    "HT-MCS39" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS40,    "HT-MCS40" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS41,    "HT-MCS41" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS42,    "HT-MCS42" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS43,    "HT-MCS43" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS44,    "HT-MCS44" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS45,    "HT-MCS45" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS46,    "HT-MCS46" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS47,    "HT-MCS47" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS48,    "HT-MCS48" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS49,    "HT-MCS49" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS50,    "HT-MCS50" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS51,    "HT-MCS51" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS52,    "HT-MCS52" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS53,    "HT-MCS53" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS54,    "HT-MCS54" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS55,    "HT-MCS55" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS56,    "HT-MCS56" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS57,    "HT-MCS57" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS58,    "HT-MCS58" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS59,    "HT-MCS59" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS60,    "HT-MCS60" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS61,    "HT-MCS61" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS62,    "HT-MCS62" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS63,    "HT-MCS63" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS64,    "HT-MCS64" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS65,    "HT-MCS65" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS66,    "HT-MCS66" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS67,    "HT-MCS67" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS68,    "HT-MCS68" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS69,    "HT-MCS69" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS70,    "HT-MCS70" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS71,    "HT-MCS71" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS72,    "HT-MCS72" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS73,    "HT-MCS73" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS74,    "HT-MCS74" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS75,    "HT-MCS75" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS76,    "HT-MCS76" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS0,    "VHT-MCS0" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS1,    "VHT-MCS1" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS2,    "VHT-MCS2" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS3,    "VHT-MCS3" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS4,    "VHT-MCS4" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS5,    "VHT-MCS5" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS6,    "VHT-MCS6" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS7,    "VHT-MCS7" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS8,    "VHT-MCS8" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS9,    "VHT-MCS9" },        \
 \
 { IFM_TDM|IFM_TDM_T1,        "t1" },                \
 { IFM_TDM|IFM_TDM_T1_AMI,    "t1-ami" },            \
@@ -773,42 +775,42 @@ ifmedia_add(struct ifmedia *ifm, uint64_t mword, int data, void *aux)
 }
 
 #define IFM_MODE_DESCRIPTIONS {                        \
-{ IFM_AUTO,                "autoselect" },        \
-{ IFM_AUTO,                "auto" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_11A,    "11a" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_11B,    "11b" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_11G,    "11g" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_FH,    "fh" },            \
-{ IFM_IEEE80211|IFM_IEEE80211_11N,    "11n" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_11AC,    "11ac" },        \
+{ BSD_IFM_AUTO,                "autoselect" },        \
+{ BSD_IFM_AUTO,                "auto" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_11A,    "11a" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_11B,    "11b" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_11G,    "11g" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_FH,    "fh" },            \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_11N,    "11n" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_11AC,    "11ac" },        \
 { IFM_TDM|IFM_TDM_MASTER,        "master" },        \
 { 0, NULL },                            \
 }
 
 #define    IFM_OPTION_DESCRIPTIONS {                    \
-{ IFM_FDX,            "full-duplex" },        \
-{ IFM_FDX,            "fdx" },            \
-{ IFM_HDX,            "half-duplex" },        \
-{ IFM_HDX,            "hdx" },            \
-{ IFM_FLAG0,            "flag0" },            \
-{ IFM_FLAG1,            "flag1" },            \
-{ IFM_FLAG2,            "flag2" },            \
-{ IFM_LOOP,            "loopback" },            \
-{ IFM_LOOP,            "hw-loopback"},            \
-{ IFM_LOOP,            "loop" },            \
+{ BSD_IFM_FDX,            "full-duplex" },        \
+{ BSD_IFM_FDX,            "fdx" },            \
+{ BSD_IFM_HDX,            "half-duplex" },        \
+{ BSD_IFM_HDX,            "hdx" },            \
+{ BSD_IFM_FLAG0,            "flag0" },            \
+{ BSD_IFM_FLAG1,            "flag1" },            \
+{ BSD_IFM_FLAG2,            "flag2" },            \
+{ BSD_IFM_LOOP,            "loopback" },            \
+{ BSD_IFM_LOOP,            "hw-loopback"},            \
+{ BSD_IFM_LOOP,            "loop" },            \
 \
-{ IFM_ETHER|IFM_ETH_MASTER,    "master" },            \
-{ IFM_ETHER|IFM_ETH_RXPAUSE,    "rxpause" },            \
-{ IFM_ETHER|IFM_ETH_TXPAUSE,    "txpause" },            \
+{ BSD_IFM_ETHER|IFM_ETH_MASTER,    "master" },            \
+{ BSD_IFM_ETHER|IFM_ETH_RXPAUSE,    "rxpause" },            \
+{ BSD_IFM_ETHER|IFM_ETH_TXPAUSE,    "txpause" },            \
 \
-{ IFM_FDDI|IFM_FDDI_DA,        "dual-attach" },        \
-{ IFM_FDDI|IFM_FDDI_DA,        "das" },            \
+{ BSD_IFM_FDDI|IFM_FDDI_DA,        "dual-attach" },        \
+{ BSD_IFM_FDDI|IFM_FDDI_DA,        "das" },            \
 \
-{ IFM_IEEE80211|IFM_IEEE80211_ADHOC,    "adhoc" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HOSTAP,    "hostap" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_IBSS,    "ibss" },        \
-{ IFM_IEEE80211|IFM_IEEE80211_IBSSMASTER, "ibss-master" },    \
-{ IFM_IEEE80211|IFM_IEEE80211_MONITOR,    "monitor" },        \
+{ BSD_IFM_IEEE80211|BSD_IFM_IEEE80211_ADHOC,    "adhoc" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HOSTAP,    "hostap" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_IBSS,    "ibss" },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_IBSSMASTER, "ibss-master" },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_MONITOR,    "monitor" },        \
 \
 { IFM_TDM|IFM_TDM_HDLC_CRC16,    "hdlc-crc16" },            \
 { IFM_TDM|IFM_TDM_PPP,        "ppp" },            \
@@ -828,137 +830,137 @@ struct ifmedia_baudrate {
 };
 
 #define    IFM_BAUDRATE_DESCRIPTIONS {                    \
-{ IFM_ETHER|IFM_10_T,        IF_Mbps(10) },            \
-{ IFM_ETHER|IFM_10_2,        IF_Mbps(10) },            \
-{ IFM_ETHER|IFM_10_5,        IF_Mbps(10) },            \
-{ IFM_ETHER|IFM_100_TX,        IF_Mbps(100) },            \
-{ IFM_ETHER|IFM_100_FX,        IF_Mbps(100) },            \
-{ IFM_ETHER|IFM_100_T4,        IF_Mbps(100) },            \
-{ IFM_ETHER|IFM_100_VG,        IF_Mbps(100) },            \
-{ IFM_ETHER|IFM_100_T2,        IF_Mbps(100) },            \
-{ IFM_ETHER|IFM_1000_SX,    IF_Mbps(1000) },        \
-{ IFM_ETHER|IFM_10_STP,        IF_Mbps(10) },            \
-{ IFM_ETHER|IFM_10_FL,        IF_Mbps(10) },            \
-{ IFM_ETHER|IFM_1000_LX,    IF_Mbps(1000) },        \
-{ IFM_ETHER|IFM_1000_CX,    IF_Mbps(1000) },        \
-{ IFM_ETHER|IFM_1000_T,        IF_Mbps(1000) },        \
-{ IFM_ETHER|IFM_HPNA_1,        IF_Mbps(1) },            \
-{ IFM_ETHER|IFM_10G_LR,        IF_Gbps(10) },            \
-{ IFM_ETHER|IFM_10G_SR,        IF_Gbps(10) },            \
-{ IFM_ETHER|IFM_10G_CX4,    IF_Gbps(10) },            \
-{ IFM_ETHER|IFM_2500_SX,    IF_Mbps(2500) },        \
-{ IFM_ETHER|IFM_10G_T,        IF_Gbps(10) },            \
-{ IFM_ETHER|IFM_10G_SFP_CU,    IF_Gbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10_T,        IF_Mbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10_2,        IF_Mbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10_5,        IF_Mbps(10) },            \
+{ BSD_IFM_ETHER|IFM_100_TX,        IF_Mbps(100) },            \
+{ BSD_IFM_ETHER|IFM_100_FX,        IF_Mbps(100) },            \
+{ BSD_IFM_ETHER|IFM_100_T4,        IF_Mbps(100) },            \
+{ BSD_IFM_ETHER|IFM_100_VG,        IF_Mbps(100) },            \
+{ BSD_IFM_ETHER|IFM_100_T2,        IF_Mbps(100) },            \
+{ BSD_IFM_ETHER|IFM_1000_SX,    IF_Mbps(1000) },        \
+{ BSD_IFM_ETHER|IFM_10_STP,        IF_Mbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10_FL,        IF_Mbps(10) },            \
+{ BSD_IFM_ETHER|IFM_1000_LX,    IF_Mbps(1000) },        \
+{ BSD_IFM_ETHER|IFM_1000_CX,    IF_Mbps(1000) },        \
+{ BSD_IFM_ETHER|IFM_1000_T,        IF_Mbps(1000) },        \
+{ BSD_IFM_ETHER|IFM_HPNA_1,        IF_Mbps(1) },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_LR,        IF_Gbps(10) },            \
+{ BSD_IFM_ETHER|BSD_IFM_10G_SR,        IF_Gbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10G_CX4,    IF_Gbps(10) },            \
+{ BSD_IFM_ETHER|BSD_IFM_2500_SX,    IF_Mbps(2500) },        \
+{ BSD_IFM_ETHER|BSD_IFM_10G_T,        IF_Gbps(10) },            \
+{ BSD_IFM_ETHER|IFM_10G_SFP_CU,    IF_Gbps(10) },            \
 \
-{ IFM_FDDI|IFM_FDDI_SMF,    IF_Mbps(100) },            \
-{ IFM_FDDI|IFM_FDDI_MMF,    IF_Mbps(100) },            \
-{ IFM_FDDI|IFM_FDDI_UTP,    IF_Mbps(100) },            \
+{ BSD_IFM_FDDI|IFM_FDDI_SMF,    IF_Mbps(100) },            \
+{ BSD_IFM_FDDI|IFM_FDDI_MMF,    IF_Mbps(100) },            \
+{ BSD_IFM_FDDI|IFM_FDDI_UTP,    IF_Mbps(100) },            \
 \
-{ IFM_IEEE80211|IFM_IEEE80211_FH1, IF_Mbps(1) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_FH2, IF_Mbps(2) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS1, IF_Mbps(1) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS2, IF_Mbps(2) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS5, IF_Mbps(5) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS11, IF_Mbps(11) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_DS22, IF_Mbps(22) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM6, IF_Mbps(6) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM9, IF_Mbps(9) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM12, IF_Mbps(12) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM18, IF_Mbps(18) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM24, IF_Mbps(24) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM36, IF_Mbps(36) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM48, IF_Mbps(48) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM54, IF_Mbps(54) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_OFDM72, IF_Mbps(72) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_FH1, IF_Mbps(1) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_FH2, IF_Mbps(2) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS1, IF_Mbps(1) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS2, IF_Mbps(2) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS5, IF_Mbps(5) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS11, IF_Mbps(11) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_DS22, IF_Mbps(22) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM6, IF_Mbps(6) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM9, IF_Mbps(9) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM12, IF_Mbps(12) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM18, IF_Mbps(18) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM24, IF_Mbps(24) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM36, IF_Mbps(36) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM48, IF_Mbps(48) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM54, IF_Mbps(54) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_OFDM72, IF_Mbps(72) },        \
 /* These HT rates correspond to 20 MHz channel with no SGI. */    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS0, IF_Kbps(6500) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS1, IF_Mbps(13) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS2, IF_Kbps(19500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS3, IF_Mbps(26) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS4, IF_Mbps(39) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS5, IF_Mbps(52) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS6, IF_Kbps(58500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS7, IF_Mbps(65) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS8, IF_Mbps(13) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS9, IF_Mbps(26) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS10, IF_Mbps(39) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS11, IF_Mbps(52) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS12, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS13, IF_Mbps(104) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS14, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS15, IF_Mbps(130) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS16, IF_Kbps(19500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS17, IF_Mbps(39) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS18, IF_Kbps(58500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS19, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS20, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS21, IF_Mbps(156) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS22, IF_Kbps(175500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS23, IF_Mbps(195) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS24, IF_Mbps(26) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS25, IF_Mbps(52) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS26, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS27, IF_Mbps(104) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS28, IF_Mbps(156) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS29, IF_Mbps(208) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS30, IF_Mbps(234) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS31, IF_Mbps(260) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS32, IF_Mbps(0) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS33, IF_Mbps(39) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS34, IF_Mbps(52) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS35, IF_Mbps(65) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS36, IF_Kbps(58500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS37, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS38, IF_Kbps(97500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS39, IF_Mbps(52) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS40, IF_Mbps(65) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS41, IF_Mbps(65) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS42, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS43, IF_Mbps(91) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS44, IF_Mbps(91) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS45, IF_Mbps(104) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS46, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS47, IF_Kbps(97500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS48, IF_Kbps(97500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS49, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS50, IF_Kbps(136500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS51, IF_Kbps(136500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS52, IF_Mbps(156) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS53, IF_Mbps(65) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS54, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS55, IF_Mbps(91) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS56, IF_Mbps(78) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS57, IF_Mbps(91) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS58, IF_Mbps(104) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS59, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS60, IF_Mbps(104) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS61, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS62, IF_Mbps(130) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS63, IF_Mbps(130) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS64, IF_Mbps(143) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS65, IF_Kbps(97500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS66, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS67, IF_Kbps(136500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS68, IF_Mbps(117) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS69, IF_Kbps(136500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS70, IF_Mbps(156) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS71, IF_Kbps(175500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS72, IF_Mbps(156) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS73, IF_Kbps(175500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS74, IF_Mbps(195) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS75, IF_Mbps(195) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_HT_MCS76, IF_Kbps(214500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS0, IF_Kbps(6500) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS1, IF_Mbps(13) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS2, IF_Kbps(19500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS3, IF_Mbps(26) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS4, IF_Mbps(39) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS5, IF_Mbps(52) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS6, IF_Kbps(58500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS7, IF_Mbps(65) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS8, IF_Mbps(13) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS9, IF_Mbps(26) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS10, IF_Mbps(39) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS11, IF_Mbps(52) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS12, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS13, IF_Mbps(104) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS14, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS15, IF_Mbps(130) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS16, IF_Kbps(19500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS17, IF_Mbps(39) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS18, IF_Kbps(58500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS19, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS20, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS21, IF_Mbps(156) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS22, IF_Kbps(175500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS23, IF_Mbps(195) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS24, IF_Mbps(26) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS25, IF_Mbps(52) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS26, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS27, IF_Mbps(104) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS28, IF_Mbps(156) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS29, IF_Mbps(208) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS30, IF_Mbps(234) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS31, IF_Mbps(260) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS32, IF_Mbps(0) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS33, IF_Mbps(39) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS34, IF_Mbps(52) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS35, IF_Mbps(65) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS36, IF_Kbps(58500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS37, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS38, IF_Kbps(97500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS39, IF_Mbps(52) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS40, IF_Mbps(65) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS41, IF_Mbps(65) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS42, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS43, IF_Mbps(91) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS44, IF_Mbps(91) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS45, IF_Mbps(104) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS46, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS47, IF_Kbps(97500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS48, IF_Kbps(97500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS49, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS50, IF_Kbps(136500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS51, IF_Kbps(136500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS52, IF_Mbps(156) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS53, IF_Mbps(65) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS54, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS55, IF_Mbps(91) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS56, IF_Mbps(78) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS57, IF_Mbps(91) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS58, IF_Mbps(104) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS59, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS60, IF_Mbps(104) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS61, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS62, IF_Mbps(130) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS63, IF_Mbps(130) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS64, IF_Mbps(143) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS65, IF_Kbps(97500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS66, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS67, IF_Kbps(136500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS68, IF_Mbps(117) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS69, IF_Kbps(136500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS70, IF_Mbps(156) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS71, IF_Kbps(175500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS72, IF_Mbps(156) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS73, IF_Kbps(175500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS74, IF_Mbps(195) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS75, IF_Mbps(195) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_HT_MCS76, IF_Kbps(214500) },    \
 /* These VHT rates correspond to 1 SS, no SGI, 40 MHz channel.*/\
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS0, IF_Kbps(13500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS1, IF_Mbps(27) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS2, IF_Kbps(40500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS3, IF_Mbps(54) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS4, IF_Mbps(81) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS5, IF_Mbps(108) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS6, IF_Kbps(121500) },    \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS7, IF_Mbps(135) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS8, IF_Mbps(162) },        \
-{ IFM_IEEE80211|IFM_IEEE80211_VHT_MCS9, IF_Mbps(180) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS0, IF_Kbps(13500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS1, IF_Mbps(27) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS2, IF_Kbps(40500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS3, IF_Mbps(54) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS4, IF_Mbps(81) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS5, IF_Mbps(108) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS6, IF_Kbps(121500) },    \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS7, IF_Mbps(135) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS8, IF_Mbps(162) },        \
+{ BSD_IFM_IEEE80211|IFM_IEEE80211_VHT_MCS9, IF_Mbps(180) },        \
 \
 { IFM_TDM|IFM_TDM_T1,        IF_Kbps(1536) },        \
 { IFM_TDM|IFM_TDM_T1_AMI,    IF_Kbps(1536) },        \
@@ -990,15 +992,15 @@ struct ifmedia_status_description {
 (ifms)->ifms_string[((ifms)->ifms_bit & (bit)) ? 1 : 0]
 
 #define    IFM_STATUS_DESCRIPTIONS {                    \
-{ IFM_ETHER,        IFM_AVALID,    IFM_ACTIVE,        \
+{ BSD_IFM_ETHER,        BSD_IFM_AVALID,    BSD_IFM_ACTIVE,        \
 { "no carrier", "active" } },                \
-{ IFM_FDDI,        IFM_AVALID,    IFM_ACTIVE,        \
+{ BSD_IFM_FDDI,        BSD_IFM_AVALID,    BSD_IFM_ACTIVE,        \
 { "no ring", "inserted" } },                \
-{ IFM_IEEE80211,    IFM_AVALID,    IFM_ACTIVE,        \
+{ BSD_IFM_IEEE80211,    BSD_IFM_AVALID,    BSD_IFM_ACTIVE,        \
 { "no network", "active" } },                \
-{ IFM_TDM,        IFM_AVALID,    IFM_ACTIVE,        \
+{ IFM_TDM,        BSD_IFM_AVALID,    BSD_IFM_ACTIVE,        \
 { "no carrier", "active" } },                \
-{ IFM_CARP,        IFM_AVALID,    IFM_ACTIVE,        \
+{ IFM_CARP,        BSD_IFM_AVALID,    BSD_IFM_ACTIVE,        \
 { "backup", "master" } },                    \
 { 0,            0,        0,            \
 { NULL, NULL } }                        \
@@ -1012,7 +1014,7 @@ static inline void ifmedia_delete_instance(struct ifmedia *ifm, uint64_t inst)
     
     TAILQ_FOREACH_SAFE(ife, &ifm->ifm_list, ifm_list, nife) {
         if (inst == IFM_INST_ANY ||
-            inst == IFM_INST(ife->ifm_media)) {
+            inst == BSD_IFM_INST(ife->ifm_media)) {
             TAILQ_REMOVE(&ifm->ifm_list, ife, ifm_list);
             IOFree(ife, sizeof *ife);
         }
@@ -1036,7 +1038,7 @@ ifmedia_match(struct ifmedia *ifm, uint64_t target, uint64_t mask)
 #if defined(IFMEDIA_DEBUG) || defined(DIAGNOSTIC)
                 XYLog("ifmedia_match: multiple match for "
                        "0x%llx/0x%llx, selected instance %lld\n",
-                       target, mask, IFM_INST(match->ifm_media));
+                       target, mask, BSD_IFM_INST(match->ifm_media));
 #endif
                 break;
             }
@@ -1056,10 +1058,10 @@ static inline void ifmedia_set(struct ifmedia *ifm, uint64_t target)
     
     /*
      * If we didn't find the requested media, then we try to fall
-     * back to target-type (IFM_ETHER, e.g.) | IFM_NONE.  If that's
+     * back to target-type (BSD_IFM_ETHER, e.g.) | BSD_IFM_NONE.  If that's
      * not on the list, then we add it and set the media to it.
      *
-     * Since ifmedia_set is almost always called with IFM_AUTO or
+     * Since ifmedia_set is almost always called with BSD_IFM_AUTO or
      * with a known-good media, this really should only occur if we:
      *
      * a) didn't find any PHYs, or
@@ -1071,7 +1073,7 @@ static inline void ifmedia_set(struct ifmedia *ifm, uint64_t target)
     if (match == NULL) {
         XYLog("ifmedia_set: no match for 0x%llx/0x%llx\n",
                target, ~ifm->ifm_mask);
-        target = (target & IFM_NMASK) | IFM_NONE;
+        target = (target & BSD_IFM_NMASK) | BSD_IFM_NONE;
         match = ifmedia_match(ifm, target, ifm->ifm_mask);
         if (match == NULL) {
             ifmedia_add(ifm, target, 0, NULL);

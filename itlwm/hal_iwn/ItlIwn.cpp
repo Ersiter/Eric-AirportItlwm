@@ -62,6 +62,7 @@ OSDefineMetaClassAndStructors(ItlIwn, ItlHalService)
 #define IC2IFP(_ic_) (&(_ic_)->ic_if)
 
 #define IWN_DEBUG
+#undef DPRINTF
 
 #ifdef IWN_DEBUG
 #define DPRINTF(x)    do { if (iwn_debug > 0) XYLog x; } while (0)
@@ -4109,7 +4110,7 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     data->ni = ni;
     data->ampdu_txmcs = ni->ni_txmcs; /* updated upon Tx interrupt */
 
-    DPRINTFN(4, ("sending data: qid=%d idx=%d len=%d nsegs=%d\n",
+    DPRINTFN(4, ("sending data: qid=%d idx=%d len=%zu nsegs=%d\n",
         ring->qid, ring->cur, mbuf_pkthdr_len(m), nsegs));
 
     /* Fill TX descriptor. */
@@ -4371,7 +4372,7 @@ iwn_cmd(struct iwn_softc *sc, int code, const void *buf, int size, int async, bo
 //        }
         mbuf_allocpacket(MBUF_WAITOK, totlen, &max_chunks, &m);
         if (m == NULL) {
-            XYLog("%s: could not get fw cmd mbuf (%zd bytes)\n",
+            XYLog("%s: could not get fw cmd mbuf (%d bytes)\n",
                   DEVNAME(sc), totlen);
             return ENOMEM;
         }
@@ -4387,7 +4388,7 @@ iwn_cmd(struct iwn_softc *sc, int code, const void *buf, int size, int async, bo
 //        }
         data->map->dm_nsegs = bus_dmamap_packet(data->map, m, &seg, 1, false);
         if (data->map->dm_nsegs == 0) {
-            XYLog("%s: could not load fw cmd mbuf (%zd bytes)\n",
+            XYLog("%s: could not load fw cmd mbuf (%d bytes)\n",
                   DEVNAME(sc), totlen);
             mbuf_freem(m);
             return ENOMEM;

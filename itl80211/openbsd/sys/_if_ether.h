@@ -257,9 +257,9 @@ struct  arpcom {
     void    *ac_trunkport;
 };
 
-static inline u_int8_t etherbroadcastaddr[ETHER_ADDR_LEN] =
+static u_int8_t etherbroadcastaddr[ETHER_ADDR_LEN] =
     { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-static inline u_int8_t etheranyaddr[ETHER_ADDR_LEN] =
+static u_int8_t etheranyaddr[ETHER_ADDR_LEN] =
     { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 #define senderr(e) { error = (e); goto bad;}
 

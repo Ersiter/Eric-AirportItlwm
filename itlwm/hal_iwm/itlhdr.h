@@ -152,6 +152,7 @@ extern int iwm_debug;
 
 #define M_DEVBUF 2
 #define M_WAIT 3
+#undef DELAY
 #define DELAY IODelay
 
 #define    INFSLP    UINT64_MAX

@@ -2115,7 +2115,7 @@ iwm_update_sched(struct iwm_softc *sc, int qid, int cur, uint8_t sta_id, uint16_
         len += IEEE80211_TKIP_ICVLEN;
         break;
     case IWM_TX_CMD_SEC_WEP:
-        len += IEEE80211_WEP_IVLEN + IEEE80211_WEP_ICVLEN;
+        len += IEEE80211_WEP_HDRLEN + IEEE80211_WEP_ICVLEN;
         break;
     }
 

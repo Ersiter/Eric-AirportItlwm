@@ -98,7 +98,7 @@ extern int timingsafe_bcmp(const void *b1, const void *b2, size_t n);
 /*
  * ppsratecheck(): packets (or events) per second limitation.
  */
-static int
+static inline int
 ppsratecheck(struct timeval *lasttime, int *curpps, int maxpps)
 {
     struct timeval tv, delta;
@@ -152,7 +152,7 @@ ppsratecheck(struct timeval *lasttime, int *curpps, int maxpps)
  * ratecheck(): simple time-based rate-limit checking.  see ratecheck(9)
  * for usage and rationale.
  */
-static int
+static inline int
 ratecheck(struct timeval *lasttime, const struct timeval *mininterval)
 {
     struct timeval tv, delta;
@@ -175,7 +175,7 @@ ratecheck(struct timeval *lasttime, const struct timeval *mininterval)
     return (rv);
 }
 
-static u_int32_t ether_crc32_le_update(u_int32_t crc, const u_int8_t *buf, size_t len)
+static inline u_int32_t ether_crc32_le_update(u_int32_t crc, const u_int8_t *buf, size_t len)
 {
     static const u_int32_t crctab[] = {
         0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
@@ -194,19 +194,12 @@ static u_int32_t ether_crc32_le_update(u_int32_t crc, const u_int8_t *buf, size_
     return (crc);
 }
 
-static char* ether_sprintf(const uint8_t *ap)
+static inline char* ether_sprintf(const uint8_t *ap)
 {
-         static char etherbuf[18];
-         snprintf(etherbuf, sizeof (etherbuf), "%6D", ap, ":");
-         return (etherbuf);
-}
-
-static void array_sprintf(char *output, uint8_t output_size, const uint8_t *array, const uint8_t len)
-{
-    uint8_t index = 0;
-    for (index = 0; index < len; index++) {
-        snprintf(output, output_size, "0x%02x ", array++);
-    }
+    static char etherbuf[18];
+    snprintf(etherbuf, sizeof(etherbuf), "%02x:%02x:%02x:%02x:%02x:%02x",
+        ap[0], ap[1], ap[2], ap[3], ap[4], ap[5]);
+    return etherbuf;
 }
 
 #define	IEEE80211_CHAN_MAX	255

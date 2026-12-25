@@ -161,29 +161,12 @@ __swap64md(__uint64_t x)
 #endif
 #endif /* _KERNEL */
 
-/* Public names */
-#define LITTLE_ENDIAN    _LITTLE_ENDIAN
-#define BIG_ENDIAN    _BIG_ENDIAN
-#define PDP_ENDIAN    _PDP_ENDIAN
-#define BYTE_ORDER    _BYTE_ORDER
-
-
-/*
- * These are specified to be function-like macros to match the spec
- */
-#define htobe16(x)    __htobe16(x)
-#define htobe32(x)    __htobe32(x)
-#define htobe64(x)    __htobe64(x)
-#define htole16(x)    __htole16(x)
-#define htole32(x)    __htole32(x)
-#define htole64(x)    __htole64(x)
+#include <sys/_endian.h>
 
 /* POSIX names */
 #define be16toh(x)    __htobe16(x)
-#define be32toh(x)    __htobe32(x)
 #define be64toh(x)    __htobe64(x)
 #define le16toh(x)    __htole16(x)
-#define le32toh(x)    __htole32(x)
 #define le64toh(x)    __htole64(x)
 
 #define swap16(x) __swap16(x)
@@ -202,12 +185,6 @@ __swap64md(__uint64_t x)
 } while (0)
 
 /* original BSD names */
-#define betoh16(x)    __htobe16(x)
-#define betoh32(x)    __htobe32(x)
-#define betoh64(x)    __htobe64(x)
-#define letoh16(x)    __htole16(x)
-#define letoh32(x)    __htole32(x)
-#define letoh64(x)    __htole64(x)
 
 #ifndef htons
 /* these were exposed here before */
@@ -216,12 +193,6 @@ __swap64md(__uint64_t x)
 #define ntohs(x)    __htobe16(x)
 #define ntohl(x)    __htobe32(x)
 #endif
-
-/* ancient stuff */
-#define    NTOHL(x) (x) = ntohl((u_int32_t)(x))
-#define    NTOHS(x) (x) = ntohs((u_int16_t)(x))
-#define    HTONL(x) (x) = htonl((u_int32_t)(x))
-#define    HTONS(x) (x) = htons((u_int16_t)(x))
 
 #ifdef _KERNEL
 /* to/from memory conversions */
