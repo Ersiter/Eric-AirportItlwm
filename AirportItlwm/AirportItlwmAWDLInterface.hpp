@@ -29,7 +29,7 @@
 #include <HAL/ItlAWDLServiceMerge.hpp>
 #include <HAL/ItlAWDLCoexGate.hpp>
 #include <HAL/ItlAWDLBulkRx.hpp>
-#include <HAL/AWDLChannelMix.hpp>
+#include <HAL/ItlAWDLNativePlan.hpp>
 
 class AirportItlwm;
 class AirportItlwmAWDLPlane;
@@ -260,6 +260,7 @@ private:
     void kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen = 0,
                     bool lowLatency = false);
     const PeerSchedule *preferredPeerSchedule(uint64_t now) const;
+    void clearNativePlan();
     void updatePeerChannels(ieee80211com *ic, uint64_t now) const;
     void scheduleAlignedListen(uint64_t afterUs, uint64_t requestAfterUs = 0);
     // -itlawdldata: dwell on our own channel sequence (what we advertise), as
@@ -571,6 +572,7 @@ private:
         bool staRun, suspended;
     } fTxProgress;
 #endif
+    ItlAWDL::RealTimePeers fRealTimePeers{};
 };
 
 #endif /* ITL_AWDL_TARGET */

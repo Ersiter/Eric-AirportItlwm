@@ -27,34 +27,58 @@
 
 // MLD (BE200 / API92+) AWDL implementation.
 
+// BE200 FW92 asserts 0x200014fc if a second PHY is activated on the
+// station's 5 GHz channel. Recompute the same assignment after sleeping commands.
+static bool
+iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool &owned)
+{
+    auto &ic = sc->sc_ic;
+    if (!chan || !iwx_awdl_go_channel_usable(sc, chan) || !iwx_awdl_want_ibss(sc) ||
+        sc->sc_mld_link_updates || sc->sc_mld_emlsr_active ||
+        (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))
+        return false;
+    phy = {};
+    phy.channel = &ic.ic_channels[chan];
+    phy.mld_config_valid = 1;
+    owned = chan != iwx_awdl_go_home_channel(sc);
+    if (owned) {
+        if ((sc->sc_mld_phy_active & (1U << (IWX_NUM_PHY_CTX - 1))) ||
+            ((sc->sc_mld_phy_active & 1) && sc->sc_phyctxt[0].channel == phy.channel))
+            return false;
+        phy.id = IWX_NUM_PHY_CTX - 1;
+        iwx_awdl_go_standalone_width(sc, chan, phy.mld_width, phy.mld_center_freq);
+        return true;
+    }
+    const auto *in = reinterpret_cast<const iwx_node *>(ic.ic_bss);
+    const auto &home = sc->sc_phyctxt[0];
+    if (sc->sc_mld_primary_link || sc->sc_mld_active_links != 1 ||
+        !(sc->sc_mld_link_active & 1) || !(sc->sc_mld_phy_active & 1) ||
+        ic.ic_awdl_sta_link_suspended || sc->sc_awdl_sta_data_paused ||
+        !iwx_awdl_sta_authorized(ic) || in->in_phyctxt != &home ||
+        in->in_ni.ni_chan != phy.channel || home.channel != phy.channel || !home.mld_config_valid)
+        return false;
+    phy.id = home.id;
+    phy.color = home.color;
+    iwx_awdl_go_width(sc, phy.mld_width, phy.mld_center_freq);
+    return true;
+}
+
+static bool
+iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
+{
+    iwx_phy_ctxt desired;
+    bool owned;
+    const auto &live = sc->sc_listener_phy;
+    return iwx_awdl_mld_go_phy(sc, chan, desired, owned) &&
+        owned == sc->sc_listener_phy_owned && live.channel == desired.channel &&
+        live.id == desired.id && live.color == desired.color &&
+        live.mld_width == desired.mld_width && live.mld_center_freq == desired.mld_center_freq;
+}
+
 bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
-    const bool wantIbss = iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
-    if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan) ||
-        sc->sc_listener_ibss != wantIbss)
-        return false;
-    uint8_t width;
-    uint16_t center;
-    if (chan != iwx_awdl_go_home_channel(sc)) {
-        if (!sc->sc_listener_phy_owned)
-            return false;
-        iwx_awdl_go_standalone_width(sc, chan, width, center);
-        return width == sc->sc_listener_phy.mld_width &&
-            center == sc->sc_listener_phy.mld_center_freq;
-    }
-    const auto *in = sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_bss ?
-        reinterpret_cast<const struct iwx_node *>(sc->sc_ic.ic_bss) : nullptr;
-    const bool hasHomePhy = in && in->in_phyctxt && in->in_phyctxt->channel &&
-        ieee80211_chan2ieee(&sc->sc_ic, in->in_phyctxt->channel) == chan;
-    if (hasHomePhy) {
-        if (sc->sc_listener_phy_owned || sc->sc_listener_phy.id != in->in_phyctxt->id)
-            return false;
-    } else if (!sc->sc_listener_phy_owned) {
-        return false;
-    }
-    iwx_awdl_go_width(sc, width, center);
-    return width == sc->sc_listener_phy.mld_width &&
-        center == sc->sc_listener_phy.mld_center_freq;
+    return chan == sc->sc_listener_chan && sc->sc_listener_ibss &&
+        iwx_awdl_mld_phy_matches(sc, chan);
 }
 
 int ItlIwx::
@@ -467,7 +491,7 @@ iwx_awdl_sta_coex_task(void *arg)
         (want && (sc->ns_nstate != IEEE80211_S_RUN || (sc->sc_flags & IWX_FLAG_TXFLUSH) ||
                   !iwx_awdl_dedicated_transfer(*ic, iwx_uptime_us()) || !iwx_awdl_sta_authorized(*ic) ||
                   !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss ||
-                  sc->sc_listener_chan == iwx_awdl_go_home_channel(sc)))) {
+                  ic->ic_awdl_shared_phy || sc->sc_listener_chan == iwx_awdl_station_channel(sc)))) {
         iwx_awdl_cancel_sta_drain(sc);
         return;
     }
@@ -697,7 +721,7 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             "homechannel=%u mldlinks=%u fwlinks=0x%x active=0x%x phys=0x%x primary=%u "
             "emlsr=%u enabled=%u blocked=0x%x update=%u flags=0x%x state=%u icflags=0x%x "
             "scan=%u scanpending=%u scanbatch=%u scanbg=%u wclscan=%u rocPending=%d rocRunning=%d "
-            "rocUid=%u rocChannel=%u listen=%u cmdver=%u",
+            "rocUid=%u rocChannel=%u listen=%u cmdver=%u shared=%u color=%u center=%u",
             (unsigned long long)iwx_uptime_us(), sc->sc_generation,
             IWX_LISTENER_MAC_ID, sc->sc_listener_ibss ? IWX_FW_MAC_TYPE_IBSS : go ? IWX_FW_MAC_TYPE_GO : IWX_FW_MAC_TYPE_LISTENER,
             IWX_LISTENER_LINK_ID, phy->id, ieee80211_chan2number(ic, phy->channel),
@@ -712,7 +736,8 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
             iwx_awdl_roc_pending(sc) || iwx_awdl_roc_start_rejected(sc) || iwx_awdl_roc_canceling(sc),
             iwx_awdl_roc_running(sc) || iwx_awdl_listener_active(sc),
             sc->sc_aux_roc_uid, sc->sc_p2p_roc_chan, iwx_awdl_window_active(sc),
-            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD));
+            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
+            unsigned(!sc->sc_listener_phy_owned), phy->color, phy->mld_center_freq);
         sc->sc_pcitag->setProperty("AWDLActivationState", state);
         sc->sc_pcitag->setProperty("AWDLActivationLink", &cmd, sizeof(cmd));
     }
@@ -746,7 +771,6 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !canIbss)
         return EAGAIN;
     const bool go = itlAWDLStandingFlag() && canIbss;
-    const bool offHome = go && chan != iwx_awdl_go_home_channel(sc);
     const bool dedicatedGroup = go;
     const int mgmtSta = dedicatedGroup ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
     uint32_t addrGen;
@@ -761,6 +785,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     auto setupStage = [&](uint32_t value) {
         stage = value;
         sc->sc_pcitag->setProperty("AirportItlwm-AWDLSetupStage", value, 32);
+    };
+
+    const auto assignmentChanged = [&] {
+        return go && (!iwx_awdl_standing_ready(sc) || sc->sc_listener_stop_pending ||
+            ic->ic_awdl_addr_gen != addrGen || !iwx_awdl_mld_phy_matches(sc, chan));
     };
 
     /* The GO owns separate management and multicast stations. */
@@ -846,38 +875,23 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         goto fail;
     }
     {
-        /*
-         * Match upstream linux-iwlwifi/mld: when the standing AWDL link runs
-         * on the station's home channel, bind the link to the station's active
-         * PHY context rather than creating a second PHY on the same channel.
-         * BE200 FW92 asserts (UMAC 0x200014fc) when activating a second PHY
-         * context on the same 5 GHz channel as the station link.
-         */
-        struct iwx_phy_ctxt *homePhy = nullptr;
-        if (go && !offHome && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss) {
-            auto *in = reinterpret_cast<struct iwx_node *>(ic->ic_bss);
-            if (in->in_phyctxt && in->in_phyctxt->channel &&
-                ieee80211_chan2ieee(ic, in->in_phyctxt->channel) == chan)
-                homePhy = in->in_phyctxt;
-        }
-        memset(&sc->sc_listener_phy, 0, sizeof(sc->sc_listener_phy));
-        sc->sc_listener_phy.channel = &ic->ic_channels[chan];
-        sc->sc_listener_phy.mld_config_valid = 1;
-        sc->sc_listener_phy.mld_width = IEEE80211_CHAN_WIDTH_20;
-        if (homePhy) {
-            sc->sc_listener_phy.id = homePhy->id;
-            sc->sc_listener_phy.color = homePhy->color;
-            iwx_awdl_go_width(sc, sc->sc_listener_phy.mld_width, sc->sc_listener_phy.mld_center_freq);
-            sc->sc_listener_phy_owned = false;
+        if (go) {
+            if (!iwx_awdl_mld_go_phy(sc, chan, sc->sc_listener_phy, sc->sc_listener_phy_owned)) {
+                activationDeferred = true;
+                err = EAGAIN;
+                goto fail;
+            }
         } else {
-            sc->sc_listener_phy.id = IWX_NUM_PHY_CTX - 1;
-            if (go && !offHome)
-                iwx_awdl_go_width(sc, sc->sc_listener_phy.mld_width, sc->sc_listener_phy.mld_center_freq);
-            else if (go)
-                iwx_awdl_go_standalone_width(sc, chan, sc->sc_listener_phy.mld_width, sc->sc_listener_phy.mld_center_freq);
-            else
-                sc->sc_listener_phy.mld_center_freq = sc->sc_listener_phy.channel->ic_freq;
+            auto &phy = sc->sc_listener_phy;
+            phy = {};
+            phy.channel = &ic->ic_channels[chan];
+            phy.id = IWX_NUM_PHY_CTX - 1;
+            phy.mld_config_valid = 1;
+            phy.mld_width = IEEE80211_CHAN_WIDTH_20;
+            phy.mld_center_freq = phy.channel->ic_freq;
             sc->sc_listener_phy_owned = true;
+        }
+        if (sc->sc_listener_phy_owned) {
             phy_incomplete = true;
             if ((err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0)) != 0)
                 goto fail;
@@ -912,6 +926,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             (chains << IWX_PHY_RX_CHAIN_CNT_POS) | (chains << IWX_PHY_RX_CHAIN_MIMO_CNT_POS));
         err = iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_MLD_RLC_CONFIG_CMD, IWX_DATA_PATH_GROUP, 2),
             0, sizeof(rlc), &rlc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (err)
             goto fail;
         setupStage(4);
@@ -935,8 +951,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         err = ENXIO;
         goto fail;
     }
-    if (go && (!iwx_awdl_standing_ready(sc) || sc->sc_mld_link_updates ||
-        (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))) {
+    if (assignmentChanged()) {
         char result[144];
         snprintf(result, sizeof(result),
             "blocked before LINK_CONFIG state=%d fwState=%d flags=0x%x linkUpdates=%u activeLinks=0x%x",
@@ -958,6 +973,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         if (err)
             goto fail;
     }
+    if (generation != sc->sc_generation)
+        return ENXIO;
     link_active = true;
     if (go) {
         setupStage(51);
@@ -1115,8 +1132,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     // SESSION_PROTECTION_CMD (P2P_DEVICE_DISCOV) on IWX_P2P_MAC_ID preempts
     // IWX_LISTENER_MAC_ID and freezes all GO TX queues (unicast/mcast/bcast)
     // for the entire AW window, causing unicast frames to flush after the AW
-    // ends with FAIL_LONG_LIMIT (0x83). The active GO link already owns its
-    // PHY (offline/same-channel) or time-slices natively via firmware MCC.
+    // ends with FAIL_LONG_LIMIT (0x83). The GO uses the station PHY at home
+    // and its own PHY otherwise.
     /* Apply the traffic registration before publishing the link and queues. */
     setupStage(10);
     err = iwx_awdl_update_low_latency(sc);
@@ -1130,12 +1147,22 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
      * so the GO's second PHY is scheduled with the final channel definition.
      */
     if (go && phy_added) {
+        if (assignmentChanged()) {
+            activationDeferred = true;
+            err = EAGAIN;
+            goto fail;
+        }
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1,
             IWX_FW_CTXT_ACTION_MODIFY, 0);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
             goto fail;
+    }
+    if (assignmentChanged()) {
+        activationDeferred = true;
+        err = EAGAIN;
+        goto fail;
     }
     sc->sc_p2p_queue = 1;
     sc->sc_aux_roc_qid = queue;
@@ -1168,10 +1195,10 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
     ic->ic_awdl_listener_chan = chan;
     ic->ic_awdl_listener_width = sc->sc_listener_phy.mld_width;
-    {
-        const uint8_t announce = iwx_awdl_go_home_channel(sc);
-        ic->ic_awdl_announce_home_chan = announce && announce != 6 && chan == announce ? announce : 0;
-    }
+    ic->ic_awdl_shared_phy = go && !sc->sc_listener_phy_owned;
+    if (ic->ic_awdl_shared_phy)
+        sc->sc_awdl_share.lastMoveUs = iwx_uptime_us();
+    ic->ic_awdl_announce_home_chan = ic->ic_awdl_shared_phy && chan != 6 ? chan : 0;
     ic->ic_awdl_listener_dwell_limit_tu = 0;
     sc->sc_listener_addr_gen = addrGen;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
@@ -1196,18 +1223,21 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     return 0;
 fail:
+    if (generation != sc->sc_generation)
+        return ENXIO;
     sc->sc_listener_phy_owned = false;
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
-    if (ibss && (ic->ic_state == IEEE80211_S_RUN || sc->sc_mld_active_links) &&
-        err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
-        sc->sc_listener_ibss_linked_failed = true;
-        XYLog("AWDL IBSS linked setup failed stage=%u err=%d, falling back to GO\n",
-            stage, err);
-    } else if (go && (stage == 5 || stage == 51 || stage == 52) && err &&
-        !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
-        sc->sc_listener_failed_chan = chan;
-        sc->sc_listener_failed_home = iwx_awdl_go_home_channel(sc);
+    if (go && err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        // A failed optional primary must leave the social listener available.
+        const bool linked = ibss && (ic->ic_state == IEEE80211_S_RUN || sc->sc_mld_active_links);
+        if (linked && ItlAWDL::socialBit(chan)) {
+            sc->sc_listener_ibss_linked_failed = true;
+            XYLog("AWDL IBSS linked setup failed stage=%u err=%d, deferring IBSS\n", stage, err);
+        } else if (linked || stage == 5 || stage == 51 || stage == 52) {
+            sc->sc_listener_failed_chan = chan;
+            sc->sc_listener_failed_home = iwx_awdl_station_channel(sc);
+        }
     }
     if (generation == sc->sc_generation &&
         !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
@@ -1297,8 +1327,9 @@ fail:
             XYLogE("%s: listener cleanup failed %d\n", DEVNAME(sc), cleanup);
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         } else if (activationDeferred && generation == sc->sc_generation) {
-            // A station transition interrupted setup before activation. Retry after a clean rollback.
-            sc->sc_listener_tries--;
+            // SoftAP restoration can call setup without charging a listener attempt.
+            if (sc->sc_listener_tries)
+                sc->sc_listener_tries--;
             ic->ic_awdl_listener_tries = sc->sc_listener_tries;
 
         }
@@ -1331,6 +1362,11 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_chan = 0;
+    sc->sc_ic.ic_awdl_announce_home_chan = 0;
+    if (sc->sc_ic.ic_awdl_shared_phy) {
+        sc->sc_ic.ic_awdl_shared_phy = false;
+        sc->sc_awdl_share.lastMoveUs = iwx_uptime_us();
+    }
     sc->sc_ic.ic_awdl_second_chan = 0;
     sc->sc_ic.ic_awdl_second_roc = false;
     sc->sc_ic.ic_awdl_listener_width = 0;
@@ -1480,7 +1516,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_ic.ic_awdl_roc_qid = -1;
     sc->sc_ic.ic_awdl_listener_rx_chan = sc->sc_ic.ic_awdl_listener_tx_chan = 0;
     sc->sc_ic.ic_awdl_passive_chan = 0;
-    sc->sc_ic.ic_awdl_announce_home_chan = 0;
     sc->sc_ic.ic_awdl_target_5g_chan = 0;
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;

@@ -45,7 +45,7 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     // immediately by state rather than holding an isolated 5s retry timer.
     if (sc->sc_use_mld_api && missed >= 3 && !iwx_awdl_transfer_active(sc, iwx_uptime_us())) {
         if (iwx_awdl_listener_is_up(sc) && sc->sc_listener_go &&
-            sc->sc_listener_chan != iwx_awdl_go_home_channel(sc))
+            sc->sc_listener_chan != iwx_awdl_station_channel(sc))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }
     if (missed > ic->ic_bmissthres && ic->ic_mgt_timer == 0) {
@@ -1334,6 +1334,11 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                                 now < sc->sc_awdl_discovery_deadline_us &&
                                 !iwx_awdl_listener_refitting(sc);
                             if (sc->sc_awdl_discovery_ready) {
+                                if (!sc->sc_use_mld_api && id == IWX_P2P_MAC_ID &&
+                                    sc->sc_awdl_legacy_sched_gen != sc->sc_generation) {
+                                    sc->sc_awdl_legacy_sched_gen = sc->sc_generation;
+                                    sc->sc_awdl_legacy_sched_us = now;
+                                }
                                 if (sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending())
                                     iwx_awdl_ba_reply(sc);
                                 bool legacyBaPending = false;

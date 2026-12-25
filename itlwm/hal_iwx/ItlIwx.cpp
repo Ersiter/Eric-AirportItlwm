@@ -3843,6 +3843,13 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_awdl_bulk_rx_ms = 0;
     ic->ic_awdl_tx_pending = 0;
     sc->sc_ic.ic_awdl_legacy_protection = false;
+    sc->sc_ic.ic_awdl_shared_phy = false;
+    sc->sc_awdl_share = {};
+    sc->sc_awdl_rewidth_chan = 0;
+    sc->sc_awdl_rebuild_chan = 0;
+    sc->sc_awdl_rebuild_addr_gen = 0;
+    sc->sc_awdl_legacy_share = {};
+    sc->sc_awdl_legacy_sched_gen = 0;
     sc->sc_awdl_handle_after_us = 0;
     sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
     sc->sc_awdl_discovery_ready = false;

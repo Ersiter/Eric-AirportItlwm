@@ -1811,7 +1811,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     timeout_set(&sc->sc_legacy_timer, [](void *arg) {
         auto *sc = static_cast<iwx_softc *>(arg);
         if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN))
-            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+            task_add(sc->sc_nswq, sc->sc_awdl_legacy_share.leaving ? &sc->newstate_task : &sc->sc_awdl_peer_task);
     }, sc);
     timeout_set(&sc->sc_timing_timer, iwx_timing_timeout, sc);
     timeout_set(&sc->sc_mld_tpt_timer, iwx_mld_tpt_timer, sc);

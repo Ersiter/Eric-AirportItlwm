@@ -18,6 +18,7 @@ KEY_PROPS = [
     "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
     "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",
     "AWDLHeState", "AWDLTlcNotif", "AWDLQueues", "AWDLActivationState",
+    "AWDLNativePlan", "AWDLRealtimeSessions", "AWDLListenerPick",
     "AWDLPeerChanSeq", "AWDLPeerSocialMap", "AWDLChanSeq", "AWDLAdvertisedChanSeq",
     "AWDLCoexMode", "AWDLCoexStaDataPaused", "AWDLCoexStaLinkSuspended",
     "AWDLDataRx", "AWDLDataRxUnicast", "AWDLDataRxAmsdu", "AWDLDataRxBad", "AWDLDataRxDuplicate", "AWDLDataRxSkywalkRejected",

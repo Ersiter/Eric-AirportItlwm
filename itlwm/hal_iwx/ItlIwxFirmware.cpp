@@ -1904,6 +1904,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_standalone_roc = 1;
     sc->sc_ic.ic_awdl_listen_home = 1;
+    sc->sc_ic.ic_awdl_iwx = true;
     sc->sc_ic.ic_awdl_stop = iwx_awdl_stop;
     const bool canPausePeer = sc->sc_use_mld_api ?
         iwx_fw_cmd_ver_known(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) :

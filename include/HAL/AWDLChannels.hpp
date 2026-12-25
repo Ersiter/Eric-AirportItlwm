@@ -173,6 +173,8 @@ inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t curr
     return discovery || !(common & kSocial149) ? 6 : data;
 }
 
+inline bool isFiveGHz(unsigned ch) { return ch >= 36 && ch <= 177; }
+
 inline bool fixedScheduleChannel(uint8_t channel) {
     if (channel >= 1 && channel <= 13) return true;
     if (channel >= 36 && channel <= 48) return channel % 4 == 0;

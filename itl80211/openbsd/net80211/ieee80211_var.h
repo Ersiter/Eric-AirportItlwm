@@ -1016,6 +1016,11 @@ struct ieee80211com {
     bool            ic_awdl_second_roc;  /* temporary management visit, no data station */
     bool            ic_awdl_shared_phy;  /* listener shares the station binding */
     uint8_t         ic_awdl_aux_map;     /* social channels available for timed visits */
+    bool            ic_awdl_iwx;         /* IWX supports native 5 GHz data candidates */
+    bool            ic_awdl_realtime;    /* eligible real-time peer registration */
+    uint8_t         ic_awdl_native_5g;   /* raw 5 GHz preference, separate from social fallback */
+    uint8_t         ic_awdl_native_plan[16];
+    uint8_t         ic_awdl_peer_plan[16];
 };
 
 static inline bool ieee80211_awdl_management_only(const struct ieee80211com *ic, uint8_t chan)

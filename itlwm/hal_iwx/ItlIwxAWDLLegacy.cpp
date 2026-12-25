@@ -476,7 +476,7 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
     if (!iwx_awdl_listener_is_up(sc) || sc->sc_awdl_peer_busy ||
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return;
-    if (p.legacy_ba_remove && !r.awdl_ba_pending) {
+    if (p.legacy_ba_remove && (!r.awdl_ba_pending || sc->sc_listener_stop_pending)) {
         /* macOS dropped the peer from its cache: the station goes, and the filter returns to what it was. */
         p.legacy_ba_remove = 0;
         sc->sc_awdl_peer_busy = 1;
@@ -684,24 +684,31 @@ iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool
 
 int ItlIwx::
 iwx_legacy_binding_cmd(struct iwx_softc *sc, struct iwx_phy_ctxt *phy,
-                       uint32_t action, uint8_t mac, uint8_t second)
+                       uint32_t action, uint8_t mac, uint8_t second,
+                       const iwx_legacy_share *station, bool *refused)
 {
     struct iwx_binding_cmd cmd = {};
-    cmd.id_and_color = cmd.phy = htole32(IWX_FW_CMD_ID_AND_COLOR(phy->id, phy->color));
+    cmd.id_and_color = cmd.phy = htole32(station ? station->phy : IWX_FW_CMD_ID_AND_COLOR(phy->id, phy->color));
     cmd.action = htole32(action);
     for (unsigned i = 0; i < nitems(cmd.macs); ++i)
         cmd.macs[i] = htole32(IWX_FW_CTXT_INVALID);
     if (action != IWX_FW_CTXT_ACTION_REMOVE) {
-        cmd.macs[0] = htole32(IWX_FW_CMD_ID_AND_COLOR(mac, 0));
+        unsigned index = 0;
+        if (station)
+            cmd.macs[index++] = htole32(station->mac);
+        if (!station || mac)
+            cmd.macs[index++] = htole32(IWX_FW_CMD_ID_AND_COLOR(mac, 0));
         if (second)
-            cmd.macs[1] = htole32(IWX_FW_CMD_ID_AND_COLOR(second, 0));
+            cmd.macs[index] = htole32(IWX_FW_CMD_ID_AND_COLOR(second, 0));
     }
-    cmd.lmac_id = htole32(iwx_lmac_id(sc, phy->channel));
+    cmd.lmac_id = htole32(station ? station->lmac : iwx_lmac_id(sc, phy->channel));
     uint32_t status = 0;
     const int generation = sc->sc_generation;
     const int err = iwx_send_cmd_pdu_status(sc, IWX_BINDING_CONTEXT_CMD, sizeof(cmd), &cmd, &status);
     if (generation != sc->sc_generation)
         return ENXIO;
+    if (refused)
+        *refused = !err && status;
     return err ? err : (status ? EIO : 0);
 }
 
@@ -852,6 +859,66 @@ iwx_awdl_discovery_cancel(struct iwx_softc *sc)
     return 0;
 }
 
+static bool iwx_legacy_can_protect(struct iwx_softc *sc)
+{
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
+    return !sc->sc_p2p_mac && sc->sc_device_family >= IWX_DEVICE_FAMILY_22000 &&
+        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD) &&
+        that->iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 1 &&
+        that->iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) == 2;
+}
+
+// 1 = different primary in the same 80 MHz block, 2 = covered by 160 or 80+80.
+static uint8_t iwx_legacy_overlap(struct iwx_softc *sc, uint8_t chan)
+{
+    auto &ic = sc->sc_ic;
+    const auto *ni = ic.ic_bss;
+    if (chan < 36 || ic.ic_awdl_sta_link_suspended || iwx_awdl_standalone_roc(sc) ||
+        !ni || !ni->ni_chan || ni->ni_chan == IEEE80211_CHAN_ANYC || !IEEE80211_IS_CHAN_5GHZ(ni->ni_chan))
+        return 0;
+    const unsigned primary = ieee80211_chan2ieee(&ic, ni->ni_chan);
+    auto group = [](unsigned c) {
+        return c >= 36 && c <= 64 ? 1 : c >= 100 && c <= 128 ? 2 : c >= 149 && c <= 177 ? 3 : 0;
+    };
+    if (ni->ni_chw == IEEE80211_CHAN_WIDTH_160 && group(chan) && group(chan) == group(primary))
+        return 2;
+    const int frequency = ic.ic_channels[chan].ic_freq;
+    if (ni->ni_chw == IEEE80211_CHAN_WIDTH_80P80 &&
+        ((ni->ni_chan->ic_center_freq1 && abs(frequency - ni->ni_chan->ic_center_freq1) <= 30) ||
+         (ni->ni_chan->ic_center_freq2 && abs(frequency - ni->ni_chan->ic_center_freq2) <= 30)))
+        return 2;
+    const unsigned first = chan >= 149 ? 149 : 36;
+    return primary != chan && primary >= first && primary < first + 16 && chan < first + 16 ? 1 : 0;
+}
+
+bool iwx_legacy_overlap_allowed(struct iwx_softc *sc, uint8_t chan)
+{
+    if (iwx_legacy_overlap(sc, chan) != 2)
+        return true;
+    // A 20 MHz listener has to exist before its first protected window can start.
+    return sc->sc_ic.ic_awdl_legacy_protection || sc->sc_awdl_handle_after_us ||
+        (!iwx_awdl_listener_is_up(sc) && iwx_legacy_can_protect(sc));
+}
+
+bool iwx_legacy_wide_allowed(struct iwx_softc *sc, uint8_t chan)
+{
+    const auto &ic = sc->sc_ic;
+    if (ic.ic_awdl_shared_phy && sc->sc_awdl_legacy_share.chan == chan)
+        return sc->sc_awdl_legacy_share.width >= IEEE80211_CHAN_WIDTH_80;
+    if (!iwx_legacy_overlap(sc, chan))
+        return true;
+    if (!ic.ic_awdl_legacy_protection || sc->sc_awdl_legacy_sched_gen != sc->sc_generation ||
+        sc->sc_listener_chan != chan)
+        return false;
+    if (sc->sc_listener_width == 80)
+        return true;
+    // Match Forbidden's overlap widening hold. An active transfer keeps the existing width.
+    const uint64_t now = iwx_uptime_us();
+    const uint64_t last = MAX(sc->sc_listener_last_data_us, sc->sc_awdl_last_uc_rx_us);
+    return now - sc->sc_awdl_legacy_sched_us >= 3000000 && (!last || now - last >= 2000000) &&
+        ic.ic_awdl_rx_uc_data == sc->sc_awdl_last_uc_rx;
+}
+
 iwx_phy_ctxt
 iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan)
 {
@@ -862,8 +929,7 @@ iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan)
     return next;
 }
 
-// The AX listener owns its binding even on the home channel. Keep it
-// filtered for the entire station lifetime except for bounded ADDBA probes.
+// The filter follows the station's channel regardless of binding ownership.
 static bool iwx_legacy_filtered(struct iwx_softc *sc, uint8_t chan, uint64_t now)
 {
     const auto &ic = sc->sc_ic;
@@ -1012,27 +1078,182 @@ iwx_legacy_filter_step(struct iwx_softc *sc)
     }
 }
 
+bool iwx_legacy_station_matches(struct iwx_softc *sc, uint8_t chan, bool shared)
+{
+    auto &ic = sc->sc_ic;
+    const auto *in = reinterpret_cast<const iwx_node *>(ic.ic_bss);
+    const auto &owner = sc->sc_awdl_legacy_share;
+    if (!chan || !iwx_awdl_sta_authorized(ic) || sc->ns_nstate != IEEE80211_S_RUN ||
+        !(sc->sc_flags & IWX_FLAG_BINDING_ACTIVE) || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+        !in->in_phyctxt || in->in_phyctxt == &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1] ||
+        in->in_phyctxt->channel != &ic.ic_channels[chan] || in->in_ni.ni_chan != in->in_phyctxt->channel ||
+        in->in_ni.ni_chw > IEEE80211_CHAN_WIDTH_160)
+        return false;
+    return !shared || (owner.chan == chan && owner.width == in->in_ni.ni_chw &&
+        owner.phy == IWX_FW_CMD_ID_AND_COLOR(in->in_phyctxt->id, in->in_phyctxt->color) &&
+        owner.mac == IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color));
+}
+
+bool iwx_legacy_needs_refit(struct iwx_softc *sc, uint8_t want)
+{
+    if (sc->sc_ic.ic_awdl_shared_phy)
+        return !iwx_legacy_station_matches(sc, want, true) || iwx_awdl_share_target(sc) != want;
+    return want && (iwx_awdl_share_target(sc) == want ||
+        iwx_legacy_listener_phy(sc, want).mld_width != sc->sc_ic.ic_awdl_listener_width);
+}
+
+static void iwx_legacy_publish_channel(struct iwx_softc *sc, uint8_t chan, uint8_t width)
+{
+    auto &ic = sc->sc_ic;
+    sc->sc_listener_chan = ic.ic_awdl_listener_chan = chan;
+    ic.ic_awdl_listener_width = width;
+    sc->sc_listener_width = width == IEEE80211_CHAN_WIDTH_80 ? 80 : 20;
+    sc->sc_awdl_rate_step = 0;
+    sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
+    sc->sc_awdl_peer_rate_ready = sc->sc_awdl_peer_llw_rate_ready = false;
+    sc->sc_awdl_peer_tlc_configured = 0;
+    sc->sc_awdl_peer_rate_chan = chan;
+    sc->sc_awdl_peer_rate_width = sc->sc_listener_width;
+}
+
+// Both MACs move together. PHY 2 remains configured but unbound while the
+// station lends its binding, so a refused move can restore the original set.
+int ItlIwx::
+iwx_legacy_move(struct iwx_softc *sc, uint8_t target, bool safety)
+{
+    const bool share = target != 0;
+    auto &ic = sc->sc_ic;
+    auto &station = sc->sc_awdl_legacy_share;
+    auto *own = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
+    const int generation = sc->sc_generation;
+    const auto handle = ic.ic_awdl_legacy_protection ? IWX_P2P_MAC_ID : 0;
+    if (share) {
+        if (!iwx_legacy_station_matches(sc, target, false))
+            return EAGAIN;
+        const auto *in = reinterpret_cast<const iwx_node *>(ic.ic_bss);
+        station.phy = IWX_FW_CMD_ID_AND_COLOR(in->in_phyctxt->id, in->in_phyctxt->color);
+        station.mac = IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color);
+        station.lmac = iwx_lmac_id(sc, in->in_phyctxt->channel);
+        station.chan = target;
+        station.width = in->in_ni.ni_chw;
+    }
+    const uint8_t chan = share ? station.chan : ieee80211_chan2ieee(&ic, own->channel);
+    bool refused = false;
+    auto bind = [&](bool onStation, bool attach) {
+        if (onStation)
+            return iwx_legacy_binding_cmd(sc, own, IWX_FW_CTXT_ACTION_MODIFY,
+                attach ? IWX_LISTENER_MAC_ID : 0, attach ? handle : 0, &station, &refused);
+        return iwx_legacy_binding_cmd(sc, own, attach ? IWX_FW_CTXT_ACTION_ADD : IWX_FW_CTXT_ACTION_REMOVE,
+            IWX_LISTENER_MAC_ID, handle, nullptr, &refused);
+    };
+    auto uncertain = [&](int err) {
+        if (generation == sc->sc_generation) {
+            station.failed = true;
+            sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
+            sc->sc_listener_stop_pending = true;
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        }
+        return err;
+    };
+
+    int err = bind(!share, false);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (!err) {
+        if (share && (!iwx_legacy_station_matches(sc, target, true) || sc->sc_listener_stop_pending)) {
+            const int restore = bind(false, true);
+            return restore ? uncertain(restore) : EAGAIN;
+        }
+        err = bind(share, true);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err && refused) {
+            const int restore = bind(!share, true);
+            if (restore)
+                return uncertain(restore);
+            refused = true;
+        }
+    }
+    if (err) {
+        if (!refused || safety)
+            return uncertain(err);
+        station.failed = true;
+        return err;
+    }
+    // Publish the binding before any follow-up command drops the gate. A
+    // concurrent disconnect must now release it using the saved station ID.
+    ic.ic_awdl_shared_phy = share;
+    if (share && !iwx_legacy_station_matches(sc, target, true)) {
+        sc->sc_listener_stop_pending = true;
+        return EAGAIN;
+    }
+    err = iwx_legacy_listener_mac(sc, IWX_FW_CTXT_ACTION_MODIFY, chan);
+    if (err)
+        return uncertain(err);
+    if (share && !iwx_legacy_station_matches(sc, target, true)) {
+        sc->sc_listener_stop_pending = true;
+        return EAGAIN;
+    }
+    ic.ic_awdl_second_chan = ic.ic_awdl_target_5g_chan = ic.ic_awdl_listen_chan = 0;
+    const auto width = share ? iwx_legacy_listener_phy(sc, chan).mld_width : own->mld_width;
+    iwx_legacy_publish_channel(sc, chan, width);
+    return 0;
+}
+
 void ItlIwx::
 iwx_legacy_listener_refit(struct iwx_softc *sc, uint8_t requested)
 {
     auto *ic = &sc->sc_ic;
     const int generation = sc->sc_generation;
     int err = 0;
-    if (!ic->ic_bss || sc->sc_awdl_peer_busy || sc->sc_awdl_discovery_state || sc->sc_listener_stop_pending)
+    if (!ic->ic_bss || sc->sc_awdl_peer_busy || sc->sc_listener_stop_pending)
         return;
+    if (sc->sc_awdl_discovery_state) {
+        if (iwx_awdl_discovery_expired(sc, iwx_uptime_us())) {
+            err = iwx_awdl_discovery_cancel(sc);
+            if (err && err != EBUSY && generation == sc->sc_generation) {
+                ic->ic_awdl_listener_code = err;
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            }
+        }
+        return;
+    }
     auto *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
     const uint8_t want = requested ? iwx_awdl_listener_pick(sc, requested) :
         iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6);
     if (requested && (!want || (requested != ic->ic_awdl_second_chan &&
         requested != sc->sc_listener_chan) || iwx_legacy_any(sc)))
         return;
-    if (!want || IEEE80211_IS_CHAN_2GHZ(phy->channel) != IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[want])) {
+
+    const bool shared = ic->ic_awdl_shared_phy;
+    const bool safety = shared && (!iwx_legacy_station_matches(sc, sc->sc_listener_chan, true) ||
+        sc->sc_awdl_legacy_share.failed);
+    const bool share = !safety && want && iwx_awdl_share_target(sc) == want;
+    if (share != shared) {
+        if (sc->sc_awdl_handle_after_us || sc->txq[sc->sc_aux_roc_qid].queued || !iwx_legacy_peers_idle(sc))
+            return;
+        const auto pending = sc->ns_nstate;
+        sc->sc_listener_state = IWX_AWDL_LISTENER_SETTING_UP;
+        err = iwx_legacy_move(sc, share ? want : 0, safety);
+        if (generation != sc->sc_generation)
+            return;
+        ic->ic_awdl_listener_code = err;
+        if (!iwx_awdl_listener_setting_up(sc))
+            return;
+        sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
+        if (pending != sc->ns_nstate)
+            iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
+        if (sc->sc_listener_stop_pending)
+            iwx_awdl_stop(ic);
+        return;
+    }
+    if (!want || (!shared && IEEE80211_IS_CHAN_2GHZ(phy->channel) != IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[want]))) {
         iwx_legacy_listener_release(sc, LegacyRelease::Retune);
         return;
     }
     const auto next = iwx_legacy_listener_phy(sc, want);
     const auto old = *phy;
-    const bool change = want != sc->sc_listener_chan || next.mld_width != old.mld_width;
+    const bool change = !shared && (want != sc->sc_listener_chan || next.mld_width != old.mld_width);
     if (change && (sc->txq[sc->sc_aux_roc_qid].queued ||
         !iwx_legacy_peers_idle(sc)))
         return;
@@ -1058,22 +1279,14 @@ iwx_legacy_listener_refit(struct iwx_softc *sc, uint8_t requested)
     ic->ic_awdl_listener_code = err;
     if (pending != sc->ns_nstate)
         iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
-    if (err)
-        return;
-    if (change) {
+    if (!err && change) {
         ic->ic_awdl_second_chan = requested ? sc->sc_listener_chan : 0;
-        sc->sc_listener_chan = ic->ic_awdl_listener_chan = want;
         if (sc->sc_awdl_handle_after_us)
             sc->sc_awdl_handle_after_us = iwx_uptime_us() + kAwdlSchedSettleUS;
-        ic->ic_awdl_listener_width = phy->mld_width;
-        sc->sc_listener_width = phy->mld_width == IEEE80211_CHAN_WIDTH_80 ? 80 : 20;
-        sc->sc_awdl_rate_step = 0;
-        sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
-        sc->sc_awdl_peer_rate_ready = sc->sc_awdl_peer_llw_rate_ready = false;
-        sc->sc_awdl_peer_tlc_configured = 0;
-        sc->sc_awdl_peer_rate_chan = want;
-        sc->sc_awdl_peer_rate_width = sc->sc_listener_width;
+        iwx_legacy_publish_channel(sc, want, phy->mld_width);
     }
+    if (sc->sc_listener_stop_pending)
+        iwx_awdl_stop(ic);
 }
 
 bool iwx_legacy_peers_idle(struct iwx_softc *sc)
@@ -1263,10 +1476,16 @@ iwx_legacy_listener_release(struct iwx_softc *sc, LegacyRelease mode)
     if (!err && !auxiliaryOnly) {
         auto *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
         err = remove(sc->sc_aux_roc_qid, IWX_LISTENER_STA_ID);
-        if (!err && sc->sc_ic.ic_awdl_legacy_protection)
-            err = iwx_legacy_awdl_unbind(sc, phy, IWX_P2P_MAC_ID, true);
+        const bool shared = ic.ic_awdl_shared_phy;
+        if (!err && shared) {
+            err = iwx_legacy_binding_cmd(sc, phy, IWX_FW_CTXT_ACTION_MODIFY, 0, 0, &sc->sc_awdl_legacy_share);
+            if (err && generation == sc->sc_generation)
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        }
+        if (!err && ic.ic_awdl_legacy_protection)
+            err = iwx_legacy_awdl_unbind(sc, phy, IWX_P2P_MAC_ID, !shared);
         if (!err)
-            err = iwx_legacy_awdl_unbind(sc, phy, IWX_LISTENER_MAC_ID, true);
+            err = iwx_legacy_awdl_unbind(sc, phy, IWX_LISTENER_MAC_ID, !shared);
         if (generation != sc->sc_generation)
             return ENXIO;
     }
@@ -1278,6 +1497,13 @@ iwx_legacy_listener_release(struct iwx_softc *sc, LegacyRelease mode)
         if (err)
             sc->sc_listener_stop_pending = true;
         timeout_del(&sc->sc_legacy_timer);
+        if (!err) {
+            ic.ic_awdl_shared_phy = false;
+            if (sc->sc_awdl_legacy_share.leaving && next == sc->ns_nstate)
+                iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
+            sc->sc_awdl_legacy_share.leaving = false;
+        }
+        sc->sc_awdl_legacy_sched_gen = 0;
         sc->sc_legacy_filter = {};
         sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
         sc->sc_listener_chan = sc->sc_listener_width = 0;
@@ -1308,10 +1534,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     if (sc->sc_capa_num_stations <= IWX_LISTENER_STA_ID || in->in_phyctxt == phy ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
         return ENOTSUP;
-    const bool protection = !sc->sc_p2p_mac && sc->sc_device_family >= IWX_DEVICE_FAMILY_22000 &&
-        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD) &&
-        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 1 &&
-        iwx_lookup_notif_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_NOTIF) == 2;
+    const bool protection = iwx_legacy_can_protect(sc);
     const bool aux6 = protection && !sc->sc_sap.stack &&
         in->in_phyctxt != &sc->sc_phyctxt[IWX_P2P_PHY_IDX] &&
         isset(ic->ic_chan_active, 6);
@@ -1346,13 +1569,8 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     sc->sc_p2p_queue = 1;
     sc->sc_aux_roc_qid = queue;
     ic->ic_awdl_roc_qid = queue;
-    sc->sc_listener_chan = chan;
-    ic->ic_awdl_listener_chan = chan;
+    iwx_legacy_publish_channel(sc, chan, phy->mld_width);
     ic->ic_awdl_target_5g_chan = chan == 6 ? dataTarget : 0;
-    ic->ic_awdl_listener_width = phy->mld_width;
-    sc->sc_listener_width = phy->mld_width == IEEE80211_CHAN_WIDTH_80 ? 80 : 20;
-    sc->sc_awdl_rate_step = 0;
-    sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
     sc->sc_awdl_handle_after_us = protection ? iwx_uptime_us() + kAwdlSchedSettleUS : 0;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
     ic->ic_awdl_listener_stage = 0;

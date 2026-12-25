@@ -1511,6 +1511,9 @@ startAWTimeline()
     fLastStartWallUs = 0;
     fLastPsfUs = 0;
     fAWRunning = true;
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (ic && ic->ic_awdl_iwx)
+        updatePeerChannels(ic, now);
     setTxReclaimHook(true);
     fMasterResyncPending = false;
     fHuntStartUs = fHuntNextUs = fListenNextTxStartUs = fListenNextEndUs = fListenNextHuntGapUs = 0;
@@ -1549,12 +1552,35 @@ resumeAfterPowerOff()
 }
 
 void AirportItlwmAWDLInterface::
+clearNativePlan()
+{
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (!ic || !ic->ic_awdl_iwx)
+        return;
+    ic->ic_awdl_native_5g = 0;
+    memset(ic->ic_awdl_native_plan, 0, sizeof(ic->ic_awdl_native_plan));
+    memset(ic->ic_awdl_peer_plan, 0, sizeof(ic->ic_awdl_peer_plan));
+    ic->ic_awdl_realtime = false;
+    fRealTimePeers = {};
+    removeProperty("AWDLNativePlan");
+    if (fAwdlTrafficMask & (kAwdlTrafficSidecar | kAwdlTrafficRTG)) {
+        setAwdlTrafficReason(kAwdlTrafficSidecar | kAwdlTrafficRTG, false);
+        setProperty("AWDLSidecarActive", false);
+        setProperty("AWDLRtgActive", false);
+        setProperty("AWDLRealtimeSessions", 0ULL, 32);
+    }
+}
+
+void AirportItlwmAWDLInterface::
 stopAWTimeline()
 {
-    if (!fAWRunning)
+    if (!fAWRunning) {
+        clearNativePlan();
         return;
+    }
     setTxReclaimHook(false);
     fAWRunning = false;
+    clearNativePlan();
     clearRangingKeys();
     for (auto &entry : fRxGap)
         entry.dbm = 0;
@@ -1626,6 +1652,7 @@ teardownAW()
     if (wasRunning)
         setTxReclaimHook(false);
     fAWRunning = false;
+    clearNativePlan();
     clearRangingKeys();
     for (auto &entry : fRxGap)
         entry.dbm = 0;
@@ -2858,7 +2885,7 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
 
-    const bool bypassDoze = ItlAWDL::shortFrameBypassesDoze(
+    const bool bypassDoze = fRealTimePeers.contains(peer->mac.octet) || ItlAWDL::shortFrameBypassesDoze(
         shortFrame, marginOverrideUs, kShortDataMarginUs);
     const ItlAWDL::SendGateResult gate = ItlAWDL::evaluateSendGate(
         toScheduleView(*peer), chan, now, end, marginUs, bypassDoze);
@@ -2912,6 +2939,9 @@ preferredPeerSchedule(uint64_t now) const
         if (observedPeerChannel(now, address))
             return nullptr;
     }
+    for (const auto &peer : fPeers)
+        if (peerScheduleFresh(peer, now) && fRealTimePeers.contains(peer.mac.octet))
+            return &peer;
     // Until there is a directed request, follow the same peer as the AW clock.
     if (!isSyncMaster()) {
         if (const auto *parent = findPeerSchedule(fSyncParent.octet, now))
@@ -2948,18 +2978,47 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
     ic->ic_awdl_airdrop_active = peer && airDropDataActive(*peer, now);
     ic->ic_awdl_bulk_rx_ms = peer ? peer->bulkRx.confirmedMs : 0;
     ic->ic_awdl_peer_social_map = peer ? peer->socialMap : 0;
+    unsigned secondary = fSecondaryMasterChannel;
+    if (ic->ic_awdl_iwx) {
+        const auto *channels = reinterpret_cast<const apple80211_channel *>(fChanSeq + kChanSeqEntries);
+        const bool full = fChanSeqValid && fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries;
+        bool secondarySix = false, secondaryFive = false;
+        for (unsigned i = 0; i < ItlAWDL::kPeerSeqEntries; ++i) {
+            const auto ch = peer ? peer->channels[i] : 0;
+            ic->ic_awdl_peer_plan[i] = ch && !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ch]) ? ch : 0;
+            const bool six = full && (channels[i].flags & APPLE80211_C_FLAG_6GHZ);
+            ic->ic_awdl_native_plan[i] = full && !six && channels[i].channel <= 177 ? channels[i].channel : 0;
+            if (full && channels[i].channel == secondary) {
+                secondarySix |= six;
+                secondaryFive |= !six;
+            }
+        }
+        // The secondary-master ioctl carries a number without a band.
+        if (secondarySix && !secondaryFive)
+            secondary = 0;
+        ic->ic_awdl_native_5g = ItlAWDL::nativeFiveGHz(ic->ic_awdl_native_plan, secondary);
+    }
     // AUX can carry discovery but not EAPOL data. Request a data-capable
     // listener only on a channel this peer actually visits.
+    bool ranging = false;
     if (peer && !ic->ic_awdl_airdrop_active && fRangingKeys) {
         const auto *key = fRangingKeys->find(peer->mac.octet);
         if (key && now < key->deadline) {
             const auto channel = key->channel;
             const auto bit = ItlAWDL::socialBit(channel);
             if (bit && memchr(peer->channels, channel, sizeof(peer->channels)) &&
-                ItlAWDL::commonSocialMap(bit, peer->socialMap))
+                ItlAWDL::commonSocialMap(bit, peer->socialMap)) {
                 ic->ic_awdl_peer_social_map = bit;
+                if (ic->ic_awdl_iwx) {
+                    ranging = true;
+                    ic->ic_awdl_native_5g = 0;
+                }
+            }
         }
     }
+    if (ic->ic_awdl_iwx)
+        ic->ic_awdl_realtime = !ranging && (peer ? fRealTimePeers.contains(peer->mac.octet) :
+            (fRealTimePeers.count(false) || fRealTimePeers.count(true)));
     ic->ic_awdl_peer_cycle_tu = peer ?
         (peer->slotUs / IEEE80211_DUR_TU) * nitems(peer->channels) : 0;
     ic->ic_awdl_local_cycle_tu = fChanSeqValid ?
@@ -2985,10 +3044,14 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
             IEEE80211_ADDR_EQ(&fTxPeer, &peer->mac);
         const bool received = peer->lastDataRxUs && peer->lastDataRxUs <= now &&
             now - peer->lastDataRxUs <= kPeerCacheActiveUs;
-        if (received && (peer->lastDataRxChan == 149 || peer->lastDataRxChan == 44))
+        const bool nativeLive = ic->ic_awdl_iwx && !ranging && ItlAWDL::nonSocialFiveGHz(peer->lastDataRxChan) &&
+            IEEE80211_IS_CHAN_5GHZ(&ic->ic_channels[peer->lastDataRxChan]);
+        if (received && (peer->lastDataRxChan == 149 || peer->lastDataRxChan == 44 || nativeLive))
             ic->ic_awdl_live_5g = peer->lastDataRxChan;
         const bool onlySix = slots[2] && !(ic->ic_awdl_peer_5g_visits & ItlAWDL::kSocial44) &&
-            !(received && peer->lastDataRxChan == 44);
+            !(received && (peer->lastDataRxChan == 44 || nativeLive)) &&
+            !(ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_native_5g) &&
+              ItlAWDL::dataEntries(ic->ic_awdl_peer_plan, ic->ic_awdl_native_5g));
         ic->ic_awdl_peer_needs_6 = onlySix && (directed || received);
         if (onlySix && !ic->ic_awdl_sta_link_suspended && ic->ic_awdl_listener_chan != 149) {
             // A cached TX destination alone must not tear down a working 44 link.
@@ -3009,8 +3072,8 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
 
     // ForbiddenItlwm awdlSchedMacChan: the secondary master comes first.
     // A router channel in the station pairs is not a native AWDL vote.
-    if (fSecondaryMasterChannel == 149 || fSecondaryMasterChannel == 44) {
-        ic->ic_awdl_pick_5g = (uint8_t)fSecondaryMasterChannel;
+    if (secondary == 149 || secondary == 44) {
+        ic->ic_awdl_pick_5g = (uint8_t)secondary;
         return;
     }
     ic->ic_awdl_pick_5g = 0;
@@ -3231,7 +3294,8 @@ const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
 listenerTransfer(const ieee80211com *ic, uint64_t now) const
 {
     const auto listener = ic->ic_awdl_listener_chan;
-    if (!ic->ic_awdl_shared_phy && listener != 44 && listener != 149)
+    if (!ic->ic_awdl_shared_phy && listener != 44 && listener != 149 &&
+        !(ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(listener)))
         return nullptr;
 
     const auto *peer = preferredPeerSchedule(now);
@@ -3269,7 +3333,7 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     constexpr unsigned half = ItlAWDL::kPeerSeqEntries / 2;
     const unsigned first = idx / half * half + half - 2;
     const bool stationPair = idx < ItlAWDL::kPeerSeqEntries && idx >= first;
-    if (ic && ic->ic_awdl_shared_phy) {
+    if (ic && ic->ic_awdl_shared_phy && !ic->ic_awdl_iwx) {
         // The listener stays on the AP except for scheduled AUX visits. Keep
         // the native discovery slot and space visits by at least a beacon.
         const uint8_t home = ic->ic_awdl_listener_chan;
@@ -3287,6 +3351,20 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             return home;
         return (uint8_t)c->channel;
     }
+    // Keep the station's pairs and any usable discovery slot. A different
+    // native channel leaves room for a timed peer overlap in scheduleOwnListen.
+    const bool native = ic && ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_listener_chan);
+    if (native) {
+        const bool sixGHz = c->flags & APPLE80211_C_FLAG_6GHZ;
+        if (!sixGHz && c->channel == 6 && ic->ic_awdl_listener_rx_chan == 6)
+            return 6;
+        // IO80211 needs a nonzero entry zero. Dwell on the same listener
+        // we announce, even when only Secondary Master selected it.
+        if (!idx && !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ic->ic_awdl_listener_chan]))
+            return ic->ic_awdl_listener_chan;
+        if (sixGHz || c->channel != ic->ic_awdl_listener_chan)
+            return 0;
+    }
     const auto *peer = ic && fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
         (stationPair || c->channel == 6 || (c->flags & APPLE80211_C_FLAG_6GHZ)) ?
         listenerTransfer(ic, nowUs) : nullptr;
@@ -3300,6 +3378,8 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             ItlAWDL::earlierStationBreak(toScheduleView(*peer), firstUs, ic->ic_awdl_listener_chan);
         return idx == (earlier ? first : first + 1) ? 0 : ic->ic_awdl_listener_chan;
     }
+    if (native)
+        return ic->ic_awdl_listener_chan;
     if (c->flags & APPLE80211_C_FLAG_6GHZ) {
         const uint32_t wide = APPLE80211_C_FLAG_40MHZ | APPLE80211_C_FLAG_80MHZ |
             APPLE80211_C_FLAG_160MHZ | APPLE80211_C_FLAG_320MHZ;
@@ -3367,16 +3447,6 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
         }
         return ic->ic_awdl_listener_chan;
     }
-    /*
-     * Local radio schedule: with an MLD 5 GHz standing home, any non-home
-     * slot (including entry 0 when macOS puts 149 there while listener=36)
-     * must return 0 so scheduleOwnListen() enters peerWindow() instead of
-     * rejecting chan=149 != listener=36 and dropping slot 0 altogether.
-     * PSF entry-0 non-zero enforcement lives solely in advertisedChannelAt().
-     */
-    if (c->channel && ic && ic->ic_awdl_announce_home_chan)
-        return c->channel == ic->ic_awdl_announce_home_chan ?
-            ic->ic_awdl_announce_home_chan : 0;
     // A standing link cannot follow the rest of the system's hopping sequence. Keep idle slots.
     if (c->channel && ic && ic->ic_awdl_listener_chan)
         return ic->ic_awdl_listener_chan;
@@ -3404,31 +3474,14 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     if (ic && ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan) {
         if (idx == 8 || (idx == 0 && ic->ic_awdl_discovery_data))
             ch = 6;
+        else if (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_target_5g_chan))
+            ch = !(c->flags & APPLE80211_C_FLAG_6GHZ) && c->channel == ic->ic_awdl_target_5g_chan ?
+                ic->ic_awdl_target_5g_chan : 0;
         else if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
             ch = 0;
         else
             ch = ic->ic_awdl_target_5g_chan;
     }
-    if (ic && c->channel && ic->ic_awdl_announce_home_chan >= 36 &&
-        ic->ic_awdl_listener_chan != 44 && ic->ic_awdl_listener_chan != 149 &&
-        c->channel >= 36 && c->channel != ic->ic_awdl_announce_home_chan) {
-        bool peerNamesHome = false;
-        for (const auto &peer : fPeers) {
-            if (!peer.hasChannels || !peerScheduleFresh(peer, nowUs))
-                continue;
-            for (unsigned i = 0; i < 16; ++i) {
-                if (peer.channels[i] == ic->ic_awdl_announce_home_chan) {
-                    peerNamesHome = true;
-                    break;
-                }
-            }
-            if (peerNamesHome)
-                break;
-        }
-        if (peerNamesHome)
-            ch = ic->ic_awdl_announce_home_chan;
-    }
-
     // An entry the peer cannot encode (a DFS channel, say) makes it drop the whole action frame.
     if (ch && ic && ch < nitems(ic->ic_channels) &&
         !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ch]) && !ItlAWDL::fixedScheduleChannel(ch))
@@ -3590,6 +3643,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint16_t pm = presenceMode();
     const bool transferring = fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
         listenerTransfer(ic, now);
+    const bool nativeListener = ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(listener);
     const uint32_t halfCycleTU = uint32_t(slot / IEEE80211_DUR_TU) * (ItlAWDL::kPeerSeqEntries / 2);
     struct ListenWindow {
         uint64_t requestUs, endUs, txStartUs;
@@ -3605,7 +3659,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             uint16_t seq = (uint16_t)(fRefSeq + k * pm);
             uint8_t chan = ownChannelAt(seq, now);
             // A planned STA break must survive peer-window and observed-channel recovery.
-            if (!chan && transferring)
+            if (!chan && transferring && (!nativeListener ||
+                (channelSequenceIndex(seq) % 8 >= 6 && awdlNeedsStationBreak(ic))))
                 continue;
             const int64_t slotStart = fRefUs + k * slot;
             int64_t listenStart = slotStart, listenEnd = slotStart + slot;
@@ -3642,7 +3697,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
             if (!chan || (!allowHome && chan == home) ||
                 (listener && chan != listener && chan != rxChannel && chan != ic->ic_awdl_second_chan &&
                  !passiveSlot && !(ic->ic_awdl_aux_map & ItlAWDL::socialBit(chan))) ||
-                (transferring && chan == rxChannel) ||
+                (transferring && chan == rxChannel && !nativeListener) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
             if (!peerWindow && !observedWindow) {
@@ -4081,7 +4136,8 @@ nextMiTxUs(uint64_t now)
         return fTxEndUs;
     const auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     const bool discoveryChan = ic && fTxChan == 6 &&
-        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44);
+        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44 ||
+         (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_target_5g_chan)));
     uint32_t period = fSyncParams.availability_window_period;
     if (period < 4 || period > 64)
         period = 16;
@@ -4094,8 +4150,10 @@ nextMiTxUs(uint64_t now)
     // With periodic PSF suppressed, aim the existing MI at an idle peer's
     // first awake AW on the data channel. Keep macOS's bitmap and retry delay.
     const auto *idle = fTxPeriodicSync && !fMIChangedUs && fAfTxMode == 3 && !isSyncMaster() &&
-        (fTxChan == 44 || fTxChan == 149) ? preferredPeerSchedule(now) : nullptr;
-    if (idle && (!idle->calib.known() || !ItlAWDL::isPeerDozing(toScheduleView(*idle), fTxChan, now)))
+        (fTxChan == 44 || fTxChan == 149 || (ic && ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(fTxChan))) ?
+        preferredPeerSchedule(now) : nullptr;
+    if (idle && (fRealTimePeers.contains(idle->mac.octet) || !idle->calib.known() ||
+        !ItlAWDL::isPeerDozing(toScheduleView(*idle), fTxChan, now)))
         idle = nullptr;
     const uint64_t slotTime = fTxPeriodicSync ? MAX(now, fTxSlotUs) : fTxSlotUs;
     const int64_t current = floorDiv(int64_t(slotTime) - fRefUs, slot);
@@ -4234,7 +4292,8 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     // An announcement whose content changed (or any ch 6 discovery window) goes
     // out at the start of the window before PSF; otherwise inside the AW after PSF.
     const bool discoveryChan = ic && that->fTxChan == 6 &&
-        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44);
+        (ic->ic_awdl_listener_tx_chan == 6 || ic->ic_awdl_target_5g_chan == 44 ||
+         (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_target_5g_chan)));
     const bool miFirst = that->fMIChangedUs || (discoveryChan && that->fMITmplLen > 0);
     bool miSentThisTick = false;
     auto announce = [&]() {
@@ -4473,12 +4532,12 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (c <= 13) return 81;
         if (ic && ic->ic_awdl_listener_chan == c &&
             ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_80 &&
-            (c == 44 || c == 149))
+            (c == 44 || c == 149 || (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(c))))
             return 128;
         if (c <= 48) return 115;
         if (c <= 64) return 118;
         if (c <= 144) return 121;
-        return ic && ic->ic_awdl_shared_phy && c > 161 ? 125 : 124;
+        return ic && (ic->ic_awdl_shared_phy || ic->ic_awdl_iwx) && c > 161 ? 125 : 124;
     };
     auto fillVal = [&]() -> uint8_t {
         uint8_t fill = fChanSeqValid ? fChanSeq[9] : 255;
@@ -5306,7 +5365,7 @@ publishDataState()
 void AirportItlwmAWDLInterface::
 publishQueues(ieee80211com *ic)
 {
-    char dump[640] = {};
+    char dump[1024] = {};
     if (ic->ic_awdl_dump)
         ic->ic_awdl_dump(ic, dump, sizeof(dump));
     setProperty("AWDLQueues", dump);
@@ -5456,6 +5515,16 @@ publishTxState()
         snprintf(ls, sizeof(ls), "station=%u 149:0x%02x 44:0x%02x 6:0x%02x", ic->ic_awdl_listener_station,
             ic->ic_awdl_listener_why[0], ic->ic_awdl_listener_why[1], ic->ic_awdl_listener_why[2]);
         setProperty("AWDLListenerPick", ls);
+        if (ic->ic_awdl_iwx) {
+            const auto candidate = ic->ic_awdl_native_5g;
+            const unsigned local = ItlAWDL::dataEntries(ic->ic_awdl_native_plan, candidate);
+            unsigned remote = 0;
+            for (const auto ch : ic->ic_awdl_peer_plan)
+                remote += candidate && ch == candidate;
+            snprintf(ls, sizeof(ls), "candidate=%u local=%u/12 peer=%u/16 live=%u rtg=%u", candidate,
+                local, remote, ic->ic_awdl_live_5g, ic->ic_awdl_realtime);
+            setProperty("AWDLNativePlan", ls);
+        }
         publishQueues(ic);
         char hist[900];
         size_t used = 0;
@@ -6971,10 +7040,14 @@ setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *d)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *d)
 {
+    IOReturn gated = kIOReturnSuccess;
+    if (withAWDLGate(d, &AirportItlwmAWDLInterface::setAWDL_SECONDARY_MASTER_CHANNEL, &gated))
+        return gated;
     fCallCount++;
-    if (!d)
-        return kIOReturnBadArgument;
     memcpy(&fSecondaryMasterChannel, (const uint8_t *)d + 4, sizeof(fSecondaryMasterChannel));
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (fAWRunning && ic && ic->ic_awdl_iwx)
+        updatePeerChannels(ic, hostUs());
     AWDL_LOG("secondary channel %u", fSecondaryMasterChannel);
     if (awTimelineAllowed())
         setProperty("AWDLSecondaryMasterChannel", fSecondaryMasterChannel, 32);
@@ -7008,10 +7081,19 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
     fChanSeqValid = true;
     char seq[kChanSeqMax * 4 + 1] = {};
     unsigned active5gSlots = 0;
+    uint8_t plan[16] = {};
+    const auto *channels = reinterpret_cast<const apple80211_channel *>(raw + kChanSeqEntries);
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     for (unsigned i = 0, n = 0; i < raw[kChanSeqCount] && n + 4 < sizeof(seq); i++) {
-        const apple80211_channel *c = (const apple80211_channel *)(raw + kChanSeqEntries) + i;
-        if (c->channel == 149 || c->channel == 44)
-            active5gSlots++;
+        const auto *c = &channels[i];
+        if (!(c->flags & APPLE80211_C_FLAG_6GHZ) && c->channel <= 177) {
+            if (i < nitems(plan))
+                plan[i] = c->channel;
+            if (c->channel == 149 || c->channel == 44 ||
+                (ic && ic->ic_awdl_iwx && raw[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
+                 i % 8 < 6 && ItlAWDL::nonSocialFiveGHz(c->channel)))
+                active5gSlots++;
+        }
         n += snprintf(seq + n, sizeof(seq) - n, " %u", c->channel);
     }
     fHighDutyChanSeq = active5gSlots >= 4;
@@ -7021,10 +7103,8 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
     snprintf(hdr, sizeof(hdr), "enc %u step %u dup %u fill %u", raw[6], raw[kChanSeqStep], raw[8], raw[9]);
     setProperty("AWDLChanSeqHdr", hdr);
     {
-        uint8_t plan[16] = {};
-        for (unsigned i = 0; i < 16 && i < raw[kChanSeqCount]; i++)
-            plan[i] = ((const apple80211_channel *)(raw + kChanSeqEntries))[i].channel;
-        auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+        if (ic && ic->ic_awdl_iwx && fAWRunning)
+            updatePeerChannels(ic, hostUs());
         const unsigned station = ic && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
             ic->ic_bss->ni_chan ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
         fPlanMix.note(plan, unsigned(fSecondaryMasterChannel), station, hostUs());
@@ -7283,46 +7363,58 @@ setAwdlTrafficReason(uint8_t reason, bool active)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
 {
+    IOReturn gated = kIOReturnSuccess;
+    if (withAWDLGate(d, &AirportItlwmAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION, &gated))
+        return gated;
     fCallCount++;
-    if (!d || d->name_len == 0 || d->name_len > sizeof(d->name))
+    if (!d->name_len || d->name_len > sizeof(d->name))
         return kIOReturnBadArgument;
-    static const char kAirDropService[] = "wifid-assisted-discovery";
-    static const char kSidecarService[] = "sidecar";
-    static const char kRtgCameraService[] = "MPRemoteCamera";
-    auto nameMatches = [d](const char *name, size_t length) {
-        if (d->name_len == length)
-            return memcmp(d->name, name, length) == 0;
-        return d->name_len == length + 1 && d->name[length] == '\0' &&
-            memcmp(d->name, name, length) == 0;
-    };
-    uint8_t serviceBit = 0;
-    if (nameMatches(kAirDropService, sizeof(kAirDropService) - 1))
-        serviceBit = kAwdlTrafficAirDrop;
-    else if (nameMatches(kSidecarService, sizeof(kSidecarService) - 1))
-        serviceBit = kAwdlTrafficSidecar;
-    else if (nameMatches(kRtgCameraService, sizeof(kRtgCameraService) - 1))
-        serviceBit = kAwdlTrafficRTG;
-    else
-        return kIOReturnSuccess;
     if (!fController || !_fCommandGate)
         return kIOReturnUnsupported;
-    return _fCommandGate->runAction([](OSObject *, void *owner, void *arg,
-        void *serviceArg, void *) -> IOReturn {
-        auto that = static_cast<AirportItlwmAWDLInterface *>(owner);
-        auto *registration = static_cast<apple80211_awdl_peer_traffic_registration *>(arg);
-        auto *serviceBit = static_cast<uint8_t *>(serviceArg);
-        IOReturn err = that->setAwdlTrafficReason(*serviceBit, registration->active != 0);
-        if (err != kIOReturnSuccess)
-            return err;
-        if (*serviceBit == AirportItlwmAWDLInterface::kAwdlTrafficAirDrop)
-            that->setProperty("AWDLDiscoveryActive", registration->active != 0);
-        else if (*serviceBit == AirportItlwmAWDLInterface::kAwdlTrafficSidecar)
-            that->setProperty("AWDLSidecarActive", registration->active != 0);
-        else
-            that->setProperty("AWDLRtgActive", registration->active != 0);
+
+    const auto matches = [d](const char *name) {
+        const auto n = strlen(name);
+        return (d->name_len == n || (d->name_len == n + 1 && !d->name[n])) && !memcmp(d->name, name, n);
+    };
+    auto *ic = fController->fHalService->get80211Controller();
+    const bool native = ic && ic->ic_awdl_iwx;
+    const bool discovery = matches("wifid-assisted-discovery");
+    if (native && d->name_len > 0x80)
+        return kIOReturnBadArgument;
+    const auto service = ItlAWDL::realTimeService(d->name, d->name_len);
+    const bool sidecar = native ? service == ItlAWDL::RealTimeService::Sidecar : matches("sidecar");
+    const uint8_t reason = discovery ? kAwdlTrafficAirDrop : sidecar ? kAwdlTrafficSidecar : kAwdlTrafficRTG;
+    bool active = d->active != 0;
+    auto peers = fRealTimePeers;
+    if (!discovery && native) {
+        using Registration = apple80211_awdl_peer_traffic_registration;
+        static_assert(__builtin_offsetof(Registration, addr) == 4 &&
+            __builtin_offsetof(Registration, name_len) == 12 && __builtin_offsetof(Registration, name) == 16 &&
+            __builtin_offsetof(Registration, active) == 0xa8, "AWDL traffic registration layout");
+        if (service == ItlAWDL::RealTimeService::None)
+            return kIOReturnSuccess;
+        // The first six bytes of the addr field contain an inline MAC, not a pointer.
+        const auto *address = reinterpret_cast<const uint8_t *>(d) + __builtin_offsetof(Registration, addr);
+        if (!peers.apply(address, service, active))
+            return kIOReturnBadArgument;
+        active = peers.count(sidecar) != 0;
+    } else if (!discovery && !sidecar && !matches("MPRemoteCamera")) {
         return kIOReturnSuccess;
-    }, this, d, &serviceBit);
+    }
+    const IOReturn err = setAwdlTrafficReason(reason, active);
+    if (err != kIOReturnSuccess)
+        return err;
+    if (native && !discovery) {
+        fRealTimePeers = peers;
+        const unsigned count = peers.count(false) + peers.count(true);
+        setProperty("AWDLRealtimeSessions", count, 32);
+        if (fAWRunning)
+            updatePeerChannels(ic, hostUs());
+    }
+    setProperty(discovery ? "AWDLDiscoveryActive" : sidecar ? "AWDLSidecarActive" : "AWDLRtgActive", active);
+    return kIOReturnSuccess;
 }
+
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_MIN_RATE(apple80211_awdl_min_rate *d)
 {

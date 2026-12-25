@@ -701,6 +701,7 @@ struct iwx_awdl_key {
 #include "AWDLSchedRestart.hpp"
 #include "AWDLDroppedSessions.hpp"
 #include <HAL/ItlAWDLLegacyPolicy.hpp>
+#include <HAL/ItlAWDLHome.hpp>
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -804,6 +805,17 @@ struct iwx_sap_state {
     ItlSapConfig config;
     struct iwx_sap_client clients[IWX_SAP_CLIENT_MAX];
     ItlSapKey early_keys[IWX_SAP_KEY_CACHE];
+};
+
+// The BSS node can already refer to the next AP while the old binding is still active.
+struct iwx_legacy_share {
+    uint32_t phy;
+    uint32_t mac;
+    uint8_t lmac;
+    uint8_t chan;
+    uint8_t width;
+    bool failed;
+    bool leaving;
 };
 
 enum iwx_awdl_listener_state : uint8_t {
@@ -1179,6 +1191,9 @@ struct iwx_softc {
 	bool sc_listener_ibss;
 	bool sc_listener_ibss_linked_failed;
 	bool sc_listener_phy_owned;
+	struct iwx_legacy_share sc_awdl_legacy_share;
+	int sc_awdl_legacy_sched_gen;
+	uint64_t sc_awdl_legacy_sched_us;
 	uint8_t sc_awdl_discovery_context;
 	struct task sc_awdl_sta_coex_task;
 	bool sc_awdl_sta_data_paused;
@@ -1198,7 +1213,11 @@ struct iwx_softc {
 	uint32_t sc_awdl_last_uc_rx;
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
+	ItlAWDL::ShareState sc_awdl_share;
+	uint8_t sc_awdl_rewidth_chan;
 	uint8_t sc_listener_candidate;
+	uint8_t sc_awdl_rebuild_chan;
+	uint32_t sc_awdl_rebuild_addr_gen;
 	uint64_t sc_listener_candidate_us;
 	uint64_t sc_listener_last_data_us;
 	uint16_t sc_chan_nvm_flags[IEEE80211_CHAN_MAX + 1];

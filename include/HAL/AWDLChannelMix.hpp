@@ -12,8 +12,6 @@
 
 namespace ItlAWDL {
 
-inline bool isFiveGHz(unsigned ch) { return ch >= 36 && ch <= 177; }
-
 // The 5 GHz channels macOS's plan names besides the Mac's own Wi-Fi channel (`station`): its home channel (`home`
 // when that is a 5 GHz channel, else the most named one) and a second one, the most named of the rest.
 struct PlanFiveGHz {

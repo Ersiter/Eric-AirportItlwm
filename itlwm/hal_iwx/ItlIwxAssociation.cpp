@@ -1053,6 +1053,30 @@ iwx_newstate_task(void *psc)
         }
     }
 
+    if (!sc->sc_use_mld_api && ostate == IEEE80211_S_RUN && nstate <= ostate && ic->ic_awdl_shared_phy) {
+        // Keep the station binding alive through peer removal and the handle's delayed END.
+        sc->sc_awdl_legacy_share.leaving = false;
+        that->iwx_awdl_stop(ic);
+        if (generation != sc->sc_generation || (sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+            splx(s);
+            return;
+        }
+        if (ic->ic_awdl_shared_phy) {
+            if (iwx_awdl_listener_is_up(sc)) {
+                sc->sc_awdl_legacy_share.leaving = true;
+                if (!timeout_add_msec(&sc->sc_legacy_timer, 10))
+                    iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            }
+            splx(s);
+            return;
+        }
+        if (nstate != sc->ns_nstate || arg != sc->ns_arg) {
+            that->iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
+            splx(s);
+            return;
+        }
+    }
+
     if (nstate <= ostate) {
         switch (ostate) {
             case IEEE80211_S_RUN:
@@ -1190,7 +1214,7 @@ out:
         else if (nstate == sc->ns_nstate && arg == sc->ns_arg) {
             sc->sc_newstate(ic, nstate, arg);
             if (nstate == IEEE80211_S_RUN && sc->sc_listener_failed_chan &&
-                iwx_awdl_go_home_channel(sc) != sc->sc_listener_failed_home) {
+                iwx_awdl_station_channel(sc) != sc->sc_listener_failed_home) {
                 sc->sc_listener_failed_chan = 0;
                 sc->sc_listener_failed_home = 0;
             }

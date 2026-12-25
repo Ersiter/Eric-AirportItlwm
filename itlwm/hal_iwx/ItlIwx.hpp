@@ -612,7 +612,9 @@ public:
     int    iwx_awdl_listen_abort(struct iwx_softc *);
     int    iwx_aux_roc(struct iwx_softc *, uint8_t, uint16_t);
     int    iwx_legacy_binding_cmd(struct iwx_softc *, struct iwx_phy_ctxt *, uint32_t, uint8_t,
-                                  uint8_t second = 0);
+                                  uint8_t second = 0, const iwx_legacy_share *station = nullptr,
+                                  bool *refused = nullptr);
+    int    iwx_legacy_move(struct iwx_softc *, uint8_t, bool);
     int    iwx_p2p_setup(struct iwx_softc *, uint8_t, enum iwx_awdl_roc_kind);
     int    iwx_p2p_set_channel(struct iwx_softc *, uint8_t);
     int    iwx_p2p_roc(struct iwx_softc *, uint8_t, uint16_t,
