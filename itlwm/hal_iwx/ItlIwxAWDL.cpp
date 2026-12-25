@@ -1202,6 +1202,9 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             }
             if (sc->sc_use_mld_api ? sc->sc_awdl_discovery_stage == 2 : context != 0) {
                 err = that->iwx_awdl_discovery_window(sc, deadline, context);
+                if (!err && !sc->sc_use_mld_api && (!iwx_awdl_listener_is_up(sc) ||
+                    sc->sc_listener_stop_pending || iwx_uptime_us() >= sc->sc_awdl_discovery_deadline_us))
+                    return EAGAIN;
                 if (err && (!sc->sc_use_mld_api ||
                     (sc->sc_listener_phy_owned && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id))) {
                     iwx_awdl_record_listen(ic, chan, 4, err, sc->sc_listener_chan);
@@ -3762,6 +3765,11 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
         sc->sc_use_mld_api ? IWX_CMD_ASYNC : 0, sizeof(cmd), &cmd);
     if (generation != sc->sc_generation)
         return ENXIO;
+    // Synchronous AX ADD drops the gate. END, stop or a newer request can win.
+    if (!sc->sc_use_mld_api && (sc->sc_awdl_discovery_request_us != now ||
+        sc->sc_awdl_discovery_state != IWX_AWDL_DISCOVERY_REQUESTED ||
+        sc->sc_awdl_discovery_context != context))
+        return err ? err : EAGAIN;
     if (err) {
         sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
         sc->sc_awdl_discovery_ready = false;
@@ -4641,7 +4649,7 @@ iwx_awdl_stop(struct ieee80211com *ic)
         return;
     if (!sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc)) {
         const int err = cancelError ? cancelError : that->iwx_legacy_listener_release(sc, LegacyRelease::Stop);
-        if (generation == sc->sc_generation && err == EBUSY)
+        if (generation == sc->sc_generation && (err == EBUSY || cancelError))
             sc->sc_listener_stop_pending = true;
         return;
     }
