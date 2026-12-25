@@ -8,7 +8,7 @@ On a BE200, a Mac can join a router on channel 149, discover an iPhone on channe
 
 ## Device bring-up
 
-The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX driver](../itlwm/hal_iwx/ItlIwx.cpp) uses the MAC, radio and hardware revision to choose the firmware. It checks the image and runtime sections before starting the device. When platform NVM (PNVM) is required, the driver pairs it with the selected image. For example, BZ FM c107 and c106 use the c10x PNVM, while BZ FM 92 uses a different payload.
+The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX device selection code](../itlwm/hal_iwx/ItlIwxDevice.cpp) uses the MAC, radio and hardware revision to choose the firmware. The [firmware loader](../itlwm/hal_iwx/ItlIwxFirmware.cpp) checks the image and runtime sections before starting the device. When platform NVM (PNVM) is required, the driver pairs it with the selected image. For example, BZ FM c107 and c106 use the c10x PNVM, while BZ FM 92 uses a different payload.
 
 | Family | PCI IDs | Bundled candidates |
 |---|---|---|

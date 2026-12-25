@@ -1094,6 +1094,116 @@
 		D3752EE8E0B17900ACE74DDC /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */; };
 		4205A571BD071287A2ACD4E0 /* ItlIwxAWDLLegacy.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7E00CDC4055F120289336CC0 /* ItlIwxAWDLLegacy.cpp */; };
 		8F3B8EBA6007E7EDFE1D5C11 /* ItlIwxAWDLMld.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 092766A2673ADC707F237734 /* ItlIwxAWDLMld.cpp */; };
+		87F852118EA342E8A77400F6 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		5435C3D8488A40D4B2860131 /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		2E7C8E4AF0C1486EA31E9828 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		1B666DAC046D404AAA83708E /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		17462B795A9E4272A3529FBF /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		6A21302A47C448E8BF89563D /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		21D2ECF8FECA4CAD9DD4A266 /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		A068F0C4940340E2860E3A16 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		DA1E7FE6619E426298AC00F9 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		3EEC37A15A3442DEB821302F /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		DF38C551AAE14B6AB3986E37 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		04816ACC748F43CBBAC82415 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		8555E6FF73F94C0B843C7EC2 /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		D0ACBEAA53F04346A6197FF0 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		92E378EB1359428EA6695F45 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		F4FDB0DB11E242DF8E574680 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		EE8A84ACE1C54522B816C134 /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		A81AEC5E7D0C442E8653BD65 /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		FFF66B90D9A947C88FF1872C /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		F88D8AAA33584889820A009E /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		E5A522BCC0C5450299F9B702 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		91A0740BF4354E718E20B5B1 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		50A7D8F6375146F582746B18 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		CC6B148E03874D9FB7475355 /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		4D169C76E30A4E5EABF705E7 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		1FB7CFEA82CC46018BA822CF /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		D412B040C7F1441A93067F95 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		7FC1769DF58640C1BE2D708A /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		34044E0AB36F4385A9CAE763 /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		910824446E4D4BB08888ADD4 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		E105F86B9AD846A49102F036 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		5451F98210F44B97BB8CEC1A /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		5879F64F972D4EBEAA92B5E2 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		C00A803B18E642628112C534 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		666DCAA6B77F4CA0A536F67C /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		18472580B74F4823B06D11B8 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		DA569C415D714CCFB6846C2E /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		C868993121D342809EF11330 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		B1B82A6ED8614C95A898FCBA /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		074B1261F2D24838A52412AB /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		CABA6D8B6FD64D68B9B87094 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		7D1DED4684364722AC7D0D33 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		5BA5BC81DB0847AD82542BC0 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		1F5780051B8D4B46803FE876 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		69F49FC9361F453D82E5B604 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		AC4F08F272234EE2B6B4A85F /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		4CAC5B44DD6F4535B3123672 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		392BB8450D2A4DCFABFC27F4 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		A251E059486B49A5BD101F98 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		BBDFC0863DCA4647BADAAE11 /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		6D8F5B2CD32849249DDC6AD6 /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		3276FB924DCF4995BAF1F774 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		037E820D5E244DBBB2EB1A33 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		0234C371B2F04240BA9BBBE1 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		474D4CD449834B7CBF2A9141 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		833451197192445DAAB7359C /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		A0BA6C58A4944FA1BC6C3B20 /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		42737F9CCE4841859E992D96 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		012756DAC8934DD680BEB3DF /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		483EEF3A68A1463A8AF3B43B /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		46E788743CDB4C5998639A25 /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		234B5E869D8844AF9A79BADD /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		54C66E28F04840349D94A2C3 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		CA4137892F91425D9969FF1D /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		2A004F202A5A4AD59DA80495 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		7F4B6D58481643259D3A7E3A /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		249CA1ABC3A24395AA11E543 /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		C269B1AD48154E75B5F7805A /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		E6BC989053C347FFB1EA1BC3 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		ED77FC5E127A413297468968 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		EB9B9908641D44698CF5A8F6 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		D40B451AFB6247BE97A73EAD /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		A8EE3889C513452E87890A3E /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		216FC498BDE04F0793A7B788 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		7D385458BDC0431EA0CF42CA /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		66EA8A77A393409C83A8A81C /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		55BD347B57F14464B2D69010 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		4DFE80B9A7794F49BD8C6A0E /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		CE8762502C37436B938664BF /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		3D57B5B3F47E4ECC8822183E /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		B54D617E72BD4D47A791AB22 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		6311CEF66A764A41903321C9 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		28D18C7F14CE48DAB75B4A46 /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		1066C4E651384D9B8D76DB4E /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		834BAF533D2141AD83769C90 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		77702F536DF741E89B8F6EBF /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		635ADE2889C840F085B4870B /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		691F4605AAD34F1BB827C70C /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		7CE5668EAD804B6DAA44E50F /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		775D54F7C829423DBF37E12E /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		7DB0C83E7A374E038A310D3E /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		E1325A3421774133A6EE54F3 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		A4DAD93976064C029619ED34 /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		F472A2442E634932B098F326 /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		81B3E5F8CB5841E88971920F /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		ECB7C12C2D9E4F58BA5B5DEF /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		55A14EC30F4B4EB08D26E9E8 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		C35105B393774F78A176EAD4 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		96E5EA5A39E34D2BB57AFD78 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
+		88EAEAB8B8E54787B56FC3DD /* ItlIwxPower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */; };
+		7278DD1CA1A64D7F9C6EF044 /* ItlIwxFirmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */; };
+		348DD8759FC3424A8DDE4511 /* ItlIwxTransport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */; };
+		6A9F5A795337433DB7352152 /* ItlIwxRx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */; };
+		E26A9DD91FBA4D96B3A52A6B /* ItlIwxTx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */; };
+		917DA3675A964C35822CA27A /* ItlIwxCommand.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */; };
+		AB2687AEAC8C4A8CA452D498 /* ItlIwxScan.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */; };
+		3346448E752F4EDBB18B5A96 /* ItlIwxAssociation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */; };
+		F3B438F13F84432BA11D5427 /* ItlIwxInterrupt.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */; };
+		8A440A74C68A43B5B4A06408 /* ItlIwxRates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */; };
+		987EFEB3873F4E788F0CA9C5 /* ItlIwxDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1468,6 +1578,18 @@
 		7971F88F6DF042D8B23F56CE /* i31.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = i31.c; sourceTree = "<group>"; };
 		B45F5DC783174CE587883A7B /* i31.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = i31.h; sourceTree = "<group>"; };
 		E9C9633E3F634031A25FEA80 /* ieee80211_sae.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ieee80211_sae.c; sourceTree = "<group>"; };
+		511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxPower.cpp; sourceTree = "<group>"; };
+		C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxFirmware.cpp; sourceTree = "<group>"; };
+		F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxTransport.cpp; sourceTree = "<group>"; };
+		DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxRx.cpp; sourceTree = "<group>"; };
+		A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxTx.cpp; sourceTree = "<group>"; };
+		3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxCommand.cpp; sourceTree = "<group>"; };
+		432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxScan.cpp; sourceTree = "<group>"; };
+		AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxAssociation.cpp; sourceTree = "<group>"; };
+		D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxInterrupt.cpp; sourceTree = "<group>"; };
+		77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxRates.cpp; sourceTree = "<group>"; };
+		BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxDevice.cpp; sourceTree = "<group>"; };
+		61D7F7D05F364A5BAE0A69F7 /* ItlIwxInternal.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = ItlIwxInternal.hpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1479,6 +1601,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxPower.cpp; sourceTree = "<group>"; };
+		C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxFirmware.cpp; sourceTree = "<group>"; };
+		F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxTransport.cpp; sourceTree = "<group>"; };
+		DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxRx.cpp; sourceTree = "<group>"; };
+		A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxTx.cpp; sourceTree = "<group>"; };
+		3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxCommand.cpp; sourceTree = "<group>"; };
+		432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxScan.cpp; sourceTree = "<group>"; };
+		AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxAssociation.cpp; sourceTree = "<group>"; };
+		D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxInterrupt.cpp; sourceTree = "<group>"; };
+		77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxRates.cpp; sourceTree = "<group>"; };
+		BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxDevice.cpp; sourceTree = "<group>"; };
+		61D7F7D05F364A5BAE0A69F7 /* ItlIwxInternal.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = ItlIwxInternal.hpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1826,6 +1960,18 @@
 				F8D6CD6D2442F20C00D2A454 /* if_iwxvar.h */,
 				F8D6CD622442E8F200D2A454 /* ItlIwx.hpp */,
 				F8D6CD642442E8F200D2A454 /* ItlIwx.cpp */,
+				511CEED5FD714610AFA9AA86 /* ItlIwxPower.cpp */,
+				C0028AEF2EAD4A3FACC117FC /* ItlIwxFirmware.cpp */,
+				F15C2305A09941D29488CF0E /* ItlIwxTransport.cpp */,
+				DBEE1CA4252A41F1A9D22A05 /* ItlIwxRx.cpp */,
+				A24127DF07E94E3B94611F37 /* ItlIwxTx.cpp */,
+				3C1FB126328046F9BBDD7727 /* ItlIwxCommand.cpp */,
+				432C227DE1F944FAB83195C8 /* ItlIwxScan.cpp */,
+				AB910FB7750B4CB78986E4F7 /* ItlIwxAssociation.cpp */,
+				D14244938A7A4F99B12D2600 /* ItlIwxInterrupt.cpp */,
+				77E48EE53A514E8EAAD89358 /* ItlIwxRates.cpp */,
+				BDCE49759B4F487B88A4984F /* ItlIwxDevice.cpp */,
+				61D7F7D05F364A5BAE0A69F7 /* ItlIwxInternal.hpp */,
 				44F69456E3CD0935279F1C1A /* ItlIwxAWDL.cpp */,
 				7E00CDC4055F120289336CC0 /* ItlIwxAWDLLegacy.cpp */,
 				092766A2673ADC707F237734 /* ItlIwxAWDLMld.cpp */,
@@ -2890,6 +3036,17 @@
 				F8A4307325062CE300EA545E /* zutil.c in Sources */,
 				F8294FE424FCBF5100239253 /* FwBinary.cpp in Sources */,
 				F8ED134424FBB5B70068C831 /* ItlIwx.cpp in Sources */,
+				87F852118EA342E8A77400F6 /* ItlIwxPower.cpp in Sources */,
+				5435C3D8488A40D4B2860131 /* ItlIwxFirmware.cpp in Sources */,
+				2E7C8E4AF0C1486EA31E9828 /* ItlIwxTransport.cpp in Sources */,
+				1B666DAC046D404AAA83708E /* ItlIwxRx.cpp in Sources */,
+				17462B795A9E4272A3529FBF /* ItlIwxTx.cpp in Sources */,
+				6A21302A47C448E8BF89563D /* ItlIwxCommand.cpp in Sources */,
+				21D2ECF8FECA4CAD9DD4A266 /* ItlIwxScan.cpp in Sources */,
+				A068F0C4940340E2860E3A16 /* ItlIwxAssociation.cpp in Sources */,
+				DA1E7FE6619E426298AC00F9 /* ItlIwxInterrupt.cpp in Sources */,
+				3EEC37A15A3442DEB821302F /* ItlIwxRates.cpp in Sources */,
+				DF38C551AAE14B6AB3986E37 /* ItlIwxDevice.cpp in Sources */,
 				C3C8ACEAFE4F343F94F0B424 /* ItlIwxAWDL.cpp in Sources */,
 				ED6955AC010F5250D3F6E874 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				26BE76321D6A4E7D79514731 /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3028,6 +3185,17 @@
 				35CBE6A0251CB89700435CBC /* zutil.c in Sources */,
 				35CBE6A1251CB89700435CBC /* ItlHalService.cpp in Sources */,
 				35CBE6A2251CB89700435CBC /* ItlIwx.cpp in Sources */,
+				04816ACC748F43CBBAC82415 /* ItlIwxPower.cpp in Sources */,
+				8555E6FF73F94C0B843C7EC2 /* ItlIwxFirmware.cpp in Sources */,
+				D0ACBEAA53F04346A6197FF0 /* ItlIwxTransport.cpp in Sources */,
+				92E378EB1359428EA6695F45 /* ItlIwxRx.cpp in Sources */,
+				F4FDB0DB11E242DF8E574680 /* ItlIwxTx.cpp in Sources */,
+				EE8A84ACE1C54522B816C134 /* ItlIwxCommand.cpp in Sources */,
+				A81AEC5E7D0C442E8653BD65 /* ItlIwxScan.cpp in Sources */,
+				FFF66B90D9A947C88FF1872C /* ItlIwxAssociation.cpp in Sources */,
+				F88D8AAA33584889820A009E /* ItlIwxInterrupt.cpp in Sources */,
+				E5A522BCC0C5450299F9B702 /* ItlIwxRates.cpp in Sources */,
+				91A0740BF4354E718E20B5B1 /* ItlIwxDevice.cpp in Sources */,
 				25AA8D1747E0E3361FE9FCF4 /* ItlIwxAWDL.cpp in Sources */,
 				B259E7D59F3AA2DC998ED4B8 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				061665AFAFFF3C440BE54C5C /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3117,6 +3285,17 @@
 				35CBE70A251CB8BF00435CBC /* zutil.c in Sources */,
 				35CBE70B251CB8BF00435CBC /* ItlHalService.cpp in Sources */,
 				35CBE70C251CB8BF00435CBC /* ItlIwx.cpp in Sources */,
+				50A7D8F6375146F582746B18 /* ItlIwxPower.cpp in Sources */,
+				CC6B148E03874D9FB7475355 /* ItlIwxFirmware.cpp in Sources */,
+				4D169C76E30A4E5EABF705E7 /* ItlIwxTransport.cpp in Sources */,
+				1FB7CFEA82CC46018BA822CF /* ItlIwxRx.cpp in Sources */,
+				D412B040C7F1441A93067F95 /* ItlIwxTx.cpp in Sources */,
+				7FC1769DF58640C1BE2D708A /* ItlIwxCommand.cpp in Sources */,
+				34044E0AB36F4385A9CAE763 /* ItlIwxScan.cpp in Sources */,
+				910824446E4D4BB08888ADD4 /* ItlIwxAssociation.cpp in Sources */,
+				E105F86B9AD846A49102F036 /* ItlIwxInterrupt.cpp in Sources */,
+				5451F98210F44B97BB8CEC1A /* ItlIwxRates.cpp in Sources */,
+				5879F64F972D4EBEAA92B5E2 /* ItlIwxDevice.cpp in Sources */,
 				7F64F4F7B855C10EF51A046D /* ItlIwxAWDL.cpp in Sources */,
 				DC1F9512DF42B71B8C7C3730 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				B70093C715D9288D425BDA8B /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3206,6 +3385,17 @@
 				35CBE775251CB8CA00435CBC /* zutil.c in Sources */,
 				35CBE776251CB8CA00435CBC /* ItlHalService.cpp in Sources */,
 				35CBE777251CB8CA00435CBC /* ItlIwx.cpp in Sources */,
+				C00A803B18E642628112C534 /* ItlIwxPower.cpp in Sources */,
+				666DCAA6B77F4CA0A536F67C /* ItlIwxFirmware.cpp in Sources */,
+				18472580B74F4823B06D11B8 /* ItlIwxTransport.cpp in Sources */,
+				DA569C415D714CCFB6846C2E /* ItlIwxRx.cpp in Sources */,
+				C868993121D342809EF11330 /* ItlIwxTx.cpp in Sources */,
+				B1B82A6ED8614C95A898FCBA /* ItlIwxCommand.cpp in Sources */,
+				074B1261F2D24838A52412AB /* ItlIwxScan.cpp in Sources */,
+				CABA6D8B6FD64D68B9B87094 /* ItlIwxAssociation.cpp in Sources */,
+				7D1DED4684364722AC7D0D33 /* ItlIwxInterrupt.cpp in Sources */,
+				5BA5BC81DB0847AD82542BC0 /* ItlIwxRates.cpp in Sources */,
+				1F5780051B8D4B46803FE876 /* ItlIwxDevice.cpp in Sources */,
 				CBDAD942D56AE87ADF3BF26F /* ItlIwxAWDL.cpp in Sources */,
 				166EC4873C0B10307896B49D /* ItlIwxAWDLLegacy.cpp in Sources */,
 				8CABD8C076F0F675CF45D353 /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3294,6 +3484,17 @@
 				F897ECFC266EFF93005EE8F7 /* zutil.c in Sources */,
 				F897ECFD266EFF93005EE8F7 /* ItlHalService.cpp in Sources */,
 				F897ECFE266EFF93005EE8F7 /* ItlIwx.cpp in Sources */,
+				69F49FC9361F453D82E5B604 /* ItlIwxPower.cpp in Sources */,
+				AC4F08F272234EE2B6B4A85F /* ItlIwxFirmware.cpp in Sources */,
+				4CAC5B44DD6F4535B3123672 /* ItlIwxTransport.cpp in Sources */,
+				392BB8450D2A4DCFABFC27F4 /* ItlIwxRx.cpp in Sources */,
+				A251E059486B49A5BD101F98 /* ItlIwxTx.cpp in Sources */,
+				BBDFC0863DCA4647BADAAE11 /* ItlIwxCommand.cpp in Sources */,
+				6D8F5B2CD32849249DDC6AD6 /* ItlIwxScan.cpp in Sources */,
+				3276FB924DCF4995BAF1F774 /* ItlIwxAssociation.cpp in Sources */,
+				037E820D5E244DBBB2EB1A33 /* ItlIwxInterrupt.cpp in Sources */,
+				0234C371B2F04240BA9BBBE1 /* ItlIwxRates.cpp in Sources */,
+				474D4CD449834B7CBF2A9141 /* ItlIwxDevice.cpp in Sources */,
 				562F90434FEC22B1B1E652E0 /* ItlIwxAWDL.cpp in Sources */,
 				A6DCD9B4EBC45A43A1AE1A71 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				8240CE79864ADD7FC108C21F /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3385,6 +3586,17 @@
 				F89B6C1F250231E4000F77FF /* zutil.c in Sources */,
 				F89B6BF12502316A000F77FF /* ItlHalService.cpp in Sources */,
 				F89B6BF025023162000F77FF /* ItlIwx.cpp in Sources */,
+				833451197192445DAAB7359C /* ItlIwxPower.cpp in Sources */,
+				A0BA6C58A4944FA1BC6C3B20 /* ItlIwxFirmware.cpp in Sources */,
+				42737F9CCE4841859E992D96 /* ItlIwxTransport.cpp in Sources */,
+				012756DAC8934DD680BEB3DF /* ItlIwxRx.cpp in Sources */,
+				483EEF3A68A1463A8AF3B43B /* ItlIwxTx.cpp in Sources */,
+				46E788743CDB4C5998639A25 /* ItlIwxCommand.cpp in Sources */,
+				234B5E869D8844AF9A79BADD /* ItlIwxScan.cpp in Sources */,
+				54C66E28F04840349D94A2C3 /* ItlIwxAssociation.cpp in Sources */,
+				CA4137892F91425D9969FF1D /* ItlIwxInterrupt.cpp in Sources */,
+				2A004F202A5A4AD59DA80495 /* ItlIwxRates.cpp in Sources */,
+				7F4B6D58481643259D3A7E3A /* ItlIwxDevice.cpp in Sources */,
 				FAB91ADDB41C68609AE42594 /* ItlIwxAWDL.cpp in Sources */,
 				D56E0C7B68BC82634A899509 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				12C82CC77B2AD43BB5336F6E /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3473,6 +3685,17 @@
 				F8AE653B285471560085B4CF /* zutil.c in Sources */,
 				F8AE653C285471560085B4CF /* ItlHalService.cpp in Sources */,
 				F8AE653D285471560085B4CF /* ItlIwx.cpp in Sources */,
+				249CA1ABC3A24395AA11E543 /* ItlIwxPower.cpp in Sources */,
+				C269B1AD48154E75B5F7805A /* ItlIwxFirmware.cpp in Sources */,
+				E6BC989053C347FFB1EA1BC3 /* ItlIwxTransport.cpp in Sources */,
+				ED77FC5E127A413297468968 /* ItlIwxRx.cpp in Sources */,
+				EB9B9908641D44698CF5A8F6 /* ItlIwxTx.cpp in Sources */,
+				D40B451AFB6247BE97A73EAD /* ItlIwxCommand.cpp in Sources */,
+				A8EE3889C513452E87890A3E /* ItlIwxScan.cpp in Sources */,
+				216FC498BDE04F0793A7B788 /* ItlIwxAssociation.cpp in Sources */,
+				7D385458BDC0431EA0CF42CA /* ItlIwxInterrupt.cpp in Sources */,
+				66EA8A77A393409C83A8A81C /* ItlIwxRates.cpp in Sources */,
+				55BD347B57F14464B2D69010 /* ItlIwxDevice.cpp in Sources */,
 				836B938A58020482A9F3A087 /* ItlIwxAWDL.cpp in Sources */,
 				2D825A6420BCCE6724865DAC /* ItlIwxAWDLLegacy.cpp in Sources */,
 				4200BB7ABE1CBEC6860EB337 /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3570,6 +3793,17 @@
 				F8B210ED2A2EC2680043ECBD /* zutil.c in Sources */,
 				F8B210EE2A2EC2680043ECBD /* ItlHalService.cpp in Sources */,
 				F8B210EF2A2EC2680043ECBD /* ItlIwx.cpp in Sources */,
+				4DFE80B9A7794F49BD8C6A0E /* ItlIwxPower.cpp in Sources */,
+				CE8762502C37436B938664BF /* ItlIwxFirmware.cpp in Sources */,
+				3D57B5B3F47E4ECC8822183E /* ItlIwxTransport.cpp in Sources */,
+				B54D617E72BD4D47A791AB22 /* ItlIwxRx.cpp in Sources */,
+				6311CEF66A764A41903321C9 /* ItlIwxTx.cpp in Sources */,
+				28D18C7F14CE48DAB75B4A46 /* ItlIwxCommand.cpp in Sources */,
+				1066C4E651384D9B8D76DB4E /* ItlIwxScan.cpp in Sources */,
+				834BAF533D2141AD83769C90 /* ItlIwxAssociation.cpp in Sources */,
+				77702F536DF741E89B8F6EBF /* ItlIwxInterrupt.cpp in Sources */,
+				635ADE2889C840F085B4870B /* ItlIwxRates.cpp in Sources */,
+				691F4605AAD34F1BB827C70C /* ItlIwxDevice.cpp in Sources */,
 				D1FEFA22460F023E033EB0D7 /* ItlIwxAWDL.cpp in Sources */,
 				F70A042F3D9DD13FE6ABDE3C /* ItlIwxAWDLLegacy.cpp in Sources */,
 				2E5C4325E82B07285778994E /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3666,6 +3900,17 @@
 				F8D94CDB2B9ABFE20081A3C4 /* zutil.c in Sources */,
 				F8D94CDC2B9ABFE20081A3C4 /* ItlHalService.cpp in Sources */,
 				F8D94CDD2B9ABFE20081A3C4 /* ItlIwx.cpp in Sources */,
+				7CE5668EAD804B6DAA44E50F /* ItlIwxPower.cpp in Sources */,
+				775D54F7C829423DBF37E12E /* ItlIwxFirmware.cpp in Sources */,
+				7DB0C83E7A374E038A310D3E /* ItlIwxTransport.cpp in Sources */,
+				E1325A3421774133A6EE54F3 /* ItlIwxRx.cpp in Sources */,
+				A4DAD93976064C029619ED34 /* ItlIwxTx.cpp in Sources */,
+				F472A2442E634932B098F326 /* ItlIwxCommand.cpp in Sources */,
+				81B3E5F8CB5841E88971920F /* ItlIwxScan.cpp in Sources */,
+				ECB7C12C2D9E4F58BA5B5DEF /* ItlIwxAssociation.cpp in Sources */,
+				55A14EC30F4B4EB08D26E9E8 /* ItlIwxInterrupt.cpp in Sources */,
+				C35105B393774F78A176EAD4 /* ItlIwxRates.cpp in Sources */,
+				96E5EA5A39E34D2BB57AFD78 /* ItlIwxDevice.cpp in Sources */,
 				D1E7DD565B2A8160F650BB2F /* ItlIwxAWDL.cpp in Sources */,
 				C080E62815C25B210A7A6182 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				55E780597374EB90233E3834 /* ItlIwxAWDLMld.cpp in Sources */,
@@ -3761,6 +4006,17 @@
 				F8D94CDB2B9ABFE20081A3C4 /* zutil.c in Sources */,
 				F8D94CDC2B9ABFE20081A3C4 /* ItlHalService.cpp in Sources */,
 				F8D94CDD2B9ABFE20081A3C4 /* ItlIwx.cpp in Sources */,
+				88EAEAB8B8E54787B56FC3DD /* ItlIwxPower.cpp in Sources */,
+				7278DD1CA1A64D7F9C6EF044 /* ItlIwxFirmware.cpp in Sources */,
+				348DD8759FC3424A8DDE4511 /* ItlIwxTransport.cpp in Sources */,
+				6A9F5A795337433DB7352152 /* ItlIwxRx.cpp in Sources */,
+				E26A9DD91FBA4D96B3A52A6B /* ItlIwxTx.cpp in Sources */,
+				917DA3675A964C35822CA27A /* ItlIwxCommand.cpp in Sources */,
+				AB2687AEAC8C4A8CA452D498 /* ItlIwxScan.cpp in Sources */,
+				3346448E752F4EDBB18B5A96 /* ItlIwxAssociation.cpp in Sources */,
+				F3B438F13F84432BA11D5427 /* ItlIwxInterrupt.cpp in Sources */,
+				8A440A74C68A43B5B4A06408 /* ItlIwxRates.cpp in Sources */,
+				987EFEB3873F4E788F0CA9C5 /* ItlIwxDevice.cpp in Sources */,
 				D3752EE8E0B17900ACE74DDC /* ItlIwxAWDL.cpp in Sources */,
 				4205A571BD071287A2ACD4E0 /* ItlIwxAWDLLegacy.cpp in Sources */,
 				8F3B8EBA6007E7EDFE1D5C11 /* ItlIwxAWDLMld.cpp in Sources */,
