@@ -1531,7 +1531,7 @@ stopForPowerOff()
     fResumeTimelineAfterPowerOff = fAWRunning || fSyncEnabled;
     fSyncEnabled = false;
     setProperty("AWDLSyncEnabled", false);
-    stopAWTimeline(true);
+    stopAWTimeline();
 }
 
 void AirportItlwmAWDLInterface::
@@ -1549,7 +1549,7 @@ resumeAfterPowerOff()
 }
 
 void AirportItlwmAWDLInterface::
-stopAWTimeline(bool stopRadio)
+stopAWTimeline()
 {
     if (!fAWRunning)
         return;
@@ -1596,7 +1596,7 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_discovery_data = false;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             ic->ic_awdl_pick_5g = ic->ic_awdl_live_5g = 0;
-            if (stopRadio && ic->ic_awdl_stop)
+            if (ic->ic_awdl_stop)
                 ic->ic_awdl_stop(ic);
         }
     }
@@ -1644,42 +1644,25 @@ teardownAW()
         if (ic->ic_awdl_stop)
             ic->ic_awdl_stop(ic);
     }
-    if (fListenTimer) {
-        fListenTimer->cancelTimeout();
-        if (fListenTimer->getWorkLoop())
-            fListenTimer->getWorkLoop()->removeEventSource(fListenTimer);
-        OSSafeReleaseNULL(fListenTimer);
-    }
+    auto removeTimer = [](IOTimerEventSource *&timer) {
+        if (!timer)
+            return;
+        timer->cancelTimeout();
+        if (auto *loop = timer->getWorkLoop())
+            loop->removeEventSource(timer);
+        OSSafeReleaseNULL(timer);
+    };
+    removeTimer(fListenTimer);
     fTxPending = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
     fTxUnicastMIUs = fPeerPauseUs = 0;
     clearLowLatencyData();
-    if (fTxTimer) {
-        fTxTimer->cancelTimeout();
-        if (fTxTimer->getWorkLoop())
-            fTxTimer->getWorkLoop()->removeEventSource(fTxTimer);
-        OSSafeReleaseNULL(fTxTimer);
-    }
-    if (fPeerCacheTimer) {
-        fPeerCacheTimer->cancelTimeout();
-        if (fPeerCacheTimer->getWorkLoop())
-            fPeerCacheTimer->getWorkLoop()->removeEventSource(fPeerCacheTimer);
-        OSSafeReleaseNULL(fPeerCacheTimer);
-    }
+    removeTimer(fTxTimer);
+    removeTimer(fPeerCacheTimer);
     fPeerCacheDoneCount = 0;
-    if (fUmiAckTimer) {
-        fUmiAckTimer->cancelTimeout();
-        if (fUmiAckTimer->getWorkLoop())
-            fUmiAckTimer->getWorkLoop()->removeEventSource(fUmiAckTimer);
-        OSSafeReleaseNULL(fUmiAckTimer);
-    }
+    removeTimer(fUmiAckTimer);
     fUmiAckCount = 0;
-    if (!fAWTimer)
-        return;
-    fAWTimer->cancelTimeout();
-    if (fAWTimer->getWorkLoop())
-        fAWTimer->getWorkLoop()->removeEventSource(fAWTimer);
-    OSSafeReleaseNULL(fAWTimer);
+    removeTimer(fAWTimer);
 }
 
 void AirportItlwmAWDLInterface::
@@ -5926,22 +5909,18 @@ withController(AirportItlwm *controller, ether_addr *mac)
     // timeline state needs no extra locking.
     if (!awTimelineAllowed())
         return ifp;
-    ifp->fAWTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
-                                                         ifp, &AirportItlwmAWDLInterface::awTimerFired);
-    if (!ifp->fAWTimer || !controller->getWorkLoop() ||
-        controller->getWorkLoop()->addEventSource(ifp->fAWTimer) != kIOReturnSuccess) {
-        AWDL_LOG("AW timer setup failed");
-        OSSafeReleaseNULL(ifp->fAWTimer);
-        ifp->teardownAW();
-        ifp->release();
-        return nullptr;
-    }
-    ifp->fPeerCacheTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
-                                                                ifp, &AirportItlwmAWDLInterface::peerCacheTimerFired);
-    if (!ifp->fPeerCacheTimer || !controller->getWorkLoop() ||
-        controller->getWorkLoop()->addEventSource(ifp->fPeerCacheTimer) != kIOReturnSuccess) {
-        AWDL_LOG("peer cache timer setup failed");
-        OSSafeReleaseNULL(ifp->fPeerCacheTimer);
+    auto addTimer = [ifp, controller](IOTimerEventSource *&timer, IOTimerEventSource::Action action,
+                                      const char *name) {
+        timer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh, ifp, action);
+        auto *loop = controller->getWorkLoop();
+        if (timer && loop && loop->addEventSource(timer) == kIOReturnSuccess)
+            return true;
+        AWDL_LOG("%s timer setup failed", name);
+        OSSafeReleaseNULL(timer);
+        return false;
+    };
+    if (!addTimer(ifp->fAWTimer, awTimerFired, "AW") ||
+        !addTimer(ifp->fPeerCacheTimer, peerCacheTimerFired, "peer cache")) {
         ifp->teardownAW();
         ifp->release();
         return nullptr;
@@ -5950,41 +5929,12 @@ withController(AirportItlwm *controller, ether_addr *mac)
     const auto *ic = controller->fHalService->get80211Controller();
     ifp->fNativePeerCache = ic->ic_awdl_standalone_roc && ic->ic_awdl_peer_cache;
 #endif
-    if (awUmiAckAllowed()) {
-        ifp->fUmiAckTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
-                                                                 ifp, &AirportItlwmAWDLInterface::umiAckTimerFired);
-        if (!ifp->fUmiAckTimer || !controller->getWorkLoop() ||
-            controller->getWorkLoop()->addEventSource(ifp->fUmiAckTimer) != kIOReturnSuccess) {
-            AWDL_LOG("umi ack timer setup failed");
-            OSSafeReleaseNULL(ifp->fUmiAckTimer);
-            ifp->teardownAW();
-            ifp->release();
-            return nullptr;
-        }
-    }
-    if (awListenAllowed()) {
-        ifp->fListenTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
-                                                                 ifp, &AirportItlwmAWDLInterface::listenTimerFired);
-        if (!ifp->fListenTimer || !controller->getWorkLoop() ||
-            controller->getWorkLoop()->addEventSource(ifp->fListenTimer) != kIOReturnSuccess) {
-            AWDL_LOG("listen timer setup failed");
-            OSSafeReleaseNULL(ifp->fListenTimer);
-            ifp->teardownAW();
-            ifp->release();
-            return nullptr;
-        }
-    }
-    if (awListenAllowed() && awTxAllowed()) {
-        ifp->fTxTimer = IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,
-                                                             ifp, &AirportItlwmAWDLInterface::txTimerFired);
-        if (!ifp->fTxTimer || !controller->getWorkLoop() ||
-            controller->getWorkLoop()->addEventSource(ifp->fTxTimer) != kIOReturnSuccess) {
-            AWDL_LOG("tx timer setup failed");
-            OSSafeReleaseNULL(ifp->fTxTimer);
-            ifp->teardownAW();
-            ifp->release();
-            return nullptr;
-        }
+    if ((awUmiAckAllowed() && !addTimer(ifp->fUmiAckTimer, umiAckTimerFired, "umi ack")) ||
+        (awListenAllowed() && !addTimer(ifp->fListenTimer, listenTimerFired, "listen")) ||
+        (awListenAllowed() && awTxAllowed() && !addTimer(ifp->fTxTimer, txTimerFired, "tx"))) {
+        ifp->teardownAW();
+        ifp->release();
+        return nullptr;
     }
     return ifp;
 }

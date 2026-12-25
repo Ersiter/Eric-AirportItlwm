@@ -169,11 +169,10 @@ public:
     int inputActionFrame(const uint8_t *frame, size_t len, const ieee80211_rxinfo *rxi);
     bool baTxReady(const uint8_t *peer, uint8_t channel) const;
     void confirmUnicastMI(const uint8_t *peer);
-    uint64_t rxActionFrames() const { return fRxAF; }
     // awdl0's own address, as this class stored it. Not IO80211SkywalkInterface::getSelfMacAddr(): see
     // AirportItlwm::createLowLatencyInterface.
     void copyAddress(ether_addr &out) const { memcpy(&out, &fMac, sizeof(out)); }
-    // Stop and remove the AW timer; call before the interface is stopped.
+    // Stop and remove the AWDL timers; call before the interface is stopped.
     void teardownAW();
     void stopForPowerOff();
     void resumeAfterPowerOff();
@@ -184,7 +183,7 @@ private:
     // presence_mode AWs of aw_period TU each; times are host microseconds.
     static void awTimerFired(OSObject *owner, IOTimerEventSource *sender);
     void startAWTimeline();
-    void stopAWTimeline(bool stopRadio = true);
+    void stopAWTimeline();
     void scheduleNextAW(uint64_t nowUs);
     void syncFromFrame(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs);
     void resyncMasterClock(uint64_t nowUs);
