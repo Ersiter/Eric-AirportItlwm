@@ -735,8 +735,7 @@ iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan)
         !iwx_awdl_channel_allows_ibss(sc, chan);
 }
 
-static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan,
-    struct iwx_phy_ctxt *resize = nullptr)
+static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
     const bool wantIbss = iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
     if (!chan || chan != sc->sc_listener_chan || !iwx_awdl_go_channel_usable(sc, chan) ||
@@ -751,14 +750,8 @@ static bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan,
         if (!sc->sc_listener_phy_owned || (hasDiscovery && !privateDiscovery))
             return false;
         iwx_awdl_go_standalone_width(sc, chan, width, center);
-        if (width == sc->sc_listener_phy.mld_width && center == sc->sc_listener_phy.mld_center_freq)
-            return true;
-        if (resize && sc->sc_listener_ibss && width != sc->sc_listener_phy.mld_width) {
-            *resize = sc->sc_listener_phy;
-            resize->mld_width = width;
-            resize->mld_center_freq = center;
-        }
-        return false;
+        return width == sc->sc_listener_phy.mld_width &&
+            center == sc->sc_listener_phy.mld_center_freq;
     }
     const auto *in = sc->sc_ic.ic_state == IEEE80211_S_RUN && sc->sc_ic.ic_bss ?
         reinterpret_cast<const struct iwx_node *>(sc->sc_ic.ic_bss) : nullptr;
@@ -5962,7 +5955,8 @@ iwx_awdl_listener_rates(struct iwx_softc *sc, uint8_t chan)
  * The listener stays for the whole AWDL session, across the station's joins, and a join can take the station
  * somewhere the listener can't stay. Called once the station's channel (and, with MLD, its links) is known and
  * before any of its contexts is programmed.
- * - MLD: when a station link lands in the listener's band (band steering, a 2.4 GHz network), the listener
+ * - MLD GO/IBSS: rebuild when its PHY or width changes.
+ * - MLD monitor: when a station link lands in the listener's band (band steering, a 2.4 GHz network), the listener
  *   moves first, as mac80211 moves a link to another channel context: deactivate, PHY MODIFY (one LMAC without
  *   CDB, so MODIFY crosses bands, as in iwlmvm), rates for the new band, activate. With no channel left it
  *   stays inactive until the next join.
@@ -6037,37 +6031,10 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
     const uint64_t now = iwx_uptime_us();
-    struct iwx_phy_ctxt resize = {};
     if ((ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) ||
-        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan, &resize))) {
-        // Like iwl_mld_change_chanctx, keep the binding, peer queues and BA
-        // sessions when only the bandwidth of our private PHY changes.
-        if (resize.channel && chan == sc->sc_listener_chan) {
-            const auto state = sc->sc_listener_state;
-            sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
-            const uint8_t chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) > 1 ? 2 : 1;
-            err = iwx_phy_ctxt_apply(sc, &sc->sc_listener_phy, resize, chains, chains, 0);
-            if (generation != sc->sc_generation)
-                return;
-            if (!err)
-                err = iwx_awdl_go_beacon(sc);
-            if (generation != sc->sc_generation)
-                return;
-            sc->sc_listener_state = ic->ic_awdl_listen_chan ? state : IWX_AWDL_LISTENER_UP_IDLE;
-            if (sc->sc_listener_stop_pending) {
-                iwx_awdl_stop(ic);
-                return;
-            }
-            ic->ic_awdl_listener_code = err;
-            if (!err) {
-                sc->sc_listener_candidate = 0;
-                iwx_awdl_listener_rates(sc, chan);
-                iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_peer_task);
-                return;
-            }
-            XYLogE("%s: AWDL PHY width update on channel %u failed (%d), rebuilding\n",
-                DEVNAME(sc), chan, err);
-        }
+        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
+        // FW92 asserted 0x20101a28 on PHY_CONTEXT_CMD with a peer still
+        // attached. Retire BA, stations and links before changing IBSS width.
         iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
         return;
     }
