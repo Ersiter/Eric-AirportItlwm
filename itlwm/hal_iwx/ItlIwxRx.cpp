@@ -105,7 +105,7 @@ iwx_reorder_timer_expired(void *arg)
     struct iwx_rxba_data *rxba = iwx_rxba_data_from_reorder_buf(buf);
     struct iwx_reorder_buf_entry *entries = &rxba->entries[0];
     struct iwx_softc *sc = rxba->sc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = ic->ic_bss;
     int i, s;

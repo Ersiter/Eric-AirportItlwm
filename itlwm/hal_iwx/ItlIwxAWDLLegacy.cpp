@@ -49,7 +49,7 @@ bool ItlIwx::
 iwx_awdl_service_ba(struct ieee80211com *ic)
 {
     auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!sc->sc_use_mld_api) {
         bool pending = false;
         for (auto &p : sc->sc_legacy_peers)

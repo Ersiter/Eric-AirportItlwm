@@ -118,6 +118,7 @@ bool ItlIwx::init()
      * initWithController()) or store ic_event_handler / boot-arg flags.
      */
     bzero(&com, sizeof(com));
+    com.sc_dev.hal = this;
     com.sc_msix = 0;
     return true;
 }
@@ -1531,7 +1532,7 @@ void ItlIwx::
 iwx_mac_ctxt_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
@@ -1593,7 +1594,7 @@ void ItlIwx::
 iwx_chan_ctxt_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
@@ -1642,7 +1643,7 @@ void ItlIwx::
 iwx_update_chw(struct ieee80211com *ic)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWX_FLAG_STA_ACTIVE))
         that->iwx_add_task(sc, systq, &sc->chan_ctxt_task);
@@ -1653,7 +1654,7 @@ iwx_updateprot(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWX_FLAG_STA_ACTIVE))
         that->iwx_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -1664,7 +1665,7 @@ iwx_updateslot(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWX_FLAG_STA_ACTIVE))
         that->iwx_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -1675,7 +1676,7 @@ iwx_updateedca(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWX_FLAG_STA_ACTIVE))
         that->iwx_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -1686,7 +1687,7 @@ iwx_updatedtim(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWX_FLAG_STA_ACTIVE))
         that->iwx_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -1697,7 +1698,7 @@ void ItlIwx::
 iwx_ba_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
@@ -1824,7 +1825,7 @@ iwx_ampdu_rx_start(struct ieee80211com *ic, struct ieee80211_node *ni,
                    uint8_t tid)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (sc->sc_rx_ba_sessions >= IWX_MAX_RX_BA_SESSIONS ||
         tid >= IWX_MAX_TID_COUNT)
@@ -1851,7 +1852,7 @@ iwx_ampdu_rx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
                   uint8_t tid)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (tid >= IWX_MAX_TID_COUNT || sc->ba_rx.stop_tidmask & (1 << tid))
         return;
@@ -1868,7 +1869,7 @@ iwx_ampdu_tx_start(struct ieee80211com *ic, struct ieee80211_node *ni, uint8_t t
 {
     struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     XYLog("%s tid=%d ssn=%d\n", __FUNCTION__, tid, ba->ba_winstart);
 
@@ -3937,7 +3938,7 @@ iwx_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
     int s, err = 0, generation = sc->sc_generation;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     /*
      * Prevent processes from entering this function while another
@@ -4007,7 +4008,7 @@ void ItlIwx::
 iwx_mcc_task(void *arg)
 {
     auto sc = static_cast<struct iwx_softc *>(arg);
-    auto that = container_of(sc, ItlIwx, com);
+    auto that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -4059,7 +4060,7 @@ iwx_init_task(void *arg1)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)arg1;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     int generation = sc->sc_generation;
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
@@ -4281,7 +4282,7 @@ void ItlIwx::observeTiming(const uint8_t *peer)
 void ItlIwx::iwx_timing_timeout(void *arg)
 {
     auto *sc = static_cast<iwx_softc *>(arg);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
         auto *driver = static_cast<ItlIwx *>(owner);
         const auto &s = driver->com.sc_timing;
@@ -4475,7 +4476,7 @@ int ItlIwx::abortFtm(uint64_t cookie, ItlFtm::End end)
 void ItlIwx::iwx_ftm_timeout(void *arg)
 {
     auto *sc = static_cast<iwx_softc *>(arg);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
         auto *sc = static_cast<iwx_softc *>(arg);
         auto &session = sc->sc_ftm;

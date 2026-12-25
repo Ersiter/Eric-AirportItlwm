@@ -154,7 +154,7 @@ iwm_free_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring)
         getMainCommandGate()->runAction([](OSObject *, void *arg0, void *arg1,
             void *arg2, void *) -> IOReturn {
             auto sc = static_cast<struct iwm_softc *>(arg0);
-            auto that = container_of(sc, ItlIwm, com);
+            auto that = static_cast<ItlIwm *>(sc->sc_dev.hal);
             that->iwm_free_tx_ring(sc, static_cast<struct iwm_tx_ring *>(arg1));
             return kIOReturnSuccess;
         }, sc, ring);
@@ -183,7 +183,7 @@ iwm_reset_tx_ring(struct iwm_softc *sc, struct iwm_tx_ring *ring)
         getMainCommandGate()->runAction([](OSObject *, void *arg0, void *arg1,
             void *arg2, void *) -> IOReturn {
             auto sc = static_cast<struct iwm_softc *>(arg0);
-            auto that = container_of(sc, ItlIwm, com);
+            auto that = static_cast<ItlIwm *>(sc->sc_dev.hal);
             that->iwm_reset_tx_ring(sc, static_cast<struct iwm_tx_ring *>(arg1));
             return kIOReturnSuccess;
         }, sc, ring);

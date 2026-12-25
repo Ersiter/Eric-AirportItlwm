@@ -391,7 +391,7 @@ iwm_reorder_timer_expired(void *arg)
     struct iwm_rxba_data *rxba = iwm_rxba_data_from_reorder_buf(buf);
     struct iwm_reorder_buf_entry *entries = &rxba->entries[0];
     struct iwm_softc *sc = rxba->sc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = rxba->sta_id == IWM_AWDL_STA_ID && sc->sc_awdl_node ?
         &sc->sc_awdl_node->in_ni : ic->ic_bss;
@@ -1145,7 +1145,7 @@ iwm_ampdu_txq_advance(struct iwm_softc *sc, struct iwm_tx_ring *ring, int idx)
         getMainCommandGate()->runAction([](OSObject *, void *arg0, void *arg1,
             void *arg2, void *) -> IOReturn {
             auto sc = static_cast<struct iwm_softc *>(arg0);
-            auto that = container_of(sc, ItlIwm, com);
+            auto that = static_cast<ItlIwm *>(sc->sc_dev.hal);
             that->iwm_ampdu_txq_advance(sc, static_cast<struct iwm_tx_ring *>(arg1), static_cast<int>(reinterpret_cast<intptr_t>(arg2)));
             return kIOReturnSuccess;
         }, sc, ring, reinterpret_cast<void *>(static_cast<intptr_t>(idx)));
@@ -1498,7 +1498,7 @@ iwm_clear_oactive(struct iwm_softc *sc, struct iwm_tx_ring *ring)
         getMainCommandGate()->runAction([](OSObject *, void *arg0, void *arg1,
             void *arg2, void *) -> IOReturn {
             auto sc = static_cast<struct iwm_softc *>(arg0);
-            auto that = container_of(sc, ItlIwm, com);
+            auto that = static_cast<ItlIwm *>(sc->sc_dev.hal);
             that->iwm_clear_oactive(sc, static_cast<struct iwm_tx_ring *>(arg1));
             return kIOReturnSuccess;
         }, sc, ring);
@@ -1799,7 +1799,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     }
 
     if (sap)
-        qid = container_of(sc, ItlIwm, com)->iwm_sap_queue(sc, wh);
+        qid = static_cast<ItlIwm *>(sc->sc_dev.hal)->iwm_sap_queue(sc, wh);
     else if (awdl)
         qid = type == IEEE80211_FC0_TYPE_DATA ? sc->sc_awdl_data_qid : sc->sc_awdl_mgmt_qid;
     else if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))
@@ -2796,7 +2796,7 @@ void ItlIwm::
 iwm_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer, int ampduParam)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     static const uint8_t zero[ETHER_ADDR_LEN] = {};
     int valid;
 
@@ -2831,7 +2831,7 @@ iwm_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     uint16_t ssn, uint16_t winsize, int start, const uint8_t *reply, uint8_t chan)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct iwm_node *in = sc->sc_awdl_node;
 
     if (!sc->sc_awdl_listener_up || !sc->sc_awdl_listener_active ||
@@ -2905,7 +2905,7 @@ void ItlIwm::
 iwm_awdl_ba_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -3290,7 +3290,7 @@ void ItlIwm::
 iwm_awdl_stop(struct ieee80211com *ic)
 {
     auto *sc = static_cast<struct iwm_softc *>(IC2IFP(ic)->if_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     sc->sc_awdl_listener_active = 0;
     ic->ic_awdl_listen_chan = 0;
     if ((!sc->sc_awdl_listener_up && !sc->sc_awdl_setting_up) || sc->sc_awdl_stopping)
@@ -3304,7 +3304,7 @@ void ItlIwm::
 iwm_awdl_stop_task(void *arg)
 {
     auto *sc = static_cast<struct iwm_softc *>(arg);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -3331,7 +3331,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
     (void)dwell_tu;
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
@@ -3447,7 +3447,7 @@ int ItlIwm::
 iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t len)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct iwm_node *in = sc->sc_awdl_node;
     mbuf_t m = NULL;
     int err;
@@ -3639,7 +3639,7 @@ int ItlIwm::
 iwm_awdl_set_low_latency(struct ieee80211com *ic, int active)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     const int previous = sc->sc_awdl_low_latency;
     sc->sc_awdl_low_latency = active != 0;
     if (!sc->sc_awdl_listener_up ||
@@ -4109,7 +4109,7 @@ iwm_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
     struct iwm_add_sta_key_cmd cmd;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if ((k->k_flags & IEEE80211_KEY_GROUP) ||
         (k->k_cipher != IEEE80211_CIPHER_CCMP &&
@@ -4182,7 +4182,7 @@ iwm_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
     struct iwm_add_sta_key_cmd cmd;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if ((k->k_flags & IEEE80211_KEY_GROUP) ||
         (k->k_cipher != IEEE80211_CIPHER_CCMP &&
@@ -4226,7 +4226,7 @@ void ItlIwm::
 iwm_calib_timeout(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
     struct ieee80211_node *ni = &in->in_ni;
@@ -4291,7 +4291,7 @@ iwm_ampdu_rx_start(struct ieee80211com *ic, struct ieee80211_node *ni,
                    uint8_t tid)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (sc->sc_rx_ba_sessions >= IWM_MAX_RX_BA_SESSIONS ||
         tid > IWM_MAX_TID_COUNT)
@@ -4318,7 +4318,7 @@ iwm_ampdu_rx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
                   uint8_t tid)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (tid > IWM_MAX_TID_COUNT || sc->ba_rx.stop_tidmask & (1 << tid))
         return;
@@ -4335,7 +4335,7 @@ iwm_ampdu_tx_start(struct ieee80211com *ic, struct ieee80211_node *ni, uint8_t t
 {
     struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     /* We only implement Tx aggregation with DQA-capable firmware. */
     if (!isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))
@@ -4366,7 +4366,7 @@ void ItlIwm::
 iwm_ampdu_tx_stop(struct ieee80211com *ic, struct ieee80211_node *ni, uint8_t tid)
 {
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     XYLog("%s\n", __FUNCTION__);
 
@@ -4386,7 +4386,7 @@ iwm_update_chw(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWM_FLAG_STA_ACTIVE))
         that->iwm_add_task(sc, systq, &sc->chan_ctxt_task);
@@ -4401,7 +4401,7 @@ iwm_updateprot(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWM_FLAG_STA_ACTIVE))
         that->iwm_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -4412,7 +4412,7 @@ iwm_updateslot(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWM_FLAG_STA_ACTIVE))
         that->iwm_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -4423,7 +4423,7 @@ iwm_updateedca(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWM_FLAG_STA_ACTIVE))
         that->iwm_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -4434,7 +4434,7 @@ iwm_updatedtim(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ic->ic_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     
     if (ic->ic_state == IEEE80211_S_RUN && (sc->sc_flags & IWM_FLAG_STA_ACTIVE))
         that->iwm_add_task(sc, systq, &sc->mac_ctxt_task);
@@ -4480,7 +4480,7 @@ void ItlIwm::
 iwm_newstate_task(void *psc)
 {
     struct iwm_softc *sc = (struct iwm_softc *)psc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -4609,7 +4609,7 @@ iwm_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     XYLog("%s\n", __FUNCTION__);
     struct _ifnet *ifp = IC2IFP(ic);
     struct iwm_softc *sc = (struct iwm_softc*)ifp->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211_node *ni = ic->ic_bss;
     
     /*
@@ -5046,7 +5046,7 @@ iwm_init(struct _ifnet *ifp)
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc*)ifp->if_softc;
     struct ieee80211com *ic = &sc->sc_ic;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     int err, generation;
     
     //    rw_assert_wrlock(&sc->ioctl_rwl);
@@ -5117,7 +5117,7 @@ _iwm_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
 {
     struct _ifnet *ifp = (struct _ifnet *)arg0;
     struct iwm_softc *sc = (struct iwm_softc*)ifp->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni;
     struct ether_header *eh;
@@ -5198,7 +5198,7 @@ void ItlIwm::
 iwm_start(struct _ifnet *ifp)
 {
     struct iwm_softc *sc = (struct iwm_softc*)ifp->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 //        if (that->outputThreadSignal) {
 //            semaphore_signal(that->outputThreadSignal);
 //        }
@@ -5318,7 +5318,7 @@ void ItlIwm::
 iwm_watchdog(struct _ifnet *ifp)
 {
     struct iwm_softc *sc = (struct iwm_softc *)ifp->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     int i;
     
     ifp->if_timer = 0;
@@ -5356,7 +5356,7 @@ iwm_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)ifp->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     int s, err = 0, generation = sc->sc_generation;
     
     /*
@@ -6762,7 +6762,7 @@ iwm_init_task(void *arg1)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)arg1;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -6837,7 +6837,7 @@ void ItlIwm::
 iwm_mac_ctxt_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -6872,7 +6872,7 @@ void ItlIwm::
 iwm_chan_ctxt_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -6915,7 +6915,7 @@ void ItlIwm::
 iwm_ba_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -7262,7 +7262,7 @@ int ItlIwm::abortFtm(uint64_t cookie, ItlFtm::End end)
 void ItlIwm::iwm_ftm_timeout(void *arg)
 {
     auto *sc = static_cast<iwm_softc *>(arg);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
         auto *sc = static_cast<iwm_softc *>(arg);
         auto &session = sc->sc_ftm;

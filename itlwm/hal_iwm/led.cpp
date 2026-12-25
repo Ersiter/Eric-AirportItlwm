@@ -145,7 +145,7 @@ void ItlIwm::
 iwm_led_blink_timeout(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     if (that->iwm_led_is_enabled(sc))
         that->iwm_led_disable(sc);

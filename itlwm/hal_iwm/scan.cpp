@@ -1042,7 +1042,7 @@ iwm_bgscan(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     int err;
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
@@ -1129,14 +1129,14 @@ iwm_wcl_scan_abort(struct ieee80211com *ic)
     if (!sc || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
         return;
     if (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN))
-        container_of(sc, ItlIwm, com)->iwm_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+        static_cast<ItlIwm *>(sc->sc_dev.hal)->iwm_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
 }
 
 void ItlIwm::
 iwm_scan_abort_task(void *arg)
 {
     struct iwm_softc *sc = (struct iwm_softc *)arg;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {

@@ -328,7 +328,7 @@ iwx_bgscan(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     int err;
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
@@ -861,7 +861,7 @@ int ItlIwx::
 iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (sc->sc_sap.stack && !sc->sc_sap.active)
         return EBUSY;
@@ -1326,7 +1326,7 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     uint16_t ssn, uint16_t winsize, int start, const uint8_t *reply, uint8_t chan)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!sc->sc_use_mld_api) {
         if (!iwx_legacy_ready(sc) || tid >= IWX_MAX_TID_COUNT)
             return ENOTSUP;
@@ -1443,7 +1443,7 @@ void ItlIwx::
 iwx_awdl_listen_rebuild_task(void *arg)
 {
     auto *sc = static_cast<struct iwx_softc *>(arg);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     IOWorkLoop *loop = that->getMainWorkLoop();
     if (!loop)
         return;
@@ -1522,7 +1522,7 @@ int ItlIwx::
 iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADDR_LEN], unsigned count)
 {
     auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if ((sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)) ||
         (!iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_refitting(sc) && !iwx_awdl_listener_setting_up(sc)))
         return ENOTSUP;
@@ -1938,7 +1938,7 @@ int ItlIwx::
 iwx_awdl_set_low_latency(struct ieee80211com *ic, int active)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     const uint8_t previous = sc->sc_awdl_low_latency;
     if (previous == (active != 0))
         return 0;
@@ -2251,7 +2251,7 @@ ItlIwx::
 iwx_awdl_peer_task(void *arg)
 {
     struct iwx_softc *sc = static_cast<struct iwx_softc *>(arg);
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
@@ -2710,7 +2710,7 @@ int ItlIwx::
 iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t len)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (!frame || len < sizeof(struct ieee80211_frame)) {
         ic->ic_awdl_tx_err++;
@@ -3571,7 +3571,7 @@ iwx_awdl_cancel_sta_drain(struct iwx_softc *sc)
     if (!(sc->sc_flags & IWX_FLAG_AWDL_DRAIN))
         return;
     sc->sc_flags &= ~IWX_FLAG_AWDL_DRAIN;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
 }
 
@@ -3608,7 +3608,7 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     if (dedicated && sc->sc_ic.ic_awdl_sta_link_suspended && lastData &&
         nowUs >= lastData && nowUs - lastData < kCoexResumeGapUs)
         wantPause = true;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     // Resume STA dequeue only after firmware accepts the link activation.
     sc->sc_awdl_sta_link_want_suspend = wantPause;
     if (!wantPause)
@@ -3628,7 +3628,7 @@ iwx_awdl_separate_lmac(struct iwx_softc *sc, uint8_t chan)
     if (ic.ic_state != IEEE80211_S_RUN || !in || !in->in_phyctxt)
         return false;
     auto *home = in->in_phyctxt->channel;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     return home && home != IEEE80211_CHAN_ANYC &&
         that->iwx_lmac_id(sc, home) != that->iwx_lmac_id(sc, &ic.ic_channels[chan]);
 }
@@ -4352,7 +4352,7 @@ void ItlIwx::
 iwx_awdl_stop(struct ieee80211com *ic)
 {
     auto *sc = static_cast<struct iwx_softc *>(IC2IFP(ic)->if_softc);
-    auto *that = container_of(sc, ItlIwx, com);
+    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *controller, void *arg, void *, void *) -> IOReturn {

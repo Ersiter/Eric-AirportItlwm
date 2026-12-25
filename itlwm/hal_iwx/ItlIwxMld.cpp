@@ -235,7 +235,7 @@ iwx_mld_modify_rx_baid_sta_mask(struct iwx_softc *sc, uint32_t old_mask,
         cmd.modify.old_sta_id_mask = htole32(rxba->sta_mask);
         cmd.modify.new_sta_id_mask = htole32(new_mask);
         cmd.modify.tid = htole32(rxba->tid);
-        ItlIwx *that = container_of(sc, ItlIwx, com);
+        ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
         err = that->iwx_send_cmd_pdu(sc,
             IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
             0, sizeof(cmd), &cmd);
@@ -1117,7 +1117,7 @@ void ItlIwx::
 iwx_mld_tpt_timer(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (!sc->sc_mld_emlsr_enabled)
         return;
@@ -1134,7 +1134,7 @@ void ItlIwx::
 iwx_mld_tpt_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     uint32_t flags, now, tx = 0, rx = 0;
     bool unblocked = false;
@@ -1313,7 +1313,7 @@ void ItlIwx::
 iwx_mld_schedule_active_links(struct iwx_softc *sc, uint8_t links,
     uint8_t primary_link, bool emlsr_active, bool disconnect)
 {
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     int s = splnet();
 
 #ifdef AIRPORT_WCL
@@ -1343,7 +1343,7 @@ void ItlIwx::
 iwx_ttlm_schedule(struct ieee80211com *ic)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN))
         that->iwx_add_task(sc, sc->sc_nswq, &sc->mld_link_task);
 }
@@ -1352,7 +1352,7 @@ int ItlIwx::
 iwx_ttlm_apply(struct ieee80211com *ic, uint16_t ap_links)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     uint8_t allowed = 0;
     for (int i = 0; i < ic->ic_mld_link_count; i++)
         if (ic->ic_mld_links[i].assoc_accepted &&
@@ -1377,7 +1377,7 @@ void ItlIwx::
 iwx_mld_active_link_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     uint8_t links, primary_link, emlsr_active, disconnect, pending, soft;
     int generation, err;
 
@@ -1742,7 +1742,7 @@ int ItlIwx::
 iwx_mld_authorize_sta(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     const bool mfp = (ni->ni_flags & IEEE80211_NODE_MFP) != 0;
     const uint32_t assoc_gen = ni->ni_assoc_gen;
     const int generation = sc->sc_generation;

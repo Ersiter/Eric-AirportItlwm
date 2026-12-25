@@ -386,7 +386,7 @@ static int
 iwx_awdl_mld_go_filter(struct iwx_softc *sc, uint32_t action, bool promisc, bool allowHe)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct iwx_mld_mac_config_cmd cmd = {};
     cmd.id_and_color = htole32(IWX_LISTENER_MAC_ID);
     cmd.action = htole32(action);
@@ -446,7 +446,7 @@ void ItlIwx::
 iwx_awdl_sta_coex_task(void *arg)
 {
     struct iwx_softc *sc = static_cast<struct iwx_softc *>(arg);
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -553,7 +553,7 @@ iwx_awdl_mld_sync_promisc(struct iwx_softc *sc)
         const bool wantExtDisc = sc->sc_listener_go && !staAssociated;
         if (sc->sc_p2p_promisc || sc->sc_p2p_ext_disc != wantExtDisc ||
             sc->sc_p2p_handle_addr != (wantExtDisc ? 1 : 0)) {
-            ItlIwx *that = container_of(sc, ItlIwx, com);
+            ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
             err = that->iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
                 false, wantExtDisc, wantExtDisc);
             if (generation != sc->sc_generation)

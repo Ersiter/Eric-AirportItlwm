@@ -799,7 +799,7 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     ++ni->ni_m4.deferred_keys;
     sc->sc_setkey_cur = (sc->sc_setkey_cur + 1) % nitems(sc->sc_setkey_arg);
     sc->sc_setkey_nkeys++;
-    container_of(sc, ItlIwx, com)->iwx_add_task(sc, systq, &sc->sc_setkey_task);
+    static_cast<ItlIwx *>(sc->sc_dev.hal)->iwx_add_task(sc, systq, &sc->sc_setkey_task);
     return EBUSY;
 }
 
@@ -809,7 +809,7 @@ iwx_set_key_hw(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
     struct iwx_add_sta_key_cmd cmd;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     // TKIP uses the existing net80211 software key and packet processing.
     if (sc->sc_use_mld_api &&
@@ -892,7 +892,7 @@ void ItlIwx::
 iwx_setkey_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
@@ -950,7 +950,7 @@ iwx_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     struct iwx_softc *sc = (struct iwx_softc *)ic->ic_softc;
     struct iwx_add_sta_key_cmd cmd;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     if (sc->sc_use_mld_api &&
         (k->k_cipher == IEEE80211_CIPHER_CCMP ||
@@ -1001,7 +1001,7 @@ iwx_newstate_task(void *psc)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwx_softc *sc = (struct iwx_softc *)psc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
@@ -1207,7 +1207,7 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
     struct _ifnet *ifp = IC2IFP(ic);
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211_node *ni = ic->ic_bss;
 
     /*
@@ -1272,7 +1272,7 @@ void ItlIwx::
 iwx_sae_join_task(void *psc)
 {
     struct iwx_softc *sc = static_cast<struct iwx_softc *>(psc);
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct SaeJoinWork {
         struct ieee80211_node *node;
         uint8_t bssid[IEEE80211_ADDR_LEN];

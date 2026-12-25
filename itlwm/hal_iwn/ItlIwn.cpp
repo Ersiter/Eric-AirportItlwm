@@ -114,6 +114,7 @@ bool ItlIwn::init()
         return false;
     /* iwn_softc is held by value; zero it once before any start() path. */
     bzero(&com, sizeof(com));
+    com.sc_dev.hal = this;
     return true;
 }
 
@@ -961,7 +962,7 @@ iwn_init_task(void *arg1)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwn_softc *sc = (struct iwn_softc *)arg1;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -1736,7 +1737,7 @@ iwn_read_eeprom(struct iwn_softc *sc)
 void ItlIwn::
 iwn4965_read_eeprom(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     
     uint32_t addr;
     uint16_t val;
@@ -1818,7 +1819,7 @@ iwn4965_print_power_group(struct iwn_softc *sc, int i)
 void ItlIwn::
 iwn5000_read_eeprom(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_eeprom_calib_hdr hdr;
     int32_t volt;
     uint32_t base, addr;
@@ -2053,7 +2054,7 @@ iwn_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     struct _ifnet *ifp = &ic->ic_if;
     struct iwn_softc *sc = (struct iwn_softc *)ifp->if_softc;
     struct ieee80211_node *ni = ic->ic_bss;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int error;
 
 #ifdef AIRPORT_WCL
@@ -2177,7 +2178,7 @@ iwn_iter_func(void *arg, struct ieee80211_node *ni)
 {
     struct iwn_softc *sc = (struct iwn_softc*)arg;
     struct iwn_node *wn = (struct iwn_node*)ni;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
 
     if ((ni->ni_flags & IEEE80211_NODE_HT) == 0) {
         int old_txrate = ni->ni_txrate;
@@ -2192,7 +2193,7 @@ iwn_calib_timeout(void *arg)
 {
     struct iwn_softc *sc = (struct iwn_softc *)arg;
     struct ieee80211com *ic = &sc->sc_ic;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int s;
 
     s = splnet();
@@ -3022,7 +3023,7 @@ void ItlIwn::
 iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_rx_data *data)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn4965_tx_stat *stat = (struct iwn4965_tx_stat *)(desc + 1);
     struct iwn_tx_ring *ring;
     size_t len = (letoh32(desc->len) & IWN_RX_DESC_LEN_MASK);
@@ -3069,7 +3070,7 @@ void ItlIwn::
 iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_rx_data *data)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_tx_stat *stat = (struct iwn5000_tx_stat *)(desc + 1);
     struct iwn_tx_ring *ring;
     size_t len = (letoh32(desc->len) & IWN_RX_DESC_LEN_MASK);
@@ -4162,7 +4163,7 @@ void ItlIwn::
 iwn_start(struct _ifnet *ifp)
 {
     struct iwn_softc *sc = (struct iwn_softc*)ifp->if_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction(_iwn_start_task, &that->com.sc_ic.ic_ac.ac_if);
 }
 
@@ -4171,7 +4172,7 @@ _iwn_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
 {
     struct _ifnet *ifp = (struct _ifnet *)arg0;
     struct iwn_softc *sc = (struct iwn_softc *)ifp->if_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni;
     mbuf_t m;
@@ -4236,7 +4237,7 @@ void ItlIwn::
 iwn_watchdog(struct _ifnet *ifp)
 {
     struct iwn_softc *sc = (struct iwn_softc *)ifp->if_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
 
     ifp->if_timer = 0;
 
@@ -4259,7 +4260,7 @@ iwn_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
 {
     struct iwn_softc *sc = (struct iwn_softc *)ifp->if_softc;
     struct ieee80211com *ic = &sc->sc_ic;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int s, error = 0;
 
 //    error = rw_enter(&sc->sc_rwlock, RW_WRITE | RW_INTR);
@@ -4471,7 +4472,7 @@ iwn_cmd(struct iwn_softc *sc, int code, const void *buf, int size, int async, bo
 int ItlIwn::
 iwn4965_add_node(struct iwn_softc *sc, struct iwn_node_info *node, int async)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn4965_node_info hnode;
     caddr_t src, dst;
 
@@ -4491,7 +4492,7 @@ iwn4965_add_node(struct iwn_softc *sc, struct iwn_node_info *node, int async)
 int ItlIwn::
 iwn5000_add_node(struct iwn_softc *sc, struct iwn_node_info *node, int async)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     
     /* Direct mapping. */
     return that->iwn_cmd(sc, IWN_CMD_ADD_NODE, node, sizeof (*node), async, !async);
@@ -4697,7 +4698,7 @@ int ItlIwn::
 iwn_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t len)
 {
     auto *sc = (struct iwn_softc *)IC2IFP(ic)->if_softc;
-    auto *that = container_of(sc, ItlIwn, com);
+    auto *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     if (!chan || chan != ic->ic_awdl_listener_chan || chan != sc->rxon.chan ||
         !sc->pan_requested || sc->pan_addr_gen != ic->ic_awdl_addr_gen ||
         ic->ic_state != IEEE80211_S_RUN || !(ic->ic_if.if_flags & IFF_RUNNING) ||
@@ -4735,7 +4736,7 @@ int ItlIwn::
 iwn_awdl_set_low_latency(struct ieee80211com *ic, int active)
 {
     auto *sc = (struct iwn_softc *)IC2IFP(ic)->if_softc;
-    auto *that = container_of(sc, ItlIwn, com);
+    auto *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     const bool previous = sc->pan_low_latency;
     sc->pan_low_latency = active != 0;
     if (ic->ic_state != IEEE80211_S_RUN || !(ic->ic_if.if_flags & IFF_RUNNING) ||
@@ -4752,7 +4753,7 @@ void ItlIwn::
 iwn_awdl_stop(struct ieee80211com *ic)
 {
     auto *sc = (struct iwn_softc *)IC2IFP(ic)->if_softc;
-    auto *that = container_of(sc, ItlIwn, com);
+    auto *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
@@ -4778,7 +4779,7 @@ void ItlIwn::
 iwn_awdl_pan_task(void *arg)
 {
     auto *sc = static_cast<iwn_softc *>(arg);
-    auto *that = container_of(sc, ItlIwn, com);
+    auto *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction(
         [](OSObject *, void *target, void *state, void *, void *) -> IOReturn {
             auto *sc = static_cast<iwn_softc *>(state);
@@ -4976,7 +4977,7 @@ iwn_updateedca(struct ieee80211com *ic)
 #define IWN_EXP2(x)    ((1 << (x)) - 1)    /* CWmin = 2^ECWmin - 1 */
     struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
     struct ieee80211_node *ni = ic->ic_bss;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_edca_params cmd;
     int aci;
 
@@ -5091,7 +5092,7 @@ iwn4965_set_txpower(struct iwn_softc *sc, int async)
 
     static const int tdiv[IWN_NATTEN_GROUPS] = { 9, 8, 8, 8, 6 };
     struct ieee80211com *ic = &sc->sc_ic;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_ucode_info *uc = &sc->ucode_info;
     struct ieee80211_channel *ch;
     struct iwn4965_cmd_txpower cmd;
@@ -5241,7 +5242,7 @@ iwn4965_set_txpower(struct iwn_softc *sc, int async)
 int ItlIwn::
 iwn5000_set_txpower(struct iwn_softc *sc, int async)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_cmd_txpower cmd;
 
     /*
@@ -5461,7 +5462,7 @@ iwn_collect_noise(struct iwn_softc *sc,
 int ItlIwn::
 iwn4965_init_gains(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_phy_calib_gain cmd;
 
     memset(&cmd, 0, sizeof cmd);
@@ -5474,7 +5475,7 @@ iwn4965_init_gains(struct iwn_softc *sc)
 int ItlIwn::
 iwn5000_init_gains(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_phy_calib cmd;
 
     memset(&cmd, 0, sizeof cmd);
@@ -5488,7 +5489,7 @@ iwn5000_init_gains(struct iwn_softc *sc)
 int ItlIwn::
 iwn4965_set_gains(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_calib_state *calib = &sc->calib;
     struct iwn_phy_calib_gain cmd;
     int i, delta, noise;
@@ -5521,7 +5522,7 @@ iwn4965_set_gains(struct iwn_softc *sc)
 int ItlIwn::
 iwn5000_set_gains(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_calib_state *calib = &sc->calib;
     struct iwn_phy_calib_gain cmd;
     int i, ant, div, delta;
@@ -6394,7 +6395,7 @@ iwn_wcl_scan_abort(struct ieee80211com *ic)
     if (!sc || !(sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN)))
         return;
     int s = splnet();
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     that->iwn_scan_abort(sc);
     if ((ic->ic_flags & IEEE80211_F_BGSCAN) || ic->ic_state == IEEE80211_S_SCAN)
         ieee80211_end_scan(&ic->ic_if);
@@ -6406,7 +6407,7 @@ iwn_bgscan(struct ieee80211com *ic)
 {
     XYLog("%s\n", __FUNCTION__);
     struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int error;
 
     if (sc->sc_flags & IWN_FLAG_SCANNING)
@@ -6742,7 +6743,7 @@ iwn_update_chw(struct ieee80211com *ic)
 {
     XYLog("%s update channel info\n", __FUNCTION__);
     struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     
     if (ic->ic_state != IEEE80211_S_RUN)
         return;
@@ -6827,7 +6828,7 @@ iwn_update_rxon_restore_power(struct iwn_softc *sc)
 void ItlIwn::
 iwn5000_update_rxon(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_rxon_assoc rxon_assoc;
     int s, error;
     
@@ -6857,7 +6858,7 @@ iwn5000_update_rxon(struct iwn_softc *sc)
 void ItlIwn::
 iwn4965_update_rxon(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn4965_rxon_assoc rxon_assoc;
     int s, error;
     
@@ -6980,7 +6981,7 @@ iwn_ampdu_tx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
 {
     struct ieee80211_tx_ba *ba = (struct ieee80211_tx_ba *)&ni->ni_tx_ba[tid];
     struct iwn_softc *sc = (struct iwn_softc *)ic->ic_softc;
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_ops *ops = &sc->ops;
     int qid = sc->first_agg_txq + tid;
     struct iwn_node *wn = (struct iwn_node *)ni;
@@ -7146,7 +7147,7 @@ iwn5000_ampdu_tx_stop(struct iwn_softc *sc, uint8_t tid, uint16_t ssn)
 int ItlIwn::
 iwn5000_query_calibration(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_calib_config cmd;
     int error;
 
@@ -7173,7 +7174,7 @@ iwn5000_query_calibration(struct iwn_softc *sc)
 int ItlIwn::
 iwn5000_send_calibration(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int idx, error;
 
     for (idx = 0; idx < 5; idx++) {
@@ -7195,7 +7196,7 @@ iwn5000_send_calibration(struct iwn_softc *sc)
 int ItlIwn::
 iwn5000_send_wimax_coex(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_wimax_coex wimax;
 
 #ifdef notyet
@@ -7222,7 +7223,7 @@ iwn5000_send_wimax_coex(struct iwn_softc *sc)
 int ItlIwn::
 iwn5000_crystal_calib(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_phy_calib_crystal cmd;
 
     memset(&cmd, 0, sizeof cmd);
@@ -7239,7 +7240,7 @@ iwn5000_crystal_calib(struct iwn_softc *sc)
 int ItlIwn::
 iwn6000_temp_offset_calib(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn6000_phy_calib_temp_offset cmd;
 
     memset(&cmd, 0, sizeof cmd);
@@ -7257,7 +7258,7 @@ iwn6000_temp_offset_calib(struct iwn_softc *sc)
 int ItlIwn::
 iwn2000_temp_offset_calib(struct iwn_softc *sc)
 {
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn2000_phy_calib_temp_offset cmd;
 
     memset(&cmd, 0, sizeof cmd);
@@ -7340,7 +7341,7 @@ int ItlIwn::
 iwn5000_post_alive(struct iwn_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     int error, qid;
 
     /* Switch to using ICT interrupt mode. */
@@ -7480,7 +7481,7 @@ int ItlIwn::
 iwn4965_load_firmware(struct iwn_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_fw_info *fw = &sc->fw;
     struct iwn_dma_info *dma = &sc->fw_dma;
     int error;
@@ -7553,7 +7554,7 @@ iwn5000_load_firmware_section(struct iwn_softc *sc, uint32_t dst,
     const uint8_t *section, int size)
 {
     XYLog("%s\n", __FUNCTION__);
-    ItlIwn *that = container_of(sc, ItlIwn, com);
+    ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn_dma_info *dma = &sc->fw_dma;
     int error;
 

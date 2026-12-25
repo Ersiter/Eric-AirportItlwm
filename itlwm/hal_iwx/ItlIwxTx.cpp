@@ -1765,7 +1765,7 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
 {
     struct _ifnet *ifp = (struct _ifnet *)arg0;
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni;
     struct ether_header *eh;
@@ -1893,7 +1893,7 @@ void ItlIwx::
 iwx_start(struct _ifnet *ifp)
 {
     struct iwx_softc *sc = (struct iwx_softc*)ifp->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 #ifdef AIRPORT_WCL
     if (that->getMainWorkLoop()->inGate()) {
         _iwx_start_task(that, &that->com.sc_ic.ic_ac.ac_if,
@@ -1911,7 +1911,7 @@ void ItlIwx::
 iwx_start_deferred(void *arg)
 {
     struct iwx_softc *sc = static_cast<struct iwx_softc *>(arg);
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     that->getMainCommandGate()->runAction(_iwx_start_task,
         &that->com.sc_ic.ic_ac.ac_if, sc);
 }
@@ -1920,7 +1920,7 @@ void ItlIwx::
 iwx_watchdog(struct _ifnet *ifp)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
     ifp->if_timer = 0;
     if (sc->sc_awdl_sta_data_paused || sc->sc_awdl_sta_link_want_suspend ||
@@ -1947,7 +1947,7 @@ iwx_watchdog(struct _ifnet *ifp)
                     !sc->sc_scan_active &&
                     !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |
                                       IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
-                    auto *that = container_of(sc, ItlIwx, com);
+                    auto *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
                     that->iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
                 }
                 return kIOReturnSuccess;

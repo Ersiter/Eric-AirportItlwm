@@ -1085,14 +1085,14 @@ iwx_wcl_scan_abort(struct ieee80211com *ic)
     if (!sc || (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_SCAN_ABORTING)))
         return;
     if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN))
-        container_of(sc, ItlIwx, com)->iwx_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+        static_cast<ItlIwx *>(sc->sc_dev.hal)->iwx_add_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
 }
 
 void ItlIwx::
 iwx_scan_abort_task(void *arg)
 {
     struct iwx_softc *sc = (struct iwx_softc *)arg;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *a, void *, void *, void *) -> IOReturn {
@@ -1125,7 +1125,7 @@ void ItlIwx::
 iwx_scan_task(void *psc)
 {
     struct iwx_softc *sc = (struct iwx_softc *)psc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (!that->getMainWorkLoop()->inGate()) {
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {

@@ -1639,7 +1639,7 @@ void
 ItlIwx::iwx_sap_start(struct _ifnet *ifp)
 {
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
     mbuf_t m;
     while ((m = mq_dequeue(&ic->ic_mgtq)) != nullptr) {
@@ -1667,7 +1667,7 @@ ItlIwx::iwx_sap_newassoc(struct ieee80211com *ic, struct ieee80211_node *ni,
                          int)
 {
     auto *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     ni->ni_inact = 0;
     if (that->iwx_sap_add_client(sc, ni->ni_macaddr,
             ni->ni_associd & ~0xc000) != 0) {
@@ -1684,7 +1684,7 @@ void
 ItlIwx::iwx_sap_node_leave(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
     auto *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     that->iwx_sap_remove_client(sc, ni->ni_macaddr,
         IEEE80211_REASON_ASSOC_LEAVE);
 }
@@ -1694,7 +1694,7 @@ ItlIwx::iwx_sap_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
                         struct ieee80211_key *key)
 {
     auto *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (key->k_cipher != IEEE80211_CIPHER_CCMP)
         return ieee80211_set_key(ic, ni, key);
     if (key->k_len != ieee80211_cipher_keylen(IEEE80211_CIPHER_CCMP))
@@ -1708,7 +1708,7 @@ ItlIwx::iwx_sap_delete_key(struct ieee80211com *ic,
                            struct ieee80211_key *key)
 {
     auto *sc = (struct iwx_softc *)ic->ic_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
+    ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     if (key->k_cipher == IEEE80211_CIPHER_CCMP && sc->sc_sap.stack == ic)
         that->iwx_sap_install_key(sc, ItlSapCcmpKey(ni, key), true);
     ieee80211_delete_key(ic, ni, key);

@@ -383,7 +383,7 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             size_t maxlen, struct mbuf_list *ml)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211_rxinfo rxi;
     struct ieee80211_rx_status rx_status;
     struct iwm_rx_phy_info *phy_info;
@@ -875,7 +875,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
                size_t maxlen, struct mbuf_list *ml)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     struct ieee80211_rxinfo rxi;
     struct ieee80211_rx_status rx_status;
     struct iwm_rx_mpdu_desc *desc;

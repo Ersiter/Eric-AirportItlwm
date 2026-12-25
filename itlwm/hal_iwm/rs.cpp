@@ -12,7 +12,7 @@
 template <typename Action>
 static IOReturn rs_run_gated(struct iwm_softc *sc, Action action)
 {
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     return that->runRateControlAction(action);
 }
 #endif
@@ -135,7 +135,7 @@ static bool rs_mimo_allow(struct iwm_softc *sc, struct ieee80211_node *ni,
               struct rs_rate *rate,
               const struct rs_tx_column *next_col)
 {
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     if (!ieee80211_node_supports_ht(ni))
         return false;
@@ -1091,7 +1091,7 @@ static void rs_get_lower_rate_down_column(struct iwl_lq_sta *lq_sta,
                       struct rs_rate *rate)
 {
     struct iwm_softc *sc = lq_sta->pers.drv;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     if (is_legacy(rate)) {
         /* No column to downgrade from Legacy */
@@ -1553,7 +1553,7 @@ static void rs_set_amsdu_len(struct iwm_softc *sc, struct ieee80211_node *ni,
  */
 int iwl_mvm_send_lq_cmd(struct iwm_softc *sc, struct iwm_lq_cmd *lq)
 {
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
 
     struct iwm_host_cmd cmd = {
         .id = IWM_LQ_CMD,
@@ -1645,7 +1645,7 @@ static enum rs_column rs_get_next_column(struct iwm_softc *sc,
     const struct rs_tx_column *curr_col = &rs_tx_columns[tbl->column];
     const struct rs_tx_column *next_col;
     allow_column_func_t allow_func;
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     u8 valid_ants = that->iwm_fw_valid_tx_ant(sc);
     const u16 *expected_tpt_tbl;
     u16 tpt, max_expected_tpt;
@@ -2540,7 +2540,7 @@ static void rs_get_initial_rate(struct iwm_softc *mvm,
     unsigned long active_rate;
     s8 best_rssi = S8_MIN;
     u8 best_ant = ANT_NONE;
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     u8 valid_tx_ant = that->iwm_fw_valid_tx_ant(mvm);
     const struct rs_init_rate_info *initial_rates;
 
@@ -2649,7 +2649,7 @@ void rs_update_last_rssi(struct iwm_softc *mvm,
              struct ieee80211_rx_status *rx_status)
 {
 #ifdef AIRPORT_VTD
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     if (!that->inRateControlGate()) {
         rs_run_gated(mvm, [=]() -> IOReturn {
             rs_update_last_rssi(mvm, rx_status);
@@ -2737,7 +2737,7 @@ static void rs_drv_get_rate(struct iwm_softc *mvm, struct ieee80211_node *sta,
         return;
 
 #ifdef AIRPORT_VTD
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     if (!that->inRateControlGate()) {
         rs_run_gated(mvm, [=]() -> IOReturn {
             rs_drv_get_rate(mvm, sta, r);
@@ -2772,7 +2772,7 @@ static void rs_drv_get_rate(struct iwm_softc *mvm, struct ieee80211_node *sta,
 void *rs_drv_alloc_sta(iwm_softc *sc, struct ieee80211_node *ni)
 {
 #ifdef AIRPORT_VTD
-    ItlIwm *that = container_of(sc, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (!that->inRateControlGate()) {
         IOReturn result = rs_run_gated(sc, [=]() -> IOReturn {
             rs_drv_alloc_sta(sc, ni);
@@ -2857,7 +2857,7 @@ static void rs_ht_init(struct iwm_softc *mvm,
                struct ieee80211_node *sta,
                struct iwl_lq_sta *lq_sta)
 {
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     /* active_siso_rate mask includes 9 MBits (bit 5),
      * and CCK (bits 0-3), supp_rates[] does not;
      * shift to convert format, force 9 MBits off.
@@ -2887,7 +2887,7 @@ static void rs_vht_init(struct iwm_softc *mvm,
             struct ieee80211_node *sta,
             struct iwl_lq_sta *lq_sta)
 {
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     rs_vht_set_enabled_rates(sta, lq_sta);
 
     if ((sta->ni_vhtcaps & IEEE80211_VHTCAP_RXLDPC) &&
@@ -2978,7 +2978,7 @@ static void rs_drv_rate_init(struct iwm_softc *mvm, struct ieee80211_node *sta,
 {
     int i, j;
     struct iwl_lq_sta *lq_sta = &mvm->lq_sta.rs_drv;
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     uint8_t rate;
 
     /* clear all non-persistent lq data */
@@ -3060,7 +3060,7 @@ void rs_drv_rate_update(struct iwm_softc *mvm,
                    enum nl80211_band band, u32 changed)
 {
 #ifdef AIRPORT_VTD
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
     if (!that->inRateControlGate()) {
         rs_run_gated(mvm, [=]() -> IOReturn {
             rs_drv_rate_update(mvm, sta, band, changed);
@@ -3381,7 +3381,7 @@ static void rs_build_rates_table(struct iwm_softc *mvm,
     struct iwm_lq_cmd *lq_cmd = &lq_sta->lq;
     bool toggle_ant = false;
     u32 color;
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
 
     memcpy(&rate, initial_rate, sizeof(rate));
 
@@ -3566,7 +3566,7 @@ static void rs_fill_lq_cmd(struct iwm_softc *mvm,
                const struct rs_rate *initial_rate)
 {
     struct iwm_lq_cmd *lq_cmd = &lq_sta->lq;
-    ItlIwm *that = container_of(mvm, ItlIwm, com);
+    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
 
     lq_cmd->agg_disable_start_th = IWL_MVM_RS_AGG_DISABLE_START;
     lq_cmd->agg_time_limit =

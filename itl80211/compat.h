@@ -189,7 +189,7 @@ typedef pci_intr_handle* pci_intr_handle_t;
 
 struct device {
     IOService *provider;
-    void *_data;
+    class ItlHalService *hal;
 	char dv_xname[16];
 };
 

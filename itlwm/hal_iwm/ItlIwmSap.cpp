@@ -1026,7 +1026,7 @@ void
 ItlIwm::iwm_sap_start(struct _ifnet *ifp)
 {
     auto *sc = static_cast<struct iwm_softc *>(ifp->if_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     auto *ic = reinterpret_cast<struct ieee80211com *>(ifp);
     mbuf_t m;
     while ((m = mq_dequeue(&ic->ic_mgtq)) != nullptr) {
@@ -1073,7 +1073,7 @@ ItlIwm::iwm_sap_newassoc(struct ieee80211com *ic, struct ieee80211_node *ni,
                          int)
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     auto *in = reinterpret_cast<struct iwm_node *>(ni);
     ni->ni_inact = 0;
     if (that->iwm_sap_add_client(sc, ni->ni_macaddr,
@@ -1096,7 +1096,7 @@ void
 ItlIwm::iwm_sap_node_leave(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     that->iwm_sap_remove_client(sc, ni->ni_macaddr,
         IEEE80211_REASON_ASSOC_LEAVE);
 }
@@ -1106,7 +1106,7 @@ ItlIwm::iwm_sap_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
                         struct ieee80211_key *key)
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (key->k_cipher != IEEE80211_CIPHER_CCMP)
         return ieee80211_set_key(ic, ni, key);
     if (key->k_len != ieee80211_cipher_keylen(IEEE80211_CIPHER_CCMP))
@@ -1120,7 +1120,7 @@ ItlIwm::iwm_sap_delete_key(struct ieee80211com *ic,
                            struct ieee80211_key *key)
 {
     auto *sc = static_cast<struct iwm_softc *>(ic->ic_softc);
-    auto *that = container_of(sc, ItlIwm, com);
+    auto *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
     if (key->k_cipher == IEEE80211_CIPHER_CCMP && sc->sc_sap.stack == ic)
         that->iwm_sap_install_key(sc, ItlSapCcmpKey(ni, key), true);
     ieee80211_delete_key(ic, ni, key);

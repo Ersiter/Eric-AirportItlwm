@@ -23,6 +23,7 @@ bool ItlIwm::init()
         return false;
     /* iwm_softc is held by value; zero it once before any start() path. */
     bzero(&com, sizeof(com));
+    com.sc_dev.hal = this;
     com.sc_msix = 0;
     return true;
 }
