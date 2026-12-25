@@ -1281,9 +1281,14 @@ struct iwx_softc {
     uint32_t sc_awdl_ba_pending;
     uint32_t sc_awdl_ba_reply_pending;
     uint32_t sc_awdl_delba_pending;
-    uint32_t sc_awdl_delba_notified;
+    uint32_t sc_awdl_delba_suppressed;
     uint32_t sc_awdl_delba_addr_gen;
-    uint64_t sc_awdl_delba_deadline_us;
+    struct {
+        uint64_t deadline_us, next_us;
+        uint32_t token;
+        uint8_t tries;
+        bool in_flight;
+    } sc_awdl_delba_tx[nitems(sc_awdl_ba_requests)];
     int sc_awdl_ba_error;
 	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 54 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;

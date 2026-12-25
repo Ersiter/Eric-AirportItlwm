@@ -9742,6 +9742,10 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 __sync_add_and_fetch(&sc->sc_ic.ic_awdl_tx_completion_unattributed_count, 1);
             for (int slot = ring->tail; slot != idx; slot = (slot + 1) % ring->ring_count) {
                 const auto &completed = ring->data[slot];
+                if (mld && sc->sc_awdl_delba_pending && qid == sc->sc_aux_roc_qid &&
+                    completed.m && completed.awdl_generation == sc->sc_generation)
+                    iwx_awdl_delba_complete(sc, completed.awdl_token,
+                        awdlStatusKnown && slot == statusFrame && st == IWX_TX_STATUS_SUCCESS);
                 if (!completed.m || !awdlStatusKnown)
                     continue;
                 const bool currentChannel = !mld ||
@@ -17367,7 +17371,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = 0;
     sc->sc_awdl_ba_reply_pending = 0;
-    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_notified = 0;
+    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_suppressed = 0;
     sc->sc_awdl_ba_error = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
