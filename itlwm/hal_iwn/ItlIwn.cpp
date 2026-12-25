@@ -162,6 +162,7 @@ detach(IOPCIDevice *device)
             if (that->com.cmdqid == IWN_PAN_CMD_QUEUE) {
                 task_del(systq, &that->com.pan_task);
                 that->com.pan_requested = false;
+                that->getMainCommandGate()->commandWakeup(&that->com.txq[IWN_PAN_DATA_QUEUE].queued);
                 that->getMainCommandGate()->commandWakeup(&that->com.pan_deactivation_pending);
             }
 #endif
@@ -2464,7 +2465,7 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         panFrame = IEEE80211_ADDR_EQ(wh->i_addr1, sc->pan_rxon.myaddr) ||
             (IEEE80211_IS_MULTICAST(wh->i_addr1) &&
              IEEE80211_ADDR_EQ(wh->i_addr3, sc->pan_rxon.bssid));
-        if (panFrame && !ic->ic_awdl_listener_chan) {
+        if (panFrame && (!ic->ic_awdl_listener_chan || sc->pan_addr_gen != ic->ic_awdl_addr_gen)) {
             ieee80211_release_node(ic, ni);
             mbuf_freem(m);
             return;
@@ -3096,14 +3097,31 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
                       status != IWN_TX_STATUS_DIRECT_DONE);
 #ifdef AIRPORT_WCL
         if (sc->cmdqid == IWN_PAN_CMD_QUEUE && desc->qid == IWN_PAN_DATA_QUEUE) {
-            sc->sc_ic.ic_awdl_tx_last_status = status;
-            if (status == IWN_TX_STATUS_SUCCESS) {
-                const auto *tx = reinterpret_cast<const struct iwn_cmd_data *>(ring->cmd[desc->idx].data);
-                if (letoh32(tx->flags) & IWN_TX_NEED_ACK) {
-                    const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(tx + 1);
-                    ieee80211_awdl_report_umi_ack(&sc->sc_ic, wh, ring->data[desc->idx].m);
-                }
+            auto &slot = ring->data[desc->idx];
+            if (!slot.m || !slot.ni)
+                return;
+            auto *ic = &sc->sc_ic;
+            const bool live = ic->ic_awdl_listener_chan && sc->pan_addr_gen == ic->ic_awdl_addr_gen;
+            const auto *tx = reinterpret_cast<const struct iwn_cmd_data *>(ring->cmd[desc->idx].data);
+            ic->ic_awdl_tx_last_status = status;
+            if (txfail)
+                ic->ic_awdl_tx_fail++;
+            else
+                ic->ic_awdl_tx_ok++;
+            if (status == IWN_TX_STATUS_SUCCESS && (letoh32(tx->flags) & IWN_TX_NEED_ACK)) {
+                const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(tx + 1);
+                if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA)
+                    ic->ic_awdl_tx_uc_data++;
+                else if (live)
+                    ieee80211_awdl_report_umi_ack(ic, wh, slot.m);
             }
+            iwn5000_reset_sched(sc, desc->qid, desc->idx);
+            that->iwn_tx_done_free_txdata(sc, &slot);
+            if (--ring->queued == 0 && sc->pan_task_pending)
+                that->getMainCommandGate()->commandWakeup(&ring->queued);
+            if (live && ic->ic_awdl_tx_reclaim)
+                ic->ic_awdl_tx_reclaim(ic);
+            return;
         }
 #endif
         /* Reset TX scheduler slot. */
@@ -3187,27 +3205,6 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         iwn_clear_oactive(sc, ring);
         return;
     }
-
-#ifdef AIRPORT_WCL
-    if (sc->cmdqid == IWN_PAN_CMD_QUEUE && qid == IWN_PAN_DATA_QUEUE) {
-        if (txfail)
-            ic->ic_awdl_tx_fail++;
-        else {
-            ic->ic_awdl_tx_ok++;
-            const auto *tx = reinterpret_cast<const struct iwn_tx_cmd *>(
-                ring->cmd[desc->idx].data);
-            const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(tx + 1);
-            if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA &&
-                !IEEE80211_IS_MULTICAST(wh->i_addr1))
-                ic->ic_awdl_tx_uc_data++;
-        }
-        iwn_tx_done_free_txdata(sc, data);
-        ring->queued--;
-        if (ic->ic_awdl_tx_reclaim)
-            ic->ic_awdl_tx_reclaim(ic);
-        return;
-    }
-#endif
 
     if (data->ni->ni_flags & IEEE80211_NODE_HT) {
         if (ic->ic_state == IEEE80211_S_RUN &&
@@ -4787,8 +4784,8 @@ iwn_awdl_pan_task(void *arg)
             if (epoch != that->dmaEpoch)
                 return kIOReturnSuccess;
             sc->pan_task_pending = false;
-            if (!sc->pan_infra_pending ||
-                (sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN)))
+            if (!sc->pan_cleanup_failed && (!sc->pan_infra_pending ||
+                (sc->sc_flags & (IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN))))
                 return kIOReturnSuccess;
             auto *ic = &sc->sc_ic;
             const auto next = static_cast<enum ieee80211_state>(sc->pan_infra_state);
@@ -4856,13 +4853,24 @@ iwn_awdl_pan_update(struct iwn_softc *sc)
     const uint64_t epoch = dmaEpoch;
     auto deactivate = [&]() -> int {
         int err = 0;
-        if (sc->txq[IWN_PAN_DATA_QUEUE].queued) {
+        auto &queued = sc->txq[IWN_PAN_DATA_QUEUE].queued;
+        if (queued) {
             const struct iwn_txfifo_flush_cmd flush = {
                 htole32(1U << IWN_PAN_DATA_QUEUE),
                 htole16(IWN_TXFIFO_DROP_ALL),
                 0,
             };
             err = iwn_cmd(sc, IWN_CMD_TXFIFO_FLUSH, &flush, sizeof(flush), 0, true);
+            // The command response does not reclaim the outstanding TX slots.
+            uint64_t deadline;
+            clock_interval_to_deadline(1, kSecondScale, &deadline);
+            while (!err && epoch == dmaEpoch && queued) {
+                const auto result = getMainCommandGate()->commandSleep(&queued, deadline, THREAD_UNINT);
+                if (result != THREAD_AWAKENED && queued)
+                    err = result == THREAD_TIMED_OUT ? ETIMEDOUT : EINTR;
+            }
+            if (epoch != dmaEpoch)
+                return ENXIO;
         }
         if (!err)
             err = iwn_awdl_pan_disable(sc);
@@ -8186,6 +8194,7 @@ iwn_hw_stop(struct iwn_softc *sc)
     sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_code = 0;
+    getMainCommandGate()->commandWakeup(&sc->txq[IWN_PAN_DATA_QUEUE].queued);
     getMainCommandGate()->commandWakeup(&sc->pan_deactivation_pending);
 #endif
     int chnl, qid, ntries;
