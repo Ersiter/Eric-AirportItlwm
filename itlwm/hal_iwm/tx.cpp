@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlCountryBootArg.hpp>
 
 void ItlIwm::
@@ -250,7 +251,8 @@ iwm_alloc_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring, int qid)
     ring->cur = 0;
     ring->tail = 0;
     
-    if (qid > IWM_LAST_TX_QUEUE)
+    if (qid > IWM_LAST_TX_QUEUE && !(qid == IWM_AWDL_AGG_QUEUE && itlAWDLEnabled() &&
+        sc->sc_device_family == IWM_DEVICE_FAMILY_9000 && sc->sc_mqrx_supported))
         return 0;
     
     /* Allocate TX descriptors (256-byte aligned). */

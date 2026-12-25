@@ -533,6 +533,35 @@ struct iwm_awdl_key {
 #define IWM_LAST_TX_QUEUE IWM_LAST_AGG_TX_QUEUE
 #endif
 static_assert(IWM_LAST_TX_QUEUE < IWM_MAX_QUEUES, "IWM DQA queue capacity");
+#define IWM_AWDL_AGG_QUEUE (IWM_SAP_FIRST_CLIENT_QUEUE + IWM_SAP_CLIENT_MAX)
+#define IWM_AWDL_AGG_STA 8
+#define IWM_AWDL_AGG_TID 7
+static_assert(IWM_AWDL_AGG_QUEUE > IWM_LAST_TX_QUEUE && IWM_AWDL_AGG_QUEUE < IWM_MAX_QUEUES,
+    "AWDL must never take an infrastructure or SoftAP queue");
+static_assert(IWM_AWDL_AGG_STA >= IWM_SAP_CLIENT_STA_BASE + IWM_SAP_CLIENT_MAX &&
+    IWM_AWDL_AGG_STA < IWM_SAP_BCAST_STA_ID && IWM_AWDL_AGG_STA < IWM_STATION_COUNT,
+    "AWDL peer station reservation");
+
+enum class IwmAwdlTxBa : uint8_t { Idle, Waiting, Enable, Active, Disable };
+struct iwm_awdl_vht {
+    uint32_t rate, flags;
+};
+struct iwm_awdl_peer_update {
+    iwm_awdl_vht vht;
+    uint8_t peer[ETHER_ADDR_LEN];
+    bool valid, mimo2, pending, applying;
+};
+struct iwm_awdl_agg {
+    uint64_t retry_us;
+    uint32_t rate;
+    int generation;
+    uint8_t peer[ETHER_ADDR_LEN];
+    uint16_t sequence;
+    IwmAwdlTxBa state;
+    uint8_t token, attempts, window;
+    bool station, queue, amsdu, busy;
+    uint32_t runs, sent, acked;
+};
 #define IWM_SAP_KEY_CACHE 8
 
 struct iwm_sap_client {
@@ -593,6 +622,20 @@ void iwm_publish_diagnostics(struct iwm_softc *);
 	iwm_schedule_restart((sc), (event), __FUNCTION__, __LINE__, (error), (detail))
 
 #include <HAL/ItlFtm.hpp>
+struct iwm_awdl_roc {
+    enum Phase : uint8_t { Idle, Submitted, Waiting, Running, Draining, Canceling, Failed };
+    Phase phase;
+    uint8_t channel, earlyCount;
+    bool ended;
+    int generation;
+    uint32_t uid, startGP2, durationUS;
+    struct Event { uint32_t uid, action, status, gp2; } early[2];
+    uint64_t deadline;
+
+    bool busy() const { return phase != Idle; }
+    void notify(Event event, struct ieee80211com &ic);
+};
+
 struct iwm_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -770,11 +813,17 @@ struct iwm_softc {
     struct iwm_node *sc_awdl_node;
     uint8_t sc_awdl_peer_addr[ETHER_ADDR_LEN];
     bool sc_awdl_peer_mimo2;
+    struct iwm_awdl_vht sc_awdl_vht;
+    struct iwm_awdl_agg sc_awdl_agg;
+    struct iwm_awdl_peer_update sc_awdl_update;
     int sc_awdl_peer_valid;
     int sc_awdl_generation;
     struct iwm_awdl_key sc_awdl_keys[IEEE80211_GROUP_NKID];
     int sc_awdl_listener_up;
     int sc_awdl_listener_active;
+    bool sc_awdl_shared;
+    uint32_t sc_awdl_sta_mac;
+    uint16_t sc_awdl_channel_flags[IEEE80211_CHAN_MAX + 1];
     int sc_awdl_context_up;
     int sc_awdl_mac_up;
     int sc_awdl_binding_up;
@@ -796,6 +845,7 @@ struct iwm_softc {
     struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWM_MAX_TID_COUNT];
     uint16_t sc_awdl_ba_stop_tids;
     uint8_t sc_awdl_ba_pending;
+    uint8_t sc_awdl_ba_replies;
 
 	struct iwm_notif_statistics sc_stats;
 	int sc_noise;
@@ -842,6 +892,7 @@ struct iwm_softc {
         struct iwl_lq_sta rs_drv;
     } lq_sta;
     int tx_protection;
+    struct iwm_awdl_roc sc_awdl_roc;
 };
 
 struct iwm_node {
@@ -867,6 +918,11 @@ struct iwm_node {
 #define IWM_AWDL_MAC_ID 1
 #define IWM_AWDL_MGMT_QUEUE IWM_DQA_P2P_DEVICE_QUEUE
 #define IWM_AWDL_DATA_QUEUE IWM_DQA_BSS_CLIENT_QUEUE
+
+static inline bool iwm_awdl_station(uint8_t id)
+{
+    return id == IWM_AWDL_STA_ID || id == IWM_AWDL_AGG_STA;
+}
 
 #define IWM_ICT_SIZE        4096
 #define IWM_ICT_COUNT        (IWM_ICT_SIZE / sizeof (uint32_t))

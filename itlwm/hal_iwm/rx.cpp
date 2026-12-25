@@ -123,6 +123,19 @@
 #include <net80211/ieee80211_priv.h>
 #include <HAL/ItlAWDLRx.hpp>
 
+// Shared listeners also receive management frames from neighboring BSSes.
+// They still belong to net80211, but not to the associated AP's rate scaler.
+static bool
+iwm_sta_rssi_sample(const struct iwm_softc *sc, mbuf_t m)
+{
+    const auto &ic = sc->sc_ic;
+    if (!sc->sc_awdl_shared || ic.ic_state != IEEE80211_S_RUN)
+        return true;
+    const auto *wh = mtod(m, const struct ieee80211_frame *);
+    return ic.ic_bss && mbuf_len(m) >= sizeof(*wh) &&
+        IEEE80211_ADDR_EQ(wh->i_addr2, ic.ic_bss->ni_bssid);
+}
+
 static bool
 iwm_rx_validate_mpdu_len(struct ieee80211com *ic, mbuf_t m, size_t len,
     size_t max_payload)
@@ -447,7 +460,7 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     rate_n_flags = le32toh(phy_info->rate_n_flags);
 
     rssi = iwm_get_signal_strength(sc, &rx_status, phy_info);
-    if (!sapFrame && !iwm_awdl_is_frame(sc, m))
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m) && iwm_sta_rssi_sample(sc, m))
         rs_update_last_rssi(sc, &rx_status);
     rssi = (0 - IWM_MIN_DBM) + rssi;    /* normalize */
     rssi = MIN(rssi, ic->ic_max_rssi);    /* clip to max. 100% */
@@ -603,7 +616,7 @@ iwm_release_frames(struct iwm_softc *sc, struct ieee80211_node *ni,
 set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
         // New frames must not postpone a gap that is already being timed.
-        const uint64_t reorderTimeoutUs = rxba->sta_id == IWM_AWDL_STA_ID ?
+        const uint64_t reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
             RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
         if (!timeout_pending(&reorder_buf->reorder_timer))
             timeout_add_usec(&reorder_buf->reorder_timer, reorderTimeoutUs);
@@ -718,7 +731,7 @@ iwm_rx_reorder(struct iwm_softc *sc, mbuf_t m, int chanidx,
         return 0;
     
     rxba = &sc->sc_rxba_data[baid];
-    const bool awdl = rxba->sta_id == IWM_AWDL_STA_ID;
+    const bool awdl = iwm_awdl_station(rxba->sta_id);
     if (rxba->reorder_buf.buf_size == 0 || tid != rxba->tid ||
         (rxba->sta_id != IWM_STATION_ID && !awdl) ||
         (awdl && (!sc->sc_awdl_node || !iwm_awdl_is_frame(sc, m) ||
@@ -856,7 +869,7 @@ iwm_rx_reorder(struct iwm_softc *sc, mbuf_t m, int chanidx,
     if (!is_amsdu || last_subframe)
         iwm_release_frames(sc, ni, rxba, buffer, nssn, ml);
     else if (!timeout_pending(&buffer->reorder_timer)) {
-        const uint64_t reorderTimeoutUs = rxba->sta_id == IWM_AWDL_STA_ID ?
+        const uint64_t reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
             RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
         timeout_add_usec(&buffer->reorder_timer, reorderTimeoutUs);
     }
@@ -1006,7 +1019,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     device_timestamp = le32toh(desc->v1.gp2_on_air_rise);
     
     rssi = iwm_rxmq_get_signal_strength(sc, &rx_status, rate_n_flags, desc);
-    if (!sapFrame && !iwm_awdl_is_frame(sc, m))
+    if (!sapFrame && !iwm_awdl_is_frame(sc, m) && iwm_sta_rssi_sample(sc, m))
         rs_update_last_rssi(sc, &rx_status);
     rssi = (0 - IWM_MIN_DBM) + rssi;    /* normalize */
     rssi = MIN(rssi, ic->ic_max_rssi);    /* clip to max. 100% */
@@ -1339,10 +1352,12 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_REPLY_THERMAL_MNG_BACKOFF:
             case IWM_NVM_ACCESS_CMD:
             case IWM_MCC_UPDATE_CMD:
+            case IWM_HOT_SPOT_CMD:
             case IWM_TIME_EVENT_CMD:
             case IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest): {
                 size_t pkt_len;
-                if (code == IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest) && qid != sc->cmdqid)
+                if ((code == IWM_WIDE_ID(ItlFtm::LocationGroup, ItlFtm::RangeRequest) ||
+                    code == IWM_HOT_SPOT_CMD) && qid != sc->cmdqid)
                     break;
                 
                 if (sc->sc_cmd_resp_pkt[idx] == NULL)
@@ -1427,6 +1442,10 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 SYNC_RESP_STRUCT(notif, pkt, struct iwm_time_event_notif *);
                 if (!IWM_NOTIF_FITS(pkt, struct iwm_time_event_notif))
                     break;
+                if (le32toh(notif->id_and_color) == IWM_MAC_INDEX_AUX) {
+                    iwm_awdl_roc_notify(sc, notif);
+                    break;
+                }
                 
                 if (sc->sc_time_event_uid != le32toh(notif->unique_id))
                     break;
