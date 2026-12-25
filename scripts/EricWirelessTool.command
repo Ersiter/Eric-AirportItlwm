@@ -126,13 +126,23 @@ detect_airportitlwm_build() {
     done
 }
 
+case "$os_version." in
+    14.[0-3].*) wifi_range=14.0-14.3 ;;
+    14.*)       wifi_range=14.4-14.x ;;
+    15.[01].*)  wifi_range=unsupported ;;
+    15.[23].*)  wifi_range=15.2-15.3 ;;
+    15.*)       wifi_range=15.4-15.x ;;
+    26.[0-3].*) wifi_range=26.0-26.3 ;;
+    26.*)       wifi_range=26.4-26.x ;;
+    27.*)       wifi_range=27.x ;;
+    *)          wifi_range=unknown ;;
+esac
+
 recommended_wifi_target() {
-    case "$os_major" in
-        14) echo "macOS 14.4+ (Sonoma)" ;;
-        15) echo "macOS 15.4+ (Sequoia)" ;;
-        26) echo "macOS 26.4+ (Tahoe)" ;;
-        27) echo "macOS 27" ;;
-        *)  echo "macOS $os_version (check Releases for matching build)" ;;
+    case "$wifi_range" in
+        unsupported) echo "Unsupported macOS $os_version (Sequoia requires 15.2+)" ;;
+        unknown) echo "macOS $os_version (check Releases for matching build)" ;;
+        *) echo "macOS $wifi_range" ;;
     esac
 }
 
@@ -290,7 +300,7 @@ run_efi_installer() {
 
     printf '  %sChecking installed kexts against GitHub Releases ...%s\n\n' "$C_DIM" "$C_RST"
     C_RST="$C_RST" C_BOLD="$C_BOLD" C_DIM="$C_DIM" C_PRI="$C_PRI" C_INF="$C_INF" C_WRN="$C_WRN" C_ERR="$C_ERR" \
-    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_build" "$bt_ver" "$(masked_intel_wifi)" 3<&0 <<'PY'
+    /usr/bin/python3 - "$os_major" "$os_version" "$boot_build" "$base" "$outdir" "$wifi_ver" "$wifi_build" "$bt_ver" "$(masked_intel_wifi)" "$wifi_range" 3<&0 <<'PY'
 import datetime, glob, json, os, plistlib, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
 os_major, os_ver, boot_build, base_dir, outdir, wifi_ver, wifi_build, bt_ver = sys.argv[1:9]
@@ -411,8 +421,15 @@ def find_local_kext(kext_name):
     return find_kext(base_dir, kext_name)
 
 # 1. Check versions against GitHub Releases
+wifi_range = sys.argv[10]
+wifi_pattern = rf"macOS{re.escape(wifi_range)}-(?:.*-)?{{flavor}}\.zip$"
+if wifi_range in ("15.4-15.x", "26.4-26.x"):
+    # FIX31 predates explicit minor ranges.
+    legacy = {"15": "Sequoia", "26": "Tahoe"}[os_major]
+    wifi_pattern = rf"(?:{wifi_pattern}|macOS{os_major}-{legacy}-20261109-Fix31-{{flavor}}\.zip$)"
+
 items = [
-    ("AirportItlwm",  "Ersiter/Eric-AirportItlwm",  wifi_ver, wifi_build, rf"macOS{os_major}.*-{{flavor}}\.zip$"),
+    ("AirportItlwm",  "Ersiter/Eric-AirportItlwm",  wifi_ver, wifi_build, wifi_pattern),
     ("BlueToolFixup", "Ersiter/Eric-BlueToolFixup", bt_ver,   "",       rf"^BlueToolFixup-.*-{{flavor}}\.zip$"),
 ]
 
@@ -435,7 +452,7 @@ for label, repo, lver, lbuild, pat in items:
     status, need = compare_versions(lver, lbuild, tag)
     if label == "AirportItlwm":
         assets = rel.get("assets", [])
-        if not any(re.search(rf"macOS{os_major}\b", a["name"], re.I) for a in assets):
+        if not any(re.search(wifi_pattern.format(flavor="(?:Release|Debug)"), a["name"], re.I) for a in assets):
             wifi_os_unsupported = True
             status = "NEW MACOS"
             need = False
@@ -445,7 +462,7 @@ for label, repo, lver, lbuild, pat in items:
     elif status == "CHECK MANUALLY":
         badge = f"{C_WRN}[{status}]{C_RST} {C_DIM}skip{C_RST}"
     elif status == "NEW MACOS":
-        badge = f"{C_WRN}[NO BUILD YET]{C_RST} {C_DIM}macOS {os_major}{C_RST}"
+        badge = f"{C_WRN}[NO BUILD YET]{C_RST} {C_DIM}macOS {os_ver}{C_RST}"
     else:
         badge = f"{C_WRN}[{status}]{C_RST} {C_INF}ready{C_RST}"
     print(f"  {label:<15} {local_disp:<21} {C_INF}->{C_RST} {tag:<16} {badge}")
@@ -488,7 +505,7 @@ if not install_to_efi:
         pat = pat_tmpl.format(flavor=flavor)
         chosen = [a for a in rel.get("assets", []) if re.search(pat, a["name"], re.I)]
         if not chosen:
-            print(f"  {C_WRN}[WARN]{C_RST} {label}: no matching {flavor} ZIP for macOS {os_major}")
+            print(f"  {C_WRN}[WARN]{C_RST} {label}: no matching {flavor} ZIP for macOS {os_ver}")
             continue
         a = chosen[0]
         dst = os.path.join(outdir, a["name"])
