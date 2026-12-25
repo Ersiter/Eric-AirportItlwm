@@ -3163,6 +3163,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     }
     const uint8_t *tx_frame = (const uint8_t *)mbuf_data(m);
     hdrlen = ieee80211_get_hdrlen((const struct ieee80211_frame *)tx_frame);
+    if (!iwx_tx_length_fits(sc, len)) {
+        mbuf_freem(m);
+        return EMSGSIZE;
+    }
     if (hdrlen > len) {
         mbuf_freem(m);
         return EINVAL;

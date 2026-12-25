@@ -3482,7 +3482,7 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
             ch = ic->ic_awdl_target_5g_chan;
     }
     // An entry the peer cannot encode (a DFS channel, say) makes it drop the whole action frame.
-    if (ch && ic && ch < nitems(ic->ic_channels) &&
+    if (ch && ic &&
         !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ch]) && !ItlAWDL::fixedScheduleChannel(ch))
         ch = 0;
 

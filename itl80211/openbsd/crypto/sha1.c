@@ -121,18 +121,17 @@ SHA1Init(SHA1_CTX *context)
 /* Run your data through this. */
 
 void
-SHA1Update(SHA1_CTX *context, const void *dataptr, unsigned int len)
+SHA1Update(SHA1_CTX *context, const void *dataptr, size_t len)
 {
     const uint8_t *data = (const uint8_t *)dataptr;
-    unsigned int i;
-    unsigned int j;
+    size_t i, j;
 
     j = (u_int32_t)((context->count >> 3) & 63);
-    context->count += (len << 3);
-    if ((j + len) > 63) {
+    context->count += (uint64_t)len << 3;
+    if (len >= 64 - j) {
         memcpy(&context->buffer[j], data, (i = 64 - j));
         SHA1Transform(context->state, context->buffer);
-        for ( ; i + 63 < len; i += 64) {
+        for ( ; len - i >= 64; i += 64) {
             SHA1Transform(context->state, &data[i]);
         }
         j = 0;

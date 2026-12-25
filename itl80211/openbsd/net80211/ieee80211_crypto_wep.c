@@ -99,7 +99,8 @@ ieee80211_wep_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	mbuf_t n0, m, n;
 	u_int8_t *ivp, *icvp;
 	u_int32_t iv, crc;
-	int left, moff, noff, len, hdrlen;
+	int hdrlen;
+	size_t left, moff, noff, len;
     mbuf_t temp;
 
     mbuf_get(MBUF_DONTWAIT, mbuf_type(m0), &n0);
@@ -120,6 +121,11 @@ ieee80211_wep_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	/* copy 802.11 header */
 	wh = mtod(m0, struct ieee80211_frame *);
 	hdrlen = ieee80211_get_hdrlen(wh);
+	if (mbuf_len(m0) < hdrlen) {
+		mbuf_freem(m0);
+		mbuf_freem(n0);
+		return NULL;
+	}
 	memcpy(mtod(n0, caddr_t), wh, hdrlen);
 
 	/* select a new IV for every MPDU */
@@ -172,7 +178,7 @@ ieee80211_wep_encrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		crc = ether_crc32_le_update(crc, mtod(m, const u_int8_t *) + moff, len);
 		rc4_crypt(&ctx->rc4, mtod(m, u_char *) + moff,
@@ -224,7 +230,8 @@ ieee80211_wep_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	u_int32_t crc, crc0;
 	u_int8_t *ivp;
 	mbuf_t n0, m, n;
-	int hdrlen, left, moff, noff, len;
+	int hdrlen;
+	size_t left, moff, noff, len;
     mbuf_t temp;
 
 	wh = mtod(m0, struct ieee80211_frame *);
@@ -295,7 +302,7 @@ ieee80211_wep_decrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		rc4_crypt(&ctx->rc4, mtod(m, u_char*) + moff,
 		    mtod(n, u_char*) + noff, len);

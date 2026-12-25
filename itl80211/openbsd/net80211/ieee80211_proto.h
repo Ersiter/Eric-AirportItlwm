@@ -97,6 +97,7 @@ extern	void ieee80211_tx_compressed_bar(struct ieee80211com *,
 extern	mbuf_t ieee80211_encap(struct _ifnet *, mbuf_t,
 		struct ieee80211_node **);
 extern	int ieee80211_mark_eapol_noencrypt(mbuf_t);
+extern	mbuf_t ieee80211_getmgmt(int, int, size_t);
 extern	mbuf_t ieee80211_get_rts(struct ieee80211com *,
 		const struct ieee80211_frame *, u_int16_t);
 extern	mbuf_t ieee80211_get_cts_to_self(struct ieee80211com *,
@@ -106,7 +107,7 @@ extern	mbuf_t ieee80211_get_compressed_bar(struct ieee80211com *,
 extern	mbuf_t ieee80211_beacon_alloc(struct ieee80211com *,
 		struct ieee80211_node *);
 extern int ieee80211_save_ie(const u_int8_t *, u_int8_t **);
-extern int ieee80211_save_ie_tlv(const u_int8_t *, u_int8_t **, uint32_t *, uint32_t save_len);
+extern int ieee80211_save_ie_tlv(const u_int8_t *, u_int8_t **, uint32_t *, size_t save_len);
 extern	void ieee80211_eapol_timeout(void *);
 extern	int ieee80211_send_4way_msg1(struct ieee80211com *,
 		struct ieee80211_node *);

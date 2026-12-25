@@ -483,6 +483,11 @@ public:
     uint32_t iwx_get_tx_ant(struct iwx_softc *sc, struct ieee80211_node *ni,
                             const struct iwx_rate *rinfo, int type, struct ieee80211_frame *wh);
     void    iwx_toggle_tx_ant(struct iwx_softc *sc, uint8_t *ant);
+    static bool iwx_tx_length_fits(const iwx_softc *sc, size_t bytes)
+    {
+        // The upper bits encode fetch chunks. AX210 counts bytes, earlier devices count dwords.
+        return bytes <= (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? 0x3fff : 4 * 0xfff);
+    }
     void    iwx_tx_update_byte_tbl(struct iwx_softc *, struct iwx_tx_ring *, int, uint16_t, uint16_t);
     int    iwx_tx(struct iwx_softc *, mbuf_t, struct ieee80211_node *, int);
     int    iwx_flush_sta_tids(struct iwx_softc *, int, uint16_t);

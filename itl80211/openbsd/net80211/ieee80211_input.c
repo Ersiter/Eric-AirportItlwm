@@ -2266,9 +2266,11 @@ ieee80211_save_ie(const u_int8_t *frm, u_int8_t **ie)
  * zxy, save tlv ie for Apple80211
  */
 int
-ieee80211_save_ie_tlv(const u_int8_t *frm, u_int8_t **ie, uint32_t *accept_len, uint32_t len)
+ieee80211_save_ie_tlv(const u_int8_t *frm, u_int8_t **ie, uint32_t *accept_len, size_t len)
 {
-    int olen = *accept_len;
+    if (len > UINT32_MAX)
+        return EINVAL;
+    const uint32_t olen = *accept_len;
     
     if (*ie == NULL || olen != len) {
         if (*ie != NULL && *accept_len > 0)
@@ -2277,7 +2279,7 @@ ieee80211_save_ie_tlv(const u_int8_t *frm, u_int8_t **ie, uint32_t *accept_len, 
         if (*ie == NULL)
             return ENOMEM;
     }
-    *accept_len = len;
+    *accept_len = (uint32_t)len;
     memcpy(*ie, frm, len);
     return 0;
 }
@@ -3051,12 +3053,8 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
             ni != ic->ic_bss || ic->ic_state == IEEE80211_S_SCAN)
             ni->ni_flags &= ~IEEE80211_NODE_QOS;
         
-#ifdef AIRPORT_WCL
-        uint32_t tlv_len = (mtod(m, u_int8_t *) + mbuf_len(m)) - (u_int8_t *)&wh[1] - 8 - 2 - 2;
-#else
-        uint32_t tlv_len = (mtod(m, u_int8_t *) + mbuf_len(m)) - (u_int8_t *)&wh[1] + 1 - 8 - 2 - 2;
-#endif
-        ieee80211_save_ie_tlv(((u_int8_t *)&wh[1]) + 8 + 2 + 2, &ni->ni_rsnie_tlv, &ni->ni_rsnie_tlv_len, tlv_len);
+        const uint8_t *ies = tstamp + 8 + 2 + 2;
+        ieee80211_save_ie_tlv(ies, &ni->ni_rsnie_tlv, &ni->ni_rsnie_tlv_len, efrm - ies);
 #ifdef AIRPORT_WCL
     if (ic->ic_wcl_scan_requested && rnr != NULL &&
         !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[chanidx]) &&

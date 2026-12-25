@@ -1242,7 +1242,7 @@ setLinkStatus(UInt32 status, const IONetworkMedium * activeMedium, UInt64 speed,
 #endif
             ifq_flush(&ifq->if_snd);
             mq_purge(&fHalService->get80211Controller()->ic_mgtq);
-            if (getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkDown, (void *)fHalService->get80211Controller()->ic_deauth_reason) != kIOReturnSuccess)
+            if (getCommandGate()->runAction(setLinkStateGated, (void *)kIO80211NetworkLinkDown, reinterpret_cast<void *>(uintptr_t(fHalService->get80211Controller()->ic_deauth_reason))) != kIOReturnSuccess)
                 XYLogE("%s: setLinkStateGated(Down) failed\n", __FUNCTION__);
         }
     }
@@ -1375,16 +1375,16 @@ UInt32 AirportItlwm::enqueuePacket(mbuf_t m)
     auto ifp = &ic->ic_ac.ac_if;
     if (ic->ic_state == IEEE80211_S_RUN && ifp->if_snd.queue &&
         m && mbuf_type(m) != MBUF_TYPE_FREE && (mbuf_flags(m) & MBUF_PKTHDR)) {
-        const unsigned length = mbuf_pkthdr_len(m);
+        const size_t length = mbuf_pkthdr_len(m);
         uint8_t destination = 1;
         const bool unicast = length >= sizeof(ether_header_t) &&
             mbuf_copydata(m, 0, sizeof(destination), &destination) == 0 && !(destination & 1);
         const unsigned trafficClass = mbuf_get_traffic_class(m);
         if (ifp->if_snd.queue->lockEnqueue(m)) {
             // BSD output bypasses Skywalk's normal interface-monitor accounting.
-            if (unicast)
+            if (unicast && length <= INT_MAX)
                 airportRecordOutputPacket(fNetIf,
-                    trafficClass <= 3 ? trafficClass : 0, 1, length);
+                    trafficClass <= 3 ? trafficClass : 0, 1, int(length));
             return kIOReturnOutputSuccess;
         }
     }

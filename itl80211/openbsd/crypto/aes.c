@@ -657,7 +657,7 @@ aes_ct_bitslice_decrypt(unsigned num_rounds,
 
 
 int
-AES_Setkey(AES_CTX *ctx, const uint8_t *key, int len)
+AES_Setkey(AES_CTX *ctx, const uint8_t *key, size_t len)
 {
 	ctx->num_rounds = aes_ct_keysched(ctx->sk, key, len);
 	if (ctx->num_rounds == 0)

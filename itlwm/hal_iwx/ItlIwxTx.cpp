@@ -1189,7 +1189,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
 
     uint16_t num_tbs;
     uint8_t tid, type, subtype;
-    int i, totlen;
+    int i;
     int qid = IWX_INVALID_QUEUE;
     int idx;
     wh = mtod(m, struct ieee80211_frame *);
@@ -1373,7 +1373,12 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         }
     } else
         flags |= htole32(IWX_TX_FLAGS_ENCRYPT_DIS);
-    totlen = int(mbuf_pkthdr_len(m));
+    const size_t packetLength = mbuf_pkthdr_len(m);
+    if (!iwx_tx_length_fits(sc, packetLength)) {
+        mbuf_freem(m);
+        return EMSGSIZE;
+    }
+    const uint16_t totlen = uint16_t(packetLength);
 
     offload_assist = itlTxOffloadHeader(hdrlen, amsdu_subframes > 1);
 

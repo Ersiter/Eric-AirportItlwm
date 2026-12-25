@@ -94,12 +94,13 @@ ieee80211_ccmp_delete_key(struct ieee80211com *ic, struct ieee80211_key *k)
  */
 static void
 ieee80211_ccmp_phase1(AES_CTX *ctx, const struct ieee80211_frame *wh,
-    u_int64_t pn, int lm, u_int8_t b[16], u_int8_t a[16], u_int8_t s0[16])
+    u_int64_t pn, size_t lm, u_int8_t b[16], u_int8_t a[16], u_int8_t s0[16])
 {
 	u_int8_t auth[32], nonce[13];
 	u_int8_t *aad;
 	u_int8_t tid = 0;
-	int la, i;
+	size_t la;
+	int i;
 
 	/* construct AAD (additional authenticated data) */
 	aad = &auth[2];	/* skip l(a), will be filled later */
@@ -187,9 +188,11 @@ ieee80211_ccmp_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	u_int8_t *ivp, *mic, *dst;
 	u_int8_t a[16], b[16], s0[16], s[16];
 	mbuf_t n0, m, n;
-	int hdrlen, left, moff, noff, len;
+	int hdrlen;
+	size_t left, moff, noff, len;
 	u_int16_t ctr;
-	int i, j;
+	size_t i;
+	int j;
     mbuf_t temp;
     unsigned int max_chunks = 1;
 
@@ -211,6 +214,11 @@ ieee80211_ccmp_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	/* copy 802.11 header */
 	wh = mtod(m0, struct ieee80211_frame *);
 	hdrlen = ieee80211_get_hdrlen(wh);
+	if (mbuf_len(m0) < hdrlen || mbuf_pkthdr_len(m0) - hdrlen > UINT16_MAX) {
+		mbuf_freem(m0);
+		mbuf_freem(n0);
+		return NULL;
+	}
 	memcpy(mtod(n0, caddr_t), wh, hdrlen);
 
 	k->k_tsc++;	/* increment the 48-bit PN */
@@ -267,7 +275,7 @@ ieee80211_ccmp_encrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		src = mtod(m, u_int8_t *) + moff;
 		dst = mtod(n, u_int8_t *) + noff;
@@ -372,16 +380,19 @@ ieee80211_ccmp_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	u_int8_t mic0[IEEE80211_CCMP_MICLEN];
 	u_int8_t a[16], b[16], s0[16], s[16];
 	mbuf_t n0, m, n;
-	int hdrlen, left, moff, noff, len;
+	int hdrlen;
+	size_t left, moff, noff, len;
 	u_int16_t ctr;
-	int i, j;
+	size_t i;
+	int j;
     mbuf_t temp;
     unsigned int max_chunks = 1;
 
 	wh = mtod(m0, struct ieee80211_frame *);
     hdrlen = ieee80211_get_hdrlen(wh);
     if (mbuf_pkthdr_len(m0) < hdrlen + IEEE80211_CCMP_HDRLEN +
-        IEEE80211_CCMP_MICLEN) {
+        IEEE80211_CCMP_MICLEN || mbuf_pkthdr_len(m0) -
+        (hdrlen + IEEE80211_CCMP_HDRLEN + IEEE80211_CCMP_MICLEN) > UINT16_MAX) {
         mbuf_freem(m0);
         return NULL;
     }
@@ -464,7 +475,7 @@ ieee80211_ccmp_decrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		src = mtod(m, u_int8_t *) + moff;
 		dst = mtod(n, u_int8_t *) + noff;

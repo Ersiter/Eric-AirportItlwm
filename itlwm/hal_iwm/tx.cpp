@@ -276,7 +276,7 @@ iwm_alloc_tx_ring(iwm_softc *sc, struct iwm_tx_ring *ring, int qid)
     paddr = ring->cmd_dma.paddr;
     for (i = 0; i < IWM_TX_RING_COUNT; i++) {
         struct iwm_tx_data *data = &ring->data[i];
-        size_t mapsize;
+        bus_size_t mapsize;
 
         data->cmd_paddr = paddr;
         data->scratch_paddr = paddr + sizeof(struct iwm_cmd_header)

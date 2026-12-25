@@ -72,6 +72,10 @@ int pci_mapreg_map(const struct pci_attach_args *pa, int reg, pcireg_t type, int
 	if (map == 0)
 		return kIOReturnError;
 	
+	if (sizep && map->getSize() > UINT32_MAX) {
+		map->release();
+		return kIOReturnNoSpace;
+	}
 	*handlep = reinterpret_cast<caddr_t>(map->getVirtualAddress());
 	
 	if (tagp)
@@ -79,7 +83,7 @@ int pci_mapreg_map(const struct pci_attach_args *pa, int reg, pcireg_t type, int
 	if (basep)
 		*basep = map->getVirtualAddress();
 	if (sizep)
-		*sizep = map->getSize();
+		*sizep = static_cast<bus_size_t>(map->getSize());
 	
 	return 0;
 }

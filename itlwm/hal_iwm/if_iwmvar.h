@@ -268,6 +268,9 @@ struct iwm_dma_info {
     void             *vaddr;
     size_t        size;
     IODMACommand *cmd;
+
+    // Both allocators constrain DMA to 36 bits. Register units are at least 16 bytes.
+    uint32_t registerAddress(unsigned shift) const { return uint32_t(paddr >> shift); }
 };
 
 /**

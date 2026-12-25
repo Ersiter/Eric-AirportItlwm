@@ -102,8 +102,8 @@ inline LegacyDataRateTier legacyDataRateTier(unsigned step, unsigned width, bool
 }
 
 // Hard rule: short unicast handshake/control frames bypass the 1.5s Doze gate.
-inline bool shortFrameBypassesDoze(bool shortFrame, uint32_t marginOverrideUs,
-                                   uint32_t shortMarginUs) {
+inline bool shortFrameBypassesDoze(bool shortFrame, uint64_t marginOverrideUs,
+                                   uint64_t shortMarginUs) {
     return shortFrame || (shortMarginUs != 0 && marginOverrideUs == shortMarginUs);
 }
 

@@ -24,7 +24,7 @@ typedef struct {
 
 void SHA1Init(SHA1_CTX * context);
 void SHA1Transform(u_int32_t state[5], const unsigned char buffer[SHA1_BLOCK_LENGTH]);
-void SHA1Update(SHA1_CTX *context, const void *data, unsigned int len);
+void SHA1Update(SHA1_CTX *context, const void *data, size_t len);
 void SHA1Final(unsigned char digest[SHA1_DIGEST_LENGTH], SHA1_CTX *context);
 
 int hmac_sha1_vector(const u8 *key, size_t key_len, size_t num_elem,

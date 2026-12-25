@@ -80,29 +80,37 @@ int iwn_debug = 1;
 #define DELAY IODelay
 #endif
 
+template <typename Stat>
 static bool
-iwn_tx_stat_valid(struct iwn_softc *sc, uint8_t qid, size_t len,
-    size_t stat_size, uint8_t nframes, size_t agg_entry_size,
-    const char *caller)
+iwn_tx_stat_valid(struct iwn_softc *sc, struct iwn_rx_desc *desc,
+    struct iwn_rx_data *data, const Stat *stat, const char *caller)
 {
-    uint32_t ssn;
-    (void)caller;
-
-    if (stat_size > len) {
-        DPRINTFN(1, ("%s: short tx_stat len=%zu\n", caller, len));
+    if (desc->qid >= sc->ntxqs) {
+        DPRINTFN(1, ("%s: invalid qid=%u\n", caller, desc->qid));
         return false;
     }
+
+    // The firmware length includes the RX header except for len itself.
+    constexpr bus_size_t headerLen = sizeof(*desc) - sizeof(desc->len);
+    const bus_size_t reportLen = le32toh(desc->len) & IWN_RX_DESC_LEN_MASK;
+    if (reportLen < headerLen + sizeof(*stat) || reportLen > IWN_RBUF_SIZE - sizeof(desc->len)) {
+        DPRINTFN(1, ("%s: invalid tx_stat report len=%u\n", caller, reportLen));
+        return false;
+    }
+    const bus_size_t payloadLen = reportLen - headerLen;
+    bus_dmamap_sync(sc->sc_dmat, data->map, sizeof(*desc), payloadLen, BUS_DMASYNC_POSTREAD);
+    const uint8_t nframes = stat->nframes;
     if (nframes < 1 || nframes > IWN_AMPDU_MAX) {
         DPRINTFN(1, ("%s: invalid nframes=%u\n", caller, nframes));
         return false;
     }
-    if (qid < sc->first_agg_txq && nframes > 1) {
-        DPRINTFN(1, ("%s: agg tx_stat on non-agg qid=%u\n", caller, qid));
+    if (desc->qid < sc->first_agg_txq && nframes > 1) {
+        DPRINTFN(1, ("%s: agg tx_stat on non-agg qid=%u\n", caller, desc->qid));
         return false;
     }
-    if (qid >= sc->first_agg_txq &&
-        stat_size + sizeof(ssn) + nframes * agg_entry_size > len) {
-        DPRINTFN(1, ("%s: truncated agg tx_stat len=%zu\n", caller, len));
+    if (desc->qid >= sc->first_agg_txq &&
+        offsetof(Stat, stat) + nframes * sizeof(iwn_txagg_status) + sizeof(uint32_t) > payloadLen) {
+        DPRINTFN(1, ("%s: truncated agg tx_stat len=%u\n", caller, payloadLen));
         return false;
     }
     return true;
@@ -1239,15 +1247,14 @@ iwn_read_prom_data(struct iwn_softc *sc, uint32_t addr, void *data, int count)
     return 0;
 }
 
-bool allocDmaMemory2(bus_dma_tag_t tag, struct iwn_dma_info *dma, size_t size, int alignment)
+static bool allocDmaMemory2(bus_dma_tag_t tag, struct iwn_dma_info *dma, bus_size_t size, bus_size_t alignment)
 {
 #ifdef AIRPORT_VTD
-    if (!tag || !dma || size > UINT32_MAX || alignment < 0 ||
-        !tag->allocate(static_cast<uint32_t>(size), alignment, dma->mapping))
+    if (!tag || !dma || !tag->allocate(size, alignment, dma->mapping))
         return false;
     dma->vaddr = dma->mapping.vaddr;
     dma->paddr = dma->mapping.address;
-    dma->size = static_cast<bus_size_t>(size);
+    dma->size = size;
     return true;
 #else
     IOBufferMemoryDescriptor *bmd;
@@ -1262,8 +1269,11 @@ bool allocDmaMemory2(bus_dma_tag_t tag, struct iwn_dma_info *dma, size_t size, i
         return false;
     }
     
-    bmd->prepare();
-    IODMACommand *cmd = IODMACommand::withSpecification(kIODMACommandOutputHost64, 64, 0, IODMACommand::kMapped, 0, alignment);
+    if (bmd->prepare() != kIOReturnSuccess) {
+        bmd->release();
+        return false;
+    }
+    IODMACommand *cmd = IODMACommand::withSpecification(kIODMACommandOutputHost64, 36, 0, IODMACommand::kMapped, 0, alignment);
     
     if (cmd == NULL) {
         XYLogE("%s alloc IODMACommand memory failed.\n", __FUNCTION__);
@@ -1272,14 +1282,14 @@ bool allocDmaMemory2(bus_dma_tag_t tag, struct iwn_dma_info *dma, size_t size, i
         return false;
     }
     
-    cmd->setMemoryDescriptor(bmd);
-
-    if (cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess) {
+    if (cmd->setMemoryDescriptor(bmd) != kIOReturnSuccess ||
+        cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess ||
+        numSegs != 1 || seg.fLength != size || (seg.fIOVMAddr & (alignment - 1)) ||
+        seg.fIOVMAddr > (1ULL << 36) - size) {
+        cmd->clearMemoryDescriptor();
         cmd->release();
-        cmd = NULL;
         bmd->complete();
         bmd->release();
-        bmd = NULL;
         return false;
     }
     dma->paddr = seg.fIOVMAddr;
@@ -1653,7 +1663,7 @@ iwn5000_ict_reset(struct iwn_softc *sc)
     /* Set physical address of ICT table (4KB aligned). */
     DPRINTF(("enabling ICT\n"));
     IWN_WRITE(sc, IWN_DRAM_INT_TBL, IWN_DRAM_INT_TBL_ENABLE |
-        IWN_DRAM_INT_TBL_WRAP_CHECK | sc->ict_dma.paddr >> 12);
+        IWN_DRAM_INT_TBL_WRAP_CHECK | IWN_LOADDR(sc->ict_dma.paddr >> 12));
 
     /* Enable periodic RX interrupt. */
     sc->int_mask |= IWN_INT_RX_PERIODIC;
@@ -3026,25 +3036,10 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
 {
     ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn4965_tx_stat *stat = (struct iwn4965_tx_stat *)(desc + 1);
-    struct iwn_tx_ring *ring;
-    size_t len = (letoh32(desc->len) & IWN_RX_DESC_LEN_MASK);
-    uint16_t status = letoh32(stat->stat.status) & 0xff;
-    uint32_t ssn;
-
-    if (desc->qid > IWN4965_NTXQUEUES) {
-        DPRINTFN(1, ("%s: invalid qid=%u\n", __FUNCTION__, desc->qid));
+    if (!iwn_tx_stat_valid(sc, desc, data, stat, __FUNCTION__))
         return;
-    }
-
-    ring = &sc->txq[desc->qid];
-
-    bus_dmamap_sync(sc->sc_dmat, data->map, sizeof (*desc),
-        len, BUS_DMASYNC_POSTREAD);
-
-    /* Sanity checks. */
-    if (!iwn_tx_stat_valid(sc, desc->qid, len, sizeof(*stat),
-            stat->nframes, sizeof(stat->stat), __FUNCTION__))
-        return;
+    struct iwn_tx_ring *ring = &sc->txq[desc->qid];
+    const uint16_t status = le32toh(stat->stat.status) & 0xff;
 
     if (desc->qid < sc->first_agg_txq) {
         /* XXX 4965 does not report byte count */
@@ -3059,7 +3054,8 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,
                           stat->rflags, txfail, desc->qid, framelen);
     } else {
-        memcpy(&ssn, &stat->stat.status + stat->nframes, sizeof(ssn));
+        uint32_t ssn;
+        memcpy(&ssn, stat->stat.agg_status + stat->nframes, sizeof(ssn));
         ssn = le32toh(ssn) & 0xfff;
         that->iwn_ampdu_tx_done(sc, ring, desc, status, stat->ackfailcnt,
             stat->rate, stat->rflags, stat->nframes, ssn,
@@ -3073,25 +3069,10 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
 {
     ItlIwn *that = static_cast<ItlIwn *>(sc->sc_dev.hal);
     struct iwn5000_tx_stat *stat = (struct iwn5000_tx_stat *)(desc + 1);
-    struct iwn_tx_ring *ring;
-    size_t len = (letoh32(desc->len) & IWN_RX_DESC_LEN_MASK);
-    uint16_t status = letoh32(stat->stat.status) & 0xff;
-    uint32_t ssn;
-
-    if (desc->qid > IWN5000_NTXQUEUES) {
-        DPRINTFN(1, ("%s: invalid qid=%u\n", __FUNCTION__, desc->qid));
+    if (!iwn_tx_stat_valid(sc, desc, data, stat, __FUNCTION__))
         return;
-    }
-
-    ring = &sc->txq[desc->qid];
-
-    bus_dmamap_sync(sc->sc_dmat, data->map, sizeof (*desc),
-        sizeof (*stat), BUS_DMASYNC_POSTREAD);
-
-    /* Sanity checks. */
-    if (!iwn_tx_stat_valid(sc, desc->qid, len, sizeof(*stat),
-            stat->nframes, sizeof(stat->stat), __FUNCTION__))
-        return;
+    struct iwn_tx_ring *ring = &sc->txq[desc->qid];
+    const uint16_t status = le32toh(stat->stat.status) & 0xff;
 
     /* If this was not an aggregated frame, complete it now. */
     if (desc->qid < sc->first_agg_txq) {
@@ -3135,7 +3116,8 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,
                           stat->rflags, txfail, desc->qid, letoh16(stat->len));
     } else {
-        memcpy(&ssn, &stat->stat.status + stat->nframes, sizeof(ssn));
+        uint32_t ssn;
+        memcpy(&ssn, stat->stat.agg_status + stat->nframes, sizeof(ssn));
         ssn = le32toh(ssn) & 0xfff;
         that->iwn_ampdu_tx_done(sc, ring, desc, status, stat->ackfailcnt,
             stat->rate, stat->rflags, stat->nframes, ssn,
@@ -3802,7 +3784,7 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     IOPhysicalSegment segs[IWN_MAX_SCATTER - 1];
     int nsegs = 0;
     uint8_t *ivp, tid, ridx, txant, type, subtype;
-    int i, totlen, hasqos, error, pad;
+    int i, hasqos, error, pad;
 
     wh = mtod(m, struct ieee80211_frame *);
     type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
@@ -3906,26 +3888,28 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     }
 #endif
 
-    //    totlen = m->m_pkthdr.len;
-    totlen = mbuf_pkthdr_len(m);
-
     /* Encrypt the frame if need be. */
     if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
-        /* Retrieve key for TX. */
         k = ieee80211_get_txkey(ic, wh, ni);
         if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
-            /* Do software encryption. */
             if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
                 return ENOBUFS;
-            /* 802.11 header may have moved. */
             wh = mtod(m, struct ieee80211_frame *);
-            //    totlen = m->m_pkthdr.len;
-            totlen = mbuf_pkthdr_len(m);
-
-        } else    /* HW appends CCMP MIC. */
-            totlen += IEEE80211_CCMP_HDRLEN;
+        }
     }
 
+    // The 5000 scheduler reserves four bits for the STA ID and counts the MIC.
+    const bool ccmp = k && k->k_cipher == IEEE80211_CIPHER_CCMP;
+    const bool series5000 = sc->hw_type != IWN_HW_REV_TYPE_4965;
+    const unsigned ivLen = ccmp ? IEEE80211_CCMP_HDRLEN : 0;
+    const unsigned micLen = ccmp && series5000 ? IEEE80211_CCMP_MICLEN : 0;
+    const size_t maxScheduled = (series5000 ? 0xfff : UINT16_MAX) - 8;
+    const size_t frameLen = mbuf_pkthdr_len(m);
+    if (frameLen > maxScheduled - ivLen - micLen) {
+        mbuf_freem(m);
+        return EMSGSIZE;
+    }
+    const uint16_t totlen = uint16_t(frameLen + ivLen);
     data->totlen = totlen;
 
     /* Prepare TX firmware command. */
@@ -4067,7 +4051,7 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     /* Copy 802.11 header in TX command. */
     memcpy((uint8_t *)(tx + 1), wh, hdrlen);
 
-    if (k != NULL && k->k_cipher == IEEE80211_CIPHER_CCMP) {
+    if (ccmp) {
         /* Trim 802.11 header and prepend CCMP IV. */
         mbuf_adj(m, hdrlen - IEEE80211_CCMP_HDRLEN);
         ivp = mtod(m, uint8_t *);
@@ -4085,10 +4069,6 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
         if (qid >= sc->first_agg_txq)
             flags |= IWN_TX_AMPDU_CCMP;
         memcpy(tx->key, k->k_key, k->k_len);
-
-        /* TX scheduler includes CCMP MIC len w/5000 Series. */
-        if (sc->hw_type != IWN_HW_REV_TYPE_4965)
-            totlen += IEEE80211_CCMP_MICLEN;
     } else {
         /* Trim 802.11 header. */
         mbuf_adj(m, hdrlen);
@@ -4137,7 +4117,7 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
 //        BUS_DMASYNC_PREWRITE);
 
     /* Update TX scheduler. */
-    ops->update_sched(sc, ring->qid, ring->cur, tx->id, totlen);
+    ops->update_sched(sc, ring->qid, ring->cur, tx->id, totlen + micLen);
 
     /* Kick TX ring. */
     ring->cur = (ring->cur + 1) % IWN_TX_RING_COUNT;
@@ -6163,7 +6143,7 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
     uint8_t *buf, *frm;
     uint16_t rxchain, dwell_active, dwell_passive;
     uint8_t txant;
-    int buflen, error, is_active;
+    int error, is_active;
 
     buf = (uint8_t *)malloc(IWN_SCAN_MAXSZ, M_DEVBUF, M_NOWAIT | M_ZERO);
     if (buf == NULL) {
@@ -6321,6 +6301,10 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
         if ((c->ic_flags & flags) != flags)
             continue;
 
+        if ((uint8_t *)chan > buf + IWN_SCAN_MAXSZ - sizeof(*chan)) {
+            ::free(buf);
+            return EMSGSIZE;
+        }
         chan->chan = htole16(ieee80211_chan2ieee(ic, c));
         DPRINTFN(2, ("adding channel %d\n", chan->chan));
         chan->flags = 0;
@@ -6361,7 +6345,7 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
         chan++;
     }
 
-    buflen = (uint8_t *)chan - buf;
+    const uint16_t buflen = uint16_t((uint8_t *)chan - buf);
     hdr->len = htole16(buflen);
 
     error = iwn_cmd(sc, IWN_CMD_SCAN, buf, buflen, 1);
@@ -7306,7 +7290,7 @@ iwn4965_post_alive(struct iwn_softc *sc)
         IWN4965_SCHED_CTX_LEN / sizeof (uint32_t));
 
     /* Set physical address of TX scheduler rings (1KB aligned). */
-    iwn_prph_write(sc, IWN4965_SCHED_DRAM_ADDR, sc->sched_dma.paddr >> 10);
+    iwn_prph_write(sc, IWN4965_SCHED_DRAM_ADDR, IWN_LOADDR(sc->sched_dma.paddr >> 10));
 
     IWN_SETBITS(sc, IWN_FH_TX_CHICKEN, IWN_FH_TX_CHICKEN_SCHED_RETRY);
 
@@ -7364,7 +7348,7 @@ iwn5000_post_alive(struct iwn_softc *sc)
         IWN5000_SCHED_CTX_LEN / sizeof (uint32_t));
 
     /* Set physical address of TX scheduler rings (1KB aligned). */
-    iwn_prph_write(sc, IWN5000_SCHED_DRAM_ADDR, sc->sched_dma.paddr >> 10);
+    iwn_prph_write(sc, IWN5000_SCHED_DRAM_ADDR, IWN_LOADDR(sc->sched_dma.paddr >> 10));
 
     /* Disable scheduler chain extension (enabled by default in HW). */
     iwn_prph_write(sc, IWN5000_SCHED_CHAINEXT_EN, 0);
@@ -7506,10 +7490,10 @@ iwn4965_load_firmware(struct iwn_softc *sc)
     /* Tell adapter where to find initialization sections. */
     if ((error = iwn_nic_lock(sc)) != 0)
         return error;
-    iwn_prph_write(sc, IWN_BSM_DRAM_DATA_ADDR, dma->paddr >> 4);
+    iwn_prph_write(sc, IWN_BSM_DRAM_DATA_ADDR, IWN_LOADDR(dma->paddr >> 4));
     iwn_prph_write(sc, IWN_BSM_DRAM_DATA_SIZE, fw->init.datasz);
     iwn_prph_write(sc, IWN_BSM_DRAM_TEXT_ADDR,
-        (dma->paddr + IWN4965_FW_DATA_MAXSZ) >> 4);
+        IWN_LOADDR((dma->paddr + IWN4965_FW_DATA_MAXSZ) >> 4));
     iwn_prph_write(sc, IWN_BSM_DRAM_TEXT_SIZE, fw->init.textsz);
     iwn_nic_unlock(sc);
 
@@ -7546,10 +7530,10 @@ iwn4965_load_firmware(struct iwn_softc *sc)
     /* Tell adapter where to find runtime sections. */
     if ((error = iwn_nic_lock(sc)) != 0)
         return error;
-    iwn_prph_write(sc, IWN_BSM_DRAM_DATA_ADDR, dma->paddr >> 4);
+    iwn_prph_write(sc, IWN_BSM_DRAM_DATA_ADDR, IWN_LOADDR(dma->paddr >> 4));
     iwn_prph_write(sc, IWN_BSM_DRAM_DATA_SIZE, fw->main.datasz);
     iwn_prph_write(sc, IWN_BSM_DRAM_TEXT_ADDR,
-        (dma->paddr + IWN4965_FW_DATA_MAXSZ) >> 4);
+        IWN_LOADDR((dma->paddr + IWN4965_FW_DATA_MAXSZ) >> 4));
     iwn_prph_write(sc, IWN_BSM_DRAM_TEXT_SIZE,
         IWN_FW_UPDATED | fw->main.textsz);
     iwn_nic_unlock(sc);
@@ -8097,9 +8081,9 @@ iwn_hw_init(struct iwn_softc *sc)
     IWN_WRITE(sc, IWN_FH_RX_CONFIG, 0);
     IWN_WRITE(sc, IWN_FH_RX_WPTR, 0);
     /* Set physical address of RX ring (256-byte aligned). */
-    IWN_WRITE(sc, IWN_FH_RX_BASE, sc->rxq.desc_dma.paddr >> 8);
+    IWN_WRITE(sc, IWN_FH_RX_BASE, IWN_LOADDR(sc->rxq.desc_dma.paddr >> 8));
     /* Set physical address of RX status (16-byte aligned). */
-    IWN_WRITE(sc, IWN_FH_STATUS_WPTR, sc->rxq.stat_dma.paddr >> 4);
+    IWN_WRITE(sc, IWN_FH_STATUS_WPTR, IWN_LOADDR(sc->rxq.stat_dma.paddr >> 4));
     /* Enable RX. */
     IWN_WRITE(sc, IWN_FH_RX_CONFIG,
         IWN_FH_RX_CONFIG_ENA           |
@@ -8118,7 +8102,7 @@ iwn_hw_init(struct iwn_softc *sc)
     iwn_prph_write(sc, sc->sched_txfact_addr, 0);
 
     /* Set physical address of "keep warm" page (16-byte aligned). */
-    IWN_WRITE(sc, IWN_FH_KW_ADDR, sc->kw_dma.paddr >> 4);
+    IWN_WRITE(sc, IWN_FH_KW_ADDR, IWN_LOADDR(sc->kw_dma.paddr >> 4));
 
     /* Initialize TX rings. */
     for (qid = 0; qid < sc->ntxqs; qid++) {
@@ -8126,7 +8110,7 @@ iwn_hw_init(struct iwn_softc *sc)
 
         /* Set physical address of TX ring (256-byte aligned). */
         IWN_WRITE(sc, IWN_FH_CBBC_QUEUE(qid),
-            txq->desc_dma.paddr >> 8);
+            IWN_LOADDR(txq->desc_dma.paddr >> 8));
     }
     iwn_nic_unlock(sc);
 

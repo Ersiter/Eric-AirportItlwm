@@ -161,7 +161,6 @@ int	ieee80211_can_use_ampdu(struct ieee80211com *,
 	    struct ieee80211_node *);
 u_int8_t *ieee80211_add_rsn_body(u_int8_t *, struct ieee80211com *,
 	    const struct ieee80211_node *, int);
-mbuf_t ieee80211_getmgmt(int, int, u_int);
 mbuf_t ieee80211_get_probe_req(struct ieee80211com *,
 	    struct ieee80211_node *);
 #ifndef IEEE80211_STA_ONLY
@@ -1825,15 +1824,14 @@ ieee80211_add_tie(u_int8_t *frm, u_int8_t type, u_int32_t value)
 #endif
 
 mbuf_t
-ieee80211_getmgmt(int flags, int type, u_int pktlen)
+ieee80211_getmgmt(int flags, int type, size_t pktlen)
 {
 	mbuf_t m;
 
 	/* reserve space for 802.11 header */
+	if (pktlen > MCLBYTES - sizeof(struct ieee80211_frame))
+		return NULL;
 	pktlen += sizeof(struct ieee80211_frame);
-
-	if (pktlen > MCLBYTES)
-		panic("management frame too large: %u", pktlen);
     mbuf_gethdr(flags, type, &m);
 	if (m == NULL)
 		return NULL;

@@ -145,7 +145,7 @@ ieee80211_tkip_mic(mbuf_t m0, int off, const u_int8_t *key,
 	MICHAEL_CTX ctx;	/* small enough */
 	mbuf_t m;
 	caddr_t pos;
-	int len;
+	size_t len;
 
 	/* assumes 802.11 header is contiguous */
 	wh = mtod(m0, struct ieee80211_frame *);
@@ -212,7 +212,8 @@ ieee80211_tkip_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	u_int8_t *ivp, *mic, *icvp;
 	mbuf_t n0, m, n;
 	u_int32_t crc;
-	int left, moff, noff, len, hdrlen;
+	int hdrlen;
+	size_t left, moff, noff, len;
     mbuf_t temp;
     unsigned int max_chunks = 1;
     struct _ifnet *ifp = &ic->ic_ac.ac_if;
@@ -239,8 +240,18 @@ ieee80211_tkip_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	/* copy 802.11 header */
 	wh = mtod(m0, struct ieee80211_frame *);
 	hdrlen = ieee80211_get_hdrlen(wh);
+	if (mbuf_len(m0) < hdrlen) {
+		mbuf_freem(m0);
+		mbuf_freem(n0);
+		return NULL;
+	}
 	memcpy(mtod(n0, caddr_t), wh, hdrlen);
 
+	if (k->k_tsc >= 0xffffffffffffULL) {
+		mbuf_freem(m0);
+		mbuf_freem(n0);
+		return NULL;
+	}
 	k->k_tsc++;	/* increment the 48-bit TSC */
 
 	/* construct TKIP header */
@@ -257,7 +268,7 @@ ieee80211_tkip_encrypt(struct ieee80211com *ic, mbuf_t m0,
 
 	/* compute WEP seed */
 	if (!ctx->txttak_ok || (k->k_tsc & 0xffff) == 0) {
-		Phase1(ctx->txttak, k->k_key, wh->i_addr2, k->k_tsc >> 16);
+		Phase1(ctx->txttak, k->k_key, wh->i_addr2, (u32b)(k->k_tsc >> 16));
 		ctx->txttak_ok = 1;
 	}
 	Phase2((u_int8_t *)wepseed, k->k_key, ctx->txttak, k->k_tsc & 0xffff);
@@ -295,7 +306,7 @@ ieee80211_tkip_encrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		crc = ether_crc32_le_update(crc, mtod(m, const u_int8_t *) + moff, len);
 		rc4_crypt(&ctx->rc4, mtod(m, u_char*) + moff,
@@ -393,7 +404,8 @@ ieee80211_tkip_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	u_int32_t crc, crc0;
 	u_int8_t *mic0;
 	mbuf_t n0, m, n;
-	int hdrlen, left, moff, noff, len;
+	int hdrlen;
+	size_t left, moff, noff, len;
     mbuf_t temp;
     unsigned int max_chunks = 1;
     struct _ifnet *ifp = &ic->ic_ac.ac_if;
@@ -446,7 +458,7 @@ ieee80211_tkip_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	/* compute WEP seed */
 	if (!ctx->rxttak_ok || (tsc >> 16) != (*prsc >> 16)) {
 		ctx->rxttak_ok = 0;	/* invalidate cached TTAK (if any) */
-		Phase1(ctx->rxttak, k->k_key, wh->i_addr2, tsc >> 16);
+		Phase1(ctx->rxttak, k->k_key, wh->i_addr2, (u32b)(tsc >> 16));
 	}
 	Phase2((u_int8_t *)wepseed, k->k_key, ctx->rxttak, tsc & 0xffff);
 	rc4_keysetup(&ctx->rc4, (u_int8_t *)wepseed, 16);
@@ -483,7 +495,7 @@ ieee80211_tkip_decrypt(struct ieee80211com *ic, mbuf_t m0,
                 mbuf_setlen(n, left);
 			noff = 0;
 		}
-		len = min(mbuf_len(m) - moff, mbuf_len(n) - noff);
+		len = min(left, min(mbuf_len(m) - moff, mbuf_len(n) - noff));
 
 		rc4_crypt(&ctx->rc4, mtod(m, u_char*) + moff,
 		    mtod(n, u_char*) + noff, len);

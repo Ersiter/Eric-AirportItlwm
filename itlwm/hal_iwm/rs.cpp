@@ -1468,7 +1468,7 @@ static void rs_stay_in_table(struct iwl_lq_sta *lq_sta, bool force_search)
             lq_sta->total_success = 0;
             lq_sta->flush_timer = 0;
             /* mark the current column as visited */
-            lq_sta->visited_columns = BIT(tbl->column);
+            lq_sta->visited_columns = 1U << tbl->column;
         /*
          * Else if we've used this modulation mode enough repetitions
          * (regardless of elapsed time or success/failure), reset

@@ -37,7 +37,7 @@ typedef struct aes_ctx {
 	unsigned num_rounds;
 } AES_CTX;
 
-int	AES_Setkey(AES_CTX *, const uint8_t *, int);
+int	AES_Setkey(AES_CTX *, const uint8_t *, size_t);
 void	AES_Encrypt(AES_CTX *, const uint8_t *, uint8_t *);
 void	AES_Decrypt(AES_CTX *, const uint8_t *, uint8_t *);
 void	AES_Encrypt_ECB(AES_CTX *, const uint8_t *, uint8_t *, size_t);

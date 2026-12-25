@@ -330,7 +330,7 @@ static const uint32_t P256_B[] = {
 static void
 add_f256(uint32_t *d, const uint32_t *a, const uint32_t *b)
 {
-	uint32_t w, cc;
+	uint32_t w = 0, cc;
 	int i;
 
 	cc = 0;

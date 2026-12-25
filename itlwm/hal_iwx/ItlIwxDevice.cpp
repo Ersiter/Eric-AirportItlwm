@@ -1696,6 +1696,15 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         goto fail0;
     }
 
+#ifndef AIRPORT_VTD
+    // The ICT register shares its page number with control bits starting at bit 27.
+    if ((sc->ict_dma.paddr & (IWX_ICT_SIZE - 1)) ||
+        (sc->ict_dma.paddr >> IWX_ICT_PADDR_SHIFT) >= IWX_CSR_DRAM_INIT_TBL_WRAP_CHECK) {
+        XYLog("%s: invalid ICT mapping\n", DEVNAME(sc));
+        goto fail3;
+    }
+#endif
+
     // Only the command ring is consumed by the boot context.
     for (auto &ring : sc->txq)
         ring.qid = IWX_INVALID_QUEUE;

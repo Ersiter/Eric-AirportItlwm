@@ -45,9 +45,9 @@ rc4_keysetup(struct rc4_ctx *ctx, u_char *key, u_int32_t klen)
 
 void
 rc4_crypt(struct rc4_ctx *ctx, u_char *src, u_char *dst,
-    u_int32_t len)
+    size_t len)
 {
-	u_int32_t i;
+	size_t i;
 
 	for (i = 0; i < len; i++) {
 		ctx->x = (ctx->x + 1) & (RC4STATE - 1);

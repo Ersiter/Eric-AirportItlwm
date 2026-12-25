@@ -49,16 +49,16 @@ void	 HMAC_MD5_Update(HMAC_MD5_CTX *, const u_int8_t *, u_int)
 void	 HMAC_MD5_Final(u_int8_t [MD5_DIGEST_LENGTH], HMAC_MD5_CTX *)
 		__attribute__((__bounded__(__minbytes__,1,MD5_DIGEST_LENGTH)));
 
-void	 HMAC_SHA1_Init(HMAC_SHA1_CTX *, const u_int8_t *, u_int)
+void	 HMAC_SHA1_Init(HMAC_SHA1_CTX *, const u_int8_t *, size_t)
 		__attribute__((__bounded__(__string__,2,3)));
-void	 HMAC_SHA1_Update(HMAC_SHA1_CTX *, const u_int8_t *, u_int)
+void	 HMAC_SHA1_Update(HMAC_SHA1_CTX *, const u_int8_t *, size_t)
 		__attribute__((__bounded__(__string__,2,3)));
 void	 HMAC_SHA1_Final(u_int8_t [SHA1_DIGEST_LENGTH], HMAC_SHA1_CTX *)
 		__attribute__((__bounded__(__minbytes__,1,SHA1_DIGEST_LENGTH)));
 
-void	 HMAC_SHA256_Init(HMAC_SHA256_CTX *, const u_int8_t *, u_int)
+void	 HMAC_SHA256_Init(HMAC_SHA256_CTX *, const u_int8_t *, size_t)
 		__attribute__((__bounded__(__string__,2,3)));
-void	 HMAC_SHA256_Update(HMAC_SHA256_CTX *, const u_int8_t *, u_int)
+void	 HMAC_SHA256_Update(HMAC_SHA256_CTX *, const u_int8_t *, size_t)
 		__attribute__((__bounded__(__string__,2,3)));
 void	 HMAC_SHA256_Final(u_int8_t [SHA256_DIGEST_LENGTH], HMAC_SHA256_CTX *)
 		__attribute__((__bounded__(__minbytes__,1,SHA256_DIGEST_LENGTH)));

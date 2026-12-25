@@ -60,9 +60,9 @@ michael_init(MICHAEL_CTX *ctx)
 }
 
 void
-michael_update(MICHAEL_CTX *ctx, const u_int8_t *data, u_int len)
+michael_update(MICHAEL_CTX *ctx, const u_int8_t *data, size_t len)
 {
-	int i;
+	size_t i;
 
 	for (i = 0; i < len; i++) {
 		ctx->michael_state |= data[i] << (ctx->michael_count << 3);

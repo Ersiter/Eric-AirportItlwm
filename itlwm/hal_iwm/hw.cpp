@@ -239,7 +239,7 @@ iwm_ict_reset(struct iwm_softc *sc)
               IWM_CSR_DRAM_INT_TBL_ENABLE
               | IWM_CSR_DRAM_INIT_TBL_WRAP_CHECK
               | IWM_CSR_DRAM_INIT_TBL_WRITE_POINTER
-              | sc->ict_dma.paddr >> IWM_ICT_PADDR_SHIFT);
+              | sc->ict_dma.registerAddress(IWM_ICT_PADDR_SHIFT));
     
     /* Switch to ICT interrupt mode in driver. */
     sc->sc_flags |= IWM_FLAG_USE_ICT;
@@ -881,11 +881,11 @@ iwm_nic_rx_legacy_init(struct iwm_softc *sc)
     
     /* Set physical address of RX ring (256-byte aligned). */
     IWM_WRITE(sc,
-              IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG, sc->rxq.free_desc_dma.paddr >> 8);
+              IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG, sc->rxq.free_desc_dma.registerAddress(8));
     
     /* Set physical address of RX status (16-byte aligned). */
     IWM_WRITE(sc,
-              IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG, sc->rxq.stat_dma.paddr >> 4);
+              IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG, sc->rxq.stat_dma.registerAddress(4));
     
     /* Enable RX. */
     IWM_WRITE(sc, IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG,
@@ -925,14 +925,14 @@ iwm_nic_tx_init(struct iwm_softc *sc)
     iwm_write_prph(sc, IWM_SCD_TXFACT, 0);
     
     /* Set physical address of "keep warm" page (16-byte aligned). */
-    IWM_WRITE(sc, IWM_FH_KW_MEM_ADDR_REG, sc->kw_dma.paddr >> 4);
+    IWM_WRITE(sc, IWM_FH_KW_MEM_ADDR_REG, sc->kw_dma.registerAddress(4));
     
     for (qid = 0; qid < nitems(sc->txq); qid++) {
         struct iwm_tx_ring *txq = &sc->txq[qid];
         
         /* Set physical address of TX ring (256-byte aligned). */
         IWM_WRITE(sc, IWM_FH_MEM_CBBC_QUEUE(qid),
-                  txq->desc_dma.paddr >> 8);
+                  txq->desc_dma.registerAddress(8));
     }
     
     iwm_set_bits_prph(sc, IWM_SCD_GP_CTRL,

@@ -161,7 +161,7 @@ iwm_firmware_store_section(struct iwm_softc *sc, enum iwm_ucode_type type,
     
     if (type >= IWM_UCODE_TYPE_MAX)
         return EINVAL;
-    if (dlen < sizeof(uint32_t))
+    if (dlen < sizeof(uint32_t) || dlen - sizeof(uint32_t) > UINT32_MAX)
         return EINVAL;
     
     fws = (struct iwm_fw_sects*)&sc->sc_fw.fw_sects[type];
@@ -175,7 +175,7 @@ iwm_firmware_store_section(struct iwm_softc *sc, enum iwm_ucode_type type,
     
     /* rest is data */
     fwone->fws_data = data + sizeof(uint32_t);
-    fwone->fws_len = dlen - sizeof(uint32_t);
+    fwone->fws_len = uint32_t(dlen - sizeof(uint32_t));
     
     fws->fw_count++;
     fws->fw_totlen += fwone->fws_len;
@@ -448,7 +448,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                     goto parse_out;
                 }
                 memcpy(&sc->cmd_versions[0], tlv_data, tlv_len);
-                sc->n_cmd_versions = tlv_len / sizeof(struct iwm_fw_cmd_version);
+                sc->n_cmd_versions = int(tlv_len / sizeof(struct iwm_fw_cmd_version));
                 break;
             case IWM_UCODE_TLV_SDIO_ADMA_ADDR:
             case IWM_UCODE_TLV_FW_GSCAN_CAPA:
@@ -636,7 +636,7 @@ iwm_post_alive(struct iwm_softc *sc)
         return EBUSY;
     
     /* Set physical address of TX scheduler rings (1KB aligned). */
-    iwm_write_prph(sc, IWM_SCD_DRAM_BASE_ADDR, sc->sched_dma.paddr >> 10);
+    iwm_write_prph(sc, IWM_SCD_DRAM_BASE_ADDR, sc->sched_dma.registerAddress(10));
     
     iwm_write_prph(sc, IWM_SCD_CHAINEXT_EN, 0);
     

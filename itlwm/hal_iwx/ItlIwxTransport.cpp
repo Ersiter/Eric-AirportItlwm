@@ -218,15 +218,14 @@ iwx_clear_bits_prph(struct iwx_softc *sc, uint32_t reg, uint32_t bits)
     iwx_set_bits_mask_prph(sc, reg, 0, ~bits);
 }
 
-bool allocDmaMemory2(bus_dma_tag_t tag, struct iwx_dma_info *dma, size_t size, int alignment)
+static bool allocDmaMemory2(bus_dma_tag_t tag, struct iwx_dma_info *dma, bus_size_t size, bus_size_t alignment)
 {
 #ifdef AIRPORT_VTD
-    if (!tag || !dma || size > UINT32_MAX || alignment < 0 ||
-        !tag->allocate(static_cast<uint32_t>(size), alignment, dma->mapping))
+    if (!tag || !dma || !tag->allocate(size, alignment, dma->mapping))
         return false;
     dma->vaddr = dma->mapping.vaddr;
     dma->paddr = dma->mapping.address;
-    dma->size = static_cast<bus_size_t>(size);
+    dma->size = size;
     return true;
 #else
     IOBufferMemoryDescriptor *bmd;
@@ -257,7 +256,9 @@ bool allocDmaMemory2(bus_dma_tag_t tag, struct iwx_dma_info *dma, size_t size, i
     }
 
     if (cmd->setMemoryDescriptor(bmd) != kIOReturnSuccess
-        || cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess) {
+        || cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess
+        || numSegs != 1 || seg.fLength != size) {
+        cmd->clearMemoryDescriptor();
         cmd->release();
         cmd = NULL;
         bmd->complete();

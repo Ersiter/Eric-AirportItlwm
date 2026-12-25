@@ -1767,6 +1767,9 @@ iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
 }
 
 #define TB0_SIZE 20
+#define IWM_TX_CRC_SIZE 4
+#define IWM_TX_DELIMITER_SIZE 4
+
 int ItlIwm::
 iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
        struct ieee80211com *selectedIC, uint8_t rocChan)
@@ -1788,7 +1791,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     IOPhysicalSegment segs[IWM_NUM_OF_TBS - 2];
     int nsegs = 0;
     uint8_t tid, type, subtype;
-    int i, totlen, hasqos;
+    int i, hasqos;
     int rtsthres = ic->ic_rtsthreshold;
     int qid;
     const int awdl = ic == &sc->sc_ic && in->in_sta_id == IWM_AWDL_STA_ID;
@@ -1950,8 +1953,6 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
                      m, BPF_DIRECTION_OUT);
     }
 #endif
-    totlen = mbuf_pkthdr_len(m);
-    
     if (awdl && type == IEEE80211_FC0_TYPE_DATA) {
         int crypto_err = ic->ic_awdl_crypto ?
             ic->ic_awdl_crypto(ic, &m, 1) : ENOTSUP;
@@ -1961,7 +1962,6 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
             return crypto_err;
         }
         wh = mtod(m, struct ieee80211_frame *);
-        totlen = mbuf_pkthdr_len(m);
     } else if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
         k = ieee80211_get_txkey(ic, wh, ni);
         if ((!sap && (k->k_flags & IEEE80211_KEY_GROUP)) ||
@@ -1972,14 +1972,19 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
                 return ENOBUFS;
             /* 802.11 header may have moved. */
             wh = mtod(m, struct ieee80211_frame *);
-            totlen = mbuf_pkthdr_len(m);
             k = NULL; /* skip hardware crypto below */
-        } else {
-            /* HW appends CCMP/GCMP MIC. */
-            totlen += IEEE80211_CCMP_HDRLEN;
         }
     }
-    
+    const size_t packetLength = mbuf_pkthdr_len(m);
+    const unsigned ivLength = k ? IEEE80211_CCMP_HDRLEN : 0;
+    // The scheduler stores the frame and overhead in 12 bits, in units of four bytes.
+    const unsigned micLength = k && k->k_cipher == IEEE80211_CIPHER_CCMP ? IEEE80211_CCMP_MICLEN : 0;
+    if (packetLength > 0xfff * 4 - IWM_TX_CRC_SIZE - IWM_TX_DELIMITER_SIZE - ivLength - micLength) {
+        mbuf_freem(m);
+        return EMSGSIZE;
+    }
+    const uint16_t totlen = uint16_t(packetLength + ivLength);
+
     flags = 0;
     if (!IEEE80211_IS_MULTICAST(wh->i_addr1))
         flags |= IWM_TX_CMD_FLG_ACK;
@@ -2158,9 +2163,6 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
 #endif
     return 0;
 }
-
-#define IWM_TX_CRC_SIZE 4
-#define IWM_TX_DELIMITER_SIZE 4
 
 void ItlIwm::
 iwm_update_sched(struct iwm_softc *sc, int qid, int cur, uint8_t sta_id, uint16_t len)
@@ -5761,7 +5763,7 @@ iwm_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
                 }
             } else {
                 if (ifp->if_flags & IFF_RUNNING) {
-                    IWM_DIAG(sc, "ioctl-stop", 0, cmd);
+                    IWM_DIAG(sc, "ioctl-stop", 0, uint32_t(cmd));
                     that->iwm_stop(ifp);
                 }
             }
@@ -5775,7 +5777,7 @@ iwm_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
         err = 0;
         if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
             (IFF_UP | IFF_RUNNING)) {
-            IWM_DIAG(sc, "ioctl-reset", 0, cmd);
+            IWM_DIAG(sc, "ioctl-reset", 0, uint32_t(cmd));
             that->iwm_stop(ifp);
             err = that->iwm_init(ifp);
         }

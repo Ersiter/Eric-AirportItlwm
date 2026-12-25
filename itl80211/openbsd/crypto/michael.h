@@ -32,7 +32,7 @@ typedef struct michael_context {
 
 //__BEGIN_DECLS
 void	 michael_init(MICHAEL_CTX *);
-void	 michael_update(MICHAEL_CTX *, const u_int8_t *, u_int)
+void	 michael_update(MICHAEL_CTX *, const u_int8_t *, size_t)
 	    __attribute__((__bounded__(__buffer__, 2, 3)));
 void	 michael_final(u_int8_t [MICHAEL_DIGEST_LENGTH], MICHAEL_CTX *)
 	    __attribute__((__bounded__(__minbytes__, 1,

@@ -54,12 +54,12 @@ AES_CMAC_SetKey(AES_CMAC_CTX *ctx, const u_int8_t key[AES_CMAC_KEY_LENGTH])
 }
 
 void
-AES_CMAC_Update(AES_CMAC_CTX *ctx, const u_int8_t *data, u_int len)
+AES_CMAC_Update(AES_CMAC_CTX *ctx, const u_int8_t *data, size_t len)
 {
 	u_int mlen;
 
 	if (ctx->M_n > 0) {
-		mlen = MIN(16 - ctx->M_n, len);
+		mlen = (u_int)MIN(16 - ctx->M_n, len);
 		memcpy(ctx->M_last + ctx->M_n, data, mlen);
 		ctx->M_n += mlen;
 		if (ctx->M_n < 16 || len == mlen)
@@ -77,7 +77,7 @@ AES_CMAC_Update(AES_CMAC_CTX *ctx, const u_int8_t *data, u_int len)
 	}
 	/* potential last block, save it */
 	memcpy(ctx->M_last, data, len);
-	ctx->M_n = len;
+	ctx->M_n = (u_int)len;
 }
 
 void

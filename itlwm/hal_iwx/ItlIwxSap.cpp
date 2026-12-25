@@ -1346,6 +1346,11 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
     }
     commandFlags |= txFlags;
     const size_t totalLength = mbuf_pkthdr_len(m);
+    if (!iwx_tx_length_fits(sc, totalLength)) {
+        mbuf_freem(m);
+        ieee80211_release_node(ic, ni);
+        return EMSGSIZE;
+    }
     const uint32_t headerLength = ieee80211_get_hdrlen(wh);
     const uint16_t offload = itlTxOffloadHeader(headerLength, false);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {

@@ -291,15 +291,14 @@ iwm_clear_bits_prph(struct iwm_softc *sc, uint32_t reg, uint32_t bits)
     iwm_set_bits_mask_prph(sc, reg, 0, ~bits);
 }
 
-bool allocDmaMemory2(bus_dma_tag_t tag, struct iwm_dma_info *dma, size_t size, int alignment)
+static bool allocDmaMemory2(bus_dma_tag_t tag, struct iwm_dma_info *dma, bus_size_t size, bus_size_t alignment)
 {
 #ifdef AIRPORT_VTD
-    if (!tag || !dma || size > UINT32_MAX || alignment < 0 ||
-        !tag->allocate(static_cast<uint32_t>(size), alignment, dma->mapping))
+    if (!tag || !dma || !tag->allocate(size, alignment, dma->mapping))
         return false;
     dma->vaddr = dma->mapping.vaddr;
     dma->paddr = dma->mapping.address;
-    dma->size = static_cast<bus_size_t>(size);
+    dma->size = size;
     return true;
 #else
     IOBufferMemoryDescriptor *bmd;
@@ -314,8 +313,11 @@ bool allocDmaMemory2(bus_dma_tag_t tag, struct iwm_dma_info *dma, size_t size, i
         return false;
     }
     
-    bmd->prepare();
-    IODMACommand *cmd = IODMACommand::withSpecification(kIODMACommandOutputHost64, 64, 0, IODMACommand::kMapped, 0, alignment);
+    if (bmd->prepare() != kIOReturnSuccess) {
+        bmd->release();
+        return false;
+    }
+    IODMACommand *cmd = IODMACommand::withSpecification(kIODMACommandOutputHost64, 36, 0, IODMACommand::kMapped, 0, alignment);
     
     if (cmd == NULL) {
         XYLogF("%s alloc IODMACommand memory failed.\n", __FUNCTION__);
@@ -324,9 +326,11 @@ bool allocDmaMemory2(bus_dma_tag_t tag, struct iwm_dma_info *dma, size_t size, i
         return false;
     }
     
-    cmd->setMemoryDescriptor(bmd);
-
-    if (cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess) {
+    if (cmd->setMemoryDescriptor(bmd) != kIOReturnSuccess ||
+        cmd->gen64IOVMSegments(&ofs, &seg, &numSegs) != kIOReturnSuccess ||
+        numSegs != 1 || seg.fLength != size || (seg.fIOVMAddr & (alignment - 1)) ||
+        seg.fIOVMAddr > (1ULL << 36) - size) {
+        cmd->clearMemoryDescriptor();
         cmd->release();
         cmd = NULL;
         bmd->complete();

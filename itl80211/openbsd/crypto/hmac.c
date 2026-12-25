@@ -84,7 +84,7 @@ HMAC_MD5_Final(u_int8_t digest[MD5_DIGEST_LENGTH], HMAC_MD5_CTX *ctx)
 }
 
 void
-HMAC_SHA1_Init(HMAC_SHA1_CTX *ctx, const u_int8_t *key, u_int key_len)
+HMAC_SHA1_Init(HMAC_SHA1_CTX *ctx, const u_int8_t *key, size_t key_len)
 {
 	u_int8_t k_ipad[SHA1_BLOCK_LENGTH];
 	int i;
@@ -96,7 +96,7 @@ HMAC_SHA1_Init(HMAC_SHA1_CTX *ctx, const u_int8_t *key, u_int key_len)
 		ctx->key_len = SHA1_DIGEST_LENGTH;
 	} else {
 		bcopy(key, ctx->key, key_len);
-		ctx->key_len = key_len;
+		ctx->key_len = (u_int)key_len;
 	}
 
 	bzero(k_ipad, SHA1_BLOCK_LENGTH);
@@ -111,7 +111,7 @@ HMAC_SHA1_Init(HMAC_SHA1_CTX *ctx, const u_int8_t *key, u_int key_len)
 }
 
 void
-HMAC_SHA1_Update(HMAC_SHA1_CTX *ctx, const u_int8_t *data, u_int len)
+HMAC_SHA1_Update(HMAC_SHA1_CTX *ctx, const u_int8_t *data, size_t len)
 {
 	SHA1Update(&ctx->ctx, data, len);
 }
@@ -138,7 +138,7 @@ HMAC_SHA1_Final(u_int8_t digest[SHA1_DIGEST_LENGTH], HMAC_SHA1_CTX *ctx)
 }
 
 void
-HMAC_SHA256_Init(HMAC_SHA256_CTX *ctx, const u_int8_t *key, u_int key_len)
+HMAC_SHA256_Init(HMAC_SHA256_CTX *ctx, const u_int8_t *key, size_t key_len)
 {
 	u_int8_t k_ipad[SHA256_BLOCK_LENGTH];
 	int i;
@@ -150,7 +150,7 @@ HMAC_SHA256_Init(HMAC_SHA256_CTX *ctx, const u_int8_t *key, u_int key_len)
 		ctx->key_len = SHA256_DIGEST_LENGTH;
 	} else {
 		bcopy(key, ctx->key, key_len);
-		ctx->key_len = key_len;
+		ctx->key_len = (u_int)key_len;
 	}
 
 	bzero(k_ipad, SHA256_BLOCK_LENGTH);
@@ -165,7 +165,7 @@ HMAC_SHA256_Init(HMAC_SHA256_CTX *ctx, const u_int8_t *key, u_int key_len)
 }
 
 void
-HMAC_SHA256_Update(HMAC_SHA256_CTX *ctx, const u_int8_t *data, u_int len)
+HMAC_SHA256_Update(HMAC_SHA256_CTX *ctx, const u_int8_t *data, size_t len)
 {
 	SHA256Update(&ctx->ctx, data, len);
 }

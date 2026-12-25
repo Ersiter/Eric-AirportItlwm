@@ -337,7 +337,7 @@ ieee80211_chan2ieee(struct ieee80211com *ic, const struct ieee80211_channel *c)
 {
     struct _ifnet *ifp = &ic->ic_if;
     if (ic->ic_channels <= c && c <= &ic->ic_channels[IEEE80211_CHAN_MAX])
-        return c - ic->ic_channels;
+        return (u_int)(c - ic->ic_channels);
     else if (c == IEEE80211_CHAN_ANYC)
         return IEEE80211_CHAN_ANY;
     

@@ -65,7 +65,7 @@ u_int8_t	*ieee80211_add_pmkid_kde(u_int8_t *, const u_int8_t *);
 u_int8_t	*ieee80211_add_igtk_kde(u_int8_t *,
                                     const struct ieee80211_key *);
 #endif
-mbuf_t 	ieee80211_get_eapol_key(int, int, u_int);
+mbuf_t 	ieee80211_get_eapol_key(int, int, size_t);
 
 /*
  * Send an EAPOL-Key frame to node `ni'.  If MIC or encryption is required,
@@ -80,7 +80,8 @@ ieee80211_send_eapol_key(struct ieee80211com *ic, mbuf_t m,
     struct ether_header *eh;
     struct ieee80211_eapol_key *key;
     u_int16_t info;
-    int len, error = 0;
+    size_t len;
+    int error = 0;
     
     mbuf_prepend(&m, sizeof(struct ether_header), MBUF_DONTWAIT);
     if (m == NULL)
@@ -256,17 +257,16 @@ ieee80211_add_igtk_kde(u_int8_t *frm, const struct ieee80211_key *k)
 #endif	/* IEEE80211_STA_ONLY */
 
 mbuf_t
-ieee80211_get_eapol_key(int flags, int type, u_int pktlen)
+ieee80211_get_eapol_key(int flags, int type, size_t pktlen)
 {
     mbuf_t m;
     
     /* reserve space for 802.11 encapsulation and EAPOL-Key header */
-    pktlen += sizeof(struct ieee80211_frame) + LLC_SNAPFRAMELEN +
-    sizeof(struct ieee80211_eapol_key) +
-    (EAPOL_KEY_MIC_MAX_LEN - EAPOL_KEY_MIC_LEN);
-    
-    if (pktlen > MCLBYTES)
-        panic("EAPOL-Key frame too large: %u", pktlen);
+    const size_t overhead = sizeof(struct ieee80211_frame) + LLC_SNAPFRAMELEN +
+        sizeof(struct ieee80211_eapol_key) + (EAPOL_KEY_MIC_MAX_LEN - EAPOL_KEY_MIC_LEN);
+    if (pktlen > MCLBYTES - overhead)
+        return NULL;
+    pktlen += overhead;
     mbuf_gethdr(flags, type, &m);
     if (m == NULL)
         return NULL;

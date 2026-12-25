@@ -198,7 +198,7 @@ ieee80211_mira_get_rateset(int mcs, int sgi, bool is_40mhz)
 
 /* Constants related to timeouts for time-driven rate probing. */
 #define IEEE80211_MIRA_PROBE_TIMEOUT_MIN    2        /* in msec */
-#define IEEE80211_MIRA_PROBE_INTVAL_MAX        (1 << 10)    /* 2^10 */
+#define IEEE80211_MIRA_PROBE_SHIFT_MAX        10
 
 void
 ieee80211_mira_probe_timeout_up(void *arg)
@@ -916,19 +916,11 @@ ieee80211_mira_best_rate(struct ieee80211_mira_node *mn,
 void
 ieee80211_mira_update_probe_interval(struct ieee80211_mira_goodput_stats *g)
 {
-    uint64_t lt;
-    int intval;
-    
-    lt = g->loss / IEEE80211_MIRA_LOSS_THRESHOLD;
-    if (lt < MIRA_FP_1)
-        lt = MIRA_FP_1;
-    lt >>= MIRA_FP_SHIFT; /* round to integer */
-    
-    intval = (1 << g->nprobes); /* 2^nprobes */
-    if (intval > IEEE80211_MIRA_PROBE_INTVAL_MAX)
-        intval = IEEE80211_MIRA_PROBE_INTVAL_MAX;
-    
-    g->probe_interval = IEEE80211_MIRA_PROBE_TIMEOUT_MIN * intval * lt;
+    /* Loss is a fixed-point percentage. The multiplier ranges from 1 to 10. */
+    const int loss = (int)(g->loss >> MIRA_FP_SHIFT);
+    const int multiplier = MAX(1, loss / IEEE80211_MIRA_LOSS_THRESHOLD);
+    const int interval = 1 << MIN(g->nprobes, IEEE80211_MIRA_PROBE_SHIFT_MAX);
+    g->probe_interval = IEEE80211_MIRA_PROBE_TIMEOUT_MIN * interval * multiplier;
 }
 
 void
@@ -1132,7 +1124,7 @@ ieee80211_mira_set_rts_threshold(struct ieee80211_mira_node *mn,
 
 int
 ieee80211_mira_get_rts_threshold(struct ieee80211_mira_node *mn,
-                                 struct ieee80211com *ic, struct ieee80211_node *ni, size_t framelen)
+                                 struct ieee80211com *ic, struct ieee80211_node *ni, uint32_t framelen)
 {
     int rtsrate = ieee80211_min_basic_rate(ic);
     uint64_t txtime, rtsoverhead;

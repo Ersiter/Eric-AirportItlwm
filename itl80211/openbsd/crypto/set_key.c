@@ -180,8 +180,8 @@ des_set_key(des_cblock (*key), des_key_schedule schedule)
 	PERM_OP (d, c, t, 1, 0x55555555L);
 	PERM_OP (c, d, t, 8, 0x00ff00ffL);
 	PERM_OP (d, c, t, 1, 0x55555555L);
-	d = (((d & 0x000000ffL) << 16L) | (d & 0x0000ff00L) |
-	     ((d & 0x00ff0000L) >> 16L) | ((c & 0xf0000000L) >> 4L));
+	d = (((d & 0x000000ffU) << 16L) | (d & 0x0000ff00U) |
+	     ((d & 0x00ff0000U) >> 16L) | ((c & 0xf0000000U) >> 4L));
 	c &= 0x0fffffffL;
 
 	for (i = 0; i < ITERATIONS; i++) {

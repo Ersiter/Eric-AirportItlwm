@@ -74,7 +74,8 @@ bsearch(const void *key, const void *base0, size_t nmemb, size_t size,
     int (*compar)(const void *, const void *))
 {
 	const char *base = (const char *)base0;
-	int lim, cmp;
+	size_t lim;
+	int cmp;
 	const void *p;
 
 	for (lim = nmemb; lim != 0; lim >>= 1) {

@@ -176,8 +176,9 @@ inputPacket(mbuf_t packet, UInt32 length, IOOptionBits options, void *param)
     if (directInput)
         param = packet;
     const auto *ethernet = static_cast<const ether_header_t *>(mbuf_data(packet));
-    if (!(ethernet->ether_dhost[0] & 1))
-        airportRecordInputPacket(interface, 1, length ? length : mbuf_pkthdr_len(packet));
+    const size_t packetLength = length ? length : mbuf_pkthdr_len(packet);
+    if (!(ethernet->ether_dhost[0] & 1) && packetLength <= INT_MAX)
+        airportRecordInputPacket(interface, 1, int(packetLength));
 #endif
 #ifndef AIRPORT_WCL
     ether_header_t *eh;

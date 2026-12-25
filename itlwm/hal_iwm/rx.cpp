@@ -239,7 +239,7 @@ int ItlIwm::
 iwm_alloc_rx_ring(struct iwm_softc *sc, struct iwm_rx_ring *ring)
 {
     bus_size_t size;
-    size_t descsz;
+    bus_size_t descsz;
     int count, i, err;
     
     ring->cur = 0;
@@ -616,7 +616,7 @@ iwm_release_frames(struct iwm_softc *sc, struct ieee80211_node *ni,
 set_timer:
     if (reorder_buf->num_stored && !reorder_buf->removed) {
         // New frames must not postpone a gap that is already being timed.
-        const uint64_t reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
+        const int reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
             RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
         if (!timeout_pending(&reorder_buf->reorder_timer))
             timeout_add_usec(&reorder_buf->reorder_timer, reorderTimeoutUs);
@@ -869,7 +869,7 @@ iwm_rx_reorder(struct iwm_softc *sc, mbuf_t m, int chanidx,
     if (!is_amsdu || last_subframe)
         iwm_release_frames(sc, ni, rxba, buffer, nssn, ml);
     else if (!timeout_pending(&buffer->reorder_timer)) {
-        const uint64_t reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
+        const int reorderTimeoutUs = iwm_awdl_station(rxba->sta_id) ?
             RX_REORDER_BUF_TIMEOUT_AWDL_USEC : RX_REORDER_BUF_TIMEOUT_MQ_USEC;
         timeout_add_usec(&buffer->reorder_timer, reorderTimeoutUs);
     }

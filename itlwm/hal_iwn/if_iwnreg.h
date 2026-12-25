@@ -62,7 +62,7 @@
 #if defined(__LP64__)
 /* HW supports 36-bit DMA addresses. */
 #define IWN_LOADDR(paddr)    ((uint32_t)(paddr))
-#define IWN_HIADDR(paddr)    (((paddr) >> 32) & 0xf)
+#define IWN_HIADDR(paddr)    ((uint32_t)(((paddr) >> 32) & 0xf))
 #else
 #define IWN_LOADDR(paddr)    (paddr)
 #define IWN_HIADDR(paddr)    (0)
