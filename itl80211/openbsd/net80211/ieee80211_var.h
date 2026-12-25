@@ -1018,6 +1018,7 @@ struct ieee80211com {
     uint64_t        ic_awdl_scan_end_us;
     bool            (*ic_awdl_sync_busy)(struct ieee80211com *, uint8_t);
     uint8_t         ic_awdl_second_chan; /* eligible alternate 5 GHz social channel */
+    uint8_t         ic_awdl_directed_chan; /* pending directed MI for this listen request */
     bool            ic_awdl_dual_plan;   /* current plan calls for both 44 and 149 */
     bool            ic_awdl_second_roc;  /* temporary management visit, no data station */
 };

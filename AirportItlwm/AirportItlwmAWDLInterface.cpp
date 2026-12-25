@@ -2503,6 +2503,17 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
     if (!ic->ic_awdl_listener_chan && ic->ic_state == IEEE80211_S_SCAN &&
         ic->ic_awdl_scan_end_us && hostUs() - ic->ic_awdl_scan_end_us < IEEE80211_AWDL_SCAN_SETTLE_US)
         return EBUSY;
+    ic->ic_awdl_directed_chan = 0;
+    const uint64_t now = hostUs();
+    for (const auto &request : fPendingUnicastMI) {
+        if (request.expiresUs <= now)
+            continue;
+        const auto observed = observedPeerChannel(now, request.peer);
+        if ((observed ? observed : request.channel) == chan) {
+            ic->ic_awdl_directed_chan = (uint8_t)chan;
+            break;
+        }
+    }
     ic->ic_awdl_tx_pending = ((fDataPlane && fDataPlane->txCount() > 0) ||
                               fLowLatencyDataQCount > 0 || fHighDutyChanSeq) ? 1 : 0;
     int err = ic->ic_awdl_listen(ic, (uint8_t)chan, (uint16_t)dwellTU);
@@ -3291,8 +3302,14 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             return 0;
         return awdlChannelIndex(ic, c->channel, IEEE80211_CHAN_6GHZ);
     }
-    if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan)
+    // On a station already on 6, infrastructure entries are not P2P visits.
+    // Keep the native discovery entry; the station filter cannot receive awdl0 traffic.
+    const bool homeSix = ic && ic->ic_awdl_listener_station == 6 && ic->ic_awdl_listener_rx_chan == 6;
+    if (ic && c->channel && c->channel == ic->ic_awdl_listener_rx_chan) {
+        if (homeSix && stationPair && fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries)
+            return 0;
         return ic->ic_awdl_listener_rx_chan;
+    }
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
         // Outside transfers, keep both pairs of Wi-Fi slots.
@@ -3303,7 +3320,7 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
             !ic->ic_awdl_airdrop_active && !ic->ic_awdl_sta_link_suspended && !ic->ic_awdl_live_5g)
             return (uint8_t)c->channel;
         // A recent peer may use 6 in a slot that neither the listener nor the station owns.
-        if (idx && ic->ic_awdl_listener_rx_chan == 6 && c->channel != ic->ic_awdl_listener_chan &&
+        if (!homeSix && idx && ic->ic_awdl_listener_rx_chan == 6 && c->channel != ic->ic_awdl_listener_chan &&
             !ic->ic_awdl_airdrop_active && !ic->ic_awdl_sta_link_suspended && awPeerListenAllowed() &&
             fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries) {
             const auto *idle = preferredPeerSchedule(nowUs);
@@ -3337,7 +3354,7 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
                 // Retain the native discovery budget even for a dense peer plan.
                 if (target == passive && channels[entry].channel == passive)
                     return passive;
-                if (target == 6 && ic->ic_awdl_listener_rx_chan == 6)
+                if (!homeSix && target == 6 && ic->ic_awdl_listener_rx_chan == 6)
                     return 6;
             } else if (c->channel == passive) {
                 return passive;
@@ -3607,7 +3624,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                     [&](unsigned pc) {
                         return (allowHome || pc != home) && (!homeOnly || pc == home) &&
                             (passiveSlot || peerDiscovery ? pc == chan :
-                                (!listener || pc == listener || (!transferring && pc == rxChannel)));
+                                (!listener || pc == listener ||
+                                 (!transferring && pc == rxChannel && pc != home)));
                     });
                 chan = overlap.channel;
                 if (chan) {
@@ -4967,7 +4985,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 if (frameRetryAt > txUs)
                     return EAGAIN;
             }
-            if (txUs < peerRetryAt) {
+            if ((peerWait && peerWait->hardwareRetryAt) || txUs < peerRetryAt) {
                 frameRetryAt = peerRetryAt;
                 return EINPROGRESS;
             }
@@ -5052,11 +5070,14 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 result = transmit(ic, fTxChan, frame, frameLength);
             const bool waitForDataWindow = result == EINPROGRESS && ieee80211_awdl_management_only(ic, fTxChan);
             frameRetryAt = waitForDataWindow ? fTxEndUs : txUs + 1024;
-            backpressure = result == EAGAIN || result == EBUSY || result == ENOBUFS ||
-                (result == EINPROGRESS && !waitForDataWindow);
-            if (result == EINPROGRESS) {
+            // A paused or not-yet-created station only blocks its own destination.
+            // A full ring still stops the pass until reclaim wakes the timer.
+            backpressure = result == EAGAIN || result == EBUSY || result == ENOBUFS;
+            if (result == EINPROGRESS && !waitForDataWindow) {
                 if (auto *entry = rememberPeer())
                     entry->hardwareRetryAt = frameRetryAt;
+                else
+                    backpressure = true;
             }
             if (awdlDataTransient(result))
                 ++fDataTxDeferred;

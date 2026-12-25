@@ -712,6 +712,7 @@ struct iwx_awdl_key {
 #include <HAL/ItlFtm.hpp>
 #include "IwxTiming.hpp"
 #include "AWDLSchedRestart.hpp"
+#include "AWDLDroppedSessions.hpp"
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -1141,6 +1142,7 @@ struct iwx_softc {
 	enum iwx_awdl_roc_state sc_awdl_roc_state;
 	enum iwx_awdl_roc_kind sc_awdl_roc_kind;
 	uint8_t sc_mld_roc_cancel_fails;
+	uint8_t sc_mld_roc_activity; /* ADD, REMOVE and notifications share the same activity */
 	int sc_aux_roc_sta;		/* aux station added for the ROC (ADD_STA v12+) */
 	uint32_t sc_aux_roc_sta_err;
 	uint32_t sc_aux_roc_fail_streak;	/* reset on setup success or firmware restart */
@@ -1277,15 +1279,10 @@ struct iwx_softc {
     struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWX_MAX_TID_COUNT * (1 + nitems(sc_awdl_secondary))];
     uint32_t sc_awdl_ba_pending;
     uint32_t sc_awdl_ba_reply_pending;
-    uint32_t sc_awdl_delba_pending;
+    ItlAWDL::DroppedSessions sc_awdl_dropped;
     uint32_t sc_awdl_delba_suppressed;
     uint32_t sc_awdl_delba_addr_gen;
-    struct {
-        uint64_t deadline_us, next_us;
-        uint32_t token;
-        uint8_t tries;
-        bool in_flight;
-    } sc_awdl_delba_tx[nitems(sc_awdl_ba_requests)];
+    uint64_t sc_awdl_primary_use_us;
     int sc_awdl_ba_error;
 	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 54 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;

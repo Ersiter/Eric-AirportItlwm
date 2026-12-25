@@ -796,6 +796,11 @@ iwx_awdl_standing_channel(struct iwx_softc *sc, uint8_t preferred)
 
     const uint8_t common = ItlAWDL::commonSocialMap(local, ic.ic_awdl_peer_social_map);
     const auto &slots = ic.ic_awdl_peer_channel_slots;
+    // An AUX ROC has no data station. Promote a confirmed peer channel through
+    // the normal GO rebuild, retaining the settle and queue-drain checks.
+    if (ic.ic_awdl_second_roc && ic.ic_awdl_live_5g && ic.ic_awdl_live_5g == ic.ic_awdl_second_chan &&
+        (common & ic.ic_awdl_peer_5g_visits & ItlAWDL::socialBit(ic.ic_awdl_live_5g)))
+        return ic.ic_awdl_live_5g;
     const uint8_t data = ItlAWDL::peer5GHz(common, slots, sc->sc_listener_chan,
         home ? home : preferred, ic.ic_awdl_peer_5g_visits, ic.ic_awdl_pick_5g, ic.ic_awdl_live_5g);
     if (!data)
@@ -1402,72 +1407,40 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
     return 0;
 }
 
-// ForbiddenItlwm bounds local recipient teardown by three seconds.
-static constexpr uint64_t kAwdlDelbaLifetimeUs = 3000000;
-static constexpr uint64_t kAwdlDelbaRetryUs = 300000;
-static constexpr unsigned kAwdlDelbaTries = 3;
-
-static void
-iwx_awdl_queue_delba(struct iwx_softc *sc, uint32_t mask)
-{
-    if (!mask)
-        return;
-    const uint64_t deadline = iwx_uptime_us() + kAwdlDelbaLifetimeUs;
-    sc->sc_awdl_delba_addr_gen = sc->sc_listener_addr_gen;
-    sc->sc_awdl_delba_pending |= mask;
-    for (; mask; mask &= mask - 1) {
-        auto &tx = sc->sc_awdl_delba_tx[__builtin_ctz(mask)];
-        tx = {};
-        tx.deadline_us = deadline;
-    }
-}
-
-// The MLD management queue also carries PSF and MI. A reclaimed slot is
-// evidence for this DELBA only if its submission token still owns the TID.
+// Snapshot confirmed recipient agreements before firmware station IDs can be reused.
 void
-iwx_awdl_delba_complete(struct iwx_softc *sc, uint32_t token, bool acknowledged)
+iwx_awdl_note_dropped(struct iwx_softc *sc, int onlySta)
 {
-    for (uint32_t mask = sc->sc_awdl_delba_pending; mask; mask &= mask - 1) {
-        const unsigned index = __builtin_ctz(mask);
-        auto &tx = sc->sc_awdl_delba_tx[index];
-        if (!tx.in_flight || tx.token != token)
-            continue;
-        tx.in_flight = false;
-        if (acknowledged || tx.tries >= kAwdlDelbaTries) {
-            sc->sc_awdl_delba_pending &= ~(1U << index);
-            sc->sc_awdl_delba_suppressed |= 1U << index;
-        }
+    if (!sc->sc_use_mld_api || !sc->sc_listener_go ||
+        sc->sc_listener_addr_gen != sc->sc_ic.ic_awdl_addr_gen)
         return;
-    }
-}
-
-// A width change retires the firmware BAID but does not end the agreement
-// at the originator. Keep only the identity of each installed agreement.
-static uint32_t
-iwx_awdl_installed_ba(const struct iwx_softc *sc)
-{
-    uint32_t installed = 0;
+    if (sc->sc_awdl_delba_addr_gen != sc->sc_listener_addr_gen)
+        sc->sc_awdl_dropped.clear();
+    sc->sc_awdl_delba_addr_gen = sc->sc_listener_addr_gen;
+    const uint64_t now = iwx_uptime_us();
     for (const auto &ba : sc->sc_rxba_data) {
         if (ba.baid == IWX_RX_REORDER_DATA_INVALID_BAID || ba.tid >= IWX_MAX_TID_COUNT)
             continue;
         for (unsigned slot = 0; slot <= nitems(sc->sc_awdl_secondary); ++slot) {
             const unsigned sta = slot ? IWX_AWDL_SECONDARY_STA_ID + slot - 1 : IWX_AWDL_PEER_STA_ID;
-            if (ba.sta_mask != (1U << sta))
+            if (ba.sta_mask != (1U << sta) || (onlySta >= 0 && sta != unsigned(onlySta)))
                 continue;
             const unsigned index = ba.tid * (1 + nitems(sc->sc_awdl_secondary)) + slot;
             const auto &r = sc->sc_awdl_ba_requests[index];
-            if (r.start && iwx_awdl_peer_station(sc, r.peer) == sta &&
-                r.reply[sizeof(ieee80211_frame) + 2] == ba.awdl_dialog)
-                installed |= 1U << index;
+            const auto *addr = slot ? sc->sc_awdl_secondary[slot - 1].addr : sc->sc_awdl_peer_addr;
+            if (r.start && IEEE80211_ADDR_EQ(r.peer, addr) &&
+                r.reply[sizeof(ieee80211_frame) + 2] == ba.awdl_dialog &&
+                !((sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending) & (1U << index)))
+                sc->sc_awdl_dropped.note(addr, uint8_t(1U << ba.tid), now);
         }
     }
-    return installed & ~(sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending);
 }
 
 void
 iwx_awdl_missing_ba(struct iwx_softc *sc, const uint8_t *peer, uint8_t tid)
 {
-    if (!sc->sc_listener_ibss || !iwx_awdl_listener_active(sc) || tid >= IWX_MAX_TID_COUNT)
+    if (!sc->sc_listener_go || !iwx_awdl_listener_active(sc) || tid >= IWX_MAX_TID_COUNT ||
+        sc->sc_listener_addr_gen != sc->sc_ic.ic_awdl_addr_gen)
         return;
     const uint8_t sta = iwx_awdl_peer_station(sc, peer);
     if (sta == 0xff)
@@ -1476,14 +1449,18 @@ iwx_awdl_missing_ba(struct iwx_softc *sc, const uint8_t *peer, uint8_t tid)
     const unsigned index = tid * (1 + nitems(sc->sc_awdl_secondary)) + slot;
     const uint32_t bit = 1U << index;
     auto &r = sc->sc_awdl_ba_requests[index];
-    if (((sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending | sc->sc_awdl_delba_pending) & bit) ||
+    if (((sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending) & bit) ||
         ((sc->sc_awdl_delba_suppressed & bit) && IEEE80211_ADDR_EQ(r.peer, peer)))
         return;
     for (const auto &ba : sc->sc_rxba_data)
         if (ba.baid != IWX_RX_REORDER_DATA_INVALID_BAID && ba.sta_mask == (1U << sta) && ba.tid == tid)
             return;
+    if (sc->sc_awdl_delba_addr_gen != sc->sc_listener_addr_gen)
+        sc->sc_awdl_dropped.clear();
     IEEE80211_ADDR_COPY(r.peer, peer);
-    iwx_awdl_queue_delba(sc, bit);
+    sc->sc_awdl_delba_addr_gen = sc->sc_listener_addr_gen;
+    sc->sc_awdl_delba_suppressed |= bit;
+    sc->sc_awdl_dropped.note(peer, uint8_t(1U << tid), iwx_uptime_us());
     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
 }
 
@@ -1517,12 +1494,12 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     }
     if (tid >= IWX_MAX_TID_COUNT)
         return ENOTSUP;
+    sc->sc_awdl_dropped.cancel(peer, tid);
     // A fresh ADDBA or peer DELBA supersedes our notice even if the
     // peer moved to another slot during listener setup.
     for (unsigned slot = 0; slot <= nitems(sc->sc_awdl_secondary); ++slot) {
         const unsigned index = tid * (1 + nitems(sc->sc_awdl_secondary)) + slot;
         if (IEEE80211_ADDR_EQ(sc->sc_awdl_ba_requests[index].peer, peer)) {
-            sc->sc_awdl_delba_pending &= ~(1U << index);
             sc->sc_awdl_delba_suppressed &= ~(1U << index);
         }
     }
@@ -1574,7 +1551,6 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     }
     if (start)
         sc->sc_listener_last_data_us = iwx_uptime_us();
-    sc->sc_awdl_delba_pending &= ~bit;
     sc->sc_awdl_delba_suppressed &= ~bit;
     ++r.revision;
     IEEE80211_ADDR_COPY(r.peer, peer);
@@ -1765,7 +1741,7 @@ iwx_awdl_service_ba(struct ieee80211com *ic)
         return pending;
     }
     that->iwx_awdl_ba_reply(sc);
-    return sc->sc_awdl_ba_reply_pending || sc->sc_awdl_delba_pending;
+    return sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending();
 }
 
 void ItlIwx::
@@ -1774,21 +1750,15 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
     struct ieee80211com *ic = &sc->sc_ic;
     const uint8_t chan = ic->ic_awdl_listen_chan;
     const bool ch6 = sc->sc_use_mld_api && sc->sc_listener_go &&
-        chan != sc->sc_listener_chan && chan == ic->ic_awdl_listener_tx_chan;
+        chan != sc->sc_listener_chan && ieee80211_awdl_management_only(ic, chan);
     const bool goChan = sc->sc_use_mld_api && sc->sc_listener_go &&
         iwx_awdl_listener_is_up(sc) && chan == sc->sc_listener_chan;
-    const uint64_t now = sc->sc_awdl_delba_pending ? iwx_uptime_us() : 0;
-    if (ic->ic_awdl_addr_gen != sc->sc_awdl_delba_addr_gen)
-        sc->sc_awdl_delba_pending = sc->sc_awdl_delba_suppressed = 0;
-    for (uint32_t mask = sc->sc_awdl_delba_pending; mask; mask &= mask - 1) {
-        const unsigned index = __builtin_ctz(mask);
-        if (now >= sc->sc_awdl_delba_tx[index].deadline_us) {
-            sc->sc_awdl_delba_pending &= ~(1U << index);
-            sc->sc_awdl_delba_suppressed |= 1U << index;
-        }
+    if (ic->ic_awdl_addr_gen != sc->sc_awdl_delba_addr_gen) {
+        sc->sc_awdl_dropped.clear();
+        sc->sc_awdl_delba_suppressed = 0;
     }
     uint32_t ready = sc->sc_awdl_ba_reply_pending & ~sc->sc_awdl_ba_pending;
-    if ((!ready && !sc->sc_awdl_delba_pending) || sc->sc_awdl_peer_busy ||
+    if ((!ready && !sc->sc_awdl_dropped.pending()) || sc->sc_awdl_peer_busy ||
         !chan || !iwx_awdl_tx_ready(ic, chan))
         return;
     while (ready) {
@@ -1806,7 +1776,7 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
         // GO management frames use the shared queue, including peer BA responses.
         const int qid = ch6 ? (iwx_awdl_roc_is_ch6(sc) ? sc->sc_awdl_ch6_qid : -1) :
             goChan ? sc->sc_aux_roc_qid : peer ? peer->mgmt_qid : sc->sc_awdl_peer_mgmt_qid;
-        if (qid < 0 || sc->txq[qid].queued ||
+        if (qid < 0 || sc->txq[qid].queued || (ch6 && r.chan != chan) ||
             (!ch6 && !goChan && (peer ? peer->paused : sc->sc_awdl_peer_paused)) ||
             (ic->ic_awdl_ba_tx_ready && !ic->ic_awdl_ba_tx_ready(ic, r.peer, chan)))
             continue;
@@ -1821,42 +1791,44 @@ iwx_awdl_ba_reply(struct iwx_softc *sc)
     }
     // Like mac80211, notify the originator as recipient (initiator bit
     // clear). Only the peer may initiate a new receive agreement.
-    if (!sc->sc_awdl_delba_pending || !goChan || !sc->sc_listener_ibss ||
-        sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen || !ic->ic_awdl_ba_tx_ready)
+    auto &dropped = sc->sc_awdl_dropped;
+    if (!dropped.pending() || !goChan || sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen ||
+        !ic->ic_awdl_ba_tx_ready)
         return;
     const int qid = sc->sc_aux_roc_qid;
     if (qid < 0 || sc->txq[qid].queued)
         return;
-    for (uint32_t mask = sc->sc_awdl_delba_pending; mask; mask &= mask - 1) {
-        const unsigned index = __builtin_ctz(mask);
-        const uint32_t bit = 1U << index;
-        const auto &r = sc->sc_awdl_ba_requests[index];
-        auto &tx = sc->sc_awdl_delba_tx[index];
-        if (tx.in_flight || now < tx.next_us || !ic->ic_awdl_ba_tx_ready(ic, r.peer, chan))
-            continue;
-        uint8_t frame[sizeof(ieee80211_frame) + 6] = {};
-        auto *wh = reinterpret_cast<ieee80211_frame *>(frame);
-        wh->i_fc[0] = IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_ACTION;
-        IEEE80211_ADDR_COPY(wh->i_addr1, r.peer);
-        IEEE80211_ADDR_COPY(wh->i_addr2, ic->ic_awdl_addr);
-        IEEE80211_ADDR_COPY(wh->i_addr3, kAwdlBssid);
-        const uint16_t seq = (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4;
-        LE_WRITE_2(wh->i_seq, seq);
-        uint8_t *body = frame + sizeof(*wh);
-        body[0] = IEEE80211_CATEG_BA;
-        body[1] = IEEE80211_ACTION_DELBA;
-        LE_WRITE_2(body + 2, (index / (1 + nitems(sc->sc_awdl_secondary))) << 12);
-        LE_WRITE_2(body + 4, IEEE80211_REASON_SETUP_REQUIRED);
-        const int err = iwx_awdl_tx_frame(sc, frame, sizeof(frame), qid, chan, &tx.token);
-        if (!err) {
-            tx.in_flight = true;
-            ++tx.tries;
-            tx.next_us = now + kAwdlDelbaRetryUs;
-        } else if (err != ENOBUFS && err != EAGAIN) {
-            sc->sc_awdl_delba_pending &= ~bit;
-        }
-        break;
-    }
+    const auto open = [&](const uint8_t *addr, uint8_t tid) {
+        const uint8_t sta = iwx_awdl_peer_station(sc, addr);
+        if (sta == 0xff)
+            return false;
+        for (const auto &ba : sc->sc_rxba_data)
+            if (ba.baid != IWX_RX_REORDER_DATA_INVALID_BAID && ba.sta_mask == (1U << sta) && ba.tid == tid)
+                return true;
+        return false;
+    };
+    const auto awake = [&](const uint8_t *addr) { return ic->ic_awdl_ba_tx_ready(ic, addr, chan); };
+    ItlAWDL::DroppedSessions::Entry *entry;
+    uint8_t tid;
+    const uint64_t now = iwx_uptime_us();
+    if (!dropped.next(now, open, awake, &entry, &tid))
+        return;
+    uint8_t frame[sizeof(ieee80211_frame) + 6] = {};
+    auto *wh = reinterpret_cast<ieee80211_frame *>(frame);
+    wh->i_fc[0] = IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_ACTION;
+    IEEE80211_ADDR_COPY(wh->i_addr1, entry->addr);
+    IEEE80211_ADDR_COPY(wh->i_addr2, ic->ic_awdl_addr);
+    IEEE80211_ADDR_COPY(wh->i_addr3, kAwdlBssid);
+    const uint16_t seq = (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4;
+    LE_WRITE_2(wh->i_seq, seq);
+    uint8_t *body = frame + sizeof(*wh);
+    body[0] = IEEE80211_CATEG_BA;
+    body[1] = IEEE80211_ACTION_DELBA;
+    LE_WRITE_2(body + 2, tid << 12);
+    LE_WRITE_2(body + 4, IEEE80211_REASON_SETUP_REQUIRED);
+    uint32_t token = 0;
+    if (!iwx_awdl_tx_frame(sc, frame, sizeof(frame), qid, chan, &token))
+        dropped.sent(*entry, tid, token, now);
 }
 
 static bool
@@ -1917,8 +1889,7 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
         }
         const bool primaryActive = sc->sc_awdl_peer_added &&
             IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, peer) &&
-            ((sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-              nowUs - sc->sc_awdl_uc_tx_attempt_us < 6000000ULL) ||
+            ((sc->sc_awdl_primary_use_us && nowUs - sc->sc_awdl_primary_use_us < 6000000ULL) ||
              peerRequests ||
              (sc->sc_awdl_peer_qid >= 0 && sc->txq[sc->sc_awdl_peer_qid].queued) ||
              (sc->sc_awdl_peer_llw_qid >= 0 && sc->txq[sc->sc_awdl_peer_llw_qid].queued) ||
@@ -1926,6 +1897,11 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
         for (auto &other : sc->sc_awdl_secondary) {
             if (!other.used || !IEEE80211_ADDR_EQ(other.addr, peer))
                 continue;
+            if (peerRequests || nowUs - other.last_use_us < 6000000ULL ||
+                (other.data_qid >= 0 && sc->txq[other.data_qid].queued) ||
+                (other.llw_qid >= 0 && sc->txq[other.llw_qid].queued) ||
+                (other.mgmt_qid >= 0 && sc->txq[other.mgmt_qid].queued))
+                return;
             other.remove = true;
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         }
@@ -2672,6 +2648,8 @@ iwx_awdl_secondary_remove(struct iwx_softc *sc, unsigned slot)
     }
     const int generation = sc->sc_generation;
     const int sta = IWX_AWDL_SECONDARY_STA_ID + slot;
+    if (iwx_awdl_listener_is_up(sc) && !iwx_awdl_listener_refitting(sc))
+        iwx_awdl_note_dropped(sc, sta);
     for (const auto &ba : sc->sc_rxba_data) {
         if (ba.baid == IWX_RX_REORDER_DATA_INVALID_BAID || ba.sta_mask != (1U << sta))
             continue;
@@ -3199,6 +3177,7 @@ iwx_awdl_peer_task(void *arg)
         // The old queues are drained. A previous transient flush result no
         // longer blocks the frames waiting for this peer.
         sc->sc_awdl_peer_error = 0;
+        iwx_awdl_note_dropped(sc, IWX_AWDL_PEER_STA_ID);
         for (int i = 0; i < nitems(sc->sc_rxba_data); i++) {
             struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
             if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
@@ -3258,6 +3237,7 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_peer_rate_width = sc->sc_listener_phy.mld_width;
         sc->sc_awdl_peer_tx_seq = 0;
         sc->sc_awdl_peer_llw_tx_seq = 0;
+        sc->sc_awdl_primary_use_us = 0;
         memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
         if (sc->sc_listener_go) {
             const int filterError = iwx_awdl_mld_sync_promisc(sc);
@@ -3618,7 +3598,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                     return EINPROGRESS;
                 if (sc->txq[peerQid].queued >= legacy->legacy_tx_ba_window) {
                     sc->txq[peerQid].awdl_tx_backpressure = true;
-                    return EINPROGRESS;
+                    return ENOBUFS;
                 }
                 qid = peerQid;
             } else if (legacy->legacy_tx_ba == LegacyTxBa::Disable ||
@@ -3677,6 +3657,8 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                     iwx_awdl_record_uc(ic, chan, -1, frame, len, 4);
                     return ENOSPC;
                 }
+                if (unicastData && matchesPrimaryAdded)
+                    sc->sc_awdl_primary_use_us = sc->sc_awdl_uc_tx_attempt_us;
                 if (sc->sc_awdl_peer_busy) {
                     iwx_awdl_record_uc(ic, chan, -1, frame, len, 2);
                     return unicastData ? EINPROGRESS : EAGAIN;
@@ -5327,7 +5309,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         return iwx_mld_p2p_setup(sc);
     }
     uint32_t stage = 0;
-    int err = 0, queue, dataQueue = -1, mcastQueue = -1;
+    int err = 0, queue = -1, dataQueue = -1, mcastQueue = -1;
     bool mac_added = false, link_added = false, phy_added = false, phy_incomplete = false;
     bool link_active = false, sta_added = false, bcast_added = false;
     bool queue_added = false, data_queue_added = false;
@@ -5779,6 +5761,17 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     setupStage(0);
 
     static const uint8_t noPeer[IEEE80211_ADDR_LEN] = {};
+    // A width rebuild discards the station ID, not the cached peer capabilities.
+    if (go && sc->sc_awdl_delba_addr_gen == ic->ic_awdl_addr_gen &&
+        IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, noPeer)) {
+        const uint64_t now = iwx_uptime_us();
+        for (const auto &lost : sc->sc_awdl_dropped.entry)
+            if (lost.tids && now - lost.sinceUS < ItlAWDL::DroppedSessions::kLifetimeUS &&
+                IEEE80211_ADDR_EQ(lost.addr, sc->sc_awdl_peer_ampdu_addr)) {
+                IEEE80211_ADDR_COPY(sc->sc_awdl_peer_target, lost.addr);
+                break;
+            }
+    }
     if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, noPeer))
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     return 0;
@@ -5912,9 +5905,9 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
         if (err || generation != sc->sc_generation)
             return err ? err : ENXIO;
     }
-    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_suppressed = 0;
+    sc->sc_awdl_delba_suppressed = 0;
     if (notifyBa)
-        iwx_awdl_queue_delba(sc, iwx_awdl_installed_ba(sc));
+        iwx_awdl_note_dropped(sc);
     sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_chan = 0;
@@ -6063,7 +6056,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
             return ENXIO;
     }
     if (err) {
-        sc->sc_awdl_delba_pending = 0;
         sc->sc_ic.ic_awdl_listener_code = err;
         iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         return err;
@@ -6112,6 +6104,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_awdl_peer_error = sc->sc_awdl_peer_llw_error = 0;
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = sc->sc_awdl_ba_reply_pending = 0;
+    sc->sc_awdl_primary_use_us = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
     return 0;
@@ -6280,7 +6273,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
         // attached. Retire BA, stations and links before changing IBSS width.
         const bool sameLink = !addrChanged && sc->sc_listener_ibss && chan && chan == sc->sc_listener_chan;
         const bool widen = sameLink && ic->ic_awdl_sta_link_suspended && iwx_awdl_coex_rewidth_pending(sc);
-        err = iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN, sameLink);
+        err = iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN, !addrChanged);
         if (err || generation != sc->sc_generation || sc->sc_listener_stop_pending)
             return;
         // The aligned timer may already be armed for the end of a full cycle.
@@ -6312,7 +6305,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
     if (go || sc->sc_awdl_discovery_stage) {
         // Rebuild both links together when their shared PHY changes.
         if (!sc->sc_awdl_discovery_state || now >= sc->sc_awdl_discovery_deadline_us)
-            iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
+            iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN, true);
         return;
     }
 
@@ -6841,7 +6834,7 @@ iwx_mld_roc_cmd(struct iwx_softc *sc, uint32_t action, uint32_t duration_tu,
 
     memset(&req, 0, sizeof(req));
     req.action = htole32(action);
-    req.activity = htole32(IWX_MLD_ROC_ACTIVITY_P2P_DISC);
+    req.activity = htole32(sc->sc_mld_roc_activity);
     req.sta_id = htole32(IWX_AUX_STA_ID);
     if (action == IWX_FW_CTXT_ACTION_ADD) {
         const struct ieee80211_channel *c = &ic->ic_channels[chan];
@@ -6892,7 +6885,7 @@ iwx_mld_roc_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
     if (iwx_rx_packet_payload_len(pkt) < sizeof(*notif))
         return;
     notif = (const struct iwx_mld_roc_notif *)pkt->data;
-    if (le32toh(notif->activity) != IWX_MLD_ROC_ACTIVITY_P2P_DISC ||
+    if (le32toh(notif->activity) != sc->sc_mld_roc_activity ||
         !iwx_awdl_roc_busy(sc) || sc->sc_awdl_roc_kind == IWX_AWDL_ROC_AUX_TE ||
         iwx_awdl_roc_preparing(sc))
         return;
@@ -6975,6 +6968,14 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     }
     const int generation = sc->sc_generation;
     const bool ch6 = kind == IWX_AWDL_ROC_CH6_COEX;
+    if (sc->sc_use_mld_api) {
+        if (ch6 && iwx_uptime_us() < sc->sc_awdl_sched_resume_us)
+            return ENOTSUP;
+        // Linux mld/roc.c: management TX uses NEG. Keep the selection across
+        // command sleeps, cancellation and a rejected START's paired END.
+        sc->sc_mld_roc_activity = ic.ic_awdl_directed_chan == chan ?
+            IWX_MLD_ROC_ACTIVITY_P2P_NEG : IWX_MLD_ROC_ACTIVITY_P2P_DISC;
+    }
     iwx_awdl_roc_prepare(sc, kind);
     const auto fail = [&](int error) {
         if (generation != sc->sc_generation)
@@ -7244,7 +7245,8 @@ iwx_awdl_stop(struct ieee80211com *ic)
             }, that, sc);
         return;
     }
-    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_suppressed = 0;
+    sc->sc_awdl_dropped.clear();
+    sc->sc_awdl_delba_suppressed = 0;
     if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_roc_preparing(sc) ||
         iwx_awdl_listener_refitting(sc) || sc->sc_awdl_peer_busy) {
         sc->sc_listener_stop_pending = true;

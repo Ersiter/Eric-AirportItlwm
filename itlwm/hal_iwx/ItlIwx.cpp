@@ -8697,6 +8697,16 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         ic->ic_awdl_rx_last_len[kind] = (uint8_t)keep;
     }
     
+    if (ic == &sc->sc_ic && sc->sc_use_mld_api && awdlUc && iwx_awdl_listener_is_up(sc)) {
+        const auto *frame = mtod(m, const struct ieee80211_frame *);
+        if ((frame->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA) {
+            const uint8_t sta = iwx_awdl_peer_station(sc, frame->i_addr2);
+            if (sta == IWX_AWDL_PEER_STA_ID)
+                sc->sc_awdl_primary_use_us = iwx_uptime_us();
+            else if (sta != 0xff)
+                sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID].last_use_us = iwx_uptime_us();
+        }
+    }
     if (ic == &sc->sc_ic && !sc->sc_use_mld_api && awdlUc && iwx_awdl_listener_is_up(sc))
         if (auto *peer = iwx_legacy_peer_find(sc, mtod(m, const struct ieee80211_frame *)->i_addr2))
             iwx_legacy_tx_ba_rx(sc, *peer, mtod(m, const struct ieee80211_frame *), mbuf_len(m), rxi.rxi_chan);
@@ -9429,9 +9439,9 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 __sync_add_and_fetch(&sc->sc_ic.ic_awdl_tx_completion_unattributed_count, 1);
             for (int slot = ring->tail; slot != idx; slot = (slot + 1) % ring->ring_count) {
                 const auto &completed = ring->data[slot];
-                if (mld && sc->sc_awdl_delba_pending && qid == sc->sc_aux_roc_qid &&
+                if (mld && sc->sc_awdl_dropped.pending() && qid == sc->sc_aux_roc_qid &&
                     completed.m && completed.awdl_generation == sc->sc_generation)
-                    iwx_awdl_delba_complete(sc, completed.awdl_token,
+                    sc->sc_awdl_dropped.result(completed.awdl_token,
                         awdlStatusKnown && slot == statusFrame && st == IWX_TX_STATUS_SUCCESS);
                 if (!completed.m || !awdlStatusKnown)
                     continue;
@@ -17141,7 +17151,8 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = 0;
     sc->sc_awdl_ba_reply_pending = 0;
-    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_suppressed = 0;
+    sc->sc_awdl_delba_suppressed = 0;
+    sc->sc_awdl_primary_use_us = 0;
     sc->sc_awdl_ba_error = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
@@ -21328,15 +21339,19 @@ iwx_init_task(void *arg1)
         return;
     }
     
-    // Charge only a fault in a generation that actually used the AX scheduler.
-    if (!fatal && (sc->sc_flags & IWX_FLAG_HW_ERR) && !sc->sc_use_mld_api &&
-        sc->sc_awdl_discovery_request_us) {
+    if (!fatal && (sc->sc_flags & IWX_FLAG_HW_ERR))
+        iwx_awdl_note_dropped(sc);
+    // A fault during auxiliary MLD ROC backs off only the auxiliary visits.
+    // Association, normal wake and a fault on an unrelated GO stay out of this budget.
+    const bool scheduled = sc->sc_use_mld_api ?
+        iwx_awdl_roc_busy(sc) && iwx_awdl_roc_is_ch6(sc) : sc->sc_awdl_discovery_request_us != 0;
+    if (!fatal && (sc->sc_flags & IWX_FLAG_HW_ERR) && scheduled) {
         auto action = sc->sc_awdl_sched_faults.onNewGeneration(true, true, iwx_uptime_us(),
             &sc->sc_awdl_sched_resume_us);
         if (action == ItlAWDL::SchedGenAction::Stop)
             sc->sc_awdl_sched_resume_us = UINT64_MAX;
         if (action == ItlAWDL::SchedGenAction::Pause || action == ItlAWDL::SchedGenAction::Stop)
-            XYLogE("AWDL session protection paused after %u firmware faults, resume_us=%llu\n",
+            XYLogE("AWDL auxiliary scheduling paused after %u firmware faults, resume_us=%llu\n",
                 sc->sc_awdl_sched_faults.faults, sc->sc_awdl_sched_resume_us);
     }
     if (ifp->if_flags & IFF_RUNNING)

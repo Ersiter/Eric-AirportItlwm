@@ -55,7 +55,7 @@ bool iwx_legacy_any(const struct iwx_softc *, bool queue = false);
 iwx_legacy_peer *iwx_legacy_peer_find(struct iwx_softc *, const uint8_t *address = nullptr,
     int qid = -1, int station = -1);
 uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
-void iwx_awdl_delba_complete(struct iwx_softc *, uint32_t, bool);
+void iwx_awdl_note_dropped(struct iwx_softc *, int onlySta = -1);
 void iwx_awdl_missing_ba(struct iwx_softc *, const uint8_t *, uint8_t);
 bool iwx_awdl_tid_matches(bool, uint8_t, uint8_t);
 void iwx_awdl_queue_identity(const struct iwx_softc *, int, uint8_t *, uint8_t *);
