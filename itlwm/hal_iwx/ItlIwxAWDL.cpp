@@ -1001,7 +1001,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 #ifdef AIRPORT_WCL
     if (ic->ic_wcl_scan_requested) {
         const uint64_t gateNow = iwx_uptime_us();
-        const bool discovery = sc->sc_use_mld_api && !sc->sc_scan_active &&
+        const bool discovery = !sc->sc_scan_active &&
             iwx_awdl_standalone_roc(sc) && ic->ic_awdl_want_data && ic->ic_awdl_peer_cycle_tu &&
             gateNow < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
         const bool active = iwx_awdl_listener_is_up(sc) &&
@@ -1041,7 +1041,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     const bool passive = chan == ic->ic_awdl_passive_chan;
     if (passive && !iwx_awdl_ctrl_chan(sc, chan))
         return EACCES;
-    const bool auxChan = chan == ic->ic_awdl_listener_tx_chan || passive ||
+    const bool second = ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan;
+    if (second && (!ic->ic_awdl_dual_plan || !iwx_awdl_go_channel_usable(sc, chan) || chan == iwx_awdl_go_home_channel(sc) ||
+        iwx_awdl_transfer_active(sc, iwx_uptime_us())))
+        return EBUSY;
+    const bool auxChan = chan == ic->ic_awdl_listener_tx_chan || passive || second ||
         (itlAWDL149RocFlag() && iwx_awdl_ctrl_chan(sc, chan));
     if (sc->sc_use_mld_api && sc->sc_listener_go && iwx_awdl_listener_is_up(sc) &&
         chan != sc->sc_listener_chan && auxChan) {
@@ -1218,10 +1222,16 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                     task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             } else if (!sc->sc_use_mld_api) {
                 uint8_t data;
-                const auto want = iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6, &data);
+                auto want = iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6, &data);
+                // The first call can retune and yield. Its retry must stay on the same plan entry.
+                const bool visit = ic->ic_awdl_dual_plan && ic->ic_awdl_second_chan &&
+                    (chan == ic->ic_awdl_second_chan || chan == sc->sc_listener_chan) &&
+                    (want == 44 || want == 149) && chan != want;
+                if (visit)
+                    want = chan;
                 if (want != sc->sc_listener_chan || sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen ||
                     iwx_legacy_listener_phy(sc, want).mld_width != ic->ic_awdl_listener_width) {
-                    that->iwx_awdl_listener_refit(sc);
+                    that->iwx_awdl_listener_refit(sc, visit ? chan : 0);
                     return EAGAIN;
                 }
                 ic->ic_awdl_target_5g_chan = want == 6 ? data : 0;
@@ -1656,7 +1666,7 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     const bool protectedWindow = !ch6Roc && (context ||
         (sc->sc_awdl_discovery_stage == 2 && sc->sc_listener_phy_owned &&
          sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id));
-    const bool secondaryChannel = chan && chan == ic->ic_awdl_listener_tx_chan;
+    const bool secondaryChannel = ieee80211_awdl_management_only(ic, chan);
     if (ch6Busy && !secondaryChannel)
         return 0;
     const bool standingWindow = iwx_awdl_listener_tx_window(sc, chan);
@@ -3561,7 +3571,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     const int isData = type == IEEE80211_FC0_TYPE_DATA;
     const int unicast = !IEEE80211_IS_MULTICAST(wh->i_addr1);
-    if (sc->sc_use_mld_api && isData && unicast)
+    if (isData && unicast)
         sc->sc_awdl_uc_tx_attempt_us = iwx_uptime_us();
     const int qosData = isData && subtype == IEEE80211_FC0_SUBTYPE_QOS &&
         len >= sizeof(*wh) + 2;
@@ -3572,7 +3582,7 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     const bool standingWindow = iwx_awdl_listener_tx_window(sc, chan);
     const bool rocWindow = iwx_awdl_roc_running(sc) && chan == sc->sc_p2p_roc_chan;
     const bool listenerGoChannel = standing && sc->sc_listener_go && chan == sc->sc_listener_chan;
-    const bool ch6 = !listenerGoChannel && chan && chan == ic->ic_awdl_listener_tx_chan;
+    const bool ch6 = !listenerGoChannel && ieee80211_awdl_management_only(ic, chan);
     if (ch6 && isData)
         return EINPROGRESS;
     if (llwData && (!standing || !sc->sc_awdl_low_latency)) {
@@ -3604,9 +3614,12 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 return EINPROGRESS;
             const int peerQid = legacy->qid;
             if (legacy->legacy_tx_ba == LegacyTxBa::Active) {
-                if (sc->sc_awdl_peer_busy || peerQid < 0 ||
-                    sc->txq[peerQid].queued >= legacy->legacy_tx_ba_window)
+                if (sc->sc_awdl_peer_busy || peerQid < 0)
                     return EINPROGRESS;
+                if (sc->txq[peerQid].queued >= legacy->legacy_tx_ba_window) {
+                    sc->txq[peerQid].awdl_tx_backpressure = true;
+                    return EINPROGRESS;
+                }
                 qid = peerQid;
             } else if (legacy->legacy_tx_ba == LegacyTxBa::Disable ||
                        (peerQid >= 0 && sc->txq[peerQid].queued)) {
@@ -4516,7 +4529,7 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
         return false;
     // Offline scans dismantle the standing link. Protect the first unicast
     // exchange before its ACK, without treating retries as STA suspension traffic.
-    if (sc->sc_use_mld_api && sc->sc_ic.ic_awdl_peer_cycle_tu && iwx_awdl_standalone_roc(sc) &&
+    if (sc->sc_ic.ic_awdl_peer_cycle_tu && iwx_awdl_standalone_roc(sc) &&
         sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
         nowUs - sc->sc_awdl_uc_tx_attempt_us < 3000000ULL)
         return true;
@@ -5280,6 +5293,10 @@ iwx_awdl_listener_pick(struct iwx_softc *sc, uint8_t only, bool aux6, uint8_t *d
             why[i] |= 0x80;
     memcpy(ic->ic_awdl_listener_why, why, sizeof(why));
     ic->ic_awdl_listener_station = station ? ieee80211_chan2ieee(ic, station) : 0;
+    if (!sc->sc_use_mld_api)
+        ic->ic_awdl_second_chan = ic->ic_awdl_legacy_protection && !iwx_legacy_any(sc) &&
+            !sc->sc_sap.stack && !sc->sc_awdl_peer_busy && !iwx_awdl_recent_data(sc, iwx_uptime_us()) ?
+            ItlAWDL::alternate5GHz(current, stationNum, common) : 0;
     return selected;
 }
 
@@ -5719,6 +5736,12 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_aux_roc_qid = queue;
     sc->sc_awdl_listener_data_qid = dataQueue;
     sc->sc_awdl_mcast_qid = mcastQueue;
+    // Keep an active MLD GO on its PHY. Only its AUX management station visits the other band-5 slot.
+    {
+        const uint8_t other = ItlAWDL::alternate5GHz(chan, iwx_awdl_go_home_channel(sc), ItlAWDL::kSocialMask);
+        ic->ic_awdl_second_chan = go && other && iwx_awdl_go_channel_usable(sc, other) ? other : 0;
+        ic->ic_awdl_second_roc = ic->ic_awdl_second_chan != 0;
+    }
     ic->ic_awdl_passive_chan = ibss && chan == 44 && iwx_awdl_ctrl_chan(sc, 149) ? 149 : 0;
     if (go && chan != 6) {
         // AUX ROC covers discovery on 6; GO retains every data station and queue.
@@ -5895,6 +5918,8 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_listener_state = IWX_AWDL_LISTENER_REFITTING;
     sc->sc_ic.ic_awdl_listen_chan = 0;
     sc->sc_ic.ic_awdl_listener_chan = 0;
+    sc->sc_ic.ic_awdl_second_chan = 0;
+    sc->sc_ic.ic_awdl_second_roc = false;
     sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_dwell_limit_tu = 0;
 
@@ -6174,7 +6199,7 @@ iwx_awdl_listener_rates(struct iwx_softc *sc, uint8_t chan)
  * - pre-MLD: change width or primary in place. Cross-band changes need a new binding.
  */
 void ItlIwx::
-iwx_awdl_listener_refit(struct iwx_softc *sc)
+iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     const int generation = sc->sc_generation;
@@ -6187,7 +6212,11 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
         if (!ic->ic_bss || sc->sc_awdl_discovery_state || sc->sc_listener_stop_pending)
             return;
         auto *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
-        const uint8_t want = iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6);
+        const uint8_t want = requested ? iwx_awdl_listener_pick(sc, requested) :
+            iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6);
+        if (requested && (!want || (requested != ic->ic_awdl_second_chan &&
+            requested != sc->sc_listener_chan) || iwx_legacy_any(sc)))
+            return;
         if (!want || IEEE80211_IS_CHAN_2GHZ(phy->channel) != IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[want])) {
             iwx_legacy_listener_release(sc, LegacyRelease::Retune);
             return;
@@ -6224,6 +6253,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
             return;
         sc->sc_listener_addr_gen = ic->ic_awdl_addr_gen;
         if (change) {
+            ic->ic_awdl_second_chan = requested ? sc->sc_listener_chan : 0;
             sc->sc_listener_chan = ic->ic_awdl_listener_chan = want;
             if (sc->sc_awdl_handle_after_us)
                 sc->sc_awdl_handle_after_us = iwx_uptime_us() + kAwdlSchedSettleUS;
@@ -6548,6 +6578,7 @@ iwx_legacy_listener_release(struct iwx_softc *sc, LegacyRelease mode)
         sc->sc_awdl_handle_after_us = 0;
         ic.ic_awdl_listener_chan = ic.ic_awdl_listen_chan = ic.ic_awdl_target_5g_chan = 0;
         ic.ic_awdl_listener_rx_chan = ic.ic_awdl_listener_tx_chan = 0;
+        ic.ic_awdl_second_chan = 0;
         ic.ic_awdl_listener_dwell_limit_tu = ic.ic_awdl_listener_width = 0;
         ic.ic_awdl_roc_qid = -1;
     }

@@ -587,6 +587,17 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
 IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanRequest &scan)
 {
     auto ic = fHalService->get80211Controller();
+    // Leave an existing request intact. Directed searches and joins always take precedence.
+    if (!joinPending && !ic->ic_wcl_join_requested && ic->ic_state == IEEE80211_S_SCAN &&
+        ic->ic_awdl_standalone_roc && !scan.ssidLength && scan.channelCount != 1 &&
+        (ic->ic_if.if_flags & IFF_RUNNING)) {
+        const uint64_t last = __atomic_load_n(&ic->ic_awdl_last_data_us, __ATOMIC_RELAXED);
+        uint64_t ns;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+        if (last && (IEEE80211_ADDR_EQ(scan.bssid, etheranyaddr) || IEEE80211_ADDR_EQ(scan.bssid, etherbroadcastaddr)) &&
+            ns / 1000 - last < 3000000ULL)
+            return kIOReturnBusy;
+    }
     // A completion may already be queued on the work loop.
     if (scanPending)
         finishWCLScan(scanCompleted ? kIOReturnSuccess : kIOReturnAborted);

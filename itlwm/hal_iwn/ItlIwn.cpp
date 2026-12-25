@@ -739,6 +739,10 @@ iwn_attach(struct iwn_softc *sc, struct pci_attach_args *pa)
             ic->ic_awdl_home_chan = 6;
             ic->ic_awdl_listen = iwn_awdl_listen;
             ic->ic_awdl_tx = iwn_awdl_tx;
+            ic->ic_awdl_sync_busy = [](ieee80211com *ic, uint8_t) {
+                auto *sc = static_cast<iwn_softc *>(IC2IFP(ic)->if_softc);
+                return sc->txq[IWN_PAN_DATA_QUEUE].queued != 0;
+            };
             ic->ic_awdl_llw_tx = iwn_awdl_tx;
             ic->ic_awdl_stop = iwn_awdl_stop;
             ic->ic_awdl_set_low_latency = iwn_awdl_set_low_latency;
@@ -3199,6 +3203,8 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         }
         iwn_tx_done_free_txdata(sc, data);
         ring->queued--;
+        if (ic->ic_awdl_tx_reclaim)
+            ic->ic_awdl_tx_reclaim(ic);
         return;
     }
 #endif

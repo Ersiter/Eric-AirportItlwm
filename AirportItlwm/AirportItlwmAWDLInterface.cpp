@@ -1508,6 +1508,7 @@ startAWTimeline()
     fInAW = false;
     fLastStartUs = 0;
     fLastStartWallUs = 0;
+    fLastPsfUs = 0;
     fAWRunning = true;
     setTxReclaimHook(true);
     fMasterResyncPending = false;
@@ -1584,6 +1585,7 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_want_data = 0;
             ic->ic_awdl_tx_pending = 0;
             ic->ic_awdl_transfer_busy = false;
+            __atomic_store_n(&ic->ic_awdl_last_data_us, 0, __ATOMIC_RELAXED);
             ic->ic_awdl_airdrop_active = false;
             ic->ic_awdl_bulk_rx_ms = 0;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
@@ -2498,6 +2500,9 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
     ieee80211com *ic = fController->fHalService->get80211Controller();
     if (!ic || !ic->ic_awdl_listen)
         return ENOTSUP;
+    if (!ic->ic_awdl_listener_chan && ic->ic_state == IEEE80211_S_SCAN &&
+        ic->ic_awdl_scan_end_us && hostUs() - ic->ic_awdl_scan_end_us < IEEE80211_AWDL_SCAN_SETTLE_US)
+        return EBUSY;
     ic->ic_awdl_tx_pending = ((fDataPlane && fDataPlane->txCount() > 0) ||
                               fLowLatencyDataQCount > 0 || fHighDutyChanSeq) ? 1 : 0;
     int err = ic->ic_awdl_listen(ic, (uint8_t)chan, (uint16_t)dwellTU);
@@ -3160,9 +3165,11 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     const bool changed = peer.hasChannels &&
         (!known || memcmp(old.channels, peer.channels, sizeof(peer.channels)));
     if (known && changed)
-        peer.calib.noteSequenceChange();
+        peer.calib.noteSequenceChange(rxUs);
+    if (haveSyncTiming && peer.hasChannels)
+        peer.calib.noteSync(rxUs, syncSlot);
     if (haveSyncTiming && peer.hasChannels && rxChan)
-        peer.calib.noteFrame(syncEaw, syncInto, syncSlot, peer.channels, (uint8_t)rxChan);
+        peer.calib.noteFrame(rxUs, syncEaw, syncInto, syncSlot, peer.channels, (uint8_t)rxChan);
     if (rxChan && known && peerScheduleFresh(old, rxUs)) {
         if (unsigned predicted = peerChannelAt(old, rxUs)) {
             if (predicted == rxChan)
@@ -3291,6 +3298,22 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
         // Outside transfers, keep both pairs of Wi-Fi slots.
         if (stationPair)
             return 0;
+        // Only follow a real two-channel plan; an infrastructure entry is not a second AWDL channel.
+        if (ic->ic_awdl_dual_plan && ic->ic_awdl_second_chan && c->channel == ic->ic_awdl_second_chan &&
+            !ic->ic_awdl_airdrop_active && !ic->ic_awdl_sta_link_suspended && !ic->ic_awdl_live_5g)
+            return (uint8_t)c->channel;
+        // A recent peer may use 6 in a slot that neither the listener nor the station owns.
+        if (idx && ic->ic_awdl_listener_rx_chan == 6 && c->channel != ic->ic_awdl_listener_chan &&
+            !ic->ic_awdl_airdrop_active && !ic->ic_awdl_sta_link_suspended && awPeerListenAllowed() &&
+            fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries) {
+            const auto *idle = preferredPeerSchedule(nowUs);
+            if (idle && nowUs - idle->seenUs < 3000000 && idle->calib.known() &&
+                idle->slotUs == slotUs() && idle->pm == presenceMode() && idle->pm == fChanSeq[kChanSeqStep] + 1) {
+                const int64_t start = fRefUs + int64_t(int16_t(seq - fRefSeq)) * idle->slotUs / idle->pm;
+                if (start >= 0 && peerChannelAt(*idle, start + idle->slotUs / 2) == 6)
+                    return 6;
+            }
+        }
         // Two peers can number the same physical window differently before
         // election settles. Map the discovery entries on the peer's clock.
         const auto passive = ic->ic_awdl_passive_chan;
@@ -3427,7 +3450,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint8_t passive = ic->ic_awdl_passive_chan;
     const auto usesRoc = [&](uint8_t channel) {
-        return !listener || (channel == rxChannel && !ic->ic_awdl_legacy_protection) || channel == passive;
+        return !listener || (ic->ic_awdl_second_roc && channel == ic->ic_awdl_second_chan) ||
+            (channel == rxChannel && !ic->ic_awdl_legacy_protection) || channel == passive;
     };
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
@@ -3592,7 +3616,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 }
             }
             if (!chan || (!allowHome && chan == home) ||
-                (listener && chan != listener && chan != rxChannel && !passiveSlot) ||
+                (listener && chan != listener && chan != rxChannel && chan != ic->ic_awdl_second_chan && !passiveSlot) ||
                 (transferring && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
@@ -3773,6 +3797,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             }
             const auto usesRoc = [&]() {
                 return !ic->ic_awdl_listener_chan || passive ||
+                    (ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan) ||
                     (chan == ic->ic_awdl_listener_rx_chan && !ic->ic_awdl_legacy_protection);
             };
             const bool rocChannel = usesRoc();
@@ -3883,9 +3908,10 @@ setTxReclaimHook(bool enabled)
         ic->ic_awdl_tx_reclaim = *static_cast<bool *>(arg) ? +[](ieee80211com *ic) {
             auto *controller = OSDynamicCast(AirportItlwm, IC2IFP(ic)->controller);
             auto *that = controller ? controller->fAWDLIf : nullptr;
-            // IWX delivers completions on the controller workloop that owns fTxTimer.
+            // Completion callbacks run on the controller workloop that owns fTxTimer.
             // Clearing the backoff coalesces later completions until another stall.
             if (!that || !that->fTxBackoffUntilUs || !that->fAWRunning ||
+                ieee80211_awdl_management_only(ic, that->fTxChan) ||
                 ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount))
                 return;
             const uint64_t now = hostUs();
@@ -3899,6 +3925,25 @@ setTxReclaimHook(bool enabled)
         } : nullptr;
         return kIOReturnSuccess;
     }, this, &enabled);
+}
+
+// ForbiddenItlwm 147b383. Never suppress MI, discovery on 6 or the first sync.
+bool AirportItlwmAWDLInterface::
+deferRoutineSync(uint64_t now) const
+{
+    if (fTxChan == 6 || !fLastPsfUs || now - fLastPsfUs >= 1000000 || !fChanSeqValid)
+        return false;
+    const auto *peer = preferredPeerSchedule(now);
+    if (!peer || !peer->calib.known() || !peer->slotUs || !peer->pm ||
+        !memchr(peer->channels, fTxChan, sizeof(peer->channels)) || peerChannelAt(*peer, now) == fTxChan)
+        return false;
+    for (const auto &other : fPeers) {
+        if (&other == peer || !other.hasChannels || !other.seenUs || now - other.seenUs >= 10000000)
+            continue;
+        if (!other.calib.known() || !other.slotUs || !other.pm || peerChannelAt(other, now) == fTxChan)
+            return false;
+    }
+    return true;
 }
 
 void AirportItlwmAWDLInterface::
@@ -3929,7 +3974,7 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
             break;
         }
     }
-    fTxPending = kTxPendingData;
+    fTxPending = ieee80211_awdl_management_only(ic, chan) ? 0 : kTxPendingData;
     if (ic->ic_awdl_service_ba)
         fTxPending |= kTxPendingBA;
     fTxPeriodicSync = chan == ic->ic_awdl_listener_chan && !ic->ic_awdl_listener_dwell_limit_tu;
@@ -4207,8 +4252,16 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         int err = 0;
         if (that->fAfTxMode == 3 && !that->isSyncMaster())
             that->fTxSkipMode++;
-        else if (that->fSyncTmplLen)
+        else if (that->fSyncTmplLen && !that->deferRoutineSync(psfNow)) {
+            // ForbiddenItlwm sync-first: let earlier descriptors retire before timestamping PSF.
+            const uint64_t limit = that->fNextPsfUs + 6000;
+            if (psfNow < limit && ic->ic_awdl_sync_busy && ic->ic_awdl_sync_busy(ic, that->fTxChan)) {
+                that->fTxPollUs = MIN(limit, psfNow + 1024);
+                that->scheduleTxTimer();
+                return;
+            }
             err = that->sendAWDLFrame(false, that->fTxChan, nullptr, that->fSyncTmpl, that->fSyncTmplLen);
+        }
         if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
             that->fPsfRetryUs = psfNow + 4 * 1024;
         } else if (that->fTxPeriodicSync) {
@@ -4548,8 +4601,10 @@ sendAWDLFrame(bool mi, uint8_t chan, const uint8_t *destination,
     fTxLastLen = (uint32_t)len;
     if (mi)
         fTxMI++;
-    else
+    else {
         fTxPSF++;
+        fLastPsfUs = hostUs();
+    }
     return 0;
 }
 
@@ -4612,7 +4667,7 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
     if (!fAWRunning || !fTxTimer || now < fTxSlotUs || now >= fTxEndUs)
         return;
     const ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
-    if (ic && ic->ic_awdl_listener_tx_chan && fTxChan == ic->ic_awdl_listener_tx_chan)
+    if (ic && ieee80211_awdl_management_only(ic, fTxChan))
         return;
     const uint64_t margin = destination && minLen ?
         dataFrameMarginUs(destination, minLen, lowLatency) : kDataMarginUs;
@@ -4995,11 +5050,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (!result && sent == 1)
                 result = transmit(ic, fTxChan, frame, frameLength);
-            frameRetryAt = (result == EINPROGRESS && ic->ic_awdl_listener_tx_chan &&
-                fTxChan == ic->ic_awdl_listener_tx_chan) ? fTxEndUs : txUs + 1024;
+            const bool waitForDataWindow = result == EINPROGRESS && ieee80211_awdl_management_only(ic, fTxChan);
+            frameRetryAt = waitForDataWindow ? fTxEndUs : txUs + 1024;
             backpressure = result == EAGAIN || result == EBUSY || result == ENOBUFS ||
-                (result == EINPROGRESS &&
-                 !(ic->ic_awdl_listener_tx_chan && fTxChan == ic->ic_awdl_listener_tx_chan));
+                (result == EINPROGRESS && !waitForDataWindow);
             if (result == EINPROGRESS) {
                 if (auto *entry = rememberPeer())
                     entry->hardwareRetryAt = frameRetryAt;
@@ -6518,6 +6572,8 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
         peer.observedUs = now ? now : 1;
 
     const uint32_t nowMs = uint32_t(now / 1000);
+    auto *ic = fController->fHalService->get80211Controller();
+    __atomic_store_n(&ic->ic_awdl_last_data_us, now, __ATOMIC_RELAXED);
     const bool wasBulk = ItlAWDL::BulkRx::active(peer.bulkRx.confirmedMs, nowMs);
     if (packet && !peer.airDropRoles)
         peer.bulkRx.note(packet, length, received, nowMs, fMITmpl, fMITmplLen);
@@ -6540,7 +6596,7 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
                 const int64_t delta = int64_t(now - age) - peer.refUs;
                 const int64_t slot = floorDiv(delta, peer.slotUs);
                 const uint16_t seq = uint16_t(peer.refSeq + slot * peer.pm);
-                peer.calib.noteFrame(seq / peer.pm, delta - slot * peer.slotUs,
+                peer.calib.noteFrame(now - age, seq / peer.pm, delta - slot * peer.slotUs,
                     peer.slotUs, peer.channels, channel);
             }
         }
@@ -6973,6 +7029,10 @@ setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *
         const unsigned station = ic && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
             ic->ic_bss->ni_chan ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
         fPlanMix.note(plan, unsigned(fSecondaryMasterChannel), station, hostUs());
+        if (ic)
+            ic->ic_awdl_dual_plan = raw[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
+                ((fPlanMix.now.home == 44 && fPlanMix.now.second == 149) ||
+                 (fPlanMix.now.home == 149 && fPlanMix.now.second == 44));
     }
     if (awDataAllowed() && awListenAllowed() && fAWRunning)
         scheduleAlignedListen(hostUs());

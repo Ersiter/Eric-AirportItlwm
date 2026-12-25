@@ -1013,7 +1013,20 @@ struct ieee80211com {
     struct ieee80211_eht_mcs_nss_supp ic_eht_mcs_nss_supp;
     
 	TAILQ_HEAD(, ieee80211_ess)	 ic_ess;
+#define IEEE80211_AWDL_SCAN_SETTLE_US 500000ULL
+    uint64_t        ic_awdl_last_data_us;
+    uint64_t        ic_awdl_scan_end_us;
+    bool            (*ic_awdl_sync_busy)(struct ieee80211com *, uint8_t);
+    uint8_t         ic_awdl_second_chan; /* eligible alternate 5 GHz social channel */
+    bool            ic_awdl_dual_plan;   /* current plan calls for both 44 and 149 */
+    bool            ic_awdl_second_roc;  /* temporary management visit, no data station */
 };
+
+static inline bool ieee80211_awdl_management_only(const struct ieee80211com *ic, uint8_t chan)
+{
+    return chan && (chan == ic->ic_awdl_listener_tx_chan ||
+        (ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan));
+}
 #define	ic_if		ic_ac.ac_if
 #define	ic_softc	ic_if.if_softc
 

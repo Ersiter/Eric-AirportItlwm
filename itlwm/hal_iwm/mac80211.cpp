@@ -1609,7 +1609,11 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
         ieee80211_m4_tx_done(&sc->sc_ic, ni, ieee80211_m4_tx_cookie(txd->m),
             status == IWM_TX_STATUS_SUCCESS);
     }
+    const auto queued = ring->queued;
     iwm_rx_tx_cmd_single(sc, tx_resp, qid, next);
+    if (ring->queued < queued && (qid == IWM_AWDL_MGMT_QUEUE || qid == IWM_AWDL_DATA_QUEUE) &&
+        sc->sc_ic.ic_awdl_tx_reclaim)
+        sc->sc_ic.ic_awdl_tx_reclaim(&sc->sc_ic);
     iwm_clear_oactive(sc, ring);
 }
 
@@ -3081,6 +3085,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     }
 
     ic->ic_awdl_listener_chan = 0;
+    ic->ic_awdl_second_chan = 0;
     ic->ic_awdl_target_5g_chan = 0;
     ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_roc_qid = -1;
@@ -3346,7 +3351,11 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     const auto &slots = ic->ic_awdl_peer_channel_slots;
     const uint8_t data = ItlAWDL::peer5GHz(common, slots, current, home,
         ic->ic_awdl_peer_5g_visits, ic->ic_awdl_pick_5g, ic->ic_awdl_live_5g);
-    const uint8_t target = ItlAWDL::legacyListener(common, slots, current, data, false, chan == 6,
+    ic->ic_awdl_second_chan = !sc->sc_awdl_peer_valid && !ic->ic_awdl_airdrop_active ?
+        ItlAWDL::alternate5GHz(current, home, common) : 0;
+    const bool visit = ic->ic_awdl_dual_plan && ic->ic_awdl_second_chan &&
+        (chan == current || chan == ic->ic_awdl_second_chan) && (common & ItlAWDL::socialBit(chan));
+    const uint8_t target = visit ? chan : ItlAWDL::legacyListener(common, slots, current, data, false, chan == 6,
         ic->ic_awdl_peer_5g_visits);
 
     if (sc->sc_ftm.commandPending()) return EBUSY;
@@ -4667,6 +4676,10 @@ iwm_endscan(struct iwm_softc *sc)
         return;
     }
     ic->ic_wcl_scan_restart = false;
+    uint64_t nowNs;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    ic->ic_awdl_scan_end_us = ic->ic_state == IEEE80211_S_SCAN && !sc->sc_awdl_listener_up ?
+        nowNs / 1000 : 0;
 #endif
     ieee80211_end_scan(&ic->ic_if);
 }
@@ -6533,6 +6546,10 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
         ic->ic_awdl_listen = iwm_awdl_listen;
         ic->ic_awdl_stop = iwm_awdl_stop;
         ic->ic_awdl_tx = iwm_awdl_tx;
+        ic->ic_awdl_sync_busy = [](ieee80211com *ic, uint8_t) {
+            auto *sc = static_cast<iwm_softc *>(IC2IFP(ic)->if_softc);
+            return sc->txq[IWM_AWDL_MGMT_QUEUE].queued != 0;
+        };
         if (pa_id == PCI_PRODUCT_INTEL_WL_9560_1 || pa_id == PCI_PRODUCT_INTEL_WL_9560_2 ||
             pa_id == PCI_PRODUCT_INTEL_WL_9560_3 || pa_id == PCI_PRODUCT_INTEL_WL_9560_4)
             ic->ic_awdl_tx_amsdu_limit = iwm_awdl_tx_amsdu_limit;

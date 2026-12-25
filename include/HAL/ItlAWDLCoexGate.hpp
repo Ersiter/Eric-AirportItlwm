@@ -66,7 +66,7 @@ struct PeerScheduleView {
 // number modulo 16 - and every calibration recorded there found it, so it is used until a
 // calibration or the peer's own frames contradict it.
 struct PeerCalibration {
-    uint32_t misses[kPeerSeqEntries];  // channel mismatches for each candidate rotation
+    uint16_t misses[kPeerSeqEntries];  // channel mismatches for each candidate rotation
     uint32_t binFrames;
     uint32_t checkedFrames, awayFrames;
     uint32_t lastAwayEntry;
@@ -76,15 +76,26 @@ struct PeerCalibration {
     bool assumeZero;                   // policy: offset 0 usable before calibration, kept across invalidate()
     bool refuted;
     bool multipleAwayEntries;
+    uint64_t refutedUs;
 
     uint8_t entryOffset() const { return calibrated ? offset : 0; }
     bool known() const { return calibrated || (assumeZero && !refuted); }
 
-    void clearEvidence() {
+    bool contradicted() const {
+        return checkedFrames >= 200 && multipleAwayEntries && awayFrames * 10 > checkedFrames;
+    }
+    void clearChecks() {
+        checkedFrames = awayFrames = lastAwayEntry = 0;
+        multipleAwayEntries = false;
+    }
+    void clearBins() {
         for (unsigned i = 0; i < kPeerSeqEntries; ++i)
             misses[i] = 0;
-        binFrames = checkedFrames = awayFrames = lastAwayEntry = 0;
-        multipleAwayEntries = false;
+        binFrames = 0;
+    }
+    void clearEvidence() {
+        clearBins();
+        clearChecks();
     }
     // A new anchor or a changed sequence: the old evidence does not describe it.
     void invalidate() {
@@ -94,22 +105,37 @@ struct PeerCalibration {
         refuted = false;
         clearEvidence();
     }
-    void noteSequenceChange() {
+    void noteSequenceChange(uint64_t nowUs) {
+        refutedUs = nowUs;
         ++sequenceChanges;
         clearEvidence();
     }
 
+    // ForbiddenItlwm b86487d: reconsider a refuted anchor at a sequence boundary,
+    // not after a burst of frames from a single entry.
+    void noteSync(uint64_t nowUs, uint64_t slotUs) {
+        if (!refuted || !slotUs || nowUs < refutedUs || nowUs - refutedUs < kPeerSeqEntries * slotUs)
+            return;
+        if (!contradicted())
+            refuted = false;
+        else if (binFrames >= kPeerCalibrateFrames)
+            calibrate();
+        refutedUs = nowUs;
+        if (!calibrated)
+            clearEvidence();
+    }
+
     // One frame heard from the peer in extended AW `eaw`, `intoUs` into it. Feeds calibration while
     // uncalibrated, then checks the calibration against every further frame.
-    void noteFrame(uint32_t eaw, uint64_t intoUs, uint64_t eawUs, const uint8_t *channels,
+    void noteFrame(uint64_t nowUs, uint32_t eaw, uint64_t intoUs, uint64_t eawUs, const uint8_t *channels,
         uint8_t ourChannel)
     {
         if (!eawUs || !channels || !ourChannel)
             return;
-        if (intoUs < kPeerEdgeUs || eawUs - intoUs < kPeerEdgeUs)
+        if (intoUs < kPeerEdgeUs || intoUs >= eawUs || eawUs - intoUs < kPeerEdgeUs)
             return;
         const unsigned entry = eaw % kPeerSeqEntries;
-        if (known()) {
+        if (known() || refuted) {
             ++checkedFrames;
             if (channels[(entry + entryOffset()) % kPeerSeqEntries] != ourChannel) {
                 multipleAwayEntries |= awayFrames && lastAwayEntry != eaw;
@@ -117,31 +143,32 @@ struct PeerCalibration {
                 ++awayFrames;
             }
             // A single RX burst can distort timing. Require contradictions across entries.
-            if (checkedFrames >= 200 && multipleAwayEntries && awayFrames * 10 > checkedFrames) {
-                if (calibrated) {
+            if (known() && contradicted()) {
+                if (calibrated)
                     ++decalibrations;
-                    calibrated = false;
-                    clearEvidence();
-                } else {
-                    // Rejecting the zero-offset assumption does not invalidate the samples.
+                else
                     ++refutations;
-                }
+                calibrated = false;
                 refuted = true;
+                refutedUs = nowUs;
+                clearEvidence();
+                return;
             }
-            if (checkedFrames >= 400) {
-                checkedFrames = awayFrames = 0;
-                multipleAwayEntries = false;
-            }
+            if (known() && checkedFrames >= 400)
+                clearChecks();
         }
         // Assuming offset zero makes the schedule usable, not calibrated. Keep collecting
         // evidence in parallel with checking that assumption, as the reference does.
         if (!calibrated) {
-            if (binFrames >= 4096)
-                clearEvidence();
+            if (binFrames >= 4096) {
+                if (refuted)
+                    return;
+                clearBins();
+            }
             // A peer can be heard on both the discovery and data channels in one sequence.
             for (unsigned r = 0; r < kPeerSeqEntries; ++r)
                 misses[r] += channels[(entry + r) % kPeerSeqEntries] != ourChannel;
-            if (++binFrames >= kPeerCalibrateFrames)
+            if (++binFrames >= kPeerCalibrateFrames && !refuted)
                 calibrate();
         }
     }

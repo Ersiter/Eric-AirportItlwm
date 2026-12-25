@@ -106,6 +106,12 @@ inline uint8_t peerSocialSlots(const uint8_t (&channels)[16], uint8_t (&slots)[3
     return visits;
 }
 
+inline uint8_t alternate5GHz(uint8_t listener, uint8_t station, uint8_t common)
+{
+    const uint8_t other = listener == 44 ? 149 : listener == 149 ? 44 : 0;
+    return other && other != station && (socialBit(other) & common) ? other : 0;
+}
+
 // Indexed like ic_awdl_peer_channel_slots. Keep a working channel when counts tie.
 inline uint8_t preferred5GHz(uint8_t common, const uint8_t *slots,
     uint8_t current, uint8_t home)
@@ -131,6 +137,11 @@ inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current,
 {
     if (current == liveChannel && (common & visits & socialBit(current)))
         return current;
+    // A peer's infrastructure entries count for a shared 44 rendezvous.
+    // Keep a live exchange and the native channel choice ahead of this preference.
+    if (home == 44 && (common & visits & kSocial44) &&
+        !(macChannel == 149 && slots[0] && (common & kSocial149)))
+        return 44;
     const uint8_t named = (slots[0] ? kSocial149 : 0) | (slots[1] ? kSocial44 : 0);
     uint8_t choices = common & named;
     if (!choices)
