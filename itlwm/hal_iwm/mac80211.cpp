@@ -1550,7 +1550,7 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     
     /* Sanity checks. */
     if (sizeof(*tx_resp) > len) {
-        DPRINTFN(1, ("%s: short tx_resp len=%zu\n", __FUNCTION__, len));
+        DPRINTFN(1, ("%s: short tx_resp len=%u\n", __FUNCTION__, len));
         return;
     }
     const bool aggregated = qid >= IWM_FIRST_AGG_TX_QUEUE && qid <= IWM_LAST_AGG_TX_QUEUE;
@@ -1562,7 +1562,7 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     }
     if (sizeof(*tx_resp) + sizeof(ssn) +
         tx_resp->frame_count * sizeof(struct iwm_agg_tx_status) > len) {
-        DPRINTFN(1, ("%s: truncated agg tx_resp len=%zu\n", __FUNCTION__, len));
+        DPRINTFN(1, ("%s: truncated agg tx_resp len=%u\n", __FUNCTION__, len));
         return;
     }
     
@@ -3766,7 +3766,7 @@ iwm_deauth(struct iwm_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
-    int ac, tfd_queue_msk, err, i;
+    int ac, tfd_queue_msk, err;
     
     splassert(IPL_NET);
     
@@ -3780,11 +3780,12 @@ iwm_deauth(struct iwm_softc *sc)
             return err;
         }
         int activeBa = 0;
-    for (const auto &rxba : sc->sc_rxba_data)
-        if (rxba.baid != IWM_RX_REORDER_DATA_INVALID_BAID)
-            activeBa++;
-    sc->sc_rx_ba_sessions = activeBa;
-            sc->sc_tx_ba[i].wn = NULL;
+        for (const auto &rxba : sc->sc_rxba_data)
+            if (rxba.baid != IWM_RX_REORDER_DATA_INVALID_BAID)
+                activeBa++;
+        sc->sc_rx_ba_sessions = activeBa;
+        for (auto &txba : sc->sc_tx_ba)
+            txba.wn = NULL;
         sc->ba_rx.start_tidmask = 0;
         sc->ba_rx.stop_tidmask = 0;
         sc->ba_tx.start_tidmask = 0;

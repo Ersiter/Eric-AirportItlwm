@@ -8285,7 +8285,7 @@ iwx_cmd_id(uint8_t opcode, uint8_t groupid, uint8_t version)
 }
 
 /* make uint16_t wide id out of uint8_t group and opcode */
-#define IWX_WIDE_ID(grp, opcode) ((grp << 8) | opcode)
+#define IWX_WIDE_ID(grp, opcode) (((grp) << 8) | (opcode))
 
 struct iwx_cmd_header {
     uint8_t cmd;
@@ -8371,7 +8371,7 @@ iwx_rx_packet_len(const struct iwx_rx_packet *pkt)
     return le32toh(pkt->len_n_flags) & IWX_FH_RSCSR_FRAME_SIZE_MSK;
 }
 
-static uint32_t
+static inline uint32_t
 iwx_rx_packet_payload_len(const struct iwx_rx_packet *pkt)
 {
 
