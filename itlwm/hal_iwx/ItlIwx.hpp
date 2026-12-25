@@ -192,6 +192,7 @@ public:
     static bool intrFilter(OSObject *object, IOFilterInterruptEventSource *src);
     static IOReturn _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
     static void iwx_start_deferred(void *arg);
+    static void iwx_drop_pending_tx(struct iwx_softc *);
     
     virtual ItlDriverInfo *getDriverInfo() override;
     
@@ -345,11 +346,10 @@ public:
     void    iwx_reset_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
     void    iwx_free_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
     void    iwx_tx_ring_init(struct iwx_softc *, struct iwx_tx_ring *, int);
-    int    iwx_alloc_tx_ring(struct iwx_softc *, struct iwx_tx_ring *, int);
+    int    iwx_alloc_tx_ring(struct iwx_softc *, struct iwx_tx_ring *, uint32_t, bus_size_t);
+    void    iwx_discard_tx_slot(struct iwx_softc *, struct iwx_tx_data *);
     void    iwx_reset_tx_ring(struct iwx_softc *, struct iwx_tx_ring *);
     void    iwx_free_tx_ring(struct iwx_softc *, struct iwx_tx_ring *);
-    void    iwx_alloc_tx_pool(struct iwx_softc *);
-    void    iwx_free_tx_pool(struct iwx_softc *);
     void    iwx_enable_rfkill_int(struct iwx_softc *);
     int    iwx_check_rfkill(struct iwx_softc *);
     void    iwx_enable_interrupts(struct iwx_softc *);
@@ -376,7 +376,6 @@ public:
     void    iwx_nic_config(struct iwx_softc *);
     int    iwx_nic_rx_init(struct iwx_softc *);
     int    iwx_nic_init(struct iwx_softc *);
-    int    iwx_enable_txq(struct iwx_softc *, int, int, int, int);
     int     iwx_tvqm_alloc_txq(struct iwx_softc *, int, int);
     int     iwx_tvqm_enable_txq(struct iwx_softc *, int, int, uint32_t, int sta_id = IWX_STATION_ID, const iwx_legacy_peer *owner = nullptr, uint32_t ownerEpoch = 0);
     void    iwx_post_alive(struct iwx_softc *);
@@ -664,7 +663,7 @@ public:
     int    iwx_rs_init(struct iwx_softc *, struct iwx_node *, bool update, bool awdlPeer = false, uint8_t awdlStation = IWX_AWDL_PEER_STA_ID);
     void iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif);
     static void iwx_rs_reset_amsdu(struct iwx_node *);
-    int    iwx_enable_mgmt_queue(struct iwx_softc *);
+    int    iwx_enable_mgmt_queue(struct iwx_softc *, int sta_id = IWX_STATION_ID);
     int    iwx_phy_ctxt_apply(struct iwx_softc *, struct iwx_phy_ctxt *, struct iwx_phy_ctxt,
                               uint8_t, uint8_t, uint32_t);
     int    iwx_phy_ctxt_update(struct iwx_softc *, struct iwx_phy_ctxt *,

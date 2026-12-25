@@ -343,7 +343,7 @@ bool ItlIwx::attach(IOPCIDevice *device)
     if (!com.sc_cfg_params)
         return false;
 #ifdef AIRPORT_VTD
-    // Size for the firmware queue model, keeping the gen2 TB boundary on all devices.
+    // Only the command queue is resident at boot. Legacy TVQM uses 256-entry rings.
     if (!prepareDma(device, 36, iwx_requires_mld(&com) ? 64 : 32, true))
         return false;
     pci.pa_dmat = dmaArena;
@@ -390,6 +390,7 @@ detach(IOPCIDevice *device)
             timeout_del(&that->com.sc_ic.ic_bgscan_timeout);
             that->com.sc_flags |= IWX_FLAG_SHUTDOWN;
             that->com.sc_generation++;
+            iwx_drop_pending_tx(&that->com);
             pci->setBusMasterEnable(false);
             auto intr = that->com.ih;
             if (intr && intr->intr)
@@ -403,6 +404,9 @@ detach(IOPCIDevice *device)
     struct iwx_softc *sc = &com;
     sc->sc_flags |= IWX_FLAG_SHUTDOWN;
     sc->sc_generation++;
+#ifndef AIRPORT_VTD
+    iwx_drop_pending_tx(sc);
+#endif
     sc->sc_mld_mac_associated = 0;
     task_del(systq, &sc->mcc_task);
     iwx_setkey_queue_reset(sc);
@@ -427,7 +431,6 @@ detach(IOPCIDevice *device)
     
     for (int txq_i = 0; txq_i < nitems(sc->txq); txq_i++)
         iwx_free_tx_ring(sc, &sc->txq[txq_i]);
-    iwx_free_tx_pool(sc);
     iwx_free_rx_ring(sc, &sc->rxq);
     iwx_dma_contig_free(&sc->ict_dma);
     iwx_dma_contig_free(&com.ctxt_info_dma);
@@ -4345,96 +4348,73 @@ iwx_tx_ring_init(struct iwx_softc *sc, struct iwx_tx_ring *ring, int size)
 }
 
 int ItlIwx::
-iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
+iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring,
+                  uint32_t size, bus_size_t mapSize)
 {
-    bus_addr_t paddr;
-    bus_size_t size;
-    int i, err;
+    static_assert(sizeof(struct iwx_device_cmd) <= IWX_TX_CMD_SLOT_STRIDE,
+                  "command exceeds paged slot stride");
+    static_assert(IWX_TX_CMD_SLOTS_PER_PAGE * IWX_TX_CMD_SLOT_STRIDE == PAGE_SIZE,
+                  "command slots must fill one page");
 
-    const int lastFixedQueue = iwx_requires_mld(sc) ?
-        IWX_DQA_CMD_QUEUE : IWX_QID_MGMT;
-    if (qid > lastFixedQueue) {
-        ring->qid = IWX_INVALID_QUEUE;
-        return 0;
-    }
-    
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
-        if (qid == IWX_DQA_CMD_QUEUE)
-            size = IWX_CMD_QUEUE_SIZE_GEN3;
-        else
-            size = IWX_MIN_256_BA_QUEUE_SIZE_GEN3;
-    }
-    else {
-        if (qid == IWX_DQA_CMD_QUEUE)
-            size = IWX_CMD_QUEUE_SIZE;
-        else
-            size = IWX_DEFAULT_QUEUE_SIZE;
-    }
     iwx_tx_ring_init(sc, ring, size);
-    ring->qid = qid;
-    /* Allocate TX descriptors (256-byte aligned). */
-    size = ring->ring_count * sizeof (struct iwx_tfh_tfd);
-    err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->desc_dma, size, 256);
-    if (err) {
-        XYLog("%s: could not allocate TX ring DMA memory\n",
-              DEVNAME(sc));
-        goto fail;
-    }
-    ring->desc = (struct iwx_tfh_tfd*)ring->desc_dma.vaddr;
+    if (iwx_dma_contig_alloc(sc->sc_dmat, &ring->desc_dma,
+                             size * sizeof(struct iwx_tfh_tfd), 256))
+        return ENOMEM;
+    ring->desc = static_cast<iwx_tfh_tfd *>(ring->desc_dma.vaddr);
+    const bus_size_t bcSize = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+        sizeof(struct iwx_gen3_bc_tbl) : sizeof(struct iwx_agn_scd_bc_tbl);
+    if (iwx_dma_contig_alloc(sc->sc_dmat, &ring->bc_tbl, bcSize, 0))
+        return ENOMEM;
 
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
-        err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->bc_tbl,
-                                   sizeof(struct iwx_gen3_bc_tbl), 0);
-    else
-        err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->bc_tbl,
-                                   sizeof(struct iwx_agn_scd_bc_tbl), 0);
-    if (err) {
-        XYLog("%s: could not allocate byte count table DMA memory\n",
-              DEVNAME(sc));
-        goto fail;
-    }
-    
-    size = ring->ring_count * sizeof(struct iwx_device_cmd);
-    err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->cmd_dma, size,
-                               IWX_FIRST_TB_SIZE_ALIGN);
-    if (err) {
-        XYLog("%s: could not allocate cmd DMA memory\n", DEVNAME(sc));
-        goto fail;
-    }
-    ring->cmd = (struct iwx_device_cmd*)ring->cmd_dma.vaddr;
-    
-    paddr = ring->cmd_dma.paddr;
-    for (i = 0; i < ring->ring_count; i++) {
-        struct iwx_tx_data *data = &ring->data[i];
-        size_t mapsize;
-        
-        data->cmd_paddr = paddr;
-        paddr += sizeof(struct iwx_device_cmd);
-#ifndef AIRPORT_VTD
-        memset(&data->bounce, 0, sizeof(data->bounce));
-        data->bounce_used = 0;
-#endif
-        
-        /* FW commands may require more mapped space than packets. */
-        if (qid == IWX_DQA_CMD_QUEUE)
-            mapsize = (sizeof(struct iwx_cmd_header) +
-                       IWX_MAX_CMD_PAYLOAD_SIZE);
-        else
-            mapsize = MCLBYTES;
-        err = bus_dmamap_create(sc->sc_dmat, mapsize,
-                                IWX_TFH_NUM_TBS - 2, mapsize, 0, BUS_DMA_NOWAIT,
-                                &data->map);
-        if (err) {
-            XYLog("%s: could not create TX buf DMA map\n",
-                  DEVNAME(sc));
-            goto fail;
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
+        ring != &sc->txq[IWX_DQA_CMD_QUEUE]) {
+        // Keep Gen3 TVQM commands page-backed even when a smaller ring is selected.
+        const unsigned pages = size / IWX_TX_CMD_SLOTS_PER_PAGE;
+        ring->cmd_pages = new iwx_dma_info[pages]();
+        if (!ring->cmd_pages)
+            return ENOMEM;
+        for (unsigned p = 0; p < pages; p++) {
+            if (iwx_dma_contig_alloc(sc->sc_dmat, &ring->cmd_pages[p],
+                                     PAGE_SIZE, IWX_FIRST_TB_SIZE_ALIGN))
+                return ENOMEM;
+            ring->cmd_page_count++;
         }
+    } else {
+        if (iwx_dma_contig_alloc(sc->sc_dmat, &ring->cmd_dma,
+                                 size * sizeof(struct iwx_device_cmd), IWX_FIRST_TB_SIZE_ALIGN))
+            return ENOMEM;
+        ring->cmd = static_cast<iwx_device_cmd *>(ring->cmd_dma.vaddr);
     }
-    KASSERT(paddr == ring->cmd_dma.paddr + size, "paddr == ring->cmd_dma.paddr + size");
+
+    for (unsigned i = 0; i < size; i++) {
+        auto &data = ring->data[i];
+        data.cmd_paddr = ring->cmd_pages ?
+            ring->cmd_pages[i / IWX_TX_CMD_SLOTS_PER_PAGE].paddr +
+                (i % IWX_TX_CMD_SLOTS_PER_PAGE) * IWX_TX_CMD_SLOT_STRIDE :
+            ring->cmd_dma.paddr + i * sizeof(struct iwx_device_cmd);
+        int err = bus_dmamap_create(sc->sc_dmat, mapSize, IWX_TFH_NUM_TBS - 2,
+                                    mapSize, 0, BUS_DMA_NOWAIT, &data.map);
+        if (err)
+            return err;
+    }
     return 0;
-    
-fail:    iwx_free_tx_ring(sc, ring);
-    return err;
+}
+
+void ItlIwx::
+iwx_discard_tx_slot(struct iwx_softc *sc, struct iwx_tx_data *data)
+{
+    // Data frames own a node reference. Command buffers own only the mbuf.
+    if (data->m && data->in) {
+        iwx_txd_done(sc, data);
+        return;
+    }
+    if (data->m) {
+        mbuf_freem(data->m);
+        data->m = NULL;
+    }
+#ifndef AIRPORT_VTD
+    iwx_tx_bounce_free(data);
+#endif
 }
 
 void ItlIwx::
@@ -4453,16 +4433,7 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
                 getMainCommandGate()->commandWakeup(&ring->desc[i]);
         }
         
-        if (data->m != NULL) {
-            //            bus_dmamap_sync(sc->sc_dmat, data->map, 0,
-            //                data->map->dm_mapsize, BUS_DMASYNC_POSTWRITE);
-            //            bus_dmamap_unload(sc->sc_dmat, data->map);
-            mbuf_freem(data->m);
-            data->m = NULL;
-        }
-#ifndef AIRPORT_VTD
-        iwx_tx_bounce_free(data);
-#endif
+        iwx_discard_tx_slot(sc, data);
     }
 
     if (ring->qid == IWX_INVALID_QUEUE || !ring->desc) {
@@ -4495,129 +4466,40 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
 }
 
 void ItlIwx::
-iwx_alloc_tx_pool(struct iwx_softc *sc)
-{
-    static_assert(sizeof(struct iwx_device_cmd) <= IWX_TX_CMD_SLOT_STRIDE,
-                  "iwx_device_cmd must fit inside 512B paged slot stride");
-    static_assert(IWX_TX_CMD_SLOTS_PER_PAGE * IWX_TX_CMD_SLOT_STRIDE == PAGE_SIZE,
-                  "TX cmd pages must align to 4KB PAGE_SIZE");
-    if (sc->sc_device_family < IWX_DEVICE_FAMILY_AX210 || sc->sc_tx_pool != NULL)
-        return;
-    sc->sc_tx_pool = new iwx_tx_pool_slot[IWX_TX_POOL_COUNT]();
-    if (!sc->sc_tx_pool)
-        return;
-
-    uint32_t readyCount = 0;
-    for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
-        auto &slot = sc->sc_tx_pool[s];
-        const size_t descSize = IWX_MIN_256_BA_QUEUE_SIZE_GEN3 * sizeof(struct iwx_tfh_tfd);
-        if (iwx_dma_contig_alloc(sc->sc_dmat, &slot.desc_dma, descSize, 256) != 0)
-            goto slot_fail;
-        if (iwx_dma_contig_alloc(sc->sc_dmat, &slot.bc_tbl, sizeof(struct iwx_gen3_bc_tbl), 0) != 0)
-            goto slot_fail;
-        for (int p = 0; p < IWX_TX_CMD_MAX_PAGES; p++) {
-            if (iwx_dma_contig_alloc(sc->sc_dmat, &slot.cmd_pages[p], PAGE_SIZE, IWX_FIRST_TB_SIZE_ALIGN) != 0)
-                goto slot_fail;
-        }
-        for (int i = 0; i < IWX_MIN_256_BA_QUEUE_SIZE_GEN3; i++) {
-            if (bus_dmamap_create(sc->sc_dmat, kAwdlAmsduMaxMpdu,
-                                  IWX_TFH_NUM_TBS - 2, kAwdlAmsduMaxMpdu, 0, BUS_DMA_NOWAIT,
-                                  &slot.maps[i]) != 0)
-                goto slot_fail;
-        }
-        slot.ready = true;
-        readyCount++;
-        continue;
-    slot_fail:
-        for (int i = 0; i < IWX_MIN_256_BA_QUEUE_SIZE_GEN3; i++) {
-            if (slot.maps[i]) {
-                bus_dmamap_destroy(sc->sc_dmat, slot.maps[i]);
-                slot.maps[i] = NULL;
-            }
-        }
-        for (int p = 0; p < IWX_TX_CMD_MAX_PAGES; p++)
-            iwx_dma_contig_free(&slot.cmd_pages[p]);
-        iwx_dma_contig_free(&slot.bc_tbl);
-        iwx_dma_contig_free(&slot.desc_dma);
-        break;
-    }
-    if (sc->sc_pcitag)
-        sc->sc_pcitag->setProperty("AirportItlwm-TxPoolSlots", readyCount, 32);
-    XYLog("%s: preallocated %u/%d static 1024-slot paged TX DMA pool slots\n",
-          DEVNAME(sc), readyCount, IWX_TX_POOL_COUNT);
-}
-
-void ItlIwx::
-iwx_free_tx_pool(struct iwx_softc *sc)
-{
-    if (!sc->sc_tx_pool)
-        return;
-    for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
-        auto &slot = sc->sc_tx_pool[s];
-        for (int i = 0; i < IWX_MIN_256_BA_QUEUE_SIZE_GEN3; i++) {
-            if (slot.maps[i]) {
-                bus_dmamap_destroy(sc->sc_dmat, slot.maps[i]);
-                slot.maps[i] = NULL;
-            }
-        }
-        for (int p = 0; p < IWX_TX_CMD_MAX_PAGES; p++)
-            iwx_dma_contig_free(&slot.cmd_pages[p]);
-        iwx_dma_contig_free(&slot.bc_tbl);
-        iwx_dma_contig_free(&slot.desc_dma);
-        slot.ready = false;
-        slot.in_use = false;
-    }
-    delete[] sc->sc_tx_pool;
-    sc->sc_tx_pool = NULL;
-}
-
-void ItlIwx::
 iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
 {
     int i;
-    const bool pooled = ring->pool_slot > 0 && ring->pool_slot <= IWX_TX_POOL_COUNT && sc->sc_tx_pool != NULL;
 
     for (i = 0; i < ring->ring_count; i++) {
         struct iwx_tx_data *data = &ring->data[i];
         
-        if (data->m != NULL) {
-            mbuf_freem(data->m);
-            data->m = NULL;
-        }
+        iwx_discard_tx_slot(sc, data);
         if (data->map != NULL) {
-            if (!pooled)
-                bus_dmamap_destroy(sc->sc_dmat, data->map);
+            bus_dmamap_destroy(sc->sc_dmat, data->map);
             data->map = NULL;
         }
-#ifndef AIRPORT_VTD
-        iwx_tx_bounce_free(data);
-#endif
     }
 
-    if (pooled) {
-        auto &slot = sc->sc_tx_pool[ring->pool_slot - 1];
-        memset(&ring->desc_dma, 0, sizeof(ring->desc_dma));
-        memset(&ring->cmd_dma, 0, sizeof(ring->cmd_dma));
-        memset(&ring->bc_tbl, 0, sizeof(ring->bc_tbl));
-        ring->desc = NULL;
-        ring->cmd = NULL;
-        ring->cmd_pages = NULL;
-        ring->cmd_page_count = 0;
-        ring->pool_slot = 0;
-        slot.in_use = false;
-    } else {
-        iwx_dma_contig_free(&ring->desc_dma);
-        iwx_dma_contig_free(&ring->cmd_dma);
-        iwx_dma_contig_free(&ring->bc_tbl);
-        ring->desc = NULL;
-        ring->cmd = NULL;
-        ring->cmd_pages = NULL;
-        ring->cmd_page_count = 0;
-    }
+    for (unsigned page = 0; page < ring->cmd_page_count; page++)
+        iwx_dma_contig_free(&ring->cmd_pages[page]);
+    delete[] ring->cmd_pages;
+    ring->cmd_pages = NULL;
+    ring->cmd_page_count = 0;
+    iwx_dma_contig_free(&ring->desc_dma);
+    iwx_dma_contig_free(&ring->cmd_dma);
+    iwx_dma_contig_free(&ring->bc_tbl);
+    ring->desc = NULL;
+    ring->cmd = NULL;
 
-    if (ring->qid != IWX_INVALID_QUEUE) {
-        sc->qfullmsk.clear(ring->qid);
-        sc->sc_tx_timer[ring->qid] = 0;
+    const int qid = ring->qid;
+    ring->qid = IWX_INVALID_QUEUE;
+    ring->hi_mark = 0;
+    ring->low_mark = 0;
+    ring->ring_count = 0;
+    ring->queued = 0;
+    if (qid != IWX_INVALID_QUEUE) {
+        sc->qfullmsk.clear(qid);
+        sc->sc_tx_timer[qid] = 0;
         if (!(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
             (sc->sc_ic.ic_if.if_flags & IFF_RUNNING) &&
             sc->qfullmsk.empty() && ifq_is_oactive(&sc->sc_ic.ic_if.if_snd)) {
@@ -4631,10 +4513,6 @@ iwx_free_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
             ifq_clr_oactive(&sc->sc_ic.ic_if.if_snd);
         }
     }
-    ring->qid = IWX_INVALID_QUEUE;
-    ring->hi_mark = 0;
-    ring->low_mark = 0;
-    ring->ring_count = 0;
 }
 
 void ItlIwx::
@@ -5287,11 +5165,11 @@ iwx_stop_device(struct iwx_softc *sc)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
     sc->first_data_qid = IWX_INVALID_QUEUE;
-    if (sc->sc_use_mld_api) {
-        for (qid = IWX_DQA_CMD_QUEUE + 1; qid < nitems(sc->txq); qid++) {
-            if (sc->txq[qid].qid != IWX_INVALID_QUEUE)
-                iwx_free_tx_ring(sc, &sc->txq[qid]);
-        }
+    for (auto &tid : sc->sc_tid_data)
+        tid.qid = IWX_INVALID_QUEUE;
+    for (qid = IWX_DQA_CMD_QUEUE + 1; qid < nitems(sc->txq); qid++) {
+        if (sc->txq[qid].qid != IWX_INVALID_QUEUE)
+            iwx_free_tx_ring(sc, &sc->txq[qid]);
     }
 
     err = iwx_prepare_card_hw(sc);
@@ -5441,114 +5319,17 @@ const uint8_t iwx_ac_to_tx_fifo[] = {
 };
 
 int ItlIwx::
-iwx_enable_txq(struct iwx_softc *sc, int sta_id, int qid, int tid,
-               int num_slots)
-{
-    
-    XYLog("%s\n", __FUNCTION__);
-    struct iwx_tx_queue_cfg_cmd cmd;
-    struct iwx_rx_packet *pkt;
-    struct iwx_tx_queue_cfg_rsp *resp;
-    struct iwx_host_cmd hcmd = {
-        .id = IWX_SCD_QUEUE_CFG,
-        .flags = IWX_CMD_WANT_RESP,
-        .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
-    };
-    struct iwx_tx_ring *ring = &sc->txq[qid];
-    int err, fwqid;
-    uint32_t wr_idx;
-    size_t resp_len;
-    
-    iwx_reset_tx_ring(sc, ring);
-    if (sc->sc_use_mld_api) {
-        uint16_t assigned, pointer;
-        err = iwx_mld_queue_cmd(sc, 1U << sta_id, tid, 0, num_slots,
-            ring->desc_dma.paddr, ring->bc_tbl.paddr, &assigned, &pointer);
-        if (err)
-            return err;
-        if (assigned != qid || pointer != ring->cur) {
-            XYLog("MLD management queue mismatch: qid %u/%d write %u/%d\n",
-                assigned, qid, pointer, ring->cur);
-            return EIO;
-        }
-        return 0;
-    }
-
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.sta_id = sta_id;
-    cmd.tid = tid;
-    cmd.flags = htole16(IWX_TX_QUEUE_CFG_ENABLE_QUEUE);
-    cmd.cb_size = htole32(IWX_TFD_QUEUE_CB_SIZE(num_slots));
-    cmd.byte_cnt_addr = htole64(ring->bc_tbl.paddr);
-    cmd.tfdq_addr = htole64(ring->desc_dma.paddr);
-    
-    hcmd.data[0] = &cmd;
-    hcmd.len[0] = sizeof(cmd);
-    
-    err = iwx_send_cmd(sc, &hcmd);
-    if (err)
-        return err;
-    
-    pkt = hcmd.resp_pkt;
-    if (!pkt || (pkt->hdr.group_id & IWX_CMD_FAILED_MSK)) {
-        DPRINTF(("SCD_QUEUE_CFG command failed\n"));
-        err = EIO;
-        goto out;
-    }
-    
-    resp_len = iwx_rx_packet_payload_len(pkt);
-    if (resp_len != sizeof(*resp)) {
-        DPRINTF(("SCD_QUEUE_CFG returned %zu bytes, expected %zu bytes\n", resp_len, sizeof(*resp)));
-        err = EIO;
-        goto out;
-    }
-    
-    resp = (struct iwx_tx_queue_cfg_rsp *)pkt->data;
-    fwqid = le16toh(resp->queue_number);
-    wr_idx = le16toh(resp->write_pointer);
-    
-    /* Unlike iwlwifi, we do not support dynamic queue ID assignment. */
-    if (fwqid != qid) {
-        DPRINTF(("requested qid %d but %d was assigned\n", qid, fwqid));
-        err = EIO;
-        goto out;
-    }
-    
-    if (wr_idx != ring->cur) {
-        DPRINTF(("fw write index is %d but ring is %d\n", wr_idx, ring->cur));
-        err = EIO;
-        goto out;
-    }
-out:
-    iwx_free_resp(sc, &hcmd);
-    return err;
-}
-
-int ItlIwx::
 iwx_tvqm_alloc_txq(struct iwx_softc *sc, int tid, int ssn)
 {
-    int queue, generation = sc->sc_generation;
     if (sc->sc_tid_data[tid].qid != IWX_INVALID_QUEUE &&
         sc->sc_tid_data[tid].qid < nitems(sc->txq))
         return sc->sc_tid_data[tid].qid;
 
-    int size = (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && sc->sc_tx_pool != NULL) ?
-        IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
-    
-    do {
-        queue = iwx_tvqm_enable_txq(sc, tid, ssn, size);
-        if (generation != sc->sc_generation)
-            return -ENXIO;
-#ifdef AIRPORT_VTD
-        if (queue < 0 && queue != -ENOMEM)
-            return queue;
-#endif
-        if (queue < 0)
-            XYLogE("Failed allocating TXQ of size %d for sta %d tid %d, ret: %d\n",
-                  size, IWX_STATION_ID, tid, queue);
-        size /= 2;
-    } while (queue < 0 && size >= 16);
-    
+    const int generation = sc->sc_generation;
+    const uint32_t size = iwx_tvqm_queue_size(sc);
+    const int queue = iwx_tvqm_enable_txq(sc, tid, ssn, size);
+    if (generation != sc->sc_generation)
+        return -ENXIO;
     if (queue < 0)
         return queue;
     sc->sc_tid_data[tid].qid = queue;
@@ -5571,10 +5352,12 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
                     request->owner, request->ownerEpoch);
             }, this, &request);
     }
-    if (dmaDetaching || !size || size > IWX_MIN_256_BA_QUEUE_SIZE_GEN3 || (size & (size - 1)))
+    if (dmaDetaching)
         return -EINVAL;
     uint64_t epoch = dmaEpoch;
 #endif
+    if (size < 16 || size > iwx_tvqm_queue_size(sc) || (size & (size - 1)))
+        return -EINVAL;
     const auto ownerCurrent = [&]() {
         return !owner || (owner->used && owner->generation == sc->sc_generation &&
             owner->epoch == ownerEpoch && owner->station == sta_id && iwx_awdl_listener_is_up(sc) &&
@@ -5582,122 +5365,43 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     };
     if (!ownerCurrent())
         return -ECANCELED;
-    int err = -1;
-    int i = 0;
-    bus_addr_t paddr;
-    int fwqid;
+    int err, fwqid;
     uint32_t wr_idx;
     size_t resp_len;
     struct iwx_tx_queue_cfg_cmd cmd = {
-        .flags = htole16(IWX_TX_QUEUE_CFG_ENABLE_QUEUE),
         .sta_id = (uint8_t)sta_id,
         .tid = (uint8_t)tid,
+        .flags = htole16(IWX_TX_QUEUE_CFG_ENABLE_QUEUE),
     };
     struct iwx_rx_packet *pkt;
     struct iwx_tx_queue_cfg_rsp *resp;
     struct iwx_host_cmd hcmd = {
-        .id = IWX_SCD_QUEUE_CFG,
-        .flags = IWX_CMD_WANT_RESP,
         .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        .flags = IWX_CMD_WANT_RESP,
+        .id = IWX_SCD_QUEUE_CFG,
     };
-#ifdef AIRPORT_VTD
     auto ring = new iwx_tx_ring();
     if (!ring)
         return -ENOMEM;
-#else
-    struct iwx_tx_ring *ring = &sc->sc_tvqm_ring;
-#endif
-    
-    memset(ring, 0, sizeof(*ring));
     ring->qid = IWX_INVALID_QUEUE;
+    const bool dataQueue = tid < IWX_MAX_TID_COUNT &&
+        (sc->sc_use_mld_api || sta_id == IWX_STATION_ID);
+    const bus_size_t mapSize = (dataQueue || (owner && iwx_awdl_tx_amsdu_enabled())) ?
+        kAwdlAmsduMaxMpdu : MCLBYTES;
 
-    int borrowedSlot = -1;
-    if (size == IWX_MIN_256_BA_QUEUE_SIZE_GEN3 && sc->sc_tx_pool != NULL) {
-        for (int s = 0; s < IWX_TX_POOL_COUNT; s++) {
-            if (sc->sc_tx_pool[s].ready && !sc->sc_tx_pool[s].in_use) {
-                sc->sc_tx_pool[s].in_use = true;
-                borrowedSlot = s;
-                break;
-            }
+    // As in iwl_txq_dyn_alloc, retry only DMA allocation, never a submitted ADD.
+    for (;;) {
+        err = iwx_alloc_tx_ring(sc, ring, size, mapSize);
+        if (!err)
+            break;
+        iwx_free_tx_ring(sc, ring);
+        if (err != ENOMEM || size == 16) {
+            delete ring;
+            return -err;
         }
-        if (borrowedSlot < 0)
-            size = IWX_DEFAULT_QUEUE_SIZE;
-    } else if (size > IWX_DEFAULT_QUEUE_SIZE) {
-        size = IWX_DEFAULT_QUEUE_SIZE;
+        size /= 2;
     }
 
-    iwx_tx_ring_init(sc, ring, size);
-    if (borrowedSlot >= 0) {
-        auto &slot = sc->sc_tx_pool[borrowedSlot];
-        ring->pool_slot = (uint8_t)(borrowedSlot + 1);
-        ring->desc_dma = slot.desc_dma;
-        ring->bc_tbl = slot.bc_tbl;
-        ring->desc = (struct iwx_tfh_tfd *)ring->desc_dma.vaddr;
-        ring->cmd = NULL;
-        ring->cmd_pages = slot.cmd_pages;
-        ring->cmd_page_count = IWX_TX_CMD_MAX_PAGES;
-        memset(ring->desc_dma.vaddr, 0, ring->desc_dma.size);
-        memset(ring->bc_tbl.vaddr, 0, ring->bc_tbl.size);
-        for (i = 0; i < ring->ring_count; i++) {
-            struct iwx_tx_data *data = &ring->data[i];
-            const int pg = i / IWX_TX_CMD_SLOTS_PER_PAGE;
-            const int off = (i % IWX_TX_CMD_SLOTS_PER_PAGE) * IWX_TX_CMD_SLOT_STRIDE;
-            data->cmd_paddr = slot.cmd_pages[pg].paddr + off;
-            data->map = slot.maps[i];
-        }
-    } else {
-        /* Allocate TX descriptors (256-byte aligned). */
-        err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->desc_dma, ring->ring_count * sizeof (struct iwx_tfh_tfd), 256);
-        if (err) {
-            XYLog("%s: could not allocate TX ring DMA memory\n",
-                  DEVNAME(sc));
-            err = -ENOMEM;
-            goto fail;
-        }
-        ring->desc = (struct iwx_tfh_tfd*)ring->desc_dma.vaddr;
-        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
-            err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->bc_tbl,
-                                       sizeof(struct iwx_gen3_bc_tbl), 0);
-        else
-            err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->bc_tbl,
-                                       sizeof(struct iwx_agn_scd_bc_tbl), 0);
-        if (err) {
-            XYLog("%s: could not allocate byte count table DMA memory\n",
-                  DEVNAME(sc));
-            err = -ENOMEM;
-            goto fail;
-        }
-
-        err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->cmd_dma, ring->ring_count * sizeof(struct iwx_device_cmd), IWX_FIRST_TB_SIZE_ALIGN);
-        if (err) {
-            XYLog("%s: could not allocate cmd DMA memory\n", DEVNAME(sc));
-            err = -ENOMEM;
-            goto fail;
-        }
-        ring->cmd = (struct iwx_device_cmd*)ring->cmd_dma.vaddr;
-
-        paddr = ring->cmd_dma.paddr;
-        for (i = 0; i < ring->ring_count; i++) {
-            struct iwx_tx_data *data = &ring->data[i];
-
-            data->cmd_paddr = paddr;
-            paddr += sizeof(struct iwx_device_cmd);
-            const bool mldAwdlDataQ = sc->sc_use_mld_api &&
-                sta_id != IWX_STATION_ID && tid != IWX_MGMT_TID && tid != IWX_MAX_TID_COUNT;
-            const size_t mapSize = (mldAwdlDataQ || (!sc->sc_use_mld_api && owner &&
-                iwx_awdl_tx_amsdu_enabled())) ? kAwdlAmsduMaxMpdu : MCLBYTES;
-            err = bus_dmamap_create(sc->sc_dmat, mapSize,
-                                    IWX_TFH_NUM_TBS - 2, mapSize, 0, BUS_DMA_NOWAIT,
-                                    &data->map);
-            if (err) {
-                XYLog("%s: could not create TX buf DMA map\n",
-                      DEVNAME(sc));
-                // No command submitted yet. Preserve ENOMEM for the smaller-ring retry.
-                err = -err;
-                goto fail;
-            }
-        }
-    }
     if (sc->sc_use_mld_api) {
         uint16_t assigned, pointer;
         err = iwx_mld_queue_cmd(sc, sta_id == IWX_STATION_ID ? sc->sc_mld_active_sta_mask :
@@ -5771,7 +5475,7 @@ queue_assigned:
         err = -EIO;
         goto fail;
     }
-    if (sc->sc_use_mld_api && sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
+    if (sc->txq[fwqid].qid != IWX_INVALID_QUEUE) {
         sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueCollision", fwqid, 32);
         if (!(sc->sc_flags & IWX_FLAG_HW_ERR)) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
@@ -5780,35 +5484,18 @@ queue_assigned:
         err = -EIO;
         goto fail;
     }
-#ifdef AIRPORT_VTD
-    if (fwqid == IWX_DQA_CMD_QUEUE || fwqid == sc->first_data_qid ||
-        sc->txq[fwqid].queued || wr_idx >= getTxQueueSize()) {
-        err = -EIO;
-        goto fail;
-    }
-#endif
+    wr_idx &= getTxQueueSize() - 1;
     ring->cur = wr_idx;
     ring->tail = IWX_AGG_SSN_TO_TXQ_IDX(wr_idx, ring->ring_count);
     ring->qid = fwqid;
-    iwx_reset_tx_ring(sc, &sc->txq[fwqid]);
-    iwx_free_tx_ring(sc, &sc->txq[fwqid]);
     memcpy(&sc->txq[fwqid], ring, sizeof(*ring));
-#ifdef AIRPORT_VTD
     delete ring;
-#endif
     iwx_free_resp(sc, &hcmd);
     return fwqid;
 fail:
-    // The queue never came up, so the ring memory is unmapped right away like upstream
-    // iwl_txq_dyn_alloc() -> iwl_txq_gen2_free_memory().
     iwx_free_resp(sc, &hcmd);
-#ifndef AIRPORT_VTD
-    iwx_reset_tx_ring(sc, ring);
-#endif
     iwx_free_tx_ring(sc, ring);
-#ifdef AIRPORT_VTD
     delete ring;
-#endif
     return err;
 }
 
@@ -11021,6 +10708,12 @@ iwx_tx_bounce_free(struct iwx_tx_data *data)
 }
 #endif
 
+static int iwx_data_tid(mbuf_t m)
+{
+    const auto *wh = mtod(m, struct ieee80211_frame *);
+    return ieee80211_has_qos(wh) ? ieee80211_get_qos(wh) & IEEE80211_QOS_TID : 0;
+}
+
 int ItlIwx::
 iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
 {
@@ -11119,8 +10812,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     /* iwl_mvm_tx_mpdu selects data TIDs independently of BA state. */
     if (sc->sc_use_mld_api && type == IEEE80211_FC0_TYPE_DATA &&
         !(subtype & IEEE80211_FC0_SUBTYPE_NODATA)) {
-        tid = ieee80211_has_qos(wh) ?
-            ieee80211_get_qos(wh) & IEEE80211_QOS_TID : 0;
+        tid = iwx_data_tid(m);
         if (tid >= IWX_MAX_TID_COUNT ||
             sc->sc_tid_data[tid].qid == IWX_INVALID_QUEUE) {
             mbuf_freem(m);
@@ -11950,7 +11642,7 @@ iwx_add_aux_sta(struct iwx_softc *sc)
     
     XYLog("%s\n", __FUNCTION__);
     struct iwx_add_sta_cmd cmd;
-    int err, qid = IWX_DQA_AUX_QUEUE;
+    int err;
     uint32_t status;
     uint8_t cmdver;
     
@@ -11981,8 +11673,9 @@ iwx_add_aux_sta(struct iwx_softc *sc)
     if ((status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
         return EIO;
     
-    return iwx_enable_txq(sc, IWX_AUX_STA_ID, qid, IWX_MGMT_TID,
-                          sc->txq[qid].ring_count);
+    const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0,
+        IWX_DEFAULT_QUEUE_SIZE, IWX_AUX_STA_ID);
+    return qid < 0 ? -qid : 0;
 }
 
 int ItlIwx::
@@ -12005,12 +11698,24 @@ iwx_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
     else
         rm_sta_cmd.sta_id = IWX_STATION_ID;
     
+    const int generation = sc->sc_generation;
     err = iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(rm_sta_cmd),
                            &rm_sta_cmd);
-    
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (!err) {
+        // Legacy firmware releases all station queues with REMOVE_STA.
         sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
+        const int mgmt = sc->first_data_qid;
         sc->first_data_qid = IWX_INVALID_QUEUE;
+        if (mgmt != IWX_INVALID_QUEUE)
+            iwx_free_tx_ring(sc, &sc->txq[mgmt]);
+        for (auto &tid : sc->sc_tid_data) {
+            const uint16_t qid = tid.qid;
+            tid.qid = IWX_INVALID_QUEUE;
+            if (qid != IWX_INVALID_QUEUE)
+                iwx_free_tx_ring(sc, &sc->txq[qid]);
+        }
         iwx_rs_reset_amsdu(in);
     }
 
@@ -13733,13 +13438,12 @@ iwx_scan_abort_task(void *arg)
 }
 
 int ItlIwx::
-iwx_enable_mgmt_queue(struct iwx_softc *sc)
+iwx_enable_mgmt_queue(struct iwx_softc *sc, int sta_id)
 {
     // Other interfaces may already own the first data queue when STA joins.
     const int generation = sc->sc_generation;
-    const uint32_t size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
-        IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
-    const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, size, IWX_STATION_ID);
+    const uint32_t size = iwx_tvqm_queue_size(sc);
+    const int qid = iwx_tvqm_enable_txq(sc, IWX_MGMT_TID, 0, size, sta_id);
     if (generation != sc->sc_generation)
         return ENXIO;
     if (qid < 0)
@@ -14761,9 +14465,7 @@ iwx_auth(struct iwx_softc *sc)
     }
     
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        err = iwx_enable_txq(sc, IWX_MONITOR_STA_ID,
-                             IWX_DQA_INJECT_MONITOR_QUEUE, IWX_MGMT_TID,
-                             sc->txq[IWX_DQA_INJECT_MONITOR_QUEUE].ring_count);
+        err = iwx_enable_mgmt_queue(sc, IWX_MONITOR_STA_ID);
         if (err)
             goto rm_sta;
         return 0;
@@ -17065,6 +16767,20 @@ iwx_init(struct _ifnet *ifp)
     return 0;
 }
 
+void ItlIwx::
+iwx_drop_pending_tx(struct iwx_softc *sc)
+{
+    mbuf_t m = sc->sc_tx_pending;
+    if (!m)
+        return;
+    auto *ni = sc->sc_tx_pending_node;
+    sc->sc_tx_pending = NULL;
+    sc->sc_tx_pending_node = NULL;
+    ieee80211_m4_tx_drop(&sc->sc_ic, ni, ieee80211_m4_tx_cookie(m));
+    ieee80211_release_node(&sc->sc_ic, ni);
+    mbuf_freem(m);
+}
+
 IOReturn ItlIwx::
 _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3)
 {
@@ -17076,7 +16792,8 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
     struct ether_header *eh;
     mbuf_t m;
     int ac = EDCA_AC_BE; /* XXX */
-    
+    const bool deferred = arg1 != nullptr;
+
     if (!(ifp->if_flags & IFF_RUNNING) || ifq_is_oactive(&ifp->if_snd) ||
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_TXFLUSH |
                          IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
@@ -17115,6 +16832,37 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
         if ((sc->sc_flags & IWX_FLAG_AWDL_DRAIN) || sc->sc_awdl_sta_data_paused)
             break;
         
+        if (sc->sc_tx_pending) {
+            // Only the state worker may sleep for ADD. Inline TX and command
+            // completions leave this frame and the rest of if_snd in order.
+            if (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN)
+                break;
+            if (!deferred) {
+                that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
+                break;
+            }
+            const int generation = sc->sc_generation;
+            m = sc->sc_tx_pending;
+            ni = sc->sc_tx_pending_node;
+            const int tid = iwx_data_tid(m);
+            if (sc->sc_tid_data[tid].qid == IWX_INVALID_QUEUE) {
+                const int qid = that->iwx_tvqm_alloc_txq(sc, tid, 0);
+                if (generation != sc->sc_generation || !sc->sc_tx_pending)
+                    return kIOReturnAborted;
+                if (qid < 0) {
+                    iwx_drop_pending_tx(sc);
+                    ifp->netStat->outputErrors++;
+                    iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                    return kIOReturnError;
+                }
+                // Recheck the link and flow control after commandSleep().
+                continue;
+            }
+            sc->sc_tx_pending = NULL;
+            sc->sc_tx_pending_node = NULL;
+            goto sendit;
+        }
+
         m = ifq_dequeue(&ifp->if_snd);
         if (!m)
             break;
@@ -17131,7 +16879,16 @@ _iwx_start_task(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3
             ifp->netStat->outputErrors++;
             continue;
         }
-        
+        if (sc->sc_use_mld_api && ic->ic_state == IEEE80211_S_RUN) {
+            const int tid = iwx_data_tid(m);
+            if (tid < IWX_MAX_TID_COUNT && sc->sc_tid_data[tid].qid == IWX_INVALID_QUEUE) {
+                // Keep the encapsulated frame, including its sequence and M4 cookie.
+                sc->sc_tx_pending = m;
+                sc->sc_tx_pending_node = ni;
+                continue;
+            }
+        }
+
     sendit:
         ;
 #if NBPFILTER > 0
@@ -17177,7 +16934,7 @@ iwx_start_deferred(void *arg)
     struct iwx_softc *sc = static_cast<struct iwx_softc *>(arg);
     ItlIwx *that = container_of(sc, ItlIwx, com);
     that->getMainCommandGate()->runAction(_iwx_start_task,
-        &that->com.sc_ic.ic_ac.ac_if);
+        &that->com.sc_ic.ic_ac.ac_if, sc);
 }
 
 void ItlIwx::
@@ -17232,6 +16989,7 @@ iwx_stop(struct _ifnet *ifp)
     iwx_awdl_clear_keys(sc);
     iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
     iwx_del_task(sc, sc->sc_nswq, &sc->start_task);
+    iwx_drop_pending_tx(sc);
     iwx_del_task(sc, sc->sc_nswq, &sc->mld_link_task);
 #ifdef AIRPORT_WCL
     iwx_mld_emlsr_stop(sc);
@@ -20921,7 +20679,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = &ic->ic_if;
     int err;
-    int txq_i, i, j;
+    int i, j;
     
     sc->sc_pct = pa->pa_pc;
     sc->sc_pcitag = pa->pa_tag;
@@ -21225,16 +20983,17 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         goto fail0;
     }
     
-    for (txq_i = 0; txq_i < nitems(sc->txq); txq_i++) {
-        err = iwx_alloc_tx_ring(sc, &sc->txq[txq_i], txq_i);
-        if (err) {
-            XYLog("%s: could not allocate TX ring %d\n",
-                  DEVNAME(sc), txq_i);
-            goto fail4;
-        }
-    }
-    iwx_alloc_tx_pool(sc);
-    
+    // Only the command ring is consumed by the boot context.
+    for (auto &ring : sc->txq)
+        ring.qid = IWX_INVALID_QUEUE;
+    err = iwx_alloc_tx_ring(sc, &sc->txq[IWX_DQA_CMD_QUEUE],
+        sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+            IWX_CMD_QUEUE_SIZE_GEN3 : IWX_CMD_QUEUE_SIZE,
+        sizeof(struct iwx_cmd_header) + IWX_MAX_CMD_PAYLOAD_SIZE);
+    if (err)
+        goto fail4;
+    sc->txq[IWX_DQA_CMD_QUEUE].qid = IWX_DQA_CMD_QUEUE;
+
     err = iwx_alloc_rx_ring(sc, &sc->rxq);
     if (err) {
         XYLog("%s: could not allocate RX ring\n", DEVNAME(sc));
@@ -21409,9 +21168,8 @@ fail5:
         struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
         iwx_clear_reorder_buffer(sc, rxba);
     }
-fail4:    while (--txq_i >= 0)
-    iwx_free_tx_ring(sc, &sc->txq[txq_i]);
-    iwx_free_tx_pool(sc);
+fail4:
+    iwx_free_tx_ring(sc, &sc->txq[IWX_DQA_CMD_QUEUE]);
     iwx_free_rx_ring(sc, &sc->rxq);
 fail3:    if (sc->ict_dma.vaddr != NULL)
     iwx_dma_contig_free(&sc->ict_dma);

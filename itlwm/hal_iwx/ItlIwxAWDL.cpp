@@ -3402,9 +3402,7 @@ iwx_awdl_peer_task(void *arg)
                 err = EBUSY;
                 goto failed;
             }
-            const uint32_t qSize = (tids[i] == 0 &&
-                sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && sc->sc_tx_pool != NULL) ?
-                IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
+            const uint32_t qSize = tids[i] == 0 ? iwx_tvqm_queue_size(sc) : IWX_DEFAULT_QUEUE_SIZE;
             const int qid = that->iwx_tvqm_enable_txq(sc, tids[i], 0,
                 qSize, IWX_AWDL_PEER_STA_ID);
             that->iwx_nic_unlock(sc);
@@ -3425,10 +3423,8 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_peer_llw_requested = false;
         int qid = -EBUSY;
         if (that->iwx_nic_lock(sc)) {
-            const uint32_t llwSize = (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
-                sc->sc_tx_pool != NULL) ? IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
             qid = that->iwx_tvqm_enable_txq(sc, 6, 0,
-                llwSize, IWX_AWDL_PEER_STA_ID);
+                iwx_tvqm_queue_size(sc), IWX_AWDL_PEER_STA_ID);
             that->iwx_nic_unlock(sc);
         }
         if (generation != sc->sc_generation)
@@ -6998,9 +6994,7 @@ iwx_aux_roc_add_sta(struct iwx_softc *sc, uint8_t chan)
     /*
      * Linux gives the aux station a tx queue (iwl_mvm_enable_aux_snif_queue_tvqm)
      * and without one the dwell never left the home channel. It must not be
-     * IWX_DQA_AUX_QUEUE: with ADD_STA v12 first_data_qid is 1, so txq[1] is the
-     * station's management queue and iwx_enable_txq would reset that live ring
-     * (tried, it broke the station). Let the firmware assign the queue number instead.
+     * fixed to queue 1: with ADD_STA v12 the station may own it already.
      *
      * Unlike Linux, the station and queue stay until the next firmware reset:
      * a new ring per ROC would mean DMA allocation on the AW timer, and freeing

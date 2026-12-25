@@ -393,17 +393,6 @@ struct iwx_tx_data {
 
 #define IWX_TX_CMD_SLOTS_PER_PAGE 8
 #define IWX_TX_CMD_SLOT_STRIDE    512
-#define IWX_TX_CMD_MAX_PAGES      (IWX_MIN_256_BA_QUEUE_SIZE_GEN3 / IWX_TX_CMD_SLOTS_PER_PAGE)
-#define IWX_TX_POOL_COUNT         4
-
-struct iwx_tx_pool_slot {
-	bool in_use;
-	bool ready;
-	struct iwx_dma_info desc_dma;
-	struct iwx_dma_info bc_tbl;
-	struct iwx_dma_info cmd_pages[IWX_TX_CMD_MAX_PAGES];
-	bus_dmamap_t maps[IWX_MIN_256_BA_QUEUE_SIZE_GEN3];
-};
 
 struct iwx_tx_ring {
 	struct iwx_dma_info	desc_dma;
@@ -413,7 +402,6 @@ struct iwx_tx_ring {
 	struct iwx_device_cmd	*cmd;
 	struct iwx_dma_info	*cmd_pages;
 	uint16_t		cmd_page_count;
-	uint8_t			pool_slot; /* 0 = non-pooled, 1..IWX_TX_POOL_COUNT = sc_tx_pool[pool_slot - 1] */
 	struct iwx_tx_data	data[IWX_MIN_256_BA_QUEUE_SIZE_GEN3];
     unsigned int    ring_count;
     unsigned int    hi_mark;
@@ -876,6 +864,8 @@ struct iwx_softc {
 //	struct refcnt		task_refs;
 	struct task newstate_task;
 	struct task start_task;
+    mbuf_t sc_tx_pending;
+    struct ieee80211_node *sc_tx_pending_node;
 	struct task mld_link_task;
 	struct task sc_scan_task;
 	struct task sc_scan_abort_task;
@@ -919,7 +909,6 @@ struct iwx_softc {
 	struct iwx_tx_ring txq[IWX_MAX_TVQM_QUEUES];
 	struct iwx_rx_ring rxq;
 	ItlQueueMask<IWX_MAX_TVQM_QUEUES> qfullmsk;
-    struct iwx_tx_ring sc_tvqm_ring;
     int first_data_qid;
 
 	int sc_sf_state;
@@ -1338,10 +1327,18 @@ struct iwx_softc {
 #define sc_txtap	sc_txtapu.th
 	int			sc_txtap_len;
 #endif
-	struct iwx_tx_pool_slot *sc_tx_pool;
     IwxTiming::Session sc_timing;
     CTimeout *sc_timing_timer;
 };
+
+static inline uint32_t
+iwx_tvqm_queue_size(const struct iwx_softc *sc)
+{
+    // ForbiddenItlwm limits dynamic AX210 rings to 256 descriptors on macOS.
+    // BE uses paged commands for its larger queues.
+    return sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        IWX_MIN_256_BA_QUEUE_SIZE_GEN3 : IWX_DEFAULT_QUEUE_SIZE;
+}
 
 inline bool iwx_awdl_listener_is_up(const struct iwx_softc *sc)
 {

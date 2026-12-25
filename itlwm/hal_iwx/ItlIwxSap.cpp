@@ -1291,7 +1291,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
         return ENXIO;
     }
     struct iwx_tx_ring *ring = &sc->txq[qid];
-    if (!ring->ring_count || !ring->desc || !ring->cmd ||
+    if (!ring->ring_count || !ring->desc || (!ring->cmd && !ring->cmd_pages) ||
         ring->queued >= ring->hi_mark) {
         mbuf_freem(m);
         ieee80211_release_node(ic, ni);
@@ -1330,7 +1330,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
     struct iwx_tx_cmd_gen2 *txGen2 = nullptr;
     struct iwx_tx_cmd_gen3 *txGen3 = nullptr;
     uint16_t cmdSize;
-    struct iwx_device_cmd *cmd = &ring->cmd[idx];
+    struct iwx_device_cmd *cmd = iwx_tx_cmd_slot(ring, idx);
     cmd->hdr.cmd = IWX_TX_CMD;
     cmd->hdr.group_id = 0;
     cmd->hdr.qid = ring->qid;

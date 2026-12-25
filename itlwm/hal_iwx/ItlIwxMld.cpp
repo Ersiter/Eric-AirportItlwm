@@ -2388,6 +2388,7 @@ iwx_mld_remove_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
 int ItlIwx::
 iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
 {
+    iwx_drop_pending_tx(sc);
     struct iwx_mld_mvm_remove_sta_cmd sta_cmd;
     struct ieee80211com *ic = &sc->sc_ic;
     int err;
@@ -2696,17 +2697,7 @@ iwx_mld_run(struct iwx_softc *sc)
     err = iwx_rs_init(sc, in, authorized);
     if (err)
         return err;
-    /* Prepare data TIDs before RUN; TX must not wait for BA to get a queue. */
-    const int tid_count = (in->in_ni.ni_flags & IEEE80211_NODE_QOS) ?
-        IWX_MAX_TID_COUNT : 1;
-    for (int tid = 0; tid < tid_count; tid++) {
-        int qid = iwx_tvqm_alloc_txq(sc, tid, 0);
-        if (qid < 0) {
-            iwx_mld_log_failure(sc, "run", "data-tx-queue", -qid,
-                IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD), tid);
-            return -qid;
-        }
-    }
+    // First use queues the frame for start_task, independently of BA negotiation.
 #ifdef AIRPORT_WCL
     if (ic->ic_ttlm_schedule)
         ic->ic_ttlm_schedule(ic);

@@ -1841,9 +1841,7 @@ struct iwx_gen3_bc_tbl {
 
 /* static DQA Tx queue numbers */
 #define IWX_DQA_CMD_QUEUE        0
-#define IWX_DQA_AUX_QUEUE        1
 #define IWX_DQA_P2P_DEVICE_QUEUE    2
-#define IWX_DQA_INJECT_MONITOR_QUEUE    2
 #define IWX_DQA_GCAST_QUEUE        3
 #define IWX_DQA_BSS_CLIENT_QUEUE    4
 #define IWX_DQA_MIN_MGMT_QUEUE        5
@@ -6138,7 +6136,6 @@ struct iwx_tlc_update_notif {
 #define IWX_TID_NON_QOS    0
 #define IWX_MGMT_TID       15
 
-#define IWX_QID_MGMT       EDCA_AC_BE + IWX_DQA_AUX_QUEUE + 1
 
 /*
  * Limits on the retransmissions - to be written in {data,rts}_retry_limit
