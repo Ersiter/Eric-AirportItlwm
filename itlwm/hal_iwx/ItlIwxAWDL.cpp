@@ -126,6 +126,7 @@ static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 
 static void iwx_awdl_listen_kick(struct iwx_softc *);
+static bool iwx_awdl_dedicated_transfer(const ieee80211com &, uint64_t);
 static bool iwx_awdl_go_want_low_latency(struct iwx_softc *, uint64_t);
 static bool iwx_awdl_recent_data(const struct iwx_softc *, uint64_t);
 static int iwx_awdl_mld_sync_promisc(struct iwx_softc *);
@@ -1495,11 +1496,18 @@ iwx_awdl_listen_rebuild_task(void *arg)
     }
 
     struct ieee80211com *ic = &sc->sc_ic;
-    if (!sc->sc_awdl_peer_added || iwx_awdl_listener_is_up(sc) || !ic->ic_awdl_listen ||
+    if (iwx_awdl_listener_is_up(sc) || !ic->ic_awdl_listen || sc->sc_listener_stop_pending ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN |
             IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))
         return;
     uint8_t target = that->iwx_awdl_standing_channel(sc, ic->ic_awdl_listen_chan);
+    // Width teardown removes every station. Only the live dedicated transfer
+    // can reopen without a peer, and only on a currently usable data channel.
+    if (!sc->sc_awdl_peer_added &&
+        (!ic->ic_awdl_sta_link_suspended || !sc->sc_awdl_sta_link_want_suspend ||
+         !ic->ic_awdl_local_cycle_tu || !iwx_awdl_dedicated_transfer(*ic, iwx_uptime_us()) ||
+         (target != 44 && target != 149)))
+        return;
     if (!target)
         target = sc->sc_listener_chan;
     if (!target)
@@ -6042,11 +6050,17 @@ iwx_awdl_listener_refit(struct iwx_softc *sc)
     chan = iwx_awdl_standing_channel(sc);
     const bool go = sc->sc_listener_go;
     const uint64_t now = iwx_uptime_us();
-    if ((ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen) ||
-        (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
+    const bool addrChanged = ic->ic_awdl_addr_gen && sc->sc_listener_addr_gen != ic->ic_awdl_addr_gen;
+    if (addrChanged || (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
         // FW92 asserted 0x20101a28 on PHY_CONTEXT_CMD with a peer still
         // attached. Retire BA, stations and links before changing IBSS width.
-        iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
+        const bool widen = !addrChanged && ic->ic_awdl_sta_link_suspended &&
+            chan == sc->sc_listener_chan && iwx_awdl_coex_rewidth_pending(sc);
+        err = iwx_awdl_mld_standing_stop(sc, ic->ic_state == IEEE80211_S_RUN);
+        // The aligned timer may already be armed for the end of a full cycle.
+        // Hand off once, through normal listen admission, without waiting for TX.
+        if (!err && widen && generation == sc->sc_generation && !sc->sc_listener_stop_pending)
+            task_add(sc->sc_nswq, &sc->sc_awdl_listen_task);
         return;
     }
     if (chan == sc->sc_listener_chan) {
