@@ -15,7 +15,6 @@
 #include <HAL/ItlAWDLLegacyPolicy.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
 #include <HAL/ItlAWDLPeerCounts.hpp>
-#include <HAL/AWDLChannelMix.hpp>
 #include <netinet/in.h>
 
 #ifdef ITL_AWDL_TARGET

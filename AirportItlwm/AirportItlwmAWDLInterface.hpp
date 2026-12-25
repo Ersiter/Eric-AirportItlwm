@@ -29,6 +29,7 @@
 #include <HAL/ItlAWDLServiceMerge.hpp>
 #include <HAL/ItlAWDLCoexGate.hpp>
 #include <HAL/ItlAWDLBulkRx.hpp>
+#include <HAL/AWDLChannelMix.hpp>
 #include <HAL/ItlAWDLNativePlan.hpp>
 
 class AirportItlwm;
