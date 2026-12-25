@@ -3231,7 +3231,7 @@ const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
 listenerTransfer(const ieee80211com *ic, uint64_t now) const
 {
     const auto listener = ic->ic_awdl_listener_chan;
-    if (listener != 44 && listener != 149)
+    if (!ic->ic_awdl_shared_phy && listener != 44 && listener != 149)
         return nullptr;
 
     const auto *peer = preferredPeerSchedule(now);
@@ -3240,7 +3240,8 @@ listenerTransfer(const ieee80211com *ic, uint64_t now) const
 
     // A submitted TX can go unacknowledged. Keep the discovery window until
     // this peer has actually delivered unicast on the standing channel.
-    const bool auxiliary = ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener;
+    const bool auxiliary = ic->ic_awdl_aux_map ||
+        (ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener);
     if (auxiliary && peer->lastDataRxChan != listener)
         return nullptr;
     const uint64_t last = auxiliary ? peer->lastDataRxUs : MAX(peer->lastDataRxUs, peer->lastDataTxUs);
@@ -3268,6 +3269,24 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     constexpr unsigned half = ItlAWDL::kPeerSeqEntries / 2;
     const unsigned first = idx / half * half + half - 2;
     const bool stationPair = idx < ItlAWDL::kPeerSeqEntries && idx >= first;
+    if (ic && ic->ic_awdl_shared_phy) {
+        // The listener stays on the AP except for scheduled AUX visits. Keep
+        // the native discovery slot and space visits by at least a beacon.
+        const uint8_t home = ic->ic_awdl_listener_chan;
+        if (!ic->ic_awdl_aux_map || !ic->ic_bss || listenerTransfer(ic, nowUs))
+            return home;
+        if ((c->flags & APPLE80211_C_FLAG_6GHZ) ||
+            !(ic->ic_awdl_aux_map & ItlAWDL::socialBit(c->channel)))
+            return home;
+        const uint32_t returnUs = (32U + ic->ic_bss->ni_intval) * IEEE80211_DUR_TU;
+        const unsigned spacing = static_cast<unsigned>((returnUs + slotUs() - 1) / slotUs());
+        // The two halves start at native slots 0 and 8. Anchor the visits
+        // there so a dense 5 GHz run cannot suppress channel 6 at slot 8.
+        const unsigned offset = idx % half;
+        if (offset % spacing || (offset && half - offset < spacing))
+            return home;
+        return (uint8_t)c->channel;
+    }
     const auto *peer = ic && fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries &&
         (stationPair || c->channel == 6 || (c->flags & APPLE80211_C_FLAG_6GHZ)) ?
         listenerTransfer(ic, nowUs) : nullptr;
@@ -3453,16 +3472,17 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint8_t passive = ic->ic_awdl_passive_chan;
     const auto usesRoc = [&](uint8_t channel) {
-        return !listener || (ic->ic_awdl_second_roc && channel == ic->ic_awdl_second_chan) ||
+        return !listener || (ic->ic_awdl_aux_map & ItlAWDL::socialBit(channel)) ||
+            (ic->ic_awdl_second_roc && channel == ic->ic_awdl_second_chan) ||
             (channel == rxChannel && !ic->ic_awdl_legacy_protection) || channel == passive;
     };
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
-        (!listener || standingLimit || rxChannel);
+        (!listener || standingLimit || rxChannel || ic->ic_awdl_aux_map);
     const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
-    const bool protectedListen = standingLimit || mldRoc || rxChannel;
+    const bool protectedListen = standingLimit || mldRoc || rxChannel || ic->ic_awdl_aux_map;
     const int64_t lead = protectedListen ?
-        (ic->ic_awdl_legacy_protection ? kLegacySessionLeadUs : kProtectedListenLeadUs) : kListenLeadUs;
+        (ic->ic_awdl_legacy_protection || ic->ic_awdl_aux_map ? kLegacySessionLeadUs : kProtectedListenLeadUs) : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
     uint64_t now = hostUs();
@@ -3620,7 +3640,8 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 }
             }
             if (!chan || (!allowHome && chan == home) ||
-                (listener && chan != listener && chan != rxChannel && chan != ic->ic_awdl_second_chan && !passiveSlot) ||
+                (listener && chan != listener && chan != rxChannel && chan != ic->ic_awdl_second_chan &&
+                 !passiveSlot && !(ic->ic_awdl_aux_map & ItlAWDL::socialBit(chan))) ||
                 (transferring && chan == rxChannel) ||
                 (protectOwnSlots && !isset(ic->ic_chan_active, chan)))
                 continue;
@@ -3801,6 +3822,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             }
             const auto usesRoc = [&]() {
                 return !ic->ic_awdl_listener_chan || passive ||
+                    (ic->ic_awdl_aux_map & ItlAWDL::socialBit(chan)) ||
                     (ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan) ||
                     (chan == ic->ic_awdl_listener_rx_chan && !ic->ic_awdl_legacy_protection);
             };
@@ -4456,7 +4478,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (c <= 48) return 115;
         if (c <= 64) return 118;
         if (c <= 144) return 121;
-        return 124;
+        return ic && ic->ic_awdl_shared_phy && c > 161 ? 125 : 124;
     };
     auto fillVal = [&]() -> uint8_t {
         uint8_t fill = fChanSeqValid ? fChanSeq[9] : 255;
@@ -4564,7 +4586,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (hasDataPath && listenerChan) {
             uint8_t *dv = p + dataPathOff + 3;
             const size_t map = ItlAWDL::socialMapOffset(dv, dataPathLen);
-            const uint8_t advertised = ItlAWDL::socialBit(listenerChan) |
+            const uint8_t advertised = ItlAWDL::socialBit(listenerChan) | ic->ic_awdl_aux_map |
                 ItlAWDL::socialBit(ic->ic_awdl_listener_rx_chan) |
                 ItlAWDL::socialBit(ic->ic_awdl_target_5g_chan);
             if (map && advertised) {

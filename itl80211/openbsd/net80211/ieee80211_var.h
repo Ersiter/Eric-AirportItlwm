@@ -1021,6 +1021,8 @@ struct ieee80211com {
     uint8_t         ic_awdl_directed_chan; /* pending directed MI for this listen request */
     bool            ic_awdl_dual_plan;   /* current plan calls for both 44 and 149 */
     bool            ic_awdl_second_roc;  /* temporary management visit, no data station */
+    bool            ic_awdl_shared_phy;  /* listener shares the station binding */
+    uint8_t         ic_awdl_aux_map;     /* social channels available for timed visits */
 };
 
 static inline bool ieee80211_awdl_management_only(const struct ieee80211com *ic, uint8_t chan)
