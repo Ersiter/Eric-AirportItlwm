@@ -3,13 +3,6 @@
 
 #include "ItlIwx.hpp"
 
-// ForbiddenItlwm uses a single unfragmented session on the legacy P2P device.
-inline uint32_t iwx_awdl_discovery_config(const struct iwx_softc *sc)
-{
-    return sc->sc_use_mld_api ? IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV :
-        IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION;
-}
-
 constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
 constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 

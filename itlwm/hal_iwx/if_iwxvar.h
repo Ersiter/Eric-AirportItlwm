@@ -1193,7 +1193,6 @@ struct iwx_softc {
 	bool sc_listener_ibss;
 	bool sc_listener_ibss_linked_failed;
 	bool sc_listener_phy_owned;
-	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
 	uint8_t sc_awdl_discovery_context;
 	struct task sc_awdl_sta_coex_task;
 	bool sc_awdl_sta_data_paused;
@@ -1502,8 +1501,6 @@ struct iwx_node {
 /* -itlawdllistener (MLD API): a standing LISTENER MAC + its own PHY context, link and station. */
 #define IWX_LISTENER_MAC_ID   2
 #define IWX_LISTENER_LINK_ID  3
-/* Standing AWDL reserves link slots 2 and 3. Infrastructure uses 0 and 1. */
-#define IWX_AWDL_DISCOVERY_LINK_ID 2
 #define IWX_LISTENER_STA_ID   9
 #define IWX_AWDL_PEER_STA_ID 10
 #define IWX_AWDL_BCAST_STA_ID 11

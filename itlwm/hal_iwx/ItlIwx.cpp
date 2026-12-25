@@ -17118,7 +17118,6 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_awdl_airdrop_active = false;
     ic->ic_awdl_bulk_rx_ms = 0;
     ic->ic_awdl_tx_pending = 0;
-    sc->sc_awdl_discovery_stage = 0;
     sc->sc_ic.ic_awdl_legacy_protection = false;
     sc->sc_awdl_handle_after_us = 0;
     sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
@@ -18654,7 +18653,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 const uint32_t config = le32toh(notif->conf_id);
                 if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV ||
                     config == IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION) {
-                    if (config == iwx_awdl_discovery_config(sc) && sc->sc_awdl_discovery_state &&
+                    if (config == IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION && sc->sc_awdl_discovery_state &&
                         id == sc->sc_awdl_discovery_context) {
                         const uint64_t now = iwx_uptime_us();
                         auto &ic = sc->sc_ic;
@@ -18675,24 +18674,22 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                             if (sc->sc_awdl_discovery_ready) {
                                 if (sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending())
                                     iwx_awdl_ba_reply(sc);
-                                if (!sc->sc_use_mld_api) {
-                                    bool legacyBaPending = false;
-                                    for (const auto &p : sc->sc_legacy_peers) {
-                                        if (!p.used || p.generation != sc->sc_generation)
-                                            continue;
-                                        for (const auto &r : p.requests)
-                                            legacyBaPending |= r.awdl_ba_pending || r.awdl_ba_reply_pending;
-                                        if (legacyBaPending)
-                                            break;
-                                    }
+                                bool legacyBaPending = false;
+                                for (const auto &p : sc->sc_legacy_peers) {
+                                    if (!p.used || p.generation != sc->sc_generation)
+                                        continue;
+                                    for (const auto &r : p.requests)
+                                        legacyBaPending |= r.awdl_ba_pending || r.awdl_ba_reply_pending;
                                     if (legacyBaPending)
-                                        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+                                        break;
                                 }
+                                if (legacyBaPending)
+                                    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
                             }
                         } else {
                             sc->sc_awdl_discovery_ready = false;
                             // The legacy notification ABI also sends END after a rejected START.
-                            if (!start || sc->sc_use_mld_api)
+                            if (!start)
                                 sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
                             if (start) {
                                 sc->sc_aux_roc_not_sched++;

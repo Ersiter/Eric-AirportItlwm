@@ -747,6 +747,115 @@ iwx_awdl_legacy_protection_context(struct iwx_softc *sc, uint8_t chan)
     return chan == ic.ic_awdl_listener_rx_chan ? IWX_AWDL_CH6_MAC_ID : IWX_P2P_MAC_ID;
 }
 
+static bool
+iwx_awdl_discovery_expired(const iwx_softc *sc, uint64_t now)
+{
+    return now > sc->sc_awdl_discovery_deadline_us + 250000;
+}
+
+int ItlIwx::
+iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t context)
+{
+    if (!sc->sc_ic.ic_awdl_legacy_protection)
+        return ENXIO;
+    const uint64_t now = iwx_uptime_us();
+    if (sc->sc_awdl_discovery_state) {
+        if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_CANCELING ||
+            !iwx_awdl_discovery_expired(sc, now))
+            return EBUSY;
+        // A missing START or END does not mean the radio failed. Retire
+        // just this session and let the scheduler recalculate after sleep.
+        const int generation = sc->sc_generation;
+        const uint64_t request = sc->sc_awdl_discovery_request_us;
+        const int err = iwx_awdl_discovery_cancel(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err && sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED &&
+            sc->sc_awdl_discovery_request_us == request &&
+            !(sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN)))
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return err ? err : EAGAIN;
+    }
+    const int generation = sc->sc_generation;
+    struct iwx_session_prot_cmd cmd = {};
+    cmd.id_and_color = htole32(context);
+    cmd.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+    cmd.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION);
+    constexpr uint16_t minTU = 16;
+    const uint64_t remainingTU = deadline > now ? (deadline - now) / IEEE80211_DUR_TU : 0;
+    if (remainingTU < minTU)
+        return EAGAIN;
+    const uint16_t maxTU = !sc->sc_awdl_low_latency &&
+        !iwx_awdl_transfer_active(sc, now) ? kIWXAWDLDiscoveryLightMaxTU : kIWXAWDLDiscoveryMaxTU;
+    const uint16_t budgetTU = MIN(remainingTU, maxTU);
+    // Firmware counts duration from START. Reserve the measured command-to-START delay.
+    const uint16_t reserveTU = MIN(sc->sc_awdl_discovery_start_delay_tu, budgetTU - minTU);
+    const uint16_t durationTU = budgetTU - reserveTU;
+    cmd.duration_tu = htole32(durationTU);
+    sc->sc_awdl_discovery_deadline_us = now + uint64_t(budgetTU) * IEEE80211_DUR_TU;
+    sc->sc_awdl_discovery_duration_tu = durationTU;
+    sc->sc_awdl_discovery_request_us = now;
+    sc->sc_awdl_discovery_context = context;
+    sc->sc_awdl_discovery_start_us = 0;
+    sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_REQUESTED;
+    const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD),
+        0, sizeof(cmd), &cmd);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    // Synchronous AX ADD drops the gate. END, stop or a newer request can win.
+    if (sc->sc_awdl_discovery_request_us != now ||
+        sc->sc_awdl_discovery_state != IWX_AWDL_DISCOVERY_REQUESTED ||
+        sc->sc_awdl_discovery_context != context)
+        return err ? err : EAGAIN;
+    if (err) {
+        sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
+        sc->sc_awdl_discovery_ready = false;
+        sc->sc_aux_roc_resp_err++;
+    } else {
+        sc->sc_aux_roc_sent++;
+    }
+    iwx_aux_roc_sync_counters(sc);
+    return err;
+}
+
+int ItlIwx::
+iwx_awdl_discovery_cancel(struct iwx_softc *sc)
+{
+    const int generation = sc->sc_generation;
+    int err;
+    if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_CANCELING)
+        return EBUSY;
+    // WAIT_END means REMOVE already succeeded. Keep the grace period
+    // for its untagged END but never remove the same session twice.
+    if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_WAIT_END &&
+        iwx_awdl_discovery_expired(sc, iwx_uptime_us()))
+        sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
+    if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED) {
+        const uint64_t request = sc->sc_awdl_discovery_request_us;
+        sc->sc_awdl_discovery_ready = false;
+        sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_CANCELING;
+        struct iwx_session_prot_cmd cmd = {};
+        cmd.id_and_color = htole32(sc->sc_awdl_discovery_context);
+        cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+        cmd.conf_id = htole32(IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION);
+        err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD),
+            0, sizeof(cmd), &cmd);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        // END can run while REMOVE sleeps. Never close a subsequent window.
+        if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_CANCELING &&
+            request == sc->sc_awdl_discovery_request_us) {
+            if (err)
+                sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_REQUESTED;
+            else
+                sc->sc_awdl_discovery_state = iwx_awdl_discovery_expired(sc, iwx_uptime_us()) ?
+                    IWX_AWDL_DISCOVERY_IDLE : IWX_AWDL_DISCOVERY_WAIT_END;
+        }
+        return err;
+    }
+    return 0;
+}
+
 iwx_phy_ctxt
 iwx_legacy_listener_phy(struct iwx_softc *sc, uint8_t chan)
 {
