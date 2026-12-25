@@ -1444,7 +1444,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     paddr = htole64(data->cmd_paddr);
     memcpy(&desc->tbs[0].addr, &paddr, sizeof(paddr));
     if (data->cmd_paddr >> 32 != (data->cmd_paddr + le16toh(desc->tbs[0].tb_len)) >> 32)
-        DPRINTF(("%s: TB0 crosses 32bit boundary\n", __func__));
+        DPRINTFN(1, ("%s: TB0 crosses 32bit boundary\n", __func__));
     /* Linux iwl_txq_gen2_build_tx() pads TB1 only when the frame is not an A-MSDU. */
     tb1_len = sizeof(struct iwx_cmd_header) + cmd_size + hdrlen - IWX_FIRST_TB_SIZE;
     if (amsdu_subframes == 1)
@@ -1454,7 +1454,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     memcpy(&desc->tbs[1].addr, &paddr, sizeof(paddr));
 
     if (data->cmd_paddr >> 32 != (data->cmd_paddr + le16toh(desc->tbs[1].tb_len)) >> 32)
-        DPRINTF(("%s: TB1 crosses 32bit boundary\n", __func__));
+        DPRINTFN(1, ("%s: TB1 crosses 32bit boundary\n", __func__));
 
     /* Other DMA segments are for data payload. */
     for (i = 0; i < nsegs; i++) {
@@ -1463,7 +1463,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         paddr = htole64(seg->location);
         memcpy(&desc->tbs[i + 2].addr, &paddr, sizeof(paddr));
         if (data->cmd_paddr >> 32 != (data->cmd_paddr + le32toh(desc->tbs[i + 2].tb_len)) >> 32)
-            DPRINTF(("%s: TB%d crosses 32bit boundary\n", __func__, i + 2));
+            DPRINTFN(1, ("%s: TB%d crosses 32bit boundary\n", __func__, i + 2));
 //        XYLog("DMA segments index=%d location=0x%llx length=%llu", i, seg->location, seg->length);
     }
 

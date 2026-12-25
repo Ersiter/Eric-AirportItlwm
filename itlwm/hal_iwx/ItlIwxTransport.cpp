@@ -890,7 +890,7 @@ iwx_apm_config(struct iwx_softc *sc)
     cap = pci_conf_read(sc->sc_pct, sc->sc_pcitag,
                         sc->sc_cap_off + PCI_PCIE_DCSR2);
     sc->sc_ltr_enabled = (cap & PCI_PCIE_DCSR2_LTREN) ? 1 : 0;
-    DPRINTF(("%s: L1 %sabled - LTR %sabled\n",
+    DPRINTFN(1, ("%s: L1 %sabled - LTR %sabled\n",
              DEVNAME(sc),
              (lctl & PCI_PCIE_LCSR_ASPM_L1) ? "En" : "Dis",
              sc->sc_ltr_enabled ? "En" : "Dis"));

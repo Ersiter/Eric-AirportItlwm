@@ -121,11 +121,8 @@
 #include <net80211/ieee80211_priv.h>
 #include "ItlIwxAWDLInternal.hpp"
 
-#undef DPRINTF
-#define DPRINTF(x) DPRINTFN(1, x)
-
 /**
- * struct iwl_rx_transfer_desc - transfer descriptor
+ * struct iwx_rx_transfer_desc - transfer descriptor
  * @addr: ptr to free buffer start address
  * @rbid: unique tag of the buffer
  * @reserved: reserved
@@ -161,7 +158,7 @@ iwx_ba_task_queue(struct iwx_softc *sc)
     return sc->sc_use_mld_api ? sc->sc_nswq : systq;
 }
 
-const iwl_cfg_trans_params * iwx_pci_transport(IOPCIDevice *device);
+const iwl_cfg_trans_params *iwx_pci_transport(IOPCIDevice *device);
 bool iwx_requires_mld(const struct iwx_softc *sc);
 bool iwx_is_ma(const struct iwx_softc *sc);
 bool iwx_valid_mcc(const char *mcc);

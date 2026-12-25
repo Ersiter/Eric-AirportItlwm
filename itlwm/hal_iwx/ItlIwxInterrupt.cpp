@@ -76,7 +76,6 @@ iwx_rx_bmiss(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
 
 }
 
-#if 1 /* usually #ifdef IWX_DEBUG but always enabled for now */
 /*
  * Note: This structure is read from the device with IO accesses,
  * and the reading already does the endian conversion. As it is
@@ -514,7 +513,6 @@ iwx_nic_error(struct iwx_softc *sc)
     if (sc->sc_uc.uc_umac_error_event_table)
         iwx_nic_umac_error(sc);
 }
-#endif
 
 //#define SYNC_RESP_STRUCT(_var_, _pkt_)                    \
 //do {                                    \
@@ -843,7 +841,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     break;
                 }
 
-                DPRINTF(("%s: firmware alive, size=%d\n", __FUNCTION__, iwx_rx_packet_payload_len(pkt)));
+                DPRINTFN(1, ("%s: firmware alive, size=%d\n", __FUNCTION__, iwx_rx_packet_payload_len(pkt)));
                 if (iwx_rx_packet_payload_len(pkt) == sizeof(*resp4)) {
                     SYNC_RESP_STRUCT(resp4, pkt, struct iwx_alive_resp_v4 *);
                     sc->sc_uc.uc_lmac_error_event_table[0] = le32toh(
@@ -1822,7 +1820,6 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
     }
 
     if (r1 & IWX_CSR_INT_BIT_SW_ERR) {
-#if 1 /* usually #ifdef IWX_DEBUG but always enabled for now */
         int i;
 
         that->iwx_nic_error(sc);
@@ -1838,7 +1835,6 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
         XYLog("  rx ring: cur=%d\n", sc->rxq.cur);
         XYLog("  802.11 state %s\n",
               ieee80211_state_name[sc->sc_ic.ic_state]);
-#endif
 
         XYLogE("%s: fatal firmware error\n", DEVNAME(sc));
         iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
@@ -1932,7 +1928,6 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
          (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2)) ||
         (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
          (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR))) {
-#if 1 /* usually #ifdef IWX_DEBUG but always enabled for now */
         int i;
 
         that->iwx_nic_error(sc);
@@ -1948,7 +1943,6 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         XYLog("  rx ring: cur=%d\n", sc->rxq.cur);
         XYLog("  802.11 state %s\n",
               ieee80211_state_name[sc->sc_ic.ic_state]);
-#endif
 
         XYLogE("%s: fatal firmware error\n", DEVNAME(sc));
         iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);

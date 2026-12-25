@@ -2,7 +2,6 @@
 
 #include "ItlIwxInternal.hpp"
 #include <IOKit/network/IONetworkMedium.h>
-#include "if_iwxapi86.h"
 
 static bool iwx_resolved_mcc(const char *mcc);
 
@@ -1892,9 +1891,6 @@ void ItlIwx::
 iwx_ampdu_tx_stop(struct ieee80211com *ic, struct ieee80211_node *ni, uint8_t tid)
 {
     struct ieee80211_tx_ba *ba = &ni->ni_tx_ba[tid];
-    struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    ItlIwx *that = container_of(sc, ItlIwx, com);
-
     XYLog("%s tid=%d\n", __FUNCTION__, tid);
 
     if (ba->ba_state != IEEE80211_BA_AGREED) {
@@ -3067,7 +3063,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     effectiveMcc[0] = static_cast<char>((response.mcc >> 8) & 0xff);
     effectiveMcc[1] = static_cast<char>(response.mcc & 0xff);
 
-    DPRINTF(("MCC status=0x%x mcc=0x%x cap=0x%x time=0x%x geo_info=0x%x source_id=0x%d n_channels=%u\n",
+    DPRINTFN(1, ("MCC status=0x%x mcc=0x%x cap=0x%x time=0x%x geo_info=0x%x source_id=0x%d n_channels=%u\n",
              response.status, response.mcc, response.cap, response.time,
              response.geo_info, response.source_id, response.n_channels));
 

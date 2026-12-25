@@ -188,43 +188,13 @@ iwx_rx_addbuf(struct iwx_softc *sc, int size, int idx)
 {
     struct iwx_rx_ring *ring = &sc->rxq;
     struct iwx_rx_data *data = &ring->data[idx];
-    mbuf_t m;
-    int err;
-    int fatal = 0;
-
-    m = getController()->allocatePacket(size);
-
-    //    m = m_gethdr(M_DONTWAIT, MT_DATA);
-    //    if (m == NULL)
-    //        return ENOBUFS;
-    //
-    //    if (size <= MCLBYTES) {
-    //        MCLGET(m, M_DONTWAIT);
-    //    } else {
-    //        MCLGETI(m, M_DONTWAIT, NULL, IWX_RBUF_SIZE);
-    //    }
-    //    if ((m->m_flags & M_EXT) == 0) {
-    //        m_freem(m);
-    //        return ENOBUFS;
-    //    }
-    //
-    //    if (data->m != NULL) {
-    //        bus_dmamap_unload(sc->sc_dmat, data->map);
-    //        fatal = 1;
-    //    }
-    //
-    //    m->m_len = m->m_pkthdr.len = m->m_ext.ext_size;
-    //    err = bus_dmamap_load_mbuf(sc->sc_dmat, data->map, m,
-    //        BUS_DMA_READ|BUS_DMA_NOWAIT);
+    mbuf_t m = getController()->allocatePacket(size);
     if (m == NULL) {
         XYLog("could not allocate RX mbuf\n");
         return ENOMEM;
     }
     data->map->dm_nsegs = bus_dmamap_packet(data->map, m, &data->map->dm_segs[0], 1, true);
     if (data->map->dm_nsegs == 0) {
-        /* XXX */
-        if (fatal)
-            panic("%s: could not load RX mbuf", DEVNAME(sc));
         mbuf_freem(m);
         return ENOMEM;
     }

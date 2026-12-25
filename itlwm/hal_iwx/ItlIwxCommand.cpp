@@ -262,7 +262,7 @@ iwx_send_cmd_impl(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
     //        (char *)(void *)desc - (char *)(void *)ring->desc_dma.vaddr,
     //        sizeof (*desc), BUS_DMASYNC_PREWRITE);
     /* Kick command ring. */
-    DPRINTF(("%s: Sending command (%.2x.%.2x), %d bytes at [%d]:%d ver: %d\n", __func__, group_id, cmd->hdr.cmd, cmd->hdr_wide.length, cmd->hdr.idx, cmd->hdr.qid, cmd->hdr_wide.version));
+    DPRINTFN(1, ("%s: Sending command (%.2x.%.2x), %d bytes at [%d]:%d ver: %d\n", __func__, group_id, cmd->hdr.cmd, cmd->hdr_wide.length, cmd->hdr.idx, cmd->hdr.qid, cmd->hdr_wide.version));
     txdata->flags &= ~IWX_TXDATA_FLAG_CMD_FAILED;
     txdata->host_cmd_id = hcmd->id & 0xffff;
     txdata->flags |= IWX_TXDATA_FLAG_CMD_PENDING;
@@ -442,9 +442,9 @@ iwx_cmd_done(struct iwx_softc *sc, int qid, int idx, int code)
     }
     getMainCommandGate()->commandWakeup(&ring->desc[idx]);
 
-    DPRINTF(("%s: command 0x%x done\n", __func__, code));
+    DPRINTFN(1, ("%s: command 0x%x done\n", __func__, code));
     if (ring->queued == 0) {
-        DPRINTF(("%s: unexpected firmware response to command 0x%x\n",
+        DPRINTFN(1, ("%s: unexpected firmware response to command 0x%x\n",
                  DEVNAME(sc), code));
     } else if (ring->queued > 0)
         ring->queued--;
