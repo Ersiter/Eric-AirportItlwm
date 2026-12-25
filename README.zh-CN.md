@@ -110,9 +110,10 @@ Mac 通过蓝牙发现并唤醒 iPhone，再通过 Wi-Fi 定向扫描和认证�
 开启 Wi-Fi 和蓝牙，添加 `-itlawdl` 后重启。确认蓝牙 LE 广播与扫描正常，Intel 蓝牙可搭配 [Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases)。
 
 - **iwn** · 支持 PAN 和 P2P 的 6205、6235 等型号使用同信道模式，需先接入信道 6 的 Wi-Fi。
-- **iwm** · 7000、8000、9000 系列（含 3165、3168、9260）使用独立监听器，按对端时隙在发现与数据信道之间切换。
+- **iwm** · 7000、8000、9000 系列可共享许可的 Wi-Fi 主信道。部分 9000 固件还支持短时切换到其他信道。
 - **AX** · 非 MLD 固件沿用 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 的独立监听思路。具备空闲 PHY 时可在 6 上发现，同时保留 5 GHz 数据链路。
 - **BE / MLD** · 使用常驻 IBSS 接口，管理帧、组播和单播各有独立队列。默认优先在对端离开信道的时隙为普通 Wi-Fi 让时。
+- AX 和 BE 保留 6、44、149 用于发现。双方时隙匹配时，数据可使用 36 等获准的 5 GHz 信道。AX 在已登记的实时会话中还可共享 Wi-Fi 的物理层上下文。新策略待实机验证。
 - 在 CN 下，部分 BE 网卡的固件信道表允许普通 Wi-Fi 使用 149，却没有授予该信道建立 IBSS 的权限。驱动可先在 6 上发现对端，再通告 44。手机是否跟随取决于双方支持的信道和实际时隙。
 
 ### iPhone 镜像 · 🧪 仍处于实验阶段

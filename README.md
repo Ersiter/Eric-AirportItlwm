@@ -110,9 +110,10 @@ Bluetooth discovers and wakes the iPhone. Wi-Fi then scans for the hotspot and a
 Enable Wi-Fi and Bluetooth, add `-itlawdl` and restart. BLE advertising and scanning must work. Intel Bluetooth users can use [Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases).
 
 - **iwn** · PAN and P2P models such as 6205 and 6235 share the uplink channel. Join Wi-Fi on channel 6 first.
-- **iwm** · The 7000, 8000 and 9000 series, including 3165, 3168 and 9260, switch a dedicated listener between discovery and data channels as the peer schedule changes.
+- **iwm** · The 7000, 8000 and 9000 series can share an eligible Wi-Fi channel. Some 9000 firmware also supports short visits to other channels.
 - **AX** · Pre-MLD firmware follows the [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) listener design. A spare PHY allows discovery on 6 alongside a 5 GHz data link.
 - **BE / MLD** · MLD uses a standing IBSS interface with separate management, multicast and unicast queues. By default it reserves Wi-Fi airtime when the peer is away.
+- AX and BE keep 6, 44 and 149 for discovery. Data can use another permitted 5 GHz channel, such as 36, when the schedules agree. AX can also share the Wi-Fi radio context during registered real-time sessions. Hardware testing is pending.
 - In CN, some BE firmware profiles allow channel 149 for a Wi-Fi client but omit the IBSS permission required to host the link. The driver can discover on 6 and advertise 44. The phone chooses its slots from the common channels.
 
 ### iPhone Mirroring · 🧪 Experimental

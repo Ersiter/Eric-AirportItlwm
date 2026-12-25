@@ -54,6 +54,12 @@ These are registration conditions. Record the adapter, firmware, system build, l
 
 AWDL 接口管理控制器工作循环上的五个定时器。停止时间线时取消计时，销毁或注册中途失败时再移除并释放事件源。IWX 公共层分发射频请求。Legacy 负责保护会话的增删与迟到的 END，窗口策略区分主机预算和扣除启动延迟后的固件时长。MLD 使用常驻监听与独立 ROC。额外的 P2P 发现链路曾导致 GO 发送停滞，FIX62 已停用。
 
+### AWDL channel selection · AWDL 选频
+
+The interface keeps the [macOS plan and real-time peer registrations](../include/HAL/ItlAWDLNativePlan.hpp) separate from the three-bit social map. The [IWX policy](../include/HAL/ItlAWDLHome.hpp) compares the selected peer’s visits with the native preference. Keep infrastructure slots 6, 7, 14 and 15 out of the vote. Check the physical primary, the listener channel and the shared flag separately. [Channel and PHY transitions](Intel-Wi-Fi-7.md#discovery-data-and-the-station-phy) describes the hardware checks.
+
+上层分别维护 [macOS 计划与实时会话登记](../include/HAL/ItlAWDLNativePlan.hpp) 和三位社交信道图。[IWX 策略](../include/HAL/ItlAWDLHome.hpp) 比较选中对端访问的信道与本机偏好，排除主网保留槽 6、7、14、15。检查时分开读取主网主信道、监听信道和共享状态。硬件门槛见[信道与 PHY 切换](Intel-Wi-Fi-7.md#discovery-data-and-the-station-phy)。
+
 ## Changes across branches · 跨分支维护
 
 Keep shared fixes separate from feature changes. Check whether the same defect exists on main and move the isolated fix first. For source moves, compare target membership and method bodies before changing behavior. Before distributing a build, check the working tree, loaded version and ABI result. A commit label alone cannot identify local edits.

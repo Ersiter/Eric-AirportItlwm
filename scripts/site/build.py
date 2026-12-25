@@ -349,7 +349,10 @@ def readme(code):
                '\n\n### ' + t['mirror_h3'] + ' · 🧪 ' + t['dev'] + '\n\n' + link(t['mirror_p']) +
                '\n\n### ' + t['sap_h3'] + '\n\n' + link(t['sap_p'])))
     out.append(section('report', t['rep_h2'], link(t['record']) + '\n\n' + link(t['rep_p'])))
-    out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p'])))
+    maintenance = ('Platform ABI matrix, HAL capabilities and state ownership' if code == 'en-US'
+                   else '平台 ABI、网卡能力与状态归属')
+    out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p']) +
+               '\n\n[' + maintenance + '](docs/Maintenance.md)'))
     out.append(section('lineage', t['lin_h2'], link(t['lin_flow']) + '\n\n### ' + t['cred_h3'] +
                '\n\n' + '\n'.join('- ' + link(item) for item in t['cred'])))
     out.append(section('license', t['lic_h2'], link(t['lic_p'])))

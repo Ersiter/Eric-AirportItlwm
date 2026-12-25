@@ -40,15 +40,19 @@ Apple Wireless Direct Link (AWDL) carries peer traffic for AirDrop. With `-itlaw
 
 Receiving broadcast synchronization frames gets a peer onto the list. Sustained unicast also needs timely hardware acknowledgements. On the MLD standing path we request an **IBSS** MAC context and keep promiscuous mode off so the firmware can acknowledge frames addressed to the AWDL MAC.
 
-Several internal names still contain `go`. Follow the value sent to firmware in `iwx_awdl_mld_go_filter`. The standing path requires `canIbss` and sets `sc_listener_ibss`. If the channel lacks permission, setup returns `EAGAIN`. An old “falling back to GO” log line does not establish that a P2P Group Owner was created.
+Several internal names still contain `go`. Follow the value sent to firmware in `iwx_awdl_mld_go_filter`. The standing path requires `canIbss` and sets `sc_listener_ibss`. If the channel lacks permission, setup returns `EAGAIN`. Failure on an optional data primary excludes that candidate and leaves social channels available for the next selection.
 
-### How 6, 44 and 149 are chosen
+### Discovery, data and the station PHY
 
 1. **Check local permissions.** In some CN profiles, 149 is usable as a Wi-Fi client but lacks `IWX_NVM_CHANNEL_IBSS`. A successful router connection on that channel tells us little about whether it can host the AWDL listener.
 2. **Find common channels.** The [channel selector](../include/HAL/AWDLChannels.hpp) intersects the local set with the peer’s Data Path State map when available. In `AWDLPeerSocialMap`, bits 0, 1 and 2 mean 6, 44 and 149. A zero map means unknown.
-3. **Choose where to listen.** When 149 is unavailable and 44 is usable, the driver can start on 6 to hear the first synchronization frame, then advertise 44. It ranks common 5 GHz channels by slot count, favoring the current channel on a tie. The phone chooses its own schedule.
+3. **Follow the native data plan.** The [macOS interface](../include/HAL/ItlAWDLNativePlan.hpp) prefers the 5 GHz secondary master. Otherwise it counts the 12 AWDL slots in a full schedule, excluding the two infrastructure pairs at zero-based indices 6–7 and 14–15. The [data selector](../include/HAL/ItlAWDLHome.hpp) can use 36, 40, 48, 153, 157, 161 or 165 when permitted and visited by the selected peer outside those pairs. A recent unicast on the current channel can sustain it. The social map still describes only 6, 44 and 149. The driver can discover on 6 and offer 44 if 149 is unavailable.
+4. **Choose the PHY.** A station on 36 and a listener on 44 can occupy the same 80 MHz block with different primaries. Only matching primaries allow sharing. [MLD](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) borrows the active station PHY on the eligible home channel, validates its identity and width across firmware commands and releases only the listener link. A second PHY on that channel caused an assertion on BE200 firmware 92. A parked MLO link can also retain a PHY.
+5. **Protect transfers.** [Pre-MLD AX](../itlwm/hal_iwx/ItlIwxAWDLLegacy.cpp) normally has its own binding. A protected listener may start at 20 MHz within a 160 MHz station channel. Widening an overlapping channel needs an actual firmware session in the current generation. A move to the station binding includes the listener and any protection handle. Queues must drain first. A rejected bind can roll back. An uncertain command result requires firmware recovery.
 
-Compare `AWDLAdvertisedChanSeq` with `AWDLPeerChanSeq` and `AWDLListenByChan`. A phone visiting 44 once per cycle offers little airtime even when both sides list 44 as supported. The same checks apply in other regions, independent of the country code printed in the log.
+The [real-time policy](https://github.com/retropineaple/ForbiddenItlwm/blob/3caa21bcb/include/AWDLRtgShare.hpp) requires a registered real-time session and at least 7 of the 12 AWDL slots on the station channel. The driver checks peer visits when a schedule is available. It waits 300 ms to enter, 3 s to leave and at least 2 s between moves. Loss of the station or invalid PHY ownership takes priority. Ordinary AirDrop can put 11 of 12 slots on the router channel. [Migrating on that signal alone](https://github.com/retropineaple/ForbiddenItlwm/commit/12f07a317) can destroy the sender’s Block Ack session.
+
+Compare `AWDLNativePlan`, `AWDLRealtimeSessions`, `AWDLAdvertisedChanSeq`, `AWDLPeerChanSeq` and `AWDLQueues`. The queue snapshot separates the station primary (`sta`), actual listener (`chan`), candidate (`native`), real-time eligibility (`rtg`), held decision (`grant`) and actual sharing (`shared`). The new policy still needs bidirectional hardware tests on AX and BE.
 
 ### Sharing airtime with Wi-Fi
 
