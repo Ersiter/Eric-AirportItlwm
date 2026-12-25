@@ -16497,11 +16497,9 @@ iwx_init_hw(struct iwx_softc *sc)
     }
     
     for (i = 0; !sc->sc_use_mld_api && i < IWX_NUM_PHY_CTX; i++) {
-        /*
-         * The channel used here isn't relevant as it's
-         * going to be overwritten in the other flows.
-         * For now use the first channel we have.
-         */
+        // A previous AWDL listener may have left an 80 MHz override on
+        // this PHY. Start the new firmware with a clean channel-1 context.
+        sc->sc_phyctxt[i] = {};
         sc->sc_phyctxt[i].id = i;
         sc->sc_phyctxt[i].channel = &ic->ic_channels[1];
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1,

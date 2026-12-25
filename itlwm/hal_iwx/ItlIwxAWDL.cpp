@@ -4981,6 +4981,12 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
     return 0;
 }
 
+static bool
+iwx_awdl_discovery_expired(const iwx_softc *sc, uint64_t now)
+{
+    return now > sc->sc_awdl_discovery_deadline_us + 250000;
+}
+
 int ItlIwx::
 iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t context)
 {
@@ -4988,12 +4994,21 @@ iwx_awdl_discovery_window(struct iwx_softc *sc, uint64_t deadline, uint8_t conte
         return ENXIO;
     const uint64_t now = iwx_uptime_us();
     if (sc->sc_awdl_discovery_state) {
-        // START/END carry a link ID and no per-window cookie. Reuse follows END.
-        if (now > sc->sc_awdl_discovery_deadline_us + 250000) {
+        if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_CANCELING ||
+            !iwx_awdl_discovery_expired(sc, now))
+            return EBUSY;
+        // A missing START or END does not mean the radio failed. Retire
+        // just this session and let the scheduler recalculate after sleep.
+        const int generation = sc->sc_generation;
+        const uint64_t request = sc->sc_awdl_discovery_request_us;
+        const int err = iwx_awdl_discovery_cancel(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err && sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED &&
+            sc->sc_awdl_discovery_request_us == request &&
+            !(sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN)))
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-            return ETIMEDOUT;
-        }
-        return EBUSY;
+        return err ? err : EAGAIN;
     }
     const int generation = sc->sc_generation;
     struct iwx_session_prot_cmd cmd = {};
@@ -5045,11 +5060,11 @@ iwx_awdl_discovery_cancel(struct iwx_softc *sc)
     int err;
     if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_CANCELING)
         return EBUSY;
+    // WAIT_END means REMOVE already succeeded. Keep the grace period
+    // for its untagged END but never remove the same session twice.
     if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_WAIT_END &&
-        iwx_uptime_us() > sc->sc_awdl_discovery_deadline_us + 250000) {
-        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-        return ETIMEDOUT;
-    }
+        iwx_awdl_discovery_expired(sc, iwx_uptime_us()))
+        sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
     if (sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED) {
         const uint64_t request = sc->sc_awdl_discovery_request_us;
         sc->sc_awdl_discovery_ready = false;
@@ -5068,7 +5083,8 @@ iwx_awdl_discovery_cancel(struct iwx_softc *sc)
             if (err)
                 sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_REQUESTED;
             else
-                sc->sc_awdl_discovery_state = sc->sc_use_mld_api ?
+                sc->sc_awdl_discovery_state = (sc->sc_use_mld_api ||
+                    iwx_awdl_discovery_expired(sc, iwx_uptime_us())) ?
                     IWX_AWDL_DISCOVERY_IDLE : IWX_AWDL_DISCOVERY_WAIT_END;
         }
         return err;
