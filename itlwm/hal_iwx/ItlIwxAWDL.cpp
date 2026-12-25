@@ -811,7 +811,7 @@ iwx_awdl_publish_tx_stats(struct iwx_softc *sc, uint64_t now)
     auto &s = sc->sc_awdl_ba_sample;
     if (!sc->sc_pcitag || !s.handed || now / 1000000 == s.published_us / 1000000)
         return;
-    char state[224];
+    char state[320];
     snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x",
         s.handed, s.qid, s.depth, sc->sc_ic.ic_awdl_tx_busy, sc->sc_ic.ic_awdl_tx_err);
     sc->sc_pcitag->setProperty("AWDLGoTxState", state);
@@ -832,12 +832,15 @@ iwx_awdl_publish_tx_stats(struct iwx_softc *sc, uint64_t now)
     char key[32];
     snprintf(key, sizeof(key), "AWDLBaSample%02u", unsigned(now / 1000000 % 30));
     snprintf(state, sizeof(state),
-        "us=%llu dt=%llu ch=%u reports=%u txed=%u done=%u retries=%u peak=%u empty=%u rate=0x%x bw=%u mcs=%u nss=%u",
+        "us=%llu dt=%llu ch=%u reports=%u txed=%u done=%u retries=%u peak=%u empty=%u rate=0x%x bw=%u mcs=%u nss=%u "
+        "rxData=%u rxAmpdu=%u rxBaid=%u rxRate=0x%x",
         now, s.published_us ? now - s.published_us : 0, s.reports ? s.channel : 0,
         s.reports, s.sent, s.acked, s.retries, s.peak, s.empty, s.rate,
         s.rate && bw <= 4 ? 20U << bw : 0, mcs ? s.rate & IWX_RATE_MCS_CODE_MSK : 0,
-        mcs ? ((s.rate & IWX_RATE_MCS_NSS_MSK) >> IWX_RATE_MCS_NSS_POS) + 1 : 0);
+        mcs ? ((s.rate & IWX_RATE_MCS_NSS_MSK) >> IWX_RATE_MCS_NSS_POS) + 1 : 0,
+        s.rx_data, s.rx_ampdu, s.rx_baid, s.rx_rate);
     sc->sc_pcitag->setProperty(key, state);
+    s.rx_data = s.rx_ampdu = s.rx_baid = s.rx_rate = 0;
 #endif
     s.published_us = now;
     s.reports = s.sent = s.acked = s.retries = s.rate = s.peak = s.empty = 0;

@@ -855,6 +855,7 @@ struct iwx_awdl_ba_sample {
     uint16_t channel;
     uint32_t depth, last_done;
     uint32_t reports, sent, acked, retries, rate, peak, empty;
+    uint32_t rx_data, rx_ampdu, rx_baid, rx_rate;
 };
 
 struct iwx_softc {

@@ -8643,6 +8643,20 @@ iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len)
         ic->ic_awdl_fw_uc_last_chan = channel;
         if (!(desc->status & htole32(IWX_RX_MPDU_RES_STATUS_CRC_OK)))
             ic->ic_awdl_fw_uc_badcrc++;
+#ifdef DEBUG
+        else if (sc->sc_use_mld_api && at == IEEE80211_FC0_TYPE_DATA) {
+            // Firmware descriptors, before host reordering or A-MSDU delivery.
+            auto &sample = sc->sc_awdl_ba_sample;
+            sample.rx_data++;
+            if (le16toh(desc->phy_info) & IWX_RX_MPDU_PHY_AMPDU)
+                sample.rx_ampdu++;
+            const uint32_t baid = (le32toh(desc->reorder_data) & IWX_RX_MPDU_REORDER_BAID_MASK) >>
+                IWX_RX_MPDU_REORDER_BAID_SHIFT;
+            if (baid < nitems(sc->sc_rxba_data))
+                sample.rx_baid++;
+            sample.rx_rate = le32toh(desc->v3.rate_n_flags);
+        }
+#endif
     } else if (IEEE80211_IS_MULTICAST(awh->i_addr1) &&
                (awh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_MGT) {
         const unsigned v = sc->sc_awdl_mc_variant & 3;
