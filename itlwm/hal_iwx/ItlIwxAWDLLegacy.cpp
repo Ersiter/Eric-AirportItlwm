@@ -263,7 +263,8 @@ iwx_legacy_tx_ba_request(struct iwx_softc *sc, struct iwx_legacy_peer &p)
     IEEE80211_ADDR_COPY(wh->i_addr1, p.legacy_ba_peer);
     IEEE80211_ADDR_COPY(wh->i_addr2, ic->ic_awdl_addr);
     IEEE80211_ADDR_COPY(wh->i_addr3, itlAWDLBssid(ic));
-    LE_WRITE_2(wh->i_seq, (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4);
+    const uint16_t seq = (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4;
+    LE_WRITE_2(wh->i_seq, seq);
     auto *body = reinterpret_cast<uint8_t *>(wh + 1);
     body[0] = IEEE80211_CATEG_BA;
     body[1] = IEEE80211_ACTION_ADDBA_REQ;
