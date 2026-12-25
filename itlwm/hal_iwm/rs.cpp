@@ -487,80 +487,6 @@ static const char *rs_pretty_ant(u8 ant)
     return ant_name[ant];
 }
 
-static const char *rs_pretty_lq_type(enum iwl_table_type type)
-{
-    static const char * const lq_types[] = {
-        [LQ_NONE] = "NONE",
-        [LQ_LEGACY_A] = "LEGACY_A",
-        [LQ_LEGACY_G] = "LEGACY_G",
-        [LQ_HT_SISO] = "HT SISO",
-        [LQ_HT_MIMO2] = "HT MIMO",
-        [LQ_VHT_SISO] = "VHT SISO",
-        [LQ_VHT_MIMO2] = "VHT MIMO",
-        [LQ_HE_SISO] = "HE SISO",
-        [LQ_HE_MIMO2] = "HE MIMO",
-    };
-
-    if (type < LQ_NONE || type >= LQ_MAX)
-        return "UNKNOWN";
-
-    return lq_types[type];
-}
-
-static char *rs_pretty_rate(const struct rs_rate *rate)
-{
-    static char buf[40];
-    static const char * const legacy_rates[] = {
-        [IWL_RATE_1M_INDEX] = "1M",
-        [IWL_RATE_2M_INDEX] = "2M",
-        [IWL_RATE_5M_INDEX] = "5.5M",
-        [IWL_RATE_11M_INDEX] = "11M",
-        [IWL_RATE_6M_INDEX] = "6M",
-        [IWL_RATE_9M_INDEX] = "9M",
-        [IWL_RATE_12M_INDEX] = "12M",
-        [IWL_RATE_18M_INDEX] = "18M",
-        [IWL_RATE_24M_INDEX] = "24M",
-        [IWL_RATE_36M_INDEX] = "36M",
-        [IWL_RATE_48M_INDEX] = "48M",
-        [IWL_RATE_54M_INDEX] = "54M",
-    };
-    static const char *const ht_vht_rates[] = {
-        [IWL_RATE_MCS_0_INDEX] = "MCS0",
-        [IWL_RATE_MCS_1_INDEX] = "MCS1",
-        [IWL_RATE_MCS_2_INDEX] = "MCS2",
-        [IWL_RATE_MCS_3_INDEX] = "MCS3",
-        [IWL_RATE_MCS_4_INDEX] = "MCS4",
-        [IWL_RATE_MCS_5_INDEX] = "MCS5",
-        [IWL_RATE_MCS_6_INDEX] = "MCS6",
-        [IWL_RATE_MCS_7_INDEX] = "MCS7",
-        [IWL_RATE_MCS_8_INDEX] = "MCS8",
-        [IWL_RATE_MCS_9_INDEX] = "MCS9",
-    };
-    const char *rate_str;
-
-    if (is_type_legacy(rate->type) && (rate->index <= IWL_RATE_54M_INDEX))
-        rate_str = legacy_rates[rate->index];
-    else if ((is_type_ht(rate->type) || is_type_vht(rate->type)) &&
-         (rate->index >= IWL_RATE_MCS_0_INDEX) &&
-         (rate->index <= IWL_RATE_MCS_9_INDEX))
-        rate_str = ht_vht_rates[rate->index];
-    else
-        rate_str = NULL;
-
-    snprintf(buf, sizeof(buf), "(%s|%s|%s)", rs_pretty_lq_type(rate->type),
-        rs_pretty_ant(rate->ant), rate_str ?: "BAD_RATE");
-    return buf;
-}
-
-static inline void rs_dump_rate(struct iwm_softc *sc, const struct rs_rate *rate,
-                const char *prefix)
-{
-    IWL_DEBUG_RATE(sc,
-               "%s: %s BW: %d SGI: %d LDPC: %d STBC: %d\n",
-               prefix, rs_pretty_rate(rate), rate->bw,
-               rate->sgi, rate->ldpc, rate->stbc);
-}
-
 static void rs_rate_scale_clear_window(struct iwl_rate_scale_data *window)
 {
     window->data = 0;
@@ -2177,10 +2103,6 @@ static void rs_rate_scale_perform(struct iwm_softc *mvm,
     fail_count = window->counter - window->success_counter;
     if ((fail_count < IWL_MVM_RS_RATE_MIN_FAILURE_TH) &&
         (window->success_counter < IWL_MVM_RS_RATE_MIN_SUCCESS_TH)) {
-        IWL_DEBUG_RATE(mvm,
-                   "%s: Test Window: succ %d total %d\n",
-                   rs_pretty_rate(rate),
-                   window->success_counter, window->counter);
 
         /* Can't calculate this yet; not enough history */
         window->average_tpt = IWL_INVALID_VALUE;
@@ -2256,10 +2178,6 @@ static void rs_rate_scale_perform(struct iwm_softc *mvm,
     if (high != IWL_RATE_INVALID)
         high_tpt = tbl->win[high].average_tpt;
 
-    IWL_DEBUG_RATE(mvm,
-               "%s: cur_tpt %d SR %d low %d high %d low_tpt %d high_tpt %d\n",
-               rs_pretty_rate(rate), current_tpt, sr,
-               low, high, low_tpt, high_tpt);
 
     scale_action = rs_get_rate_action(mvm, tbl, sr, low, high,
                       current_tpt, low_tpt, high_tpt);
@@ -2357,8 +2275,6 @@ lq_update:
             /* Use new "search" start rate */
             index = tbl->rate.index;
 
-            rs_dump_rate(mvm, &tbl->rate,
-                     "Switch to SEARCH TABLE:");
             rs_update_rate_tbl(mvm, ni, lq_sta, tbl);
         } else {
             done_search = 1;
@@ -2578,7 +2494,7 @@ static void rs_get_initial_rate(struct iwm_softc *mvm,
     }
 
     if (!IWL_MVM_RS_RSSI_BASED_INIT_RATE)
-        goto out;
+        return;
 
     /* Start from a higher rate if the corresponding debug capability
      * is enabled. The rate is chosen according to AP capabilities.
@@ -2612,7 +2528,7 @@ static void rs_get_initial_rate(struct iwm_softc *mvm,
             break;
         default:
             IWL_ERR(mvm, "Invalid BW %d\n", sta->ni_chw);
-            goto out;
+            return;
         }
 
         active_rate = lq_sta->active_siso_rate;
@@ -2637,9 +2553,6 @@ static void rs_get_initial_rate(struct iwm_softc *mvm,
             break;
         }
     }
-
-out:
-    rs_dump_rate(mvm, rate, "INITIAL");
 }
 
 /* Save info about RSSI of last Rx */
@@ -2977,7 +2890,6 @@ static void rs_drv_rate_init(struct iwm_softc *mvm, struct ieee80211_node *sta,
     int i, j;
     struct iwl_lq_sta *lq_sta = &mvm->lq_sta.rs_drv;
     ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
-    uint8_t rate;
 
     /* clear all non-persistent lq data */
     memset(lq_sta, 0, offsetof(typeof(*lq_sta), pers));
@@ -3171,12 +3083,6 @@ static void __iwl_mvm_rs_tx_status(struct iwm_softc *mvm,
     if (WARN_ON_ONCE(!rs_rate_column_match(&lq_rate, &curr_tbl->rate))) {
         IWL_DEBUG_RATE(mvm,
                    "Neither active nor search matches tx rate\n");
-        tmp_tbl = &lq_sta->lq_info[lq_sta->active_tbl];
-        rs_dump_rate(mvm, &tmp_tbl->rate, "ACTIVE");
-        tmp_tbl = &lq_sta->lq_info[rs_search_tbl(lq_sta->active_tbl)];
-        rs_dump_rate(mvm, &tmp_tbl->rate, "SEARCH");
-        rs_dump_rate(mvm, &lq_rate, "ACTUAL");
-
         /* no matching table found, let's by-pass the data collection
          * and continue to perform rate scale to find the rate table
          */

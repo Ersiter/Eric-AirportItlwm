@@ -155,8 +155,6 @@ ieee80211_eapol_noencrypt(mbuf_t m)
 	return no_encrypt;
 }
 
-int	ieee80211_mgmt_output(struct _ifnet *, struct ieee80211_node *,
-	    mbuf_t, int);
 int	ieee80211_can_use_ampdu(struct ieee80211com *,
 	    struct ieee80211_node *);
 u_int8_t *ieee80211_add_rsn_body(u_int8_t *, struct ieee80211com *,

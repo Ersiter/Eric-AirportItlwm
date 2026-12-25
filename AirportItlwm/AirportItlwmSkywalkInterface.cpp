@@ -1253,7 +1253,6 @@ getHT_CAPABILITY(apple80211_ht_capability *d)
 {
     static int awdl = -1;
     if (awdl < 0) {
-        int v;
         awdl = itlAWDLEnabled() ? 1 : 0;
     }
     struct ieee80211com *ic = fHalService ? fHalService->get80211Controller() : NULL;

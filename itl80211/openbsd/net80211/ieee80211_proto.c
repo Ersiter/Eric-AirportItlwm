@@ -1647,8 +1647,6 @@ ieee80211_auth_sae_timeout(struct ieee80211com *ic, struct ieee80211_node *ni,
 }
 
 
-extern int ieee80211_mgmt_output(struct _ifnet *, struct ieee80211_node *,
-    mbuf_t, int);
 
 static int
 ieee80211_send_sap_sae(struct ieee80211com *ic, struct ieee80211_node *ni,
@@ -2549,7 +2547,6 @@ ieee80211_set_link_state(struct ieee80211com *ic, int nstate)
  * include/linux/ieee80211.h; Copyright (C) 2024 Intel Corporation, GPL-2.0.
  * Driver acceptance follows iwl_mvm_mld_can_neg_ttlm() (dual BSD/GPLv2).
  */
-extern int ieee80211_mgmt_output(struct _ifnet *, struct ieee80211_node *, mbuf_t, int);
 
 static uint64_t
 ieee80211_ttlm_now(void)

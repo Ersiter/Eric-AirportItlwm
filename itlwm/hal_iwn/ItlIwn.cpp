@@ -1319,19 +1319,16 @@ iwn_dma_contig_alloc(bus_dma_tag_t tag, struct iwn_dma_info *dma,
 void ItlIwn::
 iwn_dma_contig_free(struct iwn_dma_info *dma)
 {
-#ifdef AIRPORT_VTD
     if (!dma)
         return;
+#ifdef AIRPORT_VTD
     if (dma->mapping.arena)
         dma->mapping.arena->deallocate(dma->mapping);
     dma->vaddr = nullptr;
     dma->paddr = 0;
     dma->size = 0;
-    return;
-#endif
-    if (dma == NULL || dma->cmd == NULL)
-        return;
-    if (dma->vaddr == NULL)
+#else
+    if (!dma->cmd || !dma->vaddr)
         return;
     dma->cmd->clearMemoryDescriptor();
     dma->cmd->release();
@@ -1340,6 +1337,7 @@ iwn_dma_contig_free(struct iwn_dma_info *dma)
     dma->buffer->release();
     dma->buffer = NULL;
     dma->vaddr = NULL;
+#endif
 }
 
 int ItlIwn::
@@ -2316,7 +2314,7 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_rx_stat *stat;
     caddr_t head;
     uint32_t flags;
-    int error, len, rssi;
+    int len, rssi;
     uint16_t chan;
 
     if (desc->type == IWN_MPDU_RX_DONE) {
@@ -2408,37 +2406,6 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         ifp->netStat->inputErrors++;
         return;
     }
-    
-//    m1 = MCLGETI(NULL, M_DONTWAIT, NULL, IWN_RBUF_SIZE);
-//    if (m1 == NULL) {
-//        ic->ic_stats.is_rx_nombuf++;
-//        ifp->netStat->inputErrors++;
-//        return;
-//    }
-//    bus_dmamap_unload(sc->sc_dmat, data->map);
-//
-//    error = bus_dmamap_load(sc->sc_dmat, data->map, mtod(m1, void *),
-//        IWN_RBUF_SIZE, NULL, BUS_DMA_NOWAIT | BUS_DMA_READ);
-//    if (error != 0) {
-//        mbuf_freem(m1);
-//
-//        /* Try to reload the old mbuf. */
-//        error = bus_dmamap_load(sc->sc_dmat, data->map,
-//            mtod(data->m, void *), IWN_RBUF_SIZE, NULL,
-//            BUS_DMA_NOWAIT | BUS_DMA_READ);
-//        if (error != 0) {
-//            panic("%s: could not load old RX mbuf",
-//                sc->sc_dev.dv_xname);
-//        }
-//        /* Physical address may have changed. */
-//        ring->desc[ring->cur] =
-//            htole32(data->map->dm_segs[0].ds_addr >> 8);
-//        bus_dmamap_sync(sc->sc_dmat, ring->desc_dma.map,
-//            ring->cur * sizeof (uint32_t), sizeof (uint32_t),
-//            BUS_DMASYNC_PREWRITE);
-//        ifp->netStat->inputErrors++;
-//        return;
-//    }
 
     m = data->m;
     data->m = m1;
@@ -2934,7 +2901,6 @@ iwn_ampdu_tx_done(struct iwn_softc *sc, struct iwn_tx_ring *txq,
     struct iwn_txagg_status *agg_status)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    struct _ifnet *ifp = &ic->ic_if;
     int tid = desc->qid - sc->first_agg_txq;
     struct iwn_tx_data *txdata = &txq->data[desc->idx];
     struct ieee80211_node *ni = txdata->ni;
@@ -3784,7 +3750,7 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     IOPhysicalSegment segs[IWN_MAX_SCATTER - 1];
     int nsegs = 0;
     uint8_t *ivp, tid, ridx, txant, type, subtype;
-    int i, hasqos, error, pad;
+    int i, hasqos, pad;
 
     wh = mtod(m, struct ieee80211_frame *);
     type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
@@ -5914,7 +5880,6 @@ iwn_config(struct iwn_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     struct iwn_ops *ops = &sc->ops;
     struct ieee80211com *ic = &sc->sc_ic;
-    struct _ifnet *ifp = &ic->ic_if;
     uint32_t txmask;
     uint16_t rxchain;
     int error, ridx;
@@ -5978,7 +5943,6 @@ iwn_config(struct iwn_softc *sc)
 
     /* Set mode, channel, RX filter and enable RX. */
     memset(&sc->rxon, 0, sizeof (struct iwn_rxon));
-//    IEEE80211_ADDR_COPY(ic->ic_myaddr, LLADDR(ifp->if_sadl));
     IEEE80211_ADDR_COPY(sc->rxon.myaddr, ic->ic_myaddr);
     IEEE80211_ADDR_COPY(sc->rxon.wlap, ic->ic_myaddr);
     sc->rxon.chan = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);

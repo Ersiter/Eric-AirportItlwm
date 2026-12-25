@@ -139,12 +139,9 @@ savestr(const char *str)
     return (p);
 }
 
-#define HOST_NAME_MAX        255
-
 char *
 getname(const u_char *ap)
 {
-    char host[HOST_NAME_MAX+1];
     u_int32_t addr;
     struct hnamemem *p;
 

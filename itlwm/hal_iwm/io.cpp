@@ -359,8 +359,7 @@ iwm_dma_contig_free(struct iwm_dma_info *dma)
     dma->vaddr = nullptr;
     dma->paddr = 0;
     dma->size = 0;
-    return;
-#endif
+#else
     if (dma == NULL || dma->cmd == NULL)
         return;
     if (dma->vaddr == NULL)
@@ -372,6 +371,7 @@ iwm_dma_contig_free(struct iwm_dma_info *dma)
     dma->buffer->release();
     dma->buffer = NULL;
     dma->vaddr = NULL;
+#endif
 }
 
 int ItlIwm::

@@ -194,7 +194,6 @@ ieee80211_ccmp_encrypt(struct ieee80211com *ic, mbuf_t m0,
 	size_t i;
 	int j;
     mbuf_t temp;
-    unsigned int max_chunks = 1;
 
     mbuf_get(MBUF_DONTWAIT, mbuf_type(m0), &n0);
 	if (n0 == NULL)
@@ -386,7 +385,6 @@ ieee80211_ccmp_decrypt(struct ieee80211com *ic, mbuf_t m0,
 	size_t i;
 	int j;
     mbuf_t temp;
-    unsigned int max_chunks = 1;
 
 	wh = mtod(m0, struct ieee80211_frame *);
     hdrlen = ieee80211_get_hdrlen(wh);

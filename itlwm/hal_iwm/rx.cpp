@@ -311,71 +311,31 @@ iwm_rx_addbuf(struct iwm_softc *sc, int size, int idx)
 {
     struct iwm_rx_ring *ring = &sc->rxq;
     struct iwm_rx_data *data = &ring->data[idx];
-    mbuf_t m;
-    int err;
-    int fatal = 0;
-    unsigned int maxChunks = 1;
     IOPhysicalSegment seg;
-    
-//    mbuf_allocpacket(MBUF_WAITOK, size, NULL, &m);
-    
-    m = getController()->allocatePacket(size);
-//
+
+    mbuf_t m = getController()->allocatePacket(size);
     if (m == NULL) {
         XYLog("%s allocatePacket==NULL\n", __FUNCTION__);
         return ENOMEM;
     }
-//        mbuf_gethdr(MBUF_DONTWAIT, MT_DATA, &m);
-//        if (m == NULL)
-//            return ENOBUFS;
-//
-//        if (size <= MCLBYTES) {
-//            mbuf_mclget(MBUF_DONTWAIT, MT_DATA, &m);
-//        } else {
-//            mbuf_getcluster(MBUF_DONTWAIT, MT_DATA, IWM_RBUF_SIZE, &m);
-//        }
-//        if ((mbuf_flags(m) & MBUF_EXT) == 0) {
-//            mbuf_freem(m);
-//            return ENOBUFS;
-//        }
-//
-//        if (data->m != NULL) {
-//    //        bus_dmamap_unload(sc->sc_dmat, data->map);
-//            fatal = 1;
-//        }
-    
-//        mbuf_setlen(m, size);
-//        mbuf_pkthdr_setlen(m, size);
-    //    m->m_len = m->m_pkthdr.len = m->m_ext.ext_size;
-//    err = bus_dmamap_load(data->map, m);
+
     data->map->dm_nsegs = bus_dmamap_packet(data->map, m, &seg, 1, true);
-//    XYLog("map rx dm_nsegs=%d\n", data->map->dm_nsegs);
     if (data->map->dm_nsegs == 0) {
         XYLogE("RX Map new address FAIL!!!!\n");
-        /* XXX */
-        if (fatal)
-            panic("iwm: could not load RX mbuf");
         mbuf_freem(m);
         return ENOMEM;
     }
     data->m = m;
-    //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, size, BUS_DMASYNC_PREREAD);
-    
+
     /* Update RX descriptor. */
     if (sc->sc_mqrx_supported) {
         ((uint64_t *)ring->desc)[idx] =
         htole64(seg.location);
-        //        bus_dmamap_sync(sc->sc_dmat, ring->free_desc_dma.map,
-        //            idx * sizeof(uint64_t), sizeof(uint64_t),
-        //            BUS_DMASYNC_PREWRITE);
     } else {
         ((uint32_t *)ring->desc)[idx] =
         htole32(seg.location >> 8);
-        //        bus_dmamap_sync(sc->sc_dmat, ring->free_desc_dma.map,
-        //            idx * sizeof(uint32_t), sizeof(uint32_t),
-        //            BUS_DMASYNC_PREWRITE);
     }
-    
+
     return 0;
 }
 

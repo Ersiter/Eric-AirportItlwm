@@ -1666,7 +1666,6 @@ ieee80211_enqueue_data(struct ieee80211com *ic, mbuf_t m,
     struct _ifnet *ifp = &ic->ic_if;
     struct ether_header *eh;
     mbuf_t m1;
-    mbuf_t m2;
     
     eh = mtod(m, struct ether_header *);
     
@@ -1752,9 +1751,9 @@ ieee80211_enqueue_data(struct ieee80211com *ic, mbuf_t m,
 #ifdef IO80211FAMILY_V2
             if (ieee80211_is_8021x_akm((enum ieee80211_akm)eapol_ni->ni_rsnakms)) {
                 XYLog("%s Duplicate EAPOL packet to user space\n", __FUNCTION__);
-                mbuf_dup(m, MBUF_DONTWAIT, &m2);
-                if (m2 != NULL)
-                    ifp->iface->inputPacket(m2, mbuf_len(m2));
+                mbuf_t copy;
+                if (mbuf_dup(m, MBUF_DONTWAIT, &copy) == 0)
+                    ifp->iface->inputPacket(copy);
             }
 #endif
             if (ic->ic_defer_eapol_key_input != NULL)

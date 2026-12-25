@@ -98,6 +98,8 @@ extern	mbuf_t ieee80211_encap(struct _ifnet *, mbuf_t,
 		struct ieee80211_node **);
 extern	int ieee80211_mark_eapol_noencrypt(mbuf_t);
 extern	mbuf_t ieee80211_getmgmt(int, int, size_t);
+extern	int ieee80211_mgmt_output(struct _ifnet *, struct ieee80211_node *,
+	    mbuf_t, int);
 extern	mbuf_t ieee80211_get_rts(struct ieee80211com *,
 		const struct ieee80211_frame *, u_int16_t);
 extern	mbuf_t ieee80211_get_cts_to_self(struct ieee80211com *,

@@ -228,57 +228,20 @@ int bus_dmamap_create(bus_dma_tag_t tag, bus_size_t size, int nsegments, bus_siz
 #endif
 }
 
-IOBufferMemoryDescriptor* alloc_dma_memory(size_t size, mach_vm_address_t alignment,/* void** vaddr, mach_vm_address_t* paddr, */IOOptionBits opts);
-IOBufferMemoryDescriptor* alloc_dma_memory(size_t size, mach_vm_address_t alignment,/* void** vaddr, mach_vm_address_t* paddr, */IOOptionBits opts = kIOMemoryPhysicallyContiguous | kIOMapInhibitCache)
+static IOBufferMemoryDescriptor *
+alloc_dma_memory(size_t size, mach_vm_address_t alignment)
 {
-	size_t		reqsize;
-	uint64_t	phymask;
-	int		i;
-	/*
-	if (alignment <= PAGE_SIZE) {
-		reqsize = size;
-		phymask = 0x00000000ffffffffull & (~(alignment - 1));
-	} else {
-		reqsize = size + alignment;
-		phymask = 0x00000000fffff000ull; /* page-aligned 
-	}*/
-	
-	phymask = 0x00000000ffffffffull & (~(alignment - 1));
-	reqsize = size;
-	
-	IOBufferMemoryDescriptor* mem = 0;
-	mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, opts, reqsize, phymask);
+	const uint64_t phymask = 0xffffffffULL & ~(alignment - 1);
+	IOBufferMemoryDescriptor *mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+	    kernel_task, kIOMemoryPhysicallyContiguous | kIOMapInhibitCache, size, phymask);
 	if (!mem)
-		return 0;
-
-	mem->prepare();
-	/*
-	if (paddr)
-		*paddr = mem->getPhysicalAddress();
-	if (vaddr)
-		*vaddr = mem->getBytesNoCopy();
-	
-	/*
-	 * Check the alignment and increment by 4096 until we get the
-	 * requested alignment. Fail if can't obtain the alignment
-	 * we requested.
-	 
-	if ((*paddr & (alignment - 1)) != 0) {
-		for (i = 0; i < alignment / 4096; i++) {
-			if ((*paddr & (alignment - 1 )) == 0)
-				break;
-			*paddr += 4096;
-			*vaddr = ((uint8_t*) *vaddr) + 4096;
-		}
-		if (i == alignment / 4096) {
-			mem->complete();
-			mem->release();
-			return 0;
-		}
-	}*/
+		return NULL;
+	if (mem->prepare() != kIOReturnSuccess) {
+		mem->release();
+		return NULL;
+	}
 	return mem;
 }
-
 
 int bus_dmamem_alloc(bus_dma_tag_t tag, bus_size_t size, bus_size_t alignment, bus_size_t boundary, bus_dma_segment_t *segs, int nsegs, int *rsegs, int flags) {
 	// Ignore flags and don't pass in the number of segments, it's not used in the driver (always 1 anyway)
