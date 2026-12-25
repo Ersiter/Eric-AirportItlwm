@@ -8317,8 +8317,14 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     baid = (reorder_data & IWX_RX_MPDU_REORDER_BAID_MASK) >>
     IWX_RX_MPDU_REORDER_BAID_SHIFT;
     if (baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
-        baid >= nitems(sc->sc_rxba_data))
+        baid >= nitems(sc->sc_rxba_data)) {
+        // AWDL unicast bypasses net80211's ordinary unknown-BA handling.
+        if (sc->sc_use_mld_api && hasqos && type == IEEE80211_FC0_TYPE_DATA &&
+            (ieee80211_get_qos(wh) & IEEE80211_QOS_ACK_POLICY_MASK) == IEEE80211_QOS_ACK_POLICY_BA &&
+            IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_awdl_addr))
+            iwx_awdl_missing_ba(sc, wh->i_addr2, tid);
         return 0;
+    }
 
     rxba = &sc->sc_rxba_data[baid];
     if (rxba->reorder_buf.buf_size == 0 || tid != rxba->tid ||
@@ -17361,6 +17367,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = 0;
     sc->sc_awdl_ba_reply_pending = 0;
+    sc->sc_awdl_delba_pending = sc->sc_awdl_delba_notified = 0;
     sc->sc_awdl_ba_error = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
