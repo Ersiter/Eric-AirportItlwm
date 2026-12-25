@@ -144,6 +144,8 @@ scripts/build.sh
 
 Run from the repository root for Tahoe Debug. See [Golden Gate](AirportItlwm/WCL/GoldenGate.md) and [enterprise Wi-Fi](docs/WPA3-Enterprise.md).
 
+[Platform ABI matrix, HAL capabilities and state ownership](docs/Maintenance.md)
+
 <a id="lineage"></a>
 
 ## Lineage and credits

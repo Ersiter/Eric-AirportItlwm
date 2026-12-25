@@ -144,6 +144,8 @@ scripts/build.sh
 
 在仓库根目录构建 Tahoe Debug。另见 [Golden Gate](AirportItlwm/WCL/GoldenGate.md) 和 [企业认证](docs/WPA3-Enterprise.md)。
 
+[平台 ABI、网卡能力与状态归属](docs/Maintenance.md)
+
 <a id="lineage"></a>
 
 ## 源流与致谢
