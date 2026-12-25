@@ -1,0 +1,311 @@
+// One VHT peer on the shared listener. Management and ordinary data stay on
+// the general-purpose station while the peer owns its own BA sequence space.
+static bool iwm_awdl_agg_home(const struct iwm_softc *sc)
+{
+    const auto *bss = sc->sc_ic.ic_bss;
+    return sc->sc_awdl_shared && bss && bss->ni_chw == IEEE80211_CHAN_WIDTH_80 &&
+        sc->sc_awdl_node && sc->sc_awdl_node->in_ni.ni_chan == bss->ni_chan;
+}
+
+static iwm_awdl_vht iwm_awdl_agg_caps(struct iwm_softc *sc, const uint8_t *peer, int ampdu)
+{
+    const auto *vht = reinterpret_cast<const ieee80211_ie_vhtcap *>(peer + 38);
+    if (!sc->txq[IWM_AWDL_AGG_QUEUE].desc || !peer[37] ||
+        vht->ie != IEEE80211_ELEMID_VHT_CAP || vht->len != sizeof(*vht) - 2)
+        return {};
+    const uint16_t rx = le16toh(vht->supp_mcs.rx_mcs_map);
+    const uint16_t tx = le16toh(sc->sc_ic.ic_vht_tx_mcs_map);
+    const unsigned rx2 = (rx >> 2) & 3, tx2 = (tx >> 2) & 3;
+    if (rx2 == IEEE80211_VHT_MCS_NOT_SUPPORTED || tx2 == IEEE80211_VHT_MCS_NOT_SUPPORTED)
+        return {};
+    const uint32_t caps = le32toh(vht->vht_cap_info);
+    const uint32_t sgi = (caps & sc->sc_ic.ic_vhtcaps & IEEE80211_VHTCAP_SHORT_GI_80) ? RATE_MCS_SGI_MSK : 0;
+    const uint32_t limit = (caps & IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK) >>
+        IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT;
+    return {RATE_MCS_VHT_MSK | RATE_MCS_CHAN_WIDTH_80 | (IWM_ANT_AB << RATE_MCS_ANT_POS) |
+            (1U << RATE_VHT_MCS_NSS_POS) | sgi | (7U + MIN(rx2, tx2)),
+        IWM_STA_FLG_FAT_EN_80MHZ | IWM_STA_FLG_MIMO_EN_MIMO2 |
+            (limit << IWM_STA_FLG_MAX_AGG_SIZE_SHIFT) |
+            (uint32_t((ampdu >> 2) & 7) << IWM_STA_FLG_AGG_MPDU_DENS_SHIFT)};
+}
+
+static uint64_t iwm_awdl_agg_now()
+{
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000;
+}
+
+static iwm_lq_cmd iwm_awdl_agg_lq(const iwm_awdl_agg &a)
+{
+    iwm_lq_cmd lq = {};
+    lq.sta_id = IWM_AWDL_AGG_STA;
+    lq.single_stream_ant_msk = IWM_ANT_A;
+    lq.dual_stream_ant_msk = IWM_ANT_AB;
+    lq.agg_time_limit = htole16(4000);
+    lq.agg_disable_start_th = 3;
+    lq.agg_frame_cnt_limit = MIN(16, a.window);
+    int i = 0;
+    for (int mcs = int(a.rate & 15); mcs >= 4; --mcs)
+        lq.rs_table[i++] = htole32((a.rate & ~15U) | mcs);
+    lq.mimo_delim = i;
+    const uint32_t siso = RATE_MCS_VHT_MSK | RATE_MCS_CHAN_WIDTH_80 | (IWM_ANT_A << RATE_MCS_ANT_POS);
+    for (int mcs = 7; mcs >= 2; --mcs)
+        lq.rs_table[i++] = htole32(siso | mcs);
+    for (; i < IWM_LQ_MAX_RETRY_NUM; ++i) {
+        const auto idx = i < IWM_LQ_MAX_RETRY_NUM - 2 ? IWL_RATE_24M_INDEX : IWL_RATE_6M_INDEX;
+        lq.rs_table[i] = htole32((IWM_ANT_A << RATE_MCS_ANT_POS) | iwl_mvm_mac80211_idx_to_hwrate(idx));
+    }
+    return lq;
+}
+
+int ItlIwm::
+iwm_awdl_agg_station(struct iwm_softc *sc, bool add)
+{
+    auto &a = sc->sc_awdl_agg;
+    const int generation = sc->sc_generation;
+    if (!add) {
+        int err = iwm_awdl_agg_disable(sc);
+        if (err)
+            return err;
+        struct iwm_rm_sta_cmd rm = {};
+        rm.sta_id = IWM_AWDL_AGG_STA;
+        err = iwm_send_cmd_pdu(sc, IWM_REMOVE_STA, 0, sizeof(rm), &rm);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (!err) {
+            XYLog("IWM AWDL TID7 BA runs=%u sent=%u acked=%u\n", a.runs, a.sent, a.acked);
+            const uint8_t token = a.token;
+            a = {};
+            a.token = token;
+        }
+        return err;
+    }
+    struct iwm_add_sta_cmd cmd = {};
+    cmd.sta_id = IWM_AWDL_AGG_STA;
+    cmd.station_type = IWM_STA_LINK;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(IWM_AWDL_MAC_ID, 0));
+    IEEE80211_ADDR_COPY(cmd.addr, sc->sc_awdl_peer_addr);
+    cmd.tid_disable_tx = htole16(0xffff);
+    cmd.station_flags = htole32(sc->sc_awdl_vht.flags);
+    cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK |
+        IWM_STA_FLG_MAX_AGG_SIZE_MSK | IWM_STA_FLG_AGG_MPDU_DENS_MSK);
+    uint32_t status = IWM_ADD_STA_SUCCESS;
+    const auto len = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ?
+        sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7);
+    int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, len, &cmd, &status);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err || (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
+        return err ? err : EIO;
+    a.generation = generation;
+    a.station = true;
+    a.rate = sc->sc_awdl_vht.rate;
+    IEEE80211_ADDR_COPY(a.peer, cmd.addr);
+    return 0;
+}
+
+int ItlIwm::
+iwm_awdl_agg_modify(struct iwm_softc *sc, bool enable)
+{
+    struct iwm_add_sta_cmd cmd = {};
+    cmd.sta_id = IWM_AWDL_AGG_STA;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(IWM_AWDL_MAC_ID, 0));
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
+    cmd.tfd_queue_msk = htole32(enable ? 1U << IWM_AWDL_AGG_QUEUE : 0);
+    cmd.tid_disable_tx = htole16(enable ? 0xffff ^ (1U << IWM_AWDL_AGG_TID) : 0xffff);
+    uint32_t status = IWM_ADD_STA_SUCCESS;
+    const auto len = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ?
+        sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7);
+    const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, len, &cmd, &status);
+    return err ? err : (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS ? 0 : EIO;
+}
+
+int ItlIwm::
+iwm_awdl_agg_disable(struct iwm_softc *sc)
+{
+    auto &a = sc->sc_awdl_agg;
+    a.state = IwmAwdlTxBa::Disable;
+    if (a.queue) {
+        const auto generation = sc->sc_generation;
+        auto &ring = sc->txq[IWM_AWDL_AGG_QUEUE];
+        int err = ring.queued ? iwm_flush_tx_path(sc, 1U << IWM_AWDL_AGG_QUEUE) : 0;
+        if (err || generation != sc->sc_generation)
+            return err ? err : ENXIO;
+        err = iwm_awdl_agg_modify(sc, false);
+        if (err || generation != sc->sc_generation)
+            return err ? err : ENXIO;
+        struct iwm_scd_txq_cfg_cmd cmd = {};
+        cmd.scd_queue = IWM_AWDL_AGG_QUEUE;
+        cmd.sta_id = IWM_AWDL_AGG_STA;
+        cmd.enable = IWM_SCD_CFG_DISABLE_QUEUE;
+        cmd.tid = IWM_AWDL_AGG_TID;
+        err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0, sizeof(cmd), &cmd);
+        if (err || generation != sc->sc_generation)
+            return err ? err : ENXIO;
+        a.queue = false;
+        iwm_reset_tx_ring(sc, &ring);
+        sc->sc_tx_timer[IWM_AWDL_AGG_QUEUE] = 0;
+    }
+    a.state = IwmAwdlTxBa::Idle;
+    sc->sc_ic.ic_awdl_tx_qos = sc->sc_awdl_listener_up && sc->sc_awdl_peer_mimo2;
+    a.amsdu = false;
+    a.attempts = 0;
+    a.retry_us = iwm_awdl_agg_now() + 1000000;
+    return 0;
+}
+
+void ItlIwm::
+iwm_awdl_agg_action(struct iwm_softc *sc, bool teardown)
+{
+    auto &a = sc->sc_awdl_agg;
+    auto *ic = &sc->sc_ic;
+    if (teardown ? (a.state != IwmAwdlTxBa::Active && a.state != IwmAwdlTxBa::Enable) :
+        (a.state != IwmAwdlTxBa::Idle && a.state != IwmAwdlTxBa::Waiting))
+        return;
+    const auto now = iwm_awdl_agg_now();
+    if ((!teardown && now < a.retry_us) || (ic->ic_awdl_ba_tx_ready &&
+        !ic->ic_awdl_ba_tx_ready(ic, a.peer, sc->sc_awdl_listener_chan)))
+        return;
+    if (!teardown && a.attempts >= 3) {
+        a.state = IwmAwdlTxBa::Idle;
+        a.attempts = 0;
+        a.retry_us = now + 20000000;
+        return;
+    }
+    uint8_t bytes[sizeof(ieee80211_frame) + 9] = {};
+    auto *wh = reinterpret_cast<ieee80211_frame *>(bytes);
+    wh->i_fc[0] = IEEE80211_FC0_SUBTYPE_ACTION;
+    IEEE80211_ADDR_COPY(wh->i_addr1, a.peer);
+    IEEE80211_ADDR_COPY(wh->i_addr2, ic->ic_awdl_addr);
+    IEEE80211_ADDR_COPY(wh->i_addr3, itlAWDLBssid(ic));
+    const uint16_t seq = (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4;
+    LE_WRITE_2(wh->i_seq, seq);
+    auto *body = bytes + sizeof(*wh);
+    body[0] = IEEE80211_CATEG_BA;
+    if (teardown) {
+        body[1] = IEEE80211_ACTION_DELBA;
+        LE_WRITE_2(body + 2, (IWM_AWDL_AGG_TID << 12) | 0x0800);
+        LE_WRITE_2(body + 4, 37); // Originator no longer uses this agreement.
+        iwm_awdl_tx(ic, sc->sc_awdl_listener_chan, bytes, sizeof(*wh) + 6);
+        return;
+    }
+    body[1] = IEEE80211_ACTION_ADDBA_REQ;
+    body[2] = a.token == 255 ? 1 : a.token + 1;
+    LE_WRITE_2(body + 3, (IWM_FRAME_LIMIT << 6) | (IWM_AWDL_AGG_TID << 2) | 2 |
+        (ic->ic_awdl_tx_amsdu_limit ? 1 : 0));
+    LE_WRITE_2(body + 7, a.sequence << 4);
+    if (!iwm_awdl_tx(ic, sc->sc_awdl_listener_chan, bytes, sizeof(bytes))) {
+        a.state = IwmAwdlTxBa::Waiting;
+        a.token = body[2];
+        a.retry_us = now + 1000000;
+        ++a.attempts;
+    }
+}
+
+void ItlIwm::
+iwm_awdl_agg_rx(struct iwm_softc *sc, const struct ieee80211_frame *wh, size_t length, int channel)
+{
+    auto &a = sc->sc_awdl_agg;
+    const auto hdr = ieee80211_get_hdrlen(wh);
+    if (a.generation != sc->sc_generation || channel != sc->sc_awdl_listener_chan ||
+        !sc->sc_awdl_listener_active || length < hdr + 6 || (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) ||
+        !IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_ic.ic_awdl_addr) || !IEEE80211_ADDR_EQ(wh->i_addr2, a.peer))
+        return;
+    const auto *body = reinterpret_cast<const uint8_t *>(wh) + hdr;
+    if (body[0] != IEEE80211_CATEG_BA)
+        return;
+    if (body[1] == IEEE80211_ACTION_DELBA &&
+        (LE_READ_2(body + 2) & 0xf800) == (IWM_AWDL_AGG_TID << 12) &&
+        (a.state == IwmAwdlTxBa::Active || a.state == IwmAwdlTxBa::Enable)) {
+        a.state = IwmAwdlTxBa::Disable;
+    } else if (body[1] == IEEE80211_ACTION_ADDBA_RESP && length >= hdr + 9 &&
+        a.state == IwmAwdlTxBa::Waiting && body[2] == a.token && iwm_awdl_agg_now() < a.retry_us) {
+        const unsigned params = LE_READ_2(body + 5);
+        if (((params >> 2) & 15) != IWM_AWDL_AGG_TID)
+            return;
+        if (LE_READ_2(body + 3) != IEEE80211_STATUS_SUCCESS || !(params & 2)) {
+            a.state = IwmAwdlTxBa::Idle;
+            a.retry_us = iwm_awdl_agg_now() + 20000000;
+            return;
+        }
+        a.window = (params >> 6) ? MIN(params >> 6, IWM_FRAME_LIMIT) : IWM_FRAME_LIMIT;
+        a.amsdu = (params & 1) && sc->sc_ic.ic_awdl_tx_amsdu_limit;
+        a.state = IwmAwdlTxBa::Enable;
+    } else
+        return;
+    iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
+}
+
+void ItlIwm::
+iwm_awdl_agg_task(struct iwm_softc *sc)
+{
+    auto &a = sc->sc_awdl_agg;
+    const int generation = sc->sc_generation;
+    if (!a.station || a.busy || a.generation != generation ||
+        (a.state != IwmAwdlTxBa::Enable && a.state != IwmAwdlTxBa::Disable) ||
+        (sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR)))
+        return;
+    a.busy = true;
+    int err = 0;
+    if (a.state == IwmAwdlTxBa::Enable && sc->sc_awdl_listener_active && iwm_awdl_agg_home(sc)) {
+        if (!iwm_nic_lock(sc))
+            err = EBUSY;
+        else {
+            err = iwm_enable_txq(sc, IWM_AWDL_AGG_STA, IWM_AWDL_AGG_QUEUE,
+                iwm_ac_to_tx_fifo[EDCA_AC_VO], a.sequence, IWM_AWDL_AGG_TID, 1);
+            iwm_nic_unlock(sc);
+            if (generation != sc->sc_generation)
+                return;
+            a.queue = !err;
+        }
+        if (err == EWOULDBLOCK || err == ETIMEDOUT || err == EINTR) {
+            a.state = IwmAwdlTxBa::Disable;
+            a.busy = false;
+            IWM_RESTART(sc, "awdl-agg-queue-unknown", err, IWM_AWDL_AGG_QUEUE);
+            return;
+        }
+        if (!err && a.state == IwmAwdlTxBa::Enable)
+            err = iwm_awdl_agg_modify(sc, true);
+        if (generation != sc->sc_generation)
+            return;
+        if (!err && a.state == IwmAwdlTxBa::Enable) {
+            auto lq = iwm_awdl_agg_lq(a);
+            err = iwl_mvm_send_lq_cmd(sc, &lq);
+        }
+        if (!err && a.state == IwmAwdlTxBa::Enable) {
+            a.state = IwmAwdlTxBa::Active;
+            sc->sc_ic.ic_awdl_tx_qos = 1;
+            XYLog("IWM AWDL TX BA active q=%d tid=%d window=%u rate=0x%x\n",
+                IWM_AWDL_AGG_QUEUE, IWM_AWDL_AGG_TID, a.window, a.rate);
+        }
+    }
+    if (a.state != IwmAwdlTxBa::Active) {
+        if (err)
+            iwm_awdl_agg_action(sc, true);
+        const int cleanup = iwm_awdl_agg_disable(sc);
+        if (generation != sc->sc_generation)
+            return;
+        if (cleanup)
+            IWM_RESTART(sc, "awdl-agg-disable", cleanup, IWM_AWDL_AGG_QUEUE);
+        if (err)
+            IWM_DIAG(sc, "awdl-agg-enable", err, IWM_AWDL_AGG_QUEUE);
+    }
+    a.busy = false;
+}
+
+void ItlIwm::
+iwm_awdl_agg_reclaim(struct iwm_softc *sc, uint16_t ssn)
+{
+    const auto &a = sc->sc_awdl_agg;
+    auto &ring = sc->txq[IWM_AWDL_AGG_QUEUE];
+    const auto next = IWM_AGG_SSN_TO_TXQ_IDX(ssn);
+    if (!a.queue || a.generation != sc->sc_generation || next == ring.tail ||
+        !iwm_txq_advance_valid(&ring, next) || ring.data[ring.tail].sta_id != IWM_AWDL_AGG_STA)
+        return;
+    iwm_ampdu_txq_advance(sc, &ring, next);
+    sc->sc_tx_timer[IWM_AWDL_AGG_QUEUE] = ring.queued ? 15 : 0;
+    if (sc->sc_ic.ic_awdl_tx_reclaim)
+        sc->sc_ic.ic_awdl_tx_reclaim(&sc->sc_ic);
+}

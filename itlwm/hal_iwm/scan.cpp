@@ -994,6 +994,11 @@ iwm_scan(struct iwm_softc *sc)
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active) cancelFtm(sc->sc_ftm.request.cookie);
     if (ftmGeneration != sc->sc_generation) return ENXIO;
+    if (sc->sc_awdl_roc.busy()) {
+        err = iwm_awdl_roc_stop(sc);
+        if (err || ftmGeneration != sc->sc_generation)
+            return err ? err : ENXIO;
+    }
 
     
     if (sc->sc_flags & IWM_FLAG_BGSCAN) {
@@ -1049,6 +1054,11 @@ iwm_bgscan(struct ieee80211com *ic)
     const int ftmGeneration = sc->sc_generation;
     if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
     if (ftmGeneration != sc->sc_generation) return ENXIO;
+    if (sc->sc_awdl_roc.busy()) {
+        err = that->iwm_awdl_roc_stop(sc);
+        if (err || ftmGeneration != sc->sc_generation)
+            return err ? err : ENXIO;
+    }
 
     
     if (sc->sc_flags & IWM_FLAG_SCANNING)
