@@ -6683,7 +6683,7 @@ iwx_ba_task(void *arg)
             sc->ns_nstate != IEEE80211_S_RUN)
             break;
         if (sc->ba_tx.start_tidmask & (1 << tid)) {
-            err = 0;
+            err = qid = 0;
             ba = &ni->ni_tx_ba[tid];
             XYLog("%s ba_tx_start tid=%d, ssn=%d\n", __FUNCTION__, tid, ba->ba_winstart);
             bool locked = that->iwx_nic_lock(sc);
@@ -7042,7 +7042,7 @@ iwx_load_firmware(struct iwx_softc *sc)
         iwx_bz_boot_snapshot(sc, "post-kick");
     }
     sc->sc_pcitag->setProperty("AirportItlwm-StartupStage", "wait-alive");
-    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 2000);
+    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 3000);
     if (err == ENXIO)
         return err;
     if (!err && !sc->sc_uc.uc_ok)
@@ -8006,7 +8006,8 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     if (baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
         baid >= nitems(sc->sc_rxba_data)) {
         // AWDL unicast bypasses net80211's ordinary unknown-BA handling.
-        if (sc->sc_use_mld_api && hasqos && type == IEEE80211_FC0_TYPE_DATA &&
+        if ((sc->sc_use_mld_api || (iwx_awdl_legacy_ba_enabled() && iwx_awdl_listener_is_up(sc))) &&
+            hasqos && type == IEEE80211_FC0_TYPE_DATA &&
             (ieee80211_get_qos(wh) & IEEE80211_QOS_ACK_POLICY_MASK) == IEEE80211_QOS_ACK_POLICY_BA &&
             IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_awdl_addr))
             iwx_awdl_missing_ba(sc, wh->i_addr2, tid);
@@ -9439,7 +9440,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 __sync_add_and_fetch(&sc->sc_ic.ic_awdl_tx_completion_unattributed_count, 1);
             for (int slot = ring->tail; slot != idx; slot = (slot + 1) % ring->ring_count) {
                 const auto &completed = ring->data[slot];
-                if (mld && sc->sc_awdl_dropped.pending() && qid == sc->sc_aux_roc_qid &&
+                if (sc->sc_awdl_dropped.pending() && qid == sc->sc_aux_roc_qid &&
                     completed.m && completed.awdl_generation == sc->sc_generation)
                     sc->sc_awdl_dropped.result(completed.awdl_token,
                         awdlStatusKnown && slot == statusFrame && st == IWX_TX_STATUS_SUCCESS);
@@ -9490,7 +9491,11 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                     sc->sc_listener_last_data_us = iwx_uptime_us();
                 }
             }
-            if (!sc->sc_use_mld_api && !iwx_awdl_peer_tx_queue(sc, qid) &&
+            const auto *statusWh = awdlStatusKnown ?
+                reinterpret_cast<const struct ieee80211_frame *>(iwx_tx_cmd_slot(ring, statusFrame)->data + txSize) :
+                nullptr;
+            if (!sc->sc_use_mld_api && !iwx_awdl_peer_tx_queue(sc, qid) && statusWh &&
+                !IEEE80211_IS_MULTICAST(statusWh->i_addr1) &&
                 (le16toh(tx_resp->frame_ctrl) & 0x0c) == 0x08) {
                 if (st == IWX_TX_STATUS_SUCCESS) {
                     if (++sc->sc_awdl_rate_ok >= 48) {
@@ -13918,7 +13923,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     } else
         cfg_cmd.mode = IWX_TLC_MNG_MODE_NON_HT;
 
-    if (ni->ni_flags & IEEE80211_NODE_HE)
+    if (!awdlPeer && (ni->ni_flags & IEEE80211_NODE_HE))
         XYLog("HE TLC: mode=%u width=%s nss=%u rates80=%04x/%04x rates160=%04x/%04x\n",
             cfg_cmd.mode, ieee80211_chan_width_name[ni->ni_chw], ni->ni_rx_nss,
             le16toh(cfg_cmd.ht_rates[0][0]), le16toh(cfg_cmd.ht_rates[1][0]),
@@ -13970,7 +13975,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
 
     if (awdlPeer) {
         const int tlcVer = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
-        if (tlcVer == 4 || tlcVer == 6) {
+        if (tlcVer <= 4 || tlcVer == 6 || tlcVer == IWX_FW_CMD_VER_UNKNOWN) {
             if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
                 if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
                     const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
@@ -13979,14 +13984,26 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
                         peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
                 }
         }
-        // An ADDBA exchange establishes HT support, but does not establish VHT, extra streams or A-MSDU limits.
+        // Fallback before peer-cache HT/VHT IEs arrive: match listener width and local streams.
+        const bool twoStreams = sc->sc_ic.ic_sup_mcs[1] != 0;
+        const bool wide80 = !sc->sc_use_mld_api && sc->sc_listener_width == 80;
         cfg_cmd = {};
         cfg_cmd.sta_id = awdlStation;
-        cfg_cmd.max_ch_width = IWX_TLC_MNG_CH_WIDTH_20MHZ;
-        cfg_cmd.mode = IWX_TLC_MNG_MODE_HT;
         cfg_cmd.chains = iwx_rs_fw_set_active_chains(iwx_fw_valid_tx_ant(sc));
         cfg_cmd.non_ht_rates = htole16(sc->sc_listener_chan <= 14 ? 0xfff : 0xff0);
-        cfg_cmd.ht_rates[IWX_TLC_NSS_1][0] = htole16(0xff);
+        cfg_cmd.sgi_ch_width_supp = (1 << IWX_TLC_MNG_CH_WIDTH_20MHZ);
+        if (wide80) {
+            cfg_cmd.max_ch_width = IWX_TLC_MNG_CH_WIDTH_80MHZ;
+            cfg_cmd.mode = IWX_TLC_MNG_MODE_VHT;
+            cfg_cmd.ht_rates[IWX_TLC_NSS_1][IWX_TLC_MCS_PER_BW_80] = htole16(0x03ff);
+            cfg_cmd.ht_rates[IWX_TLC_NSS_2][IWX_TLC_MCS_PER_BW_80] = twoStreams ? htole16(0x03ff) : 0;
+            cfg_cmd.sgi_ch_width_supp |= (1 << IWX_TLC_MNG_CH_WIDTH_80MHZ);
+        } else {
+            cfg_cmd.max_ch_width = IWX_TLC_MNG_CH_WIDTH_20MHZ;
+            cfg_cmd.mode = IWX_TLC_MNG_MODE_HT;
+            cfg_cmd.ht_rates[IWX_TLC_NSS_1][IWX_TLC_MCS_PER_BW_80] = htole16(0xff);
+            cfg_cmd.ht_rates[IWX_TLC_NSS_2][IWX_TLC_MCS_PER_BW_80] = twoStreams ? htole16(0xff) : 0;
+        }
     }
     cmd_id = iwx_cmd_id(IWX_TLC_MNG_CONFIG_CMD, IWX_DATA_PATH_GROUP, 0);
     cmdver = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
@@ -14417,7 +14434,8 @@ int ItlIwx::
 iwx_auth(struct iwx_softc *sc)
 {
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
-    memset(&rx_in->dup_data, 0xff, sizeof(rx_in->dup_data));
+    memset(rx_in->dup_data.last_seq, 0xff, sizeof(rx_in->dup_data.last_seq));
+    memset(rx_in->dup_data.last_sub_frame, 0, sizeof(rx_in->dup_data.last_sub_frame));
     if (sc->sc_use_mld_api)
         return iwx_mld_auth(sc);
     XYLog("%s\n", __FUNCTION__);
@@ -20607,8 +20625,9 @@ iwx_preinit(struct iwx_softc *sc)
         if (err) {
             sc->sc_pcitag->setProperty("AirportItlwm-StartupError", err, 32);
             XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-            if (attempt < kPreinitMaxAttempts && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
-                sc->sc_flr_pending = 1;
+            if (attempt < kPreinitMaxAttempts) {
+                if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+                    sc->sc_flr_pending = 1;
                 iwx_stop_device(sc);
                 IOSleep(50);
                 continue;
@@ -20620,22 +20639,26 @@ iwx_preinit(struct iwx_softc *sc)
         err = iwx_run_init_mvm_ucode(sc, 1);
         if (generation != sc->sc_generation)
             return ENXIO;
-        if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP &&
-            sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
-            const unsigned fallback = IwxBE::fallbackApi(sc->sc_be);
-            if (attempt == kPreinitMaxAttempts - 1 && fallback && !sc->sc_be.pinned) {
-                XYLogE("%s: BZ API %u failed after FLR (err=%d); falling back to API %u\n",
-                       DEVNAME(sc), sc->sc_fw_api, err, fallback);
-                sc->sc_be.max_api = fallback;
-                sc->sc_iml_len = 0;
-                iwx_fw_info_free(&sc->sc_fw);
-                sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)fallback, 32);
-                sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", fallback == 93 ? "fallback-93" : "fallback-92");
+        if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP) {
+            if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+                const unsigned fallback = IwxBE::fallbackApi(sc->sc_be);
+                if (attempt == kPreinitMaxAttempts - 1 && fallback && !sc->sc_be.pinned) {
+                    XYLogE("%s: BZ API %u failed after FLR (err=%d); falling back to API %u\n",
+                           DEVNAME(sc), sc->sc_fw_api, err, fallback);
+                    sc->sc_be.max_api = fallback;
+                    sc->sc_iml_len = 0;
+                    iwx_fw_info_free(&sc->sc_fw);
+                    sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)fallback, 32);
+                    sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", fallback == 93 ? "fallback-93" : "fallback-92");
+                } else {
+                    XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                           DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
+                }
+                sc->sc_flr_pending = 1;
             } else {
-                XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), retrying\n",
                        DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
             }
-            sc->sc_flr_pending = 1;
             iwx_stop_device(sc);
             sc->sc_flags &= ~IWX_FLAG_HW_ERR;
             IOSleep(50);

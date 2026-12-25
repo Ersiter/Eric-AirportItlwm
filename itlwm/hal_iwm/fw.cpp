@@ -979,12 +979,12 @@ iwm_load_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
     if (err)
         return err;
     
-    /* wait for the firmware to load */
-    if (!sc->sc_uc.uc_intr)
-        err = tsleep_nsec(&sc->sc_uc, 0, "iwmuc", SEC_TO_NSEC(1));
-    if (err == EWOULDBLOCK && sc->sc_uc.uc_intr)
+    /* Wait up to 3 s in 100 ms steps (tsleep_nsec takes a 32-bit int). */
+    for (unsigned waited = 0; !sc->sc_uc.uc_intr && waited < 3000; waited += 100)
+        err = tsleep_nsec(&sc->sc_uc, 0, "iwmuc", MSEC_TO_NSEC(100));
+    if (sc->sc_uc.uc_intr)
         err = 0;
-    if (!err && !sc->sc_uc.uc_intr)
+    else if (!err)
         err = EWOULDBLOCK;
     if (!err && !sc->sc_uc.uc_ok)
         err = EIO;

@@ -3670,6 +3670,9 @@ iwm_auth(struct iwm_softc *sc)
     
     splassert(IPL_NET);
     
+    memset(in->dup_data.last_seq, 0xff, sizeof(in->dup_data.last_seq));
+    memset(in->dup_data.last_sub_frame, 0, sizeof(in->dup_data.last_sub_frame));
+    
     in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
     in->in_ni.ni_flags &= ~(IEEE80211_NODE_HT |
                             IEEE80211_NODE_QOS |
@@ -6014,16 +6017,41 @@ iwm_preinit(struct iwm_softc *sc)
         return 0;
     }
     
-    err = iwm_start_hw(sc);
-    if (err) {
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
+    static constexpr int kPreinitMaxAttempts = 3;
+    for (int attempt = 1; attempt <= kPreinitMaxAttempts; attempt++) {
+        if (attempt > 1) {
+            err = iwm_prepare_card_hw(sc);
+            if (err) {
+                if (attempt < kPreinitMaxAttempts) {
+                    IOSleep(50);
+                    continue;
+                }
+                return err;
+            }
+        }
+        err = iwm_start_hw(sc);
+        if (err) {
+            XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
+            if (attempt < kPreinitMaxAttempts) {
+                iwm_stop_device(sc);
+                IOSleep(50);
+                continue;
+            }
+            return err;
+        }
+        
+        err = iwm_run_init_mvm_ucode(sc, 1);
+        iwm_stop_device(sc);
+        if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP) {
+            XYLogF("%s: preinit firmware init failed (attempt %d/%d err=%d), retrying\n",
+                   DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
+            IOSleep(50);
+            continue;
+        }
+        if (err)
+            return err;
+        break;
     }
-    
-    err = iwm_run_init_mvm_ucode(sc, 1);
-    iwm_stop_device(sc);
-    if (err)
-        return err;
     
     /* Print version info and MAC address on first successful fw load. */
     XYLogF("%s: hw rev 0x%x, fw ver %s, address %s\n",
