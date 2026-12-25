@@ -1326,14 +1326,6 @@ struct iwl_lq_sta {
     u8 max_siso_rate_idx;
     u8 max_mimo2_rate_idx;
 
-    /* Optimal rate based on RSSI and STA caps.
-     * Used only to reflect link speed to userspace.
-     */
-    struct rs_rate optimal_rate;
-    unsigned long optimal_rate_mask;
-    const struct rs_init_rate_info *optimal_rates;
-    int optimal_nentries;
-
     u8 missed_rate_counter;
 
     struct iwm_lq_cmd lq;

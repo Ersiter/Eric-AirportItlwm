@@ -14,59 +14,59 @@
 class IO80211VirtualInterface : public IO80211SkywalkInterface {
     OSDeclareAbstractStructors(IO80211VirtualInterface)
 public:
-    virtual void free();
-    virtual IOReturn configureReport(IOReportChannelList*, unsigned int, void*, void*);
-    virtual IOReturn updateReport(IOReportChannelList*, unsigned int, void*, void*);
-    virtual bool start(IOService*);
-    virtual void stop(IOService*);
-    virtual bool terminate(IOOptionBits);
-    virtual bool attach(IOService*);
-    virtual void detach(IOService*);
-    virtual IOReturn newUserClient(task*, void*, unsigned int, OSDictionary*, IOUserClient**);
-    virtual const char* stringFromReturn(int);
-    virtual IOReturn enable(unsigned int);
-    virtual IOReturn prepareBSDInterface(struct __ifnet*, unsigned int);
-    virtual IOReturn processBSDCommand(struct __ifnet*, unsigned int, void*);
-    virtual SInt32 setInterfaceEnable(bool);
-    virtual UInt32 getFeatureFlags();
-    virtual bool bpfTap(unsigned int, unsigned int);
-    virtual bool setMulticastAddresses(ether_addr const*, unsigned int);
-    virtual void * createPeerManager();
-    virtual void postMessage(unsigned int, void*, unsigned long, bool);
-    virtual void logTxPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, apple80211_wme_ac, bool);
-    virtual void logTxCompletionPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, unsigned char*, apple80211_wme_ac, int, unsigned int, bool, bool);
-    virtual IOReturn inputPacket(IO80211NetworkPacket*, packet_info_tag*, ether_header*, bool*, bool);
-    virtual void logSkywalkTxReqPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, unsigned char*, apple80211_wme_ac, bool);
-    virtual SInt64 pendingPackets(unsigned char);
-    virtual SInt64 packetSpace(unsigned char);
-    virtual IO80211LinkState linkState();
-    virtual void setScanningState(unsigned int, bool, apple80211_scan_data*, int);
-    virtual void updateLinkParameters(apple80211_interface_availability*);
-    virtual void updateInterfaceCoexRiskPct(unsigned long long);
-    virtual void setInterfaceNF(apple80211_channel, long long);
-    virtual void setDebugFlags(unsigned long long, unsigned int);
-    virtual SInt64 debugFlags();
-    virtual void setInterfaceChipCounters(apple80211_stat_report*, apple80211_chip_counters_tx*, apple80211_chip_error_counters_tx*, apple80211_chip_counters_rx*);
-    virtual void setInterfaceMIBdot11(apple80211_stat_report*, apple80211_ManagementInformationBasedot11_counters*);
-    virtual void setFrameStats(apple80211_stat_report*, apple80211_frame_counters*);
-    virtual void setInfraSpecificFrameStats(apple80211_stat_report*, apple80211_infra_specific_stats*);
-    virtual SInt64 getWmeTxCounters(unsigned long long*);
-    virtual void setWoWEnabled(bool);
-    virtual bool wowEnabled();
-    virtual void printDataPath(userPrintCtx*);
-    private: virtual void _abi_0c68() __asm__("__ZN23IO80211VirtualInterface21findOrCreateFlowQueueE20IO80211FlowQueueHash"); public:
-    private: virtual void _abi_0c70() __asm__("__ZN23IO80211VirtualInterface30findOrCreateFlowQueueWithCacheE20IO80211FlowQueueHashPb"); public:
-    private: virtual void _abi_0c78() __asm__("__ZN23IO80211VirtualInterface21findExistingFlowQueueE20IO80211FlowQueueHash"); public:
-    private: virtual void _abi_0c80() __asm__("__ZN23IO80211VirtualInterface17removePacketQueueEPK20IO80211FlowQueueHash"); public:
-    virtual void flushPacketQueues();
-    virtual void cachePeer(ether_addr*, unsigned int*);
-    virtual bool shouldLog(unsigned long long);
-    virtual void vlogDebug(unsigned long long, char const*, va_list);
-    virtual void vlogDebugBPF(unsigned long long, char const*, va_list);
-    virtual void * getP2PSkywalkPeerMgr();
-    private: virtual void _abi_0cd0() __asm__("__ZN23IO80211VirtualInterface8findPeerER10ether_addr"); public:
-    virtual int getEventPipeSize();
-    virtual UInt64 createEventPipe(IO80211APIUserClient*);
+    virtual void free() override;
+    virtual IOReturn configureReport(IOReportChannelList*, unsigned int, void*, void*) override;
+    virtual IOReturn updateReport(IOReportChannelList*, unsigned int, void*, void*) override;
+    virtual bool start(IOService*) override;
+    virtual void stop(IOService*) override;
+    virtual bool terminate(IOOptionBits) override;
+    virtual bool attach(IOService*) override;
+    virtual void detach(IOService*) override;
+    virtual IOReturn newUserClient(task*, void*, unsigned int, OSDictionary*, IOUserClient**) override;
+    virtual const char* stringFromReturn(int) override;
+    virtual IOReturn enable(unsigned int) override;
+    virtual IOReturn prepareBSDInterface(struct __ifnet*, unsigned int) override;
+    virtual IOReturn processBSDCommand(struct __ifnet*, unsigned int, void*) override;
+    virtual SInt32 setInterfaceEnable(bool) override;
+    virtual UInt32 getFeatureFlags() override;
+    virtual bool bpfTap(unsigned int, unsigned int) override;
+    virtual bool setMulticastAddresses(ether_addr const*, unsigned int) override;
+    virtual void * createPeerManager() override;
+    virtual void postMessage(unsigned int, void*, unsigned long, bool) override;
+    virtual void logTxPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, apple80211_wme_ac, bool) override;
+    virtual void logTxCompletionPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, unsigned char*, apple80211_wme_ac, int, unsigned int, bool, bool) override;
+    virtual IOReturn inputPacket(IO80211NetworkPacket*, packet_info_tag*, ether_header*, bool*, bool) override;
+    virtual void logSkywalkTxReqPacket(IO80211NetworkPacket*, PacketSkywalkScratch*, unsigned char*, apple80211_wme_ac, bool) override;
+    virtual SInt64 pendingPackets(unsigned char) override;
+    virtual SInt64 packetSpace(unsigned char) override;
+    virtual IO80211LinkState linkState() override;
+    virtual void setScanningState(unsigned int, bool, apple80211_scan_data*, int) override;
+    virtual void updateLinkParameters(apple80211_interface_availability*) override;
+    virtual void updateInterfaceCoexRiskPct(unsigned long long) override;
+    virtual void setInterfaceNF(apple80211_channel, long long) override;
+    virtual void setDebugFlags(unsigned long long, unsigned int) override;
+    virtual SInt64 debugFlags() override;
+    virtual void setInterfaceChipCounters(apple80211_stat_report*, apple80211_chip_counters_tx*, apple80211_chip_error_counters_tx*, apple80211_chip_counters_rx*) override;
+    virtual void setInterfaceMIBdot11(apple80211_stat_report*, apple80211_ManagementInformationBasedot11_counters*) override;
+    virtual void setFrameStats(apple80211_stat_report*, apple80211_frame_counters*) override;
+    virtual void setInfraSpecificFrameStats(apple80211_stat_report*, apple80211_infra_specific_stats*) override;
+    virtual SInt64 getWmeTxCounters(unsigned long long*) override;
+    virtual void setWoWEnabled(bool) override;
+    virtual bool wowEnabled() override;
+    virtual void printDataPath(userPrintCtx*) override;
+    private: virtual void _abi_0c68() __asm__("__ZN23IO80211VirtualInterface21findOrCreateFlowQueueE20IO80211FlowQueueHash") override; public:
+    private: virtual void _abi_0c70() __asm__("__ZN23IO80211VirtualInterface30findOrCreateFlowQueueWithCacheE20IO80211FlowQueueHashPb") override; public:
+    private: virtual void _abi_0c78() __asm__("__ZN23IO80211VirtualInterface21findExistingFlowQueueE20IO80211FlowQueueHash") override; public:
+    private: virtual void _abi_0c80() __asm__("__ZN23IO80211VirtualInterface17removePacketQueueEPK20IO80211FlowQueueHash") override; public:
+    virtual void flushPacketQueues() override;
+    virtual void cachePeer(ether_addr*, unsigned int*) override;
+    virtual bool shouldLog(unsigned long long) override;
+    virtual void vlogDebug(unsigned long long, char const*, va_list) override;
+    virtual void vlogDebugBPF(unsigned long long, char const*, va_list) override;
+    virtual void * getP2PSkywalkPeerMgr() override;
+    private: virtual void _abi_0cd0() __asm__("__ZN23IO80211VirtualInterface8findPeerER10ether_addr") override; public:
+    virtual int getEventPipeSize() override;
+    virtual UInt64 createEventPipe(IO80211APIUserClient*) override;
     virtual bool init(IO80211Controller*, ether_addr*, unsigned int, const char*);
     virtual IOReturn setLinkState(IO80211LinkState, unsigned int);  // 0x0e68
 private: virtual void _abi_0e70() __asm__("__ZN23IO80211VirtualInterface13forwardPacketEP20IO80211NetworkPacket"); public:

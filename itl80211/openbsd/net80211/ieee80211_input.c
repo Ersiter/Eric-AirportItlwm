@@ -4167,7 +4167,9 @@ ieee80211_recv_assoc_resp(struct ieee80211com *ic, mbuf_t m,
         }
         frm += 2 + frm[1];
     }
+#ifdef AIRPORT_WCL
     const uint8_t *assoc_ie_end = frm;
+#endif
     /* supported rates element is mandatory */
     if (rates == NULL || rates[1] > IEEE80211_RATE_MAXSIZE) {
         DPRINTF(("invalid supported rates element\n"));

@@ -86,7 +86,7 @@ private: virtual void _abi_0e98() __asm__("__ZN21IO80211InfraInterface13createLQ
 #ifdef ITL_MACOS27
     virtual IOReturn setBT_COEX_FLAGS(apple80211_state_data*);
     // 27 overrides the IO80211SkywalkInterface method here; the slot itself is not new.
-    virtual void postMessageOutOfOrder(unsigned int, void*, unsigned long, bool);
+    virtual void postMessageOutOfOrder(unsigned int, void*, unsigned long, bool) override;
 #endif
     virtual IOReturn setMacAddress(mloAddrArray&) = 0;
 private: uint8_t _layout[0x130 - sizeof(IO80211SkywalkInterface)];

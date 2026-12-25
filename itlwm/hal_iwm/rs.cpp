@@ -2347,87 +2347,6 @@ static const struct rs_init_rate_info rs_optimal_rates_vht[] = {
 
 #define IWL_RS_LOW_RSSI_THRESHOLD (-76) /* dBm */
 
-/* Init the optimal rate based on STA caps
- * This combined with rssi is used to report the last tx rate
- * to userspace when we haven't transmitted enough frames.
- */
-static void rs_init_optimal_rate(struct iwm_softc *mvm,
-                 struct ieee80211_node *sta,
-                 struct iwl_lq_sta *lq_sta)
-{
-    struct rs_rate *rate = &lq_sta->optimal_rate;
-
-    if (lq_sta->max_mimo2_rate_idx != IWL_RATE_INVALID)
-        rate->type = lq_sta->is_vht ? LQ_VHT_MIMO2 : LQ_HT_MIMO2;
-    else if (lq_sta->max_siso_rate_idx != IWL_RATE_INVALID)
-        rate->type = lq_sta->is_vht ? LQ_VHT_SISO : LQ_HT_SISO;
-    else if (lq_sta->band == NL80211_BAND_5GHZ)
-        rate->type = LQ_LEGACY_A;
-    else
-        rate->type = LQ_LEGACY_G;
-
-    rate->bw = rs_bw_from_sta_bw(sta);
-    rate->sgi = rs_sgi_allow(mvm, sta, rate, NULL);
-
-    /* ANT/LDPC/STBC aren't relevant for the rate reported to userspace */
-
-    if (is_mimo(rate)) {
-        lq_sta->optimal_rate_mask = lq_sta->active_mimo2_rate;
-    } else if (is_siso(rate)) {
-        lq_sta->optimal_rate_mask = lq_sta->active_siso_rate;
-    } else {
-        lq_sta->optimal_rate_mask = lq_sta->active_legacy_rate;
-
-        if (lq_sta->band == NL80211_BAND_5GHZ) {
-            lq_sta->optimal_rates = rs_optimal_rates_5ghz_legacy;
-            lq_sta->optimal_nentries =
-                ARRAY_SIZE(rs_optimal_rates_5ghz_legacy);
-        } else {
-            lq_sta->optimal_rates = rs_optimal_rates_24ghz_legacy;
-            lq_sta->optimal_nentries =
-                ARRAY_SIZE(rs_optimal_rates_24ghz_legacy);
-        }
-    }
-
-    if (is_vht(rate)) {
-        if (rate->bw == RATE_MCS_CHAN_WIDTH_20) {
-            lq_sta->optimal_rates = rs_optimal_rates_vht_20mhz;
-            lq_sta->optimal_nentries =
-                ARRAY_SIZE(rs_optimal_rates_vht_20mhz);
-        } else {
-            lq_sta->optimal_rates = rs_optimal_rates_vht;
-            lq_sta->optimal_nentries =
-                ARRAY_SIZE(rs_optimal_rates_vht);
-        }
-    } else if (is_ht(rate)) {
-        lq_sta->optimal_rates = rs_optimal_rates_ht;
-        lq_sta->optimal_nentries = ARRAY_SIZE(rs_optimal_rates_ht);
-    }
-}
-
-/* Compute the optimal rate index based on RSSI */
-static struct rs_rate *rs_get_optimal_rate(struct iwm_softc *mvm,
-                       struct iwl_lq_sta *lq_sta)
-{
-    struct rs_rate *rate = &lq_sta->optimal_rate;
-    int i;
-
-    rate->index = find_first_bit(&lq_sta->optimal_rate_mask,
-                     BITS_PER_LONG);
-
-    for (i = 0; i < lq_sta->optimal_nentries; i++) {
-        int rate_idx = lq_sta->optimal_rates[i].rate_idx;
-
-        if ((lq_sta->pers.last_rssi >= lq_sta->optimal_rates[i].rssi) &&
-            (BIT(rate_idx) & lq_sta->optimal_rate_mask)) {
-            rate->index = rate_idx;
-            break;
-        }
-    }
-
-    return rate;
-}
-
 /* Choose an initial legacy rate and antenna to use based on the RSSI
  * of last Rx
  */
@@ -2609,7 +2528,6 @@ static void rs_initialize_lq(struct iwm_softc *mvm,
     rate = &tbl->rate;
 
     rs_get_initial_rate(mvm, sta, lq_sta, band, rate);
-    rs_init_optimal_rate(mvm, sta, lq_sta);
 
     WARN_ON(rate->ant != ANT_A && rate->ant != ANT_B,
           "ant: 0x%x, chains 0x%x, fw tx ant: 0x%x, nvm tx ant: 0x%x\n",
@@ -2622,49 +2540,6 @@ static void rs_initialize_lq(struct iwm_softc *mvm,
     rs_fill_lq_cmd(mvm, sta, lq_sta, rate);
     /* TODO restore station should remember the lq cmd */
     iwl_mvm_send_lq_cmd(mvm, &lq_sta->lq);
-}
-
-static void rs_drv_get_rate(struct iwm_softc *mvm, struct ieee80211_node *sta,
-                struct ieee80211_tx_rate *r)
-{
-    struct iwl_lq_sta *lq_sta;
-    struct rs_rate *optimal_rate;
-    u32 last_ucode_rate;
-
-    if (!sta)
-        return;
-
-#ifdef AIRPORT_VTD
-    ItlIwm *that = static_cast<ItlIwm *>(mvm->sc_dev.hal);
-    if (!that->inRateControlGate()) {
-        rs_run_gated(mvm, [=]() -> IOReturn {
-            rs_drv_get_rate(mvm, sta, r);
-            return kIOReturnSuccess;
-        });
-        return;
-    }
-#endif
-    lq_sta = &mvm->lq_sta.rs_drv;
-    
-#ifndef AIRPORT_VTD
-    IOSimpleLockLock(mvm->lq_sta.rs_drv.pers.lock);
-#endif
-    iwl_mvm_hwrate_to_tx_rate(lq_sta->last_rate_n_flags,
-                  IEEE80211_IS_CHAN_2GHZ(sta->ni_chan) ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ, r);
-
-    /* Report the optimal rate based on rssi and STA caps if we haven't
-     * converged yet (too little traffic) or exploring other modulations
-     */
-    if (lq_sta->rs_state != RS_STATE_STAY_IN_COLUMN) {
-        optimal_rate = rs_get_optimal_rate(mvm, lq_sta);
-        last_ucode_rate = ucode_rate_from_rs_rate(mvm,
-                              optimal_rate);
-        iwl_mvm_hwrate_to_tx_rate(last_ucode_rate, IEEE80211_IS_CHAN_2GHZ(sta->ni_chan) ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ,
-                      r);
-    }
-#ifndef AIRPORT_VTD
-    IOSimpleLockUnlock(mvm->lq_sta.rs_drv.pers.lock);
-#endif
 }
 
 void *rs_drv_alloc_sta(iwm_softc *sc, struct ieee80211_node *ni)
