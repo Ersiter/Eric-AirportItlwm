@@ -787,9 +787,9 @@ iwx_send_time_event_cmd(struct iwx_softc *sc,
     struct iwx_rx_packet *pkt;
     struct iwx_time_event_resp *resp;
     struct iwx_host_cmd hcmd = {
-        .id = IWX_TIME_EVENT_CMD,
-        .flags = IWX_CMD_WANT_RESP,
         .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        .flags = IWX_CMD_WANT_RESP,
+        .id = IWX_TIME_EVENT_CMD,
     };
     uint32_t resp_len;
     int err;
@@ -2477,11 +2477,11 @@ iwx_clear_statistics(struct iwx_softc *sc)
         .flags = htole32(IWX_STATISTICS_FLG_CLEAR)
     };
     struct iwx_host_cmd cmd = {
-        .id = IWX_STATISTICS_CMD,
-        .len[0] = sizeof(scmd),
-        .data[0] = &scmd,
-        .flags = IWX_CMD_WANT_RESP,
+        .data = { &scmd },
         .resp_pkt_len = sizeof(struct iwx_notif_statistics),
+        .flags = IWX_CMD_WANT_RESP,
+        .len = { sizeof(scmd) },
+        .id = IWX_STATISTICS_CMD,
     };
     int err;
 
@@ -3003,9 +3003,9 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     XYLog("%s\n", __FUNCTION__);
     struct iwx_mcc_update_cmd mcc_cmd;
     struct iwx_host_cmd hcmd = {
-        .id = IWX_MCC_UPDATE_CMD,
-        .flags = IWX_CMD_WANT_RESP,
         .data = { &mcc_cmd },
+        .flags = IWX_CMD_WANT_RESP,
+        .id = IWX_MCC_UPDATE_CMD,
     };
     struct iwx_rx_packet *pkt;
     uint8_t response_version;

@@ -162,7 +162,6 @@ static bool iwx_awdl_promisc_enabled()
 {
     static int enabled = -1;
     if (enabled < 0) {
-        int v;
         enabled = itlAWDLBootFlag("-itlawdlpromisc") ? 1 : 0;
     }
     return enabled == 1;
@@ -172,7 +171,6 @@ static bool iwx_awdl_listener_enabled()
 {
     static int enabled = -1;
     if (enabled < 0) {
-        int v;
         enabled = itlAWDLBootFlag("-itlawdllistener") ? 1 : 0;
     }
     return enabled == 1;
@@ -197,7 +195,6 @@ static bool iwx_p2p_listen_enabled()
 {
     static int enabled = -1;
     if (enabled < 0) {
-        int v;
         enabled = itlAWDLBootFlag("-itlawdlp2p") ? 1 : 0;
     }
     return enabled == 1;
@@ -2115,12 +2112,12 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
             .amsdu = tlc.mode != IWX_TLC_MNG_MODE_NON_HT && tlc.max_mpdu_len != 0,
             .flags = tlc.flags,
             .non_ht_rates = tlc.non_ht_rates,
-            .ht_rates[0][0] = tlc.ht_rates[0][0],
-            .ht_rates[0][1] = tlc.ht_rates[0][1],
-            .ht_rates[1][0] = tlc.ht_rates[1][0],
-            .ht_rates[1][1] = tlc.ht_rates[1][1],
-            .sgi_ch_width_supp = tlc.sgi_ch_width_supp,
+            .ht_rates = {
+                { tlc.ht_rates[0][0], tlc.ht_rates[0][1] },
+                { tlc.ht_rates[1][0], tlc.ht_rates[1][1] },
+            },
             .max_mpdu_len = tlc.max_mpdu_len,
+            .sgi_ch_width_supp = tlc.sgi_ch_width_supp,
         };
         uint16_t cmdSize = sizeof(tlcV3);
         if (version == IWX_FW_CMD_VER_UNKNOWN || version < 3)
@@ -2480,7 +2477,6 @@ iwx_awdl_peer_task(void *arg)
         if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target)) {
             const uint8_t ampdu = sc->sc_awdl_peer_ht.hc_param;
             const auto &vht = sc->sc_awdl_peer_vht;
-            const uint16_t htCaps = le16toh(sc->sc_awdl_peer_ht.hc_cap);
             cmd.tx_ampdu_spacing = htole32((ampdu & IEEE80211_AMPDU_PARAM_SS) >> 2);
             cmd.tx_ampdu_max_size = htole32(vht.ie ?
                 (le32toh(vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK) >>
@@ -2925,7 +2921,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     uint32_t *token)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    size_t hdrlen;
+    unsigned hdrlen;
     IOPhysicalSegment segs[IWX_TFH_NUM_TBS - 2];
     uint64_t paddr;
     mbuf_t m = NULL;
@@ -3169,7 +3165,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     desc->tbs[0].tb_len = htole16(IWX_FIRST_TB_SIZE);
     paddr = htole64(data->cmd_paddr);
     memcpy(&desc->tbs[0].addr, &paddr, sizeof(paddr));
-    const unsigned tb1 = sizeof(struct iwx_cmd_header) + cmd_size + hdrlen - IWX_FIRST_TB_SIZE;
+    const size_t tb1 = sizeof(struct iwx_cmd_header) + cmd_size + hdrlen - IWX_FIRST_TB_SIZE;
     desc->tbs[1].tb_len = htole16(amsdu ? tb1 : _ALIGN(tb1, 4));
     paddr = htole64(data->cmd_paddr + IWX_FIRST_TB_SIZE);
     memcpy(&desc->tbs[1].addr, &paddr, sizeof(paddr));
@@ -4138,7 +4134,7 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
         constexpr uint32_t min_start_tu = 5;
         constexpr uint32_t max_start_tu = 12;
         const uint32_t remaining_tu = deadline_us > now_us ?
-            (deadline_us - now_us) / IEEE80211_DUR_TU : 0;
+            uint32_t((deadline_us - now_us) / IEEE80211_DUR_TU) : 0;
         if (remaining_tu < min_dwell_tu + min_start_tu)
             return fail(EAGAIN);
         // Firmware 92 took up to 12.147 ms to report START in the ROC capture.
@@ -4491,10 +4487,10 @@ iwx_awdl_listen_v14(struct iwx_softc *sc, uint8_t chan, uint16_t dwell_tu)
     struct iwx_scan_channel_params_v6 *cp;
     struct ieee80211_channel *c = &ic->ic_channels[chan];
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = IWX_CMD_ASYNC,
+        .len = { 0, },
+        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
     };
     uint8_t dwell = dwell_tu < 20 ? 20 : (dwell_tu > 110 ? 110 : (uint8_t)dwell_tu);
     int err;

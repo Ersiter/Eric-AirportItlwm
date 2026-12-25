@@ -5325,6 +5325,7 @@ struct iwx_beacon_filter_cmd {
     .bf_temp_threshold = htole32(IWX_BF_TEMP_THRESHOLD_DEFAULT),     \
     .bf_temp_fast_filter = htole32(IWX_BF_TEMP_FAST_FILTER_DEFAULT), \
     .bf_temp_slow_filter = htole32(IWX_BF_TEMP_SLOW_FILTER_DEFAULT), \
+    .bf_enable_beacon_filter = htole32(1), \
     .bf_debug_flag = htole32(IWX_BF_DEBUG_FLAG_DEFAULT),         \
     .bf_escape_timer = htole32(IWX_BF_ESCAPE_TIMER_DEFAULT),         \
     .ba_escape_timer = htole32(IWX_BA_ESCAPE_TIMER_DEFAULT)

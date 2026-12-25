@@ -346,10 +346,10 @@ iwx_send_cmd_pdu(struct iwx_softc *sc, uint32_t id, uint32_t flags,
                  uint16_t len, const void *data)
 {
     struct iwx_host_cmd cmd = {
-        .id = id,
-        .len = { len, },
         .data = { data, },
         .flags = flags,
+        .len = { len, },
+        .id = id,
     };
 
     return iwx_send_cmd(sc, &cmd);
@@ -402,9 +402,9 @@ iwx_send_cmd_pdu_status(struct iwx_softc *sc, uint32_t id, uint16_t len,
                         const void *data, uint32_t *status)
 {
     struct iwx_host_cmd cmd = {
-        .id = id,
-        .len = { len, },
         .data = { data, },
+        .len = { len, },
+        .id = id,
     };
 
     return iwx_send_cmd_status(sc, &cmd, status);

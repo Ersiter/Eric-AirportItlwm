@@ -509,7 +509,7 @@ iwx_firmware_store_section(struct iwx_softc *sc, enum iwx_ucode_type type,
 
     if (type >= IWX_UCODE_TYPE_MAX)
         return EINVAL;
-    if (dlen < sizeof(uint32_t))
+    if (dlen < sizeof(uint32_t) || dlen - sizeof(uint32_t) > UINT32_MAX)
         return EINVAL;
 
     fws = &sc->sc_fw.fw_sects[type];
@@ -524,7 +524,7 @@ iwx_firmware_store_section(struct iwx_softc *sc, enum iwx_ucode_type type,
 
     /* rest is data */
     fwone->fws_data = data + sizeof(uint32_t);
-    fwone->fws_len = dlen - sizeof(uint32_t);
+    fwone->fws_len = uint32_t(dlen - sizeof(uint32_t));
 
     fws->fw_count++;
     fws->fw_totlen += fwone->fws_len;
@@ -1088,7 +1088,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                     goto parse_out;
                 }
                 memcpy(&sc->cmd_versions[0], tlv_data, tlv_len);
-                sc->n_cmd_versions = tlv_len / sizeof(struct iwx_fw_cmd_version);
+                sc->n_cmd_versions = int(tlv_len / sizeof(struct iwx_fw_cmd_version));
                 break;
 
             case IWX_UCODE_TLV_FW_RECOVERY_INFO:
@@ -1223,7 +1223,7 @@ iwx_uefi_read_table(bool reduced, void *&buffer, size_t &len)
         len = package->getLength() - sizeof(iwx_pnvm_sku_package);
         buffer = malloc(len, 0, 0);
         if (buffer)
-            memcpy(buffer, package->getBytesNoCopy(sizeof(iwx_pnvm_sku_package), len), len);
+            memcpy(buffer, package->getBytesNoCopy(sizeof(iwx_pnvm_sku_package), unsigned(len)), len);
         err = buffer ? 0 : ENOMEM;
     }
     object->release();
@@ -1544,11 +1544,11 @@ iwx_nvm_get(struct iwx_softc *sc)
     struct iwx_nvm_get_info cmd = {};
     struct iwx_nvm_data *nvm = &sc->sc_nvm;
     struct iwx_host_cmd hcmd = {
-        .flags = IWX_CMD_WANT_RESP | IWX_CMD_SEND_IN_RFKILL,
         .data = { &cmd, },
+        .flags = IWX_CMD_WANT_RESP | IWX_CMD_SEND_IN_RFKILL,
         .len = { sizeof(cmd) },
         .id = IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP,
-                          IWX_NVM_GET_INFO)
+                          IWX_NVM_GET_INFO),
     };
     int err;
     uint32_t mac_flags;

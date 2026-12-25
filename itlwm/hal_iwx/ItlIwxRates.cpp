@@ -85,13 +85,10 @@ static const struct iwx_rate_mcs_info iwx_rate_mcs[IWX_RATE_COUNT] = {
 static const char *iwx_rs_pretty_ant(u8 ant)
 {
     static const char * const ant_name[] = {
-        [IWX_ANT_NONE] = "None",
-        [IWX_ANT_A]    = "A",
-        [IWX_ANT_B]    = "B",
-        [IWX_ANT_AB]   = "AB",
+        "None", "A", "B", "AB",
     };
 
-    if (ant > ARRAY_SIZE(ant_name))
+    if (ant >= ARRAY_SIZE(ant_name))
         return "UNKNOWN";
 
     return ant_name[ant];
@@ -107,7 +104,7 @@ static const char *iwx_rs_pretty_bw(u8 bw)
         "320Mhz",
     };
 
-    if (bw > ARRAY_SIZE(pretty_bw))
+    if (bw >= ARRAY_SIZE(pretty_bw))
         return "UNKNOWN";
 
     return pretty_bw[bw];
@@ -159,7 +156,7 @@ static int iwx_hwrate_to_plcp_idx(uint32_t rate_n_flags)
 
 static int iwx_rs_pretty_print_rate_v1(char *buf, int bufsz, const u32 rate)
 {
-    char *type;
+    const char *type;
     uint8_t mcs = 0, nss = 0;
     uint8_t ant = (rate & IWX_RATE_MCS_ANT_AB_MSK) >> IWX_RATE_MCS_ANT_POS;
     uint32_t bw = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK_V1) >>
@@ -218,7 +215,7 @@ static bool iwx_he_is_sgi(u32 rate_n_flags)
 
 static int iwx_rs_pretty_print_rate(char *buf, int bufsz, const uint32_t rate)
 {
-    char *type;
+    const char *type;
     u8 mcs = 0, nss = 0;
     u8 ant = (rate & IWX_RATE_MCS_ANT_AB_MSK) >> IWX_RATE_MCS_ANT_POS;
     u32 bw = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK) >>
@@ -1007,12 +1004,12 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
             .amsdu = cfg_cmd.mode != IWX_TLC_MNG_MODE_NON_HT && cfg_cmd.max_mpdu_len != 0,
             .flags = cfg_cmd.flags,
             .non_ht_rates = cfg_cmd.non_ht_rates,
-            .ht_rates[0][0] = cfg_cmd.ht_rates[0][0],
-            .ht_rates[0][1] = cfg_cmd.ht_rates[0][1],
-            .ht_rates[1][0] = cfg_cmd.ht_rates[1][0],
-            .ht_rates[1][1] = cfg_cmd.ht_rates[1][1],
-            .sgi_ch_width_supp = cfg_cmd.sgi_ch_width_supp,
+            .ht_rates = {
+                { cfg_cmd.ht_rates[0][0], cfg_cmd.ht_rates[0][1] },
+                { cfg_cmd.ht_rates[1][0], cfg_cmd.ht_rates[1][1] },
+            },
             .max_mpdu_len = cfg_cmd.max_mpdu_len,
+            .sgi_ch_width_supp = cfg_cmd.sgi_ch_width_supp,
         };
 
         cmd_size = sizeof(cfg_cmd_v3);

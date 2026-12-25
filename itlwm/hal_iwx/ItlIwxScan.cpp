@@ -238,8 +238,8 @@ iwx_config_umac_scan(struct iwx_softc *sc)
     int err;
     size_t cmd_size;
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_CFG_CMD, IWX_LONG_GROUP, 0),
         .flags = 0,
+        .id = iwx_cmd_id(IWX_SCAN_CFG_CMD, IWX_LONG_GROUP, 0),
     };
     uint8_t cmdver;
 
@@ -288,8 +288,8 @@ iwx_config_legacy_umac_scan(struct iwx_softc *sc)
     struct ieee80211_channel *c;
     size_t cmd_size;
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_CFG_CMD, IWX_LONG_GROUP, 0),
         .flags = 0,
+        .id = iwx_cmd_id(IWX_SCAN_CFG_CMD, IWX_LONG_GROUP, 0),
     };
     static const uint32_t rates = (IWX_SCAN_CONFIG_RATE_1M |
                                    IWX_SCAN_CONFIG_RATE_2M | IWX_SCAN_CONFIG_RATE_5M |
@@ -518,10 +518,10 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     }
 #endif
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
     };
     struct iwx_scan_req_umac *req;
     void *cmd_data, *tail_data;
@@ -744,10 +744,10 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     struct iwx_scan_general_params_v10 *general_params;
     struct iwx_scan_channel_params_v4 *cp;
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
     };
 
     req_len = iwx_umac_scan_size(sc);
@@ -879,10 +879,10 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     const uint32_t maxOut = timeout;
 #endif
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
     };
 
     req_len = iwx_umac_scan_size(sc);
@@ -1014,10 +1014,10 @@ iwx_scan_abort(struct iwx_softc *sc)
     const bool batch_pending = sc->sc_scan_batch_pending;
     struct iwx_umac_scan_abort cmd = { 0 };
     struct iwx_host_cmd hcmd = {
-        .id = IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
-        .len = { sizeof(cmd), },
         .data = { &cmd, },
         .flags = 0,
+        .len = { sizeof(cmd), },
+        .id = IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
     };
     uint32_t status = UINT32_MAX;
     AbsoluteTime deadline;

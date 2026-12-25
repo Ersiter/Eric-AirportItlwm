@@ -135,10 +135,10 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     ScanReqPtr req;
     size_t req_len;
     struct iwx_host_cmd hcmd = {
-        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
-        .len = { 0, },
         .data = { NULL, },
         .flags = 0,
+        .len = { 0, },
+        .id = iwx_cmd_id(IWX_SCAN_REQ_UMAC, IWX_LONG_GROUP, 0),
     };
     
     req_len = sizeof(*req);

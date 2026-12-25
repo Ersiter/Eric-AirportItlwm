@@ -336,8 +336,8 @@ struct Session {
     bool expired(int gen, uint64_t nowUs) const {
         return active && ending == End::None && generation == gen && nowUs >= deadlineUs;
     }
-    uint64_t remainingMs(uint64_t nowUs) const {
-        return deadlineUs > nowUs ? (deadlineUs - nowUs + 999) / 1000 : 1;
+    int remainingMs(uint64_t nowUs) const {
+        return deadlineUs > nowUs ? int((deadlineUs - nowUs + 999) / 1000) : 1;
     }
     void deliver(const Event &event) {
         const auto cb = completion; auto *ctx = context;

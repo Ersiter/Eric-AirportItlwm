@@ -512,16 +512,16 @@ iwx_record_assoc_tx(struct iwx_softc *sc, const struct iwx_tx_ring *ring,
         subtype != IEEE80211_FC0_SUBTYPE_AUTH)
         return;
 
-    const unsigned body_len = mbuf_pkthdr_len(frame.m);
+    const size_t body_len = mbuf_pkthdr_len(frame.m);
     if (body_len > IEEE80211_MAX_LEN - sizeof(*wh))
         return;
-    auto raw = OSData::withCapacity(sizeof(*wh) + body_len);
+    auto raw = OSData::withCapacity(unsigned(sizeof(*wh) + body_len));
     if (!raw)
         return;
     bool copied = raw->appendBytes(wh, sizeof(*wh));
     uint8_t chunk[256];
     for (unsigned offset = 0; copied && offset < body_len; offset += sizeof(chunk)) {
-        const unsigned size = MIN(unsigned(sizeof(chunk)), body_len - offset);
+        const unsigned size = MIN(unsigned(sizeof(chunk)), unsigned(body_len - offset));
         copied = mbuf_copydata(frame.m, offset, size, chunk) == 0 &&
             raw->appendBytes(chunk, size);
     }
@@ -639,8 +639,8 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
             memcmp(target->getBytesNoCopy(), status_frame.in->in_ni.ni_essid, target->getLength()) == 0 &&
             sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
             uint8_t payload[512];
-            const unsigned packetSize = mbuf_pkthdr_len(status_frame.m);
-            const unsigned size = MIN(packetSize, 128U);
+            const size_t packetSize = mbuf_pkthdr_len(status_frame.m);
+            const unsigned size = unsigned(MIN(packetSize, 128U));
             mbuf_copydata(status_frame.m, 0, size, payload);
             const bool eapol = size >= 8 && payload[0] == 0xaa && payload[1] == 0xaa &&
                 payload[6] == 0x88 && payload[7] == 0x8e;
@@ -681,7 +681,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                             value->release();
                         }
                     };
-                    const unsigned captureSize = MIN(packetSize, (unsigned)sizeof(payload));
+                    const unsigned captureSize = unsigned(MIN(packetSize, sizeof(payload)));
                     if (captureSize > size)
                         mbuf_copydata(status_frame.m, size, captureSize - size, payload + size);
                     bytes("PayloadPrefix", payload, captureSize);
@@ -1373,8 +1373,7 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
         }
     } else
         flags |= htole32(IWX_TX_FLAGS_ENCRYPT_DIS);
-    //    totlen = m->m_pkthdr.len;
-    totlen = mbuf_pkthdr_len(m);
+    totlen = int(mbuf_pkthdr_len(m));
 
     offload_assist = itlTxOffloadHeader(hdrlen, amsdu_subframes > 1);
 
@@ -1568,11 +1567,11 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
     const bool want_resp = sc->sc_use_mld_api ||
         (notif_ver != IWX_FW_CMD_VER_UNKNOWN && notif_ver > 0);
     struct iwx_host_cmd hcmd = {
-        .id = IWX_TXPATH_FLUSH,
-        .len = { sizeof(flush_cmd), },
         .data = { &flush_cmd, },
-        .flags = want_resp ? IWX_CMD_WANT_RESP : 0U,
         .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        .flags = want_resp ? IWX_CMD_WANT_RESP : 0U,
+        .len = { sizeof(flush_cmd), },
+        .id = IWX_TXPATH_FLUSH,
     };
     int err, resp_len, i, num_flushed_queues;
 

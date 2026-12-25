@@ -1174,7 +1174,6 @@ iwx_update_beacon_abort(struct iwx_softc *sc, struct iwx_node *in, int enable)
 {
     struct iwx_beacon_filter_cmd cmd = {
         IWX_BF_CMD_CONFIG_DEFAULTS,
-        .bf_enable_beacon_filter = htole32(1),
         .ba_enable_beacon_abort = htole32(enable),
     };
 
@@ -1334,7 +1333,6 @@ iwx_enable_beacon_filter(struct iwx_softc *sc, struct iwx_node *in)
 {
     struct iwx_beacon_filter_cmd cmd = {
         IWX_BF_CMD_CONFIG_DEFAULTS,
-        .bf_enable_beacon_filter = htole32(1),
         .ba_enable_beacon_abort = htole32(sc->sc_bf.ba_enabled),
     };
     int err;

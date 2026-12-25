@@ -48,7 +48,7 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
 #define RX_REORDER_BUF_TIMEOUT_AWDL_USEC (10000ULL)
 
-static inline uint64_t
+static inline int
 iwx_rx_reorder_timeout_us(const struct iwx_softc *sc, const struct iwx_rxba_data *rxba)
 {
     if (!sc || !rxba)

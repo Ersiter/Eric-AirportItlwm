@@ -1345,7 +1345,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
         return EINVAL;
     }
     commandFlags |= txFlags;
-    const uint32_t totalLength = mbuf_pkthdr_len(m);
+    const size_t totalLength = mbuf_pkthdr_len(m);
     const uint32_t headerLength = ieee80211_get_hdrlen(wh);
     const uint16_t offload = itlTxOffloadHeader(headerLength, false);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
@@ -1402,7 +1402,7 @@ ItlIwx::iwx_sap_tx_mpdu(struct iwx_softc *sc, struct ieee80211com *ic,
     data->type = type;
     data->tx_key_id = key ? key->k_id : 0xff;
     data->host_tx_pn = key ? key->k_tsc : 0;
-    iwx_tx_update_byte_tbl(sc, ring, idx, totalLength, numTbs);
+    iwx_tx_update_byte_tbl(sc, ring, idx, uint16_t(totalLength), numTbs);
     ring->cur = (ring->cur + 1) % getTxQueueSize();
     IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, ring->qid << 16 | ring->cur);
     if (++ring->queued > ring->hi_mark)

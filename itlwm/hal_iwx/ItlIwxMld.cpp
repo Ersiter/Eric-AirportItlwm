@@ -1953,9 +1953,9 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
 {
     struct iwx_mld_scd_queue_cfg_cmd cmd;
     struct iwx_host_cmd hcmd = {
-        .id = IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD),
-        .flags = IWX_CMD_WANT_RESP,
         .resp_pkt_len = sizeof(struct iwx_rx_packet) + sizeof(struct iwx_tx_queue_cfg_rsp),
+        .flags = IWX_CMD_WANT_RESP,
+        .id = IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD),
     };
     int err;
 

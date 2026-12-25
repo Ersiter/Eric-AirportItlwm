@@ -297,8 +297,7 @@ iwx_dma_contig_free(struct iwx_dma_info *dma)
     dma->vaddr = nullptr;
     dma->paddr = 0;
     dma->size = 0;
-    return;
-#endif
+#else
     if (dma == NULL || dma->cmd == NULL)
         return;
     if (dma->vaddr == NULL)
@@ -310,6 +309,7 @@ iwx_dma_contig_free(struct iwx_dma_info *dma)
     dma->buffer->release();
     dma->buffer = NULL;
     dma->vaddr = NULL;
+#endif
 }
 
 int ItlIwx::
@@ -804,7 +804,7 @@ iwx_ict_reset(struct iwx_softc *sc)
               IWX_CSR_DRAM_INT_TBL_ENABLE
               | IWX_CSR_DRAM_INIT_TBL_WRAP_CHECK
               | IWX_CSR_DRAM_INIT_TBL_WRITE_POINTER
-              | sc->ict_dma.paddr >> IWX_ICT_PADDR_SHIFT);
+              | uint32_t(sc->ict_dma.paddr >> IWX_ICT_PADDR_SHIFT));
 
     /* Switch to ICT interrupt mode in driver. */
     sc->sc_flags |= IWX_FLAG_USE_ICT;
