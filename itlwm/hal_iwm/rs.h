@@ -1366,28 +1366,11 @@ struct iwl_lq_sta {
                   (((uintptr_t)_p) |\
                    ((_c) << RS_DRV_DATA_LQ_COLOR_POS)))
 
-#define IWL_DECLARE_RATE_INFO(r) \
-    [IWL_RATE_##r##M_INDEX] = IWL_RATE_##r##M_PLCP
-
-/*
- * Translate from fw_rate_index (IWL_RATE_XXM_INDEX) to PLCP
- */
 static const u8 fw_rate_idx_to_plcp[IWL_RATE_COUNT] = {
-    IWL_DECLARE_RATE_INFO(1),
-    IWL_DECLARE_RATE_INFO(2),
-    IWL_DECLARE_RATE_INFO(5),
-    IWL_DECLARE_RATE_INFO(11),
-    IWL_DECLARE_RATE_INFO(6),
-    IWL_DECLARE_RATE_INFO(9),
-    IWL_DECLARE_RATE_INFO(12),
-    IWL_DECLARE_RATE_INFO(18),
-    IWL_DECLARE_RATE_INFO(24),
-    IWL_DECLARE_RATE_INFO(36),
-    IWL_DECLARE_RATE_INFO(48),
-    IWL_DECLARE_RATE_INFO(54),
+    IWL_RATE_1M_PLCP, IWL_RATE_2M_PLCP, IWL_RATE_5M_PLCP, IWL_RATE_11M_PLCP,
+    IWL_RATE_6M_PLCP, IWL_RATE_9M_PLCP, IWL_RATE_12M_PLCP, IWL_RATE_18M_PLCP,
+    IWL_RATE_24M_PLCP, IWL_RATE_36M_PLCP, IWL_RATE_48M_PLCP, IWL_RATE_54M_PLCP,
 };
-
-#undef IWL_DECLARE_RATE_INFO
 
 /* Convert an MCS index into an iwm_rates[] index. */
 const int iwm_mcs2ridx[] = {

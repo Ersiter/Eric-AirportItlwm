@@ -3009,12 +3009,12 @@ iwn4965_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
 
     if (desc->qid < sc->first_agg_txq) {
         /* XXX 4965 does not report byte count */
-        struct iwn_tx_data *txdata = &ring->data[desc->idx];
-        uint16_t framelen = txdata->totlen + IEEE80211_CRC_LEN;
+        const auto &slot = ring->data[desc->idx];
+        uint16_t framelen = slot.totlen + IEEE80211_CRC_LEN;
         int txfail = (status != IWN_TX_STATUS_SUCCESS &&
                       status != IWN_TX_STATUS_DIRECT_DONE);
 
-        if (auto &slot = ring->data[desc->idx]; slot.ni && slot.m)
+        if (slot.ni && slot.m)
             ieee80211_m4_tx_done(&sc->sc_ic, slot.ni,
                 ieee80211_m4_tx_cookie(slot.m), status == IWN_TX_STATUS_SUCCESS);
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,
@@ -3076,7 +3076,8 @@ iwn5000_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         /* Reset TX scheduler slot. */
         iwn5000_reset_sched(sc, desc->qid, desc->idx);
 
-        if (auto &slot = ring->data[desc->idx]; slot.ni && slot.m)
+        const auto &slot = ring->data[desc->idx];
+        if (slot.ni && slot.m)
             ieee80211_m4_tx_done(&sc->sc_ic, slot.ni,
                 ieee80211_m4_tx_cookie(slot.m), status == IWN_TX_STATUS_SUCCESS);
         that->iwn_tx_done(sc, desc, stat->ackfailcnt, stat->rate,

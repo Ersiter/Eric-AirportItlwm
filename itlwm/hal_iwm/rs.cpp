@@ -24,28 +24,22 @@ static IOReturn rs_run_gated(struct iwm_softc *sc, Action action)
  */
 #define RS_PERCENT(x) (128 * x)
 
-static u8 rs_ht_to_legacy[] = {
-    [IWL_RATE_MCS_0_INDEX] = IWL_RATE_6M_INDEX,
-    [IWL_RATE_MCS_1_INDEX] = IWL_RATE_9M_INDEX,
-    [IWL_RATE_MCS_2_INDEX] = IWL_RATE_12M_INDEX,
-    [IWL_RATE_MCS_3_INDEX] = IWL_RATE_18M_INDEX,
-    [IWL_RATE_MCS_4_INDEX] = IWL_RATE_24M_INDEX,
-    [IWL_RATE_MCS_5_INDEX] = IWL_RATE_36M_INDEX,
-    [IWL_RATE_MCS_6_INDEX] = IWL_RATE_48M_INDEX,
-    [IWL_RATE_MCS_7_INDEX] = IWL_RATE_54M_INDEX,
-    [IWL_RATE_MCS_8_INDEX] = IWL_RATE_54M_INDEX,
-    [IWL_RATE_MCS_9_INDEX] = IWL_RATE_54M_INDEX,
+// Firmware indices 0..3 are CCK and index 5 is 9 Mbps, with no HT equivalent.
+static_assert(IWL_RATE_MCS_0_INDEX == 4 && IWL_RATE_MCS_1_INDEX == 6 &&
+              IWL_RATE_MCS_9_INDEX == 14, "HT rate index layout");
+static const u8 rs_ht_to_legacy[] = {
+    0, 0, 0, 0, IWL_RATE_6M_INDEX, 0,
+    IWL_RATE_9M_INDEX, IWL_RATE_12M_INDEX, IWL_RATE_18M_INDEX,
+    IWL_RATE_24M_INDEX, IWL_RATE_36M_INDEX, IWL_RATE_48M_INDEX,
+    IWL_RATE_54M_INDEX, IWL_RATE_54M_INDEX, IWL_RATE_54M_INDEX,
 };
 
 static const u8 ant_toggle_lookup[] = {
-    [ANT_NONE] = ANT_NONE,
-    [ANT_A] = ANT_B,
-    [ANT_B] = ANT_A,
-    [ANT_AB] = ANT_AB,
+    ANT_NONE, ANT_B, ANT_A, ANT_AB,
 };
 
 #define IWL_DECLARE_RATE_INFO(r, s, rp, rn)                  \
-    [IWL_RATE_##r##M_INDEX] = { IWL_RATE_##r##M_PLCP,          \
+    { IWL_RATE_##r##M_PLCP,          \
                     IWL_RATE_HT_SISO_MCS_##s##_PLCP,  \
                     IWL_RATE_HT_MIMO2_MCS_##s##_PLCP, \
                     IWL_RATE_VHT_SISO_MCS_##s##_PLCP, \
@@ -54,7 +48,7 @@ static const u8 ant_toggle_lookup[] = {
                     IWL_RATE_##rn##M_INDEX }
 
 #define IWL_DECLARE_MCS_RATE(s)                          \
-    [IWL_RATE_MCS_##s##_INDEX] = { IWL_RATE_INVM_PLCP,          \
+    { IWL_RATE_INVM_PLCP,          \
                        IWL_RATE_HT_SISO_MCS_##s##_PLCP,      \
                        IWL_RATE_HT_MIMO2_MCS_##s##_PLCP,  \
                        IWL_RATE_VHT_SISO_MCS_##s##_PLCP,  \
@@ -182,7 +176,7 @@ static bool rs_sgi_allow(struct iwm_softc *sc, struct ieee80211_node *ni,
 }
 
 static const struct rs_tx_column rs_tx_columns[] = {
-    [RS_COLUMN_LEGACY_ANT_A] = {
+    { // RS_COLUMN_LEGACY_ANT_A
         .mode = RS_LEGACY,
         .ant = ANT_A,
         .next_columns = {
@@ -198,7 +192,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_ant_allow,
         },
     },
-    [RS_COLUMN_LEGACY_ANT_B] = {
+    { // RS_COLUMN_LEGACY_ANT_B
         .mode = RS_LEGACY,
         .ant = ANT_B,
         .next_columns = {
@@ -214,7 +208,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_ant_allow,
         },
     },
-    [RS_COLUMN_SISO_ANT_A] = {
+    { // RS_COLUMN_SISO_ANT_A
         .mode = RS_SISO,
         .ant = ANT_A,
         .next_columns = {
@@ -231,7 +225,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_ant_allow,
         },
     },
-    [RS_COLUMN_SISO_ANT_B] = {
+    { // RS_COLUMN_SISO_ANT_B
         .mode = RS_SISO,
         .ant = ANT_B,
         .next_columns = {
@@ -248,7 +242,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_ant_allow,
         },
     },
-    [RS_COLUMN_SISO_ANT_A_SGI] = {
+    { // RS_COLUMN_SISO_ANT_A_SGI
         .mode = RS_SISO,
         .ant = ANT_A,
         .sgi = true,
@@ -267,7 +261,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_sgi_allow,
         },
     },
-    [RS_COLUMN_SISO_ANT_B_SGI] = {
+    { // RS_COLUMN_SISO_ANT_B_SGI
         .mode = RS_SISO,
         .ant = ANT_B,
         .sgi = true,
@@ -286,7 +280,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_sgi_allow,
         },
     },
-    [RS_COLUMN_MIMO2] = {
+    { // RS_COLUMN_MIMO2
         .mode = RS_MIMO2,
         .ant = ANT_AB,
         .next_columns = {
@@ -302,7 +296,7 @@ static const struct rs_tx_column rs_tx_columns[] = {
             rs_mimo_allow,
         },
     },
-    [RS_COLUMN_MIMO2_SGI] = {
+    { // RS_COLUMN_MIMO2_SGI
         .mode = RS_MIMO2,
         .ant = ANT_AB,
         .sgi = true,
@@ -471,14 +465,7 @@ static const struct iwl_rate_mcs_info iwl_rate_mcs[IWL_RATE_COUNT] = {
 static const char *rs_pretty_ant(u8 ant)
 {
     static const char * const ant_name[] = {
-        [ANT_NONE] = "None",
-        [ANT_A]    = "A",
-        [ANT_B]    = "B",
-        [ANT_AB]   = "AB",
-        [ANT_C]    = "C",
-        [ANT_AC]   = "AC",
-        [ANT_BC]   = "BC",
-        [ANT_ABC]  = "ABC",
+        "None", "A", "B", "AB", "C", "AC", "BC", "ABC",
     };
 
     if (ant > ANT_ABC)

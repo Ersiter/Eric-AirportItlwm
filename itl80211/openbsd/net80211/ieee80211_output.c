@@ -351,71 +351,27 @@ ieee80211_mgmt_output(struct _ifnet *ifp, struct ieee80211_node *ni,
  */
 const struct ieee80211_edca_ac_params
     ieee80211_edca_table[IEEE80211_MODE_MAX][EDCA_NUM_AC] = {
-	[IEEE80211_MODE_11B] = {
-		[EDCA_AC_BK] = { 5, 10, 7,   0 },
-		[EDCA_AC_BE] = { 5, 10, 3,   0 },
-		[EDCA_AC_VI] = { 4,  5, 2, 188 },
-		[EDCA_AC_VO] = { 3,  4, 2, 102 }
-	},
-	[IEEE80211_MODE_11A] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4, 10, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 2,  94 },
-		[EDCA_AC_VO] = { 2,  3, 2,  47 }
-	},
-	[IEEE80211_MODE_11G] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4, 10, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 2,  94 },
-		[EDCA_AC_VO] = { 2,  3, 2,  47 }
-	},
-	[IEEE80211_MODE_11N] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4, 10, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 2,  94 },
-		[EDCA_AC_VO] = { 2,  3, 2,  47 }
-	},
-    [IEEE80211_MODE_11AC] = {
-        [EDCA_AC_BK] = { 4, 10, 7,   0 },
-        [EDCA_AC_BE] = { 4, 10, 3,   0 },
-        [EDCA_AC_VI] = { 3,  4, 2,  94 },
-        [EDCA_AC_VO] = { 2,  3, 2,  47 }
-    },
+    /* mode      BE               BK               VI               VO */
+    /* AUTO */ {},
+    /* 11A  */ { { 4, 10, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 2,  94 }, { 2,  3, 2,  47 } },
+    /* 11B  */ { { 5, 10, 3,   0 }, { 5, 10, 7,   0 }, { 4,  5, 2, 188 }, { 3,  4, 2, 102 } },
+    /* 11G  */ { { 4, 10, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 2,  94 }, { 2,  3, 2,  47 } },
+    /* 11N  */ { { 4, 10, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 2,  94 }, { 2,  3, 2,  47 } },
+    /* 11AC */ { { 4, 10, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 2,  94 }, { 2,  3, 2,  47 } },
+    /* 11AX */ {},
 };
 
 #ifndef IEEE80211_STA_ONLY
 const struct ieee80211_edca_ac_params
     ieee80211_qap_edca_table[IEEE80211_MODE_MAX][EDCA_NUM_AC] = {
-	[IEEE80211_MODE_11B] = {
-		[EDCA_AC_BK] = { 5, 10, 7,   0 },
-		[EDCA_AC_BE] = { 5,  7, 3,   0 },
-		[EDCA_AC_VI] = { 4,  5, 1, 188 },
-		[EDCA_AC_VO] = { 3,  4, 1, 102 }
-	},
-	[IEEE80211_MODE_11A] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4,  6, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 1,  94 },
-		[EDCA_AC_VO] = { 2,  3, 1,  47 }
-	},
-	[IEEE80211_MODE_11G] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4,  6, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 1,  94 },
-		[EDCA_AC_VO] = { 2,  3, 1,  47 }
-	},
-	[IEEE80211_MODE_11N] = {
-		[EDCA_AC_BK] = { 4, 10, 7,   0 },
-		[EDCA_AC_BE] = { 4,  6, 3,   0 },
-		[EDCA_AC_VI] = { 3,  4, 1,  94 },
-		[EDCA_AC_VO] = { 2,  3, 1,  47 }
-	},
-    [IEEE80211_MODE_11AC] = {
-        [EDCA_AC_BK] = { 4, 10, 7,   0 },
-        [EDCA_AC_BE] = { 4,  6, 3,   0 },
-        [EDCA_AC_VI] = { 3,  4, 1,  94 },
-        [EDCA_AC_VO] = { 2,  3, 1,  47 }
-    },
+    /* mode      BE               BK               VI               VO */
+    /* AUTO */ {},
+    /* 11A  */ { { 4,  6, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 1,  94 }, { 2,  3, 1,  47 } },
+    /* 11B  */ { { 5,  7, 3,   0 }, { 5, 10, 7,   0 }, { 4,  5, 1, 188 }, { 3,  4, 1, 102 } },
+    /* 11G  */ { { 4,  6, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 1,  94 }, { 2,  3, 1,  47 } },
+    /* 11N  */ { { 4,  6, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 1,  94 }, { 2,  3, 1,  47 } },
+    /* 11AC */ { { 4,  6, 3,   0 }, { 4, 10, 7,   0 }, { 3,  4, 1,  94 }, { 2,  3, 1,  47 } },
+    /* 11AX */ {},
 };
 #endif	/* IEEE80211_STA_ONLY */
 

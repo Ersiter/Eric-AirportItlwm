@@ -36,8 +36,10 @@ inline PlanFiveGHz planFiveGHz(const uint8_t (&plan)[16], unsigned home, unsigne
             if (!isFiveGHz(ch) || ch == skipA || ch == skipB)
                 continue;
             const unsigned n = count(ch);
-            if (n > bestCount || (n == bestCount && ch < best))
-                best = ch, bestCount = n;
+            if (n > bestCount || (n == bestCount && ch < best)) {
+                best = ch;
+                bestCount = n;
+            }
         }
         return best;
     };

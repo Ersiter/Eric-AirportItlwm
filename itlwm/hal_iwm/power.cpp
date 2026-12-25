@@ -143,7 +143,6 @@ iwm_update_beacon_abort(struct iwm_softc *sc, struct iwm_node *in, int enable)
 {
     struct iwm_beacon_filter_cmd cmd = {
         IWM_BF_CMD_CONFIG_DEFAULTS,
-        .bf_enable_beacon_filter = htole32(1),
         .ba_enable_beacon_abort = htole32(enable),
     };
     
@@ -232,7 +231,6 @@ iwm_enable_beacon_filter(struct iwm_softc *sc, struct iwm_node *in)
 {
     struct iwm_beacon_filter_cmd cmd = {
         IWM_BF_CMD_CONFIG_DEFAULTS,
-        .bf_enable_beacon_filter = htole32(1),
     };
     int err;
     

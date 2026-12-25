@@ -150,10 +150,10 @@ iwm_nvm_read_chunk(struct iwm_softc *sc, uint16_t section, uint16_t offset,
 {
     offset = 0;
     struct iwm_nvm_access_cmd nvm_access_cmd = {
+        .op_code = IWM_NVM_READ_OPCODE,
+        .type = htole16(section),
         .offset = htole16(offset),
         .length = htole16(length),
-        .type = htole16(section),
-        .op_code = IWM_NVM_READ_OPCODE,
     };
     struct iwm_nvm_access_resp *nvm_resp;
     struct iwm_rx_packet *pkt;

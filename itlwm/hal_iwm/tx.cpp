@@ -435,10 +435,10 @@ iwm_disable_txq(struct iwm_softc *sc, uint8_t qid, uint8_t tid, uint8_t flags)
 {
     int err;
     struct iwm_scd_txq_cfg_cmd cmd = {
-        .scd_queue = qid,
-        .enable = IWM_SCD_CFG_DISABLE_QUEUE,
         .sta_id = IWM_STATION_ID,
         .tid = tid,
+        .scd_queue = qid,
+        .enable = IWM_SCD_CFG_DISABLE_QUEUE,
     };
     
     err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, flags,
