@@ -3,13 +3,12 @@
 #include "ItlIwxInternal.hpp"
 #include <IOKit/IOInterruptController.h>
 #include <IOKit/network/IONetworkMedium.h>
-#include "if_iwxapi86.h"
 
 #define PCI_VENDOR_INTEL 0x8086
 
 #define IWL_PCI_DEVICE(dev, subdev, cfg) \
 .pm_vid = PCI_VENDOR_INTEL,  .pm_pid = (dev), \
-.pm_sub_vid = PCI_ANY_ID, .pm_sub_dev = (subdev), \
+.pm_sub_dev = (subdev), .pm_sub_vid = PCI_ANY_ID, \
 .drv_data = (void *)&(cfg)
 
 /*
@@ -34,25 +33,25 @@
 #define IEEE80211_MAX_AMPDU_BUF        0x100
 
 const struct iwl_cfg_trans_params iwl_qu_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_22000,
     .integrated = 1,
-    .xtal_latency = 500,
+    .device_family = IWX_DEVICE_FAMILY_22000,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_200,
+    .xtal_latency = 500,
 };
 
 const struct iwl_cfg_trans_params iwl_qu_medium_latency_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_22000,
     .integrated = 1,
-    .xtal_latency = 1820,
+    .device_family = IWX_DEVICE_FAMILY_22000,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_1820,
+    .xtal_latency = 1820,
 };
 
 const struct iwl_cfg_trans_params iwl_qu_long_latency_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_22000,
     .integrated = 1,
-    .xtal_latency = 12000,
+    .device_family = IWX_DEVICE_FAMILY_22000,
     .low_latency_xtal = true,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_2500,
+    .xtal_latency = 12000,
 };
 
 const struct iwl_cfg_trans_params iwl_qnj_trans_cfg = {
@@ -69,30 +68,30 @@ const struct iwl_cfg_trans_params iwl_ty_trans_cfg = {
 };
 
 const struct iwl_cfg_trans_params iwl_so_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_AX210,
     .integrated = 1,
-    .xtal_latency = 500,
+    .device_family = IWX_DEVICE_FAMILY_AX210,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_200,
+    .xtal_latency = 500,
 };
 
 const struct iwl_cfg_trans_params iwl_so_long_latency_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_AX210,
     .integrated = 1,
+    .device_family = IWX_DEVICE_FAMILY_AX210,
     .low_latency_xtal = true,
-    .xtal_latency = 12000,
     .ltr_delay = IWX_SOC_FLAGS_LTR_APPLY_DELAY_2500,
+    .xtal_latency = 12000,
 };
 
 const struct iwl_cfg_trans_params iwl_ma_trans_cfg = {
-    .device_family = IWX_DEVICE_FAMILY_AX210,
     .integrated = 1,
+    .device_family = IWX_DEVICE_FAMILY_AX210,
 };
 
 #ifdef AIRPORT_WCL
 const struct iwl_cfg_trans_params iwl_gl_trans_cfg = {
     .device_family = IWX_DEVICE_FAMILY_BZ,
-    .xtal_latency = 12000,
     .low_latency_xtal = true,
+    .xtal_latency = 12000,
 };
 
 const struct iwl_cfg iwl_be_gl_cfg = {
@@ -144,91 +143,75 @@ const struct iwl_cfg_trans_params iwl_ax200_trans_cfg = {
     .bisr_workaround = 1,
 };
 
-const struct iwl_cfg iwlax210_2ax_cfg_so_jf_a0 = {
-    .name = "Intel(R) Wireless-AC 9560 160MHz",
-    .fwname = "iwlwifi-so-a0-jf-b0-68.ucode",
-    .device_family = IWX_DEVICE_FAMILY_AX210,
-    .num_rbds = IWL_NUM_RBDS_NON_HE,
-};
-
-const struct iwl_cfg iwlax210_2ax_cfg_so_hr_a0 = {
-    .name = "Intel(R) Wi-Fi 6 AX210 160MHz",
-    .fwname = "iwlwifi-so-a0-hr-b0-68.ucode",
-    .device_family = IWX_DEVICE_FAMILY_AX210,
-    .num_rbds = IWL_NUM_RBDS_AX210_HE,
-};
-
 const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
     .fwname = "iwlwifi-so-a0-gf-a0-68.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0_long = {
+    .trans = { .low_latency_xtal = 1, .xtal_latency = 12000 },
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
     .fwname = "iwlwifi-so-a0-gf-a0-68.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
-    .trans.xtal_latency = 12000,
-    .trans.low_latency_xtal = 1,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax210_2ax_cfg_ty_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX210 160MHz",
     .fwname = "iwlwifi-ty-a0-gf-a0-68.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
     .fwname = "iwlwifi-so-a0-gf4-a0-68.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0_long = {
+    .trans = { .low_latency_xtal = 1, .xtal_latency = 12000 },
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
     .fwname = "iwlwifi-so-a0-gf4-a0-68.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
-    .trans.xtal_latency = 12000,
-    .trans.low_latency_xtal = 1,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax411_2ax_cfg_sosnj_gf4_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
     .fwname = "iwlwifi-SoSnj-a0-gf4-a0-63.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwlax211_cfg_snj_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
     .fwname = "iwlwifi-SoSnj-a0-gf-a0-63.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_snj_hr_b0 = {
     .fwname = "iwlwifi-SoSnj-a0-hr-b0-63.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_snj_a0_jf_b0 = {
     .fwname = "iwlwifi-SoSnj-a0-jf-b0-63.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
@@ -240,22 +223,22 @@ const struct iwl_cfg iwl_cfg_ma_b0_hr_b0 = {
 
 const struct iwl_cfg iwl_cfg_ma_b0_gf_a0 = {
     .fwname = "iwlwifi-ma-b0-gf-a0-89.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_ma_b0_gf4_a0 = {
     .fwname = "iwlwifi-ma-b0-gf4-a0-89.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_snj_a0_mr_a0 = {
     .fwname = "iwlwifi-SoSnj-a0-mr-a0-63.ucode",
-    .uhb_supported = 1,
     .device_family = IWX_DEVICE_FAMILY_AX210,
+    .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
@@ -336,32 +319,24 @@ struct iwl_dev_info {
 
 #define _IWL_DEV_INFO(_device, _subdevice, _mac_type, _mac_step, _rf_type, \
               _rf_id, _no_160, _cores, _cdb, _cfg, _name)           \
-    { .device = (uint16_t)(_device), .subdevice = (uint16_t)(_subdevice), .cfg = &(_cfg),  \
-      .name = _name, .mac_type = (uint16_t)_mac_type, .rf_type = (uint16_t)_rf_type,       \
-      .no_160 = (uint8_t)_no_160, .cores = (uint8_t)_cores, .rf_id = (uint8_t)_rf_id,           \
-      .mac_step = (uint8_t)_mac_step, .cdb = (uint8_t)_cdb }
+    { .device = (uint16_t)(_device), .subdevice = (uint16_t)(_subdevice), \
+      .mac_type = (uint16_t)_mac_type, .rf_type = (uint16_t)_rf_type, \
+      .mac_step = (uint8_t)_mac_step, .rf_id = (uint8_t)_rf_id, \
+      .no_160 = (uint8_t)_no_160, .cores = (uint8_t)_cores, \
+      .cdb = (uint8_t)_cdb, .cfg = &(_cfg), .name = _name }
 
 #define IWL_DEV_INFO(_device, _subdevice, _cfg, _name) \
     _IWL_DEV_INFO(_device, _subdevice, IWL_CFG_ANY, IWL_CFG_ANY,       \
               IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_ANY, IWL_CFG_ANY,  \
               IWL_CFG_NO_CDB, _cfg, _name)
 
-const char iwl9162_name[] = "Intel(R) Wireless-AC 9162";
-const char iwl9260_name[] = "Intel(R) Wireless-AC 9260";
-const char iwl9260_1_name[] = "Intel(R) Wireless-AC 9260-1";
-const char iwl9270_name[] = "Intel(R) Wireless-AC 9270";
 const char iwl9461_name[] = "Intel(R) Wireless-AC 9461";
 const char iwl9462_name[] = "Intel(R) Wireless-AC 9462";
 const char iwl9560_name[] = "Intel(R) Wireless-AC 9560";
-const char iwl9162_160_name[] = "Intel(R) Wireless-AC 9162 160MHz";
-const char iwl9260_160_name[] = "Intel(R) Wireless-AC 9260 160MHz";
-const char iwl9270_160_name[] = "Intel(R) Wireless-AC 9270 160MHz";
 const char iwl9461_160_name[] = "Intel(R) Wireless-AC 9461 160MHz";
 const char iwl9462_160_name[] = "Intel(R) Wireless-AC 9462 160MHz";
 const char iwl9560_160_name[] = "Intel(R) Wireless-AC 9560 160MHz";
 
-const char iwl9260_killer_1550_name[] =
-    "Killer (R) Wireless-AC 1550 Wireless Network Adapter (9260NGW) 160MHz";
 const char iwl9560_killer_1550i_name[] =
     "Killer (R) Wireless-AC 1550i Wireless Network Adapter (9560NGW)";
 const char iwl9560_killer_1550i_160_name[] =
@@ -378,8 +353,6 @@ const char iwl_ax203_name[] = "Intel(R) Wi-Fi 6 AX203";
 const char iwl_ax211_name[] = "Intel(R) Wi-Fi 6E AX211 160MHz";
 const char iwl_ax221_name[] = "Intel(R) Wi-Fi 6E AX221 160MHz";
 const char iwl_ax411_name[] = "Intel(R) Wi-Fi 6E AX411 160MHz";
-const char iwl_bz_name[] = "Intel(R) TBD Bz device";
-
 const char iwl_ax200_killer_1650w_name[] =
     "Killer(R) Wi-Fi 6 AX1650w 160MHz Wireless Network Adapter (200D2W)";
 const char iwl_ax200_killer_1650x_name[] =
