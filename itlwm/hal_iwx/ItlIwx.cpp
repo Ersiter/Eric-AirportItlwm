@@ -18676,8 +18676,23 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                                 sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED &&
                                 now < sc->sc_awdl_discovery_deadline_us &&
                                 !iwx_awdl_listener_refitting(sc);
-                            if (sc->sc_awdl_discovery_ready && sc->sc_awdl_ba_reply_pending)
-                                iwx_awdl_ba_reply(sc);
+                            if (sc->sc_awdl_discovery_ready) {
+                                if (sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending())
+                                    iwx_awdl_ba_reply(sc);
+                                if (!sc->sc_use_mld_api) {
+                                    bool legacyBaPending = false;
+                                    for (const auto &p : sc->sc_legacy_peers) {
+                                        if (!p.used || p.generation != sc->sc_generation)
+                                            continue;
+                                        for (const auto &r : p.requests)
+                                            legacyBaPending |= r.awdl_ba_pending || r.awdl_ba_reply_pending;
+                                        if (legacyBaPending)
+                                            break;
+                                    }
+                                    if (legacyBaPending)
+                                        task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+                                }
+                            }
                         } else {
                             sc->sc_awdl_discovery_ready = false;
                             // The legacy notification ABI also sends END after a rejected START.

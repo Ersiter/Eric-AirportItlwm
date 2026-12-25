@@ -1691,10 +1691,11 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         return ENOTSUP;
     if (sc->sc_awdl_peer_busy || iwx_awdl_listener_refitting(sc) || iwx_awdl_listener_setting_up(sc))
         return EBUSY;
-    const auto pausePeer = [&](const uint8_t *peer, int sta, bool &paused) {
+    const auto pausePeer = [&](const uint8_t *peer, int sta, bool &paused, bool allowPause = true) {
         bool pause = false;
-        for (unsigned i = 0; i < count; i++)
-            pause |= IEEE80211_ADDR_EQ(peer, away[i]);
+        if (allowPause)
+            for (unsigned i = 0; i < count; i++)
+                pause |= IEEE80211_ADDR_EQ(peer, away[i]);
         if (pause == paused)
             return 0;
 
@@ -1725,7 +1726,11 @@ iwx_awdl_peer_pause(struct ieee80211com *ic, const uint8_t (*away)[IEEE80211_ADD
         for (auto &p : sc->sc_legacy_peers) {
             if (!p.used || !p.legacy_ba_peer_added || p.legacy_ba_remove)
                 continue;
-            const int result = pausePeer(p.legacy_ba_peer, p.station, p.paused);
+            // Only pause pre-MLD peers while an active TX BA queue has frames in flight;
+            // pausing during discovery/handshake blocks single-frame replies and ADDBA.
+            const bool allowPause = p.legacy_tx_ba == LegacyTxBa::Active &&
+                p.qid >= 0 && sc->txq[p.qid].queued > 0;
+            const int result = pausePeer(p.legacy_ba_peer, p.station, p.paused, allowPause);
             if (result)
                 error = result;
         }
@@ -2871,7 +2876,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         recordTlcReq(version == IWX_FW_CMD_VER_UNKNOWN ? 2 : static_cast<uint8_t>(version),
             &tlcV3, cmdSize);
         return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
-            IWX_TLC_MNG_CONFIG_CMD), 0, cmdSize, &tlcV3);
+            IWX_TLC_MNG_CONFIG_CMD), IWX_CMD_ASYNC, cmdSize, &tlcV3);
     }
     if (version == 4) {
         if (tryHe) {
@@ -6231,9 +6236,9 @@ iwx_legacy_listener_mac(struct iwx_softc *sc, uint32_t action, uint8_t chan, boo
         cmd.ac[be].edca_txop = htole16(4096);
         cmd.qos_flags |= htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA | IWX_MAC_QOS_FLG_TGN);
     }
-    cmd.filter_flags = htole32(IWX_MAC_FILTER_ACCEPT_GRP | IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
-        IWX_MAC_FILTER_IN_BEACON | IWX_MAC_FILTER_IN_PROBE_REQUEST |
-        (sameChannel ? 0 : IWX_MAC_FILTER_IN_PROMISC));
+    cmd.filter_flags = htole32(sameChannel ? IWX_MAC_FILTER_ACCEPT_GRP :
+        (IWX_MAC_FILTER_IN_PROMISC | IWX_MAC_FILTER_IN_CONTROL_AND_MGMT |
+         IWX_MAC_FILTER_ACCEPT_GRP));
     return iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
 }
 

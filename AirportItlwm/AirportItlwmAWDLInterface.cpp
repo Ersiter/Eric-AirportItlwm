@@ -2874,8 +2874,9 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         return end;
     }
 
+    const bool bypassDoze = shortFrame || marginOverrideUs == kShortDataMarginUs;
     const ItlAWDL::SendGateResult gate = ItlAWDL::evaluateSendGate(
-        toScheduleView(*peer), chan, now, end, marginUs, shortFrame);
+        toScheduleView(*peer), chan, now, end, marginUs, bypassDoze);
     if (reasonOut)
         *reasonOut = gate.reason;
     return gate.nextOpenUs;
@@ -6969,6 +6970,9 @@ setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *d)
 IOReturn AirportItlwmAWDLInterface::
 setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *d)
 {
+    IOReturn gated = kIOReturnSuccess;
+    if (withAWDLGate(d, &AirportItlwmAWDLInterface::setAWDL_OOB_AUTO_REQUEST, &gated))
+        return gated;
     fCallCount++;
     if (!d)
         return kIOReturnBadArgument;
