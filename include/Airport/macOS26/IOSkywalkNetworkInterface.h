@@ -107,5 +107,4 @@ private: virtual void _abi_0928() __asm__("__ZN25IOSkywalkNetworkInterface17setR
     uint8_t _layout1[0x18];
 };
 static_assert(sizeof(IOSkywalkNetworkInterface) == 0xe0, "WCL ABI size");
-static_assert(__offsetof(IOSkywalkNetworkInterface, mExpansionData) == 0xc0, "WCL ABI offset");
 #endif

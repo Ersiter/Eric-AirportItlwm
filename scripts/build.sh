@@ -10,7 +10,7 @@ commit=$(git rev-parse --short=9 HEAD 2>/dev/null || echo unknown)
 commit_date=$(TZ=UTC git show -s --format=%cd --date=format:%Y%m%d HEAD 2>/dev/null || echo unknown)
 
 if [ $# -eq 0 ]; then
-    set -- -target AirportItlwm-Tahoe -configuration Debug -arch x86_64 build CODE_SIGNING_ALLOWED=NO
+    set -- -parallelizeTargets -target AirportItlwm-Tahoe -configuration Debug -arch x86_64 build CODE_SIGNING_ALLOWED=NO
 fi
 
 exec xcodebuild -project itlwm.xcodeproj "$@" \

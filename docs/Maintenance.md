@@ -65,3 +65,21 @@ The interface keeps the [macOS plan and real-time peer registrations](../include
 Keep shared fixes separate from feature changes. Check whether the same defect exists on main and move the isolated fix first. For source moves, compare target membership and method bodies before changing behavior. Before distributing a build, check the working tree, loaded version and ABI result. A commit label alone cannot identify local edits.
 
 公共修复单独提交。核对主线是否也有该缺陷，优先回迁独立修复。搬迁源码时先核对目标归属与函数体，再单独调整行为。分发前检查工作树、版本和 ABI 结果，现场以实际加载版本为准。仅凭提交标记无法辨别本地未提交的改动。
+
+<a id="compiler-diagnostics"></a>
+## Compiler diagnostics · 编译告警
+
+Compare the same platform, configuration and compiler. Check the affected files in an incremental build. Use a fresh output directory when comparing overall counts. Resolve new diagnostics before committing. If a generated file or a required ABI check still warns, record the file, reason and verification result.
+
+在相同平台、配置和编译器下比较。小改动检查受影响文件，比较总数时使用新的构建目录。提交前处理新增告警。生成文件或必要的 ABI 断言仍有告警时，记录位置、原因和验证结果。
+
+| Review · 审查项 | Rule · 处理规则 |
+|---|---|
+| Width · 位宽 | Trace the input range to the register or protocol field. Convert only at a proven boundary. 核实输入范围和目标字段位宽，禁止批量强制转换。 |
+| Ownership · 资源归属 | Check error handling and cleanup before removing a variable. 先查返回值、释放路径与条件编译，禁止批量加 `[[maybe_unused]]` 或用 `(void)` 丢弃错误。 |
+| ABI | Preserve wire layouts, virtual slots and offset checks. 保留硬件结构体布局、虚表和偏移检查，不通过修改 SDK 或全局关闭告警来清零。 |
+| Verification · 验证 | Prefer the existing build, diff and relevant real samples. 优先复用编译、差异和现场样本。简单修复不写大段测试，必要的临时检查在仓库外完成后清理，不提交脚本或样本。 |
+
+The WCL controller checks the expansion pointers at `0xc0` and `0x118` on Tahoe and Golden Gate. Clang warns about `offsetof` on polymorphic classes. A size check alone would miss a field moving within the object. Xcode generates the KEXT entry point declarations in `AirportItlwm_info.c`.
+
+Tahoe 和 Golden Gate 在 WCL 控制器中检查两个扩展指针的位置。Clang 对多态类的 `offsetof` 报警。只检查总大小会漏掉对象内部的字段移动。另有 Xcode 自动生成的 `AirportItlwm_info.c` 入口声明告警。

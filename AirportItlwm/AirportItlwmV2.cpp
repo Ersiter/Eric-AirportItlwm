@@ -22,6 +22,12 @@
 #include "AirportItlwmSkywalkInterface.hpp"
 #include "IOPCIEDeviceWrapper.hpp"
 
+#if defined(AIRPORT_WCL) && __IO80211_TARGET != __MAC_15_2
+// Check the actual Apple classes once, where registration uses both expansion pointers.
+static_assert(__offsetof(IOSkywalkNetworkInterface, mExpansionData) == 0xc0, "WCL ABI offset");
+static_assert(__offsetof(IOSkywalkEthernetInterface, mExpansionData2) == 0x118, "WCL ABI offset");
+#endif
+
 #define super IO80211Controller
 OSDefineMetaClassAndStructors(AirportItlwm, IO80211Controller);
 OSDefineMetaClassAndStructors(CTimeout, OSObject)

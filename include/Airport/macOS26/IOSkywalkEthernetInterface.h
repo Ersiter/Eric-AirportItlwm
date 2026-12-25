@@ -66,5 +66,4 @@ public:
     ExpansionData *mExpansionData2;
 };
 static_assert(sizeof(IOSkywalkEthernetInterface) == 0x120, "WCL ABI size");
-static_assert(__offsetof(IOSkywalkEthernetInterface, mExpansionData2) == 0x118, "WCL ABI offset");
 #endif
