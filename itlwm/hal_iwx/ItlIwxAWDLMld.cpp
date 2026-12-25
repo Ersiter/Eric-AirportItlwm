@@ -751,6 +751,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         sc->sc_p2p_promisc != wantPromisc ||
         sc->sc_p2p_ext_disc != wantExtDisc ||
         sc->sc_p2p_handle_addr != (wantExtDisc ? 1 : 0)) {
+        const auto addrGen = sc->sc_ic.ic_awdl_addr_gen;
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
             IWX_FW_CTXT_ACTION_ADD, wantPromisc, wantExtDisc);
         if (generation != sc->sc_generation)
@@ -758,7 +759,7 @@ iwx_awdl_discovery_setup(struct iwx_softc *sc)
         if (err)
             return err;
         sc->sc_p2p_mac = 1;
-        sc->sc_p2p_addr_gen = sc->sc_ic.ic_awdl_addr_gen;
+        sc->sc_p2p_addr_gen = addrGen;
         sc->sc_p2p_promisc = wantPromisc;
         sc->sc_p2p_ext_disc = wantExtDisc;
         sc->sc_p2p_handle_addr = wantExtDisc ? 1 : 0;
@@ -859,6 +860,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     const bool offHome = go && chan != iwx_awdl_go_home_channel(sc);
     const bool dedicatedGroup = go;
     const int mgmtSta = dedicatedGroup ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
+    uint32_t addrGen;
     const int mgmtTid = dedicatedGroup ? IWX_MGMT_TID : IWX_MAX_TID_COUNT;
     int generation = sc->sc_generation;
     /*
@@ -913,6 +915,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.id_and_color = htole32(IWX_LISTENER_MAC_ID);
         cmd.action = htole32(IWX_FW_CTXT_ACTION_ADD);
         cmd.mac_type = htole32(go ? IWX_FW_MAC_TYPE_GO : IWX_FW_MAC_TYPE_LISTENER);
+        addrGen = ic->ic_awdl_addr_gen;
         if (ic->ic_awdl_addr_gen)
             IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_awdl_addr);
         else {
@@ -1284,7 +1287,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     ic->ic_awdl_listener_dwell_limit_tu = sc->sc_awdl_discovery_stage == 2 &&
         sc->sc_listener_phy_owned && sc->sc_awdl_discovery_phy == sc->sc_listener_phy.id ?
         kIWXAWDLDiscoveryMaxTU : 0;
-    sc->sc_listener_addr_gen = ic->ic_awdl_addr_gen;
+    sc->sc_listener_addr_gen = addrGen;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
     ic->ic_awdl_tx_qos = 1;

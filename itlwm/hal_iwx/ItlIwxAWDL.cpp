@@ -3294,6 +3294,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
             if (!sc->sc_p2p_mac || !sc->sc_p2p_promisc || sc->sc_p2p_ext_disc ||
                 !sc->sc_p2p_handle_addr ||
                 (sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen && ic->ic_awdl_addr_gen)) {
+                const auto addrGen = ic->ic_awdl_addr_gen;
                 err = iwx_mld_p2p_mac_cmd(sc,
                     sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY : IWX_FW_CTXT_ACTION_ADD,
                     true, false, true);
@@ -3305,7 +3306,7 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
                 sc->sc_p2p_promisc = 1;
                 sc->sc_p2p_ext_disc = 0;
                 sc->sc_p2p_handle_addr = 1;
-                sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
+                sc->sc_p2p_addr_gen = addrGen;
             }
             return iwx_mld_aux_sta_add(sc, true);
         }
@@ -3350,17 +3351,21 @@ iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
          */
         if (wantPromisc)
             cmd.filter_flags |= htole32(IWX_MAC_FILTER_IN_PROMISC);
+        const auto addrGen = ic->ic_awdl_addr_gen;
+        const int generation = sc->sc_generation;
         err = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (err)
             goto fail;
-        if (sc->sc_p2p_mac && sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen) {
+        if (sc->sc_p2p_mac && sc->sc_p2p_addr_gen != addrGen) {
             sc->sc_p2p_addr_changes++;
             ic->ic_awdl_p2p_addr_changes = sc->sc_p2p_addr_changes;
         }
         if (sc->sc_p2p_mac && sc->sc_p2p_promisc != wantPromisc)
             ic->ic_awdl_promisc_changes++;
         sc->sc_p2p_mac = 1;
-        sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
+        sc->sc_p2p_addr_gen = addrGen;
         sc->sc_p2p_promisc = wantPromisc;
     }
     stage = 5;
@@ -4241,20 +4246,21 @@ iwx_mld_p2p_setup(struct iwx_softc *sc)
         sc->sc_p2p_promisc != wantPromisc || sc->sc_p2p_ext_disc ||
         sc->sc_p2p_handle_addr) {
         stage = sc->sc_p2p_mac ? 9 : 4;
+        const auto addrGen = ic->ic_awdl_addr_gen;
         err = iwx_mld_p2p_mac_cmd(sc, sc->sc_p2p_mac ? IWX_FW_CTXT_ACTION_MODIFY :
             IWX_FW_CTXT_ACTION_ADD, wantPromisc, false);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
             goto fail;
-        if (sc->sc_p2p_mac && sc->sc_p2p_addr_gen != ic->ic_awdl_addr_gen) {
+        if (sc->sc_p2p_mac && sc->sc_p2p_addr_gen != addrGen) {
             sc->sc_p2p_addr_changes++;
             ic->ic_awdl_p2p_addr_changes = sc->sc_p2p_addr_changes;
         }
         if (sc->sc_p2p_mac && sc->sc_p2p_promisc != wantPromisc)
             ic->ic_awdl_promisc_changes++;
         sc->sc_p2p_mac = 1;
-        sc->sc_p2p_addr_gen = ic->ic_awdl_addr_gen;
+        sc->sc_p2p_addr_gen = addrGen;
         sc->sc_p2p_promisc = wantPromisc;
         sc->sc_p2p_ext_disc = 0;
         sc->sc_p2p_handle_addr = 0;

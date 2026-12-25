@@ -3184,6 +3184,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
     if (generation != sc->sc_generation)
         return ENXIO;
     sc->sc_awdl_generation = generation;
+    int addrGen;
     stage = 1;
     err = iwm_awdl_phy_context_set(sc, &ic->ic_channels[chan]);
     if (err)
@@ -3195,6 +3196,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
     }
 
     stage = 2;
+    addrGen = ic->ic_awdl_addr_gen;
     err = iwm_awdl_mac_context_cmd(sc, IWM_FW_CTXT_ACTION_ADD);
     if (err)
         goto fail;
@@ -3269,7 +3271,7 @@ iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
         }
     }
     sc->sc_awdl_listener_chan = chan;
-    sc->sc_awdl_addr_gen = ic->ic_awdl_addr_gen;
+    sc->sc_awdl_addr_gen = addrGen;
     sc->sc_awdl_listener_up = 1;
     ic->ic_awdl_listener_chan = chan;
     ic->ic_awdl_listener_width = IEEE80211_CHAN_WIDTH_20;
@@ -3411,10 +3413,14 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
                 memset(sc->sc_awdl_node->in_ni.ni_macaddr, 0xff,
                     sizeof(sc->sc_awdl_node->in_ni.ni_macaddr));
         }
+        const auto addrGen = ic->ic_awdl_addr_gen;
+        const int generation = sc->sc_generation;
         int err = that->iwm_awdl_mac_context_cmd(sc, IWM_FW_CTXT_ACTION_MODIFY);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (err)
             return err;
-        sc->sc_awdl_addr_gen = ic->ic_awdl_addr_gen;
+        sc->sc_awdl_addr_gen = addrGen;
     }
     if (!iwm_awdl_radio_ready(sc))
         return EBUSY;
