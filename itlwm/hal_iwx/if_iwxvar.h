@@ -272,19 +272,6 @@ struct iwx_fw_info {
 	int fw_status;
 
 	struct iwx_fw_sects fw_sects[IWX_UCODE_TYPE_MAX];
-
-	/* FW debug data parsed for driver usage */
-	int dbg_dest_tlv_init;
-	uint8_t *dbg_dest_ver;
-	uint8_t n_dest_reg;
-	struct iwx_fw_dbg_dest_tlv_v1 *dbg_dest_tlv_v1;
-
-	struct iwx_fw_dbg_conf_tlv *dbg_conf_tlv[IWX_FW_DBG_CONF_MAX];
-	size_t dbg_conf_tlv_len[IWX_FW_DBG_CONF_MAX];
-	struct iwx_fw_dbg_trigger_tlv *dbg_trigger_tlv[IWX_FW_DBG_TRIGGER_MAX];
-	size_t dbg_trigger_tlv_len[IWX_FW_DBG_TRIGGER_MAX];
-	struct iwx_fw_dbg_mem_seg_tlv *dbg_mem_tlv;
-	size_t n_mem_tlv;
 };
 
 struct iwx_nvm_data {
@@ -1104,7 +1091,6 @@ struct iwx_softc {
     IwxBE::Selection sc_be;
     unsigned sc_fw_api;
 	struct iwx_fw_info sc_fw;
-	struct iwx_dma_info fw_mon;
 	int sc_fw_phy_config;
 	struct iwx_tlv_calib_ctrl sc_default_calib[IWX_UCODE_TYPE_MAX];
 

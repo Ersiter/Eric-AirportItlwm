@@ -1351,13 +1351,13 @@ iwx_stop_device(struct iwx_softc *sc)
     iwx_check_rfkill(sc);
 
     sc->sc_aux_roc_fail_streak = 0;
-    iwx_free_gen3_fw_and_mld_state(sc, false);
+    iwx_free_gen3_fw_and_mld_state(sc);
     if (sc->sc_sap.stack || sc->sc_sap.active)
         iwx_sap_reset_soft_state(sc, true);
 }
 
 void ItlIwx::
-iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc, bool free_fw_mon)
+iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc)
 {
     iwx_ctxt_info_free_paging(sc);
     /* free gen3 devices related firmware DMA resource */
@@ -1374,8 +1374,6 @@ iwx_free_gen3_fw_and_mld_state(struct iwx_softc *sc, bool free_fw_mon)
     sc->sc_mld_active_sta_mask = 0;
     sc->sc_mld_emlsr_active = 0;
     sc->sc_mld_txq_tidmask = 0;
-    if (free_fw_mon)
-        iwx_dma_contig_free(&sc->fw_mon);
 }
 
 void ItlIwx::

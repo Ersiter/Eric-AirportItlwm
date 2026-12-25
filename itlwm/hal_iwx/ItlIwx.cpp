@@ -265,7 +265,7 @@ detach(IOPCIDevice *device)
     iwx_dma_contig_free(&com.ctxt_info_dma);
 #ifdef AIRPORT_VTD
     iwx_ctxt_info_free_fw_img(sc);
-    iwx_free_gen3_fw_and_mld_state(sc, true);
+    iwx_free_gen3_fw_and_mld_state(sc);
     iwx_fw_info_free(&sc->sc_fw);
     sc->sc_nvm_ready = false;
 #endif

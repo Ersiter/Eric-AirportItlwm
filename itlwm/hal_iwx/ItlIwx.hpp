@@ -296,9 +296,6 @@ public:
     int    iwx_mld_send_link_cfg(struct iwx_softc *, const struct iwx_mld_link_config_cmd *);
     uint32_t    iwx_lmac_id(struct iwx_softc *, ieee80211_channel *);
     int    iwx_store_cscheme(struct iwx_softc *, uint8_t *, size_t);
-    int    iwx_alloc_fw_monitor_block(struct iwx_softc *, uint8_t, uint8_t);
-    int    iwx_alloc_fw_monitor(struct iwx_softc *, uint8_t);
-    int    iwx_apply_debug_destination(struct iwx_softc *);
     int    iwx_ctxt_info_init(struct iwx_softc *, const struct iwx_fw_sects *);
     int    iwx_ctxt_info_gen3_init(struct iwx_softc *, const struct iwx_fw_sects *);
     void iwx_ctxt_info_free_fw_img(struct iwx_softc *sc);
@@ -372,7 +369,7 @@ public:
     void    iwx_conf_msix_hw(struct iwx_softc *, int);
     int    iwx_start_hw(struct iwx_softc *);
     void    iwx_stop_device(struct iwx_softc *);
-    void    iwx_free_gen3_fw_and_mld_state(struct iwx_softc *, bool);
+    void    iwx_free_gen3_fw_and_mld_state(struct iwx_softc *);
     void    iwx_nic_config(struct iwx_softc *);
     int    iwx_nic_rx_init(struct iwx_softc *);
     int    iwx_nic_init(struct iwx_softc *);

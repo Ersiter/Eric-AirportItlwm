@@ -1,7 +1,6 @@
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
-#include "if_iwxapi86.h"
 #include <FwData.h>
 #include <crypto/sha1.h>
 
@@ -211,144 +210,6 @@ iwx_fw_version_str(char *buf, size_t bufsize,
         snprintf(buf, bufsize, "%u.%u.%u", major, minor, api);
 }
 
-int ItlIwx::
-iwx_alloc_fw_monitor_block(struct iwx_softc *sc, uint8_t max_power,
-                           uint8_t min_power)
-{
-    struct iwx_dma_info *fw_mon = &sc->fw_mon;
-    uint32_t size = 0;
-    uint8_t power;
-    int err = 0;
-
-    if (fw_mon->size)
-        return 0;
-
-    for (power = max_power; power >= min_power; power--) {
-        size = (1 << power);
-
-        err = iwx_dma_contig_alloc(sc->sc_dmat, fw_mon, size, 0);
-        if (err)
-            continue;
-
-        DPRINTF(("%s: allocated 0x%08x bytes for firmware monitor.\n",
-                 DEVNAME(sc), size));
-        break;
-    }
-
-    if (err) {
-        fw_mon->size = 0;
-        return err;
-    }
-
-    if (power != max_power)
-        DPRINTF(("%s: Sorry - debug buffer is only %luK while you requested %luK\n",
-                 DEVNAME(sc), (unsigned long)(1 << (power - 10)),
-                 (unsigned long)(1 << (max_power - 10))));
-
-    return 0;
-}
-
-int ItlIwx::
-iwx_alloc_fw_monitor(struct iwx_softc *sc, uint8_t max_power)
-{
-    if (!max_power) {
-        /* default max_power is maximum */
-        max_power = 26;
-    } else {
-        max_power += 11;
-    }
-
-    if (max_power > 26) {
-        DPRINTF(("%s: External buffer size for monitor is too big %d, "
-                 "check the FW TLV\n", DEVNAME(sc), max_power));
-        return 0;
-    }
-
-    if (sc->fw_mon.size)
-        return 0;
-
-    return iwx_alloc_fw_monitor_block(sc, max_power, 11);
-}
-
-int ItlIwx::
-iwx_apply_debug_destination(struct iwx_softc *sc)
-{
-    struct iwx_fw_dbg_dest_tlv_v1 *dest_v1;
-    int i, err;
-    uint8_t mon_mode, size_power, base_shift, end_shift;
-    uint32_t base_reg, end_reg;
-
-    dest_v1 = sc->sc_fw.dbg_dest_tlv_v1;
-    mon_mode = dest_v1->monitor_mode;
-    size_power = dest_v1->size_power;
-    base_reg = le32toh(dest_v1->base_reg);
-    end_reg = le32toh(dest_v1->end_reg);
-    base_shift = dest_v1->base_shift;
-    end_shift = dest_v1->end_shift;
-
-    DPRINTF(("%s: applying debug destination %d\n", DEVNAME(sc), mon_mode));
-
-    if (mon_mode == EXTERNAL_MODE) {
-        err = iwx_alloc_fw_monitor(sc, size_power);
-        if (err)
-            return err;
-    }
-
-    if (!iwx_nic_lock(sc))
-        return EBUSY;
-
-    for (i = 0; i < sc->sc_fw.n_dest_reg; i++) {
-        uint32_t addr, val;
-        uint8_t op;
-
-        addr = le32toh(dest_v1->reg_ops[i].addr);
-        val = le32toh(dest_v1->reg_ops[i].val);
-        op = dest_v1->reg_ops[i].op;
-
-        DPRINTF(("%s: op=%u addr=%u val=%u\n", __func__, op, addr, val));
-        switch (op) {
-            case CSR_ASSIGN:
-                IWX_WRITE(sc, addr, val);
-                break;
-            case CSR_SETBIT:
-                IWX_SETBITS(sc, addr, (1 << val));
-                break;
-            case CSR_CLEARBIT:
-                IWX_CLRBITS(sc, addr, (1 << val));
-                break;
-            case PRPH_ASSIGN:
-                iwx_write_prph(sc, addr, val);
-                break;
-            case PRPH_SETBIT:
-                iwx_set_bits_prph(sc, addr, (1 << val));
-                break;
-            case PRPH_CLEARBIT:
-                iwx_clear_bits_prph(sc, addr, (1 << val));
-                break;
-            case PRPH_BLOCKBIT:
-                if (iwx_read_prph(sc, addr) & (1 << val))
-                    goto monitor;
-                break;
-            default:
-                DPRINTF(("%s: FW debug - unknown OP %d\n",
-                         DEVNAME(sc), op));
-                break;
-        }
-    }
-
-monitor:
-    if (mon_mode == EXTERNAL_MODE && sc->fw_mon.size) {
-        iwx_write_prph(sc, le32toh(base_reg),
-                       sc->fw_mon.paddr >> base_shift);
-        iwx_write_prph(sc, end_reg,
-                       (sc->fw_mon.paddr + sc->fw_mon.size - 256)
-                       >> end_shift);
-    }
-
-    iwx_nic_unlock(sc);
-    return 0;
-}
-
 void ItlIwx::
 iwx_set_ltr(struct iwx_softc *sc)
 {
@@ -425,18 +286,6 @@ iwx_ctxt_info_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
         iwx_ctxt_info_free_fw_img(sc);
         return err;
     }
-
-    //zxystd: I don't know if it is necessary, but it is also works without the debug info, comment it to avoid DMA memory leak
-#if 0
-    /* Configure debug, if exists */
-    if (sc->sc_fw.dbg_dest_tlv_v1) {
-        err = iwx_apply_debug_destination(sc);
-        if (err) {
-            iwx_ctxt_info_free_fw_img(sc);
-            return err;
-        }
-    }
-#endif
 
     iwx_enable_fwload_interrupt(sc);
 
@@ -900,6 +749,8 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     struct iwx_fw_info *fw = &sc->sc_fw;
     struct iwx_tlv_ucode_header *uhdr;
     bool haveEmbeddedPnvm = false;
+    bool haveDebugDest = false;
+    bool debugConfigSeen[IWX_FW_DBG_CONF_MAX] = {};
     struct iwx_ucode_tlv tlv;
     uint32_t tlv_type = 0;
     uint8_t *data;
@@ -1150,38 +1001,27 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 break;
 
             case IWX_UCODE_TLV_FW_DBG_DEST: {
-                struct iwx_fw_dbg_dest_tlv_v1 *dest_v1 = NULL;
-
-                fw->dbg_dest_ver = (uint8_t *)tlv_data;
-                if (*fw->dbg_dest_ver != 0) {
+                const auto *dest = static_cast<const iwx_fw_dbg_dest_tlv_v1 *>(tlv_data);
+                constexpr size_t header = offsetof(iwx_fw_dbg_dest_tlv_v1, reg_ops);
+                if (tlv_len < header || dest->version != 0) {
                     err = EINVAL;
                     goto parse_out;
                 }
-
-                if (fw->dbg_dest_tlv_init)
+                if (haveDebugDest)
                     break;
-                fw->dbg_dest_tlv_init = true;
-
-                dest_v1 = (struct iwx_fw_dbg_dest_tlv_v1 *)tlv_data;
-                fw->dbg_dest_tlv_v1 = dest_v1;
-                fw->n_dest_reg = tlv_len -
-                offsetof(struct iwx_fw_dbg_dest_tlv_v1, reg_ops);
-                fw->n_dest_reg /= sizeof(dest_v1->reg_ops[0]);
-                DPRINTF(("%s: found debug dest; n_dest_reg=%d\n", __func__, fw->n_dest_reg));
+                haveDebugDest = true;
+                const size_t count = (tlv_len - header) / sizeof(dest->reg_ops[0]);
+                DPRINTFN(1, ("%s: found debug dest; n_dest_reg=%zu\n", __func__, count));
                 break;
             }
 
             case IWX_UCODE_TLV_FW_DBG_CONF: {
-                struct iwx_fw_dbg_conf_tlv *conf = (struct iwx_fw_dbg_conf_tlv *)tlv_data;
-
-                if (!fw->dbg_dest_tlv_init ||
-                    conf->id >= nitems(fw->dbg_conf_tlv) ||
-                    fw->dbg_conf_tlv[conf->id] != NULL)
+                const auto *conf = static_cast<const iwx_fw_dbg_conf_tlv *>(tlv_data);
+                if (!haveDebugDest || !tlv_len || conf->id >= nitems(debugConfigSeen) ||
+                    debugConfigSeen[conf->id])
                     break;
-
-                DPRINTF(("Found debug configuration: %d\n", conf->id));
-                fw->dbg_conf_tlv[conf->id] = conf;
-                fw->dbg_conf_tlv_len[conf->id] = tlv_len;
+                DPRINTFN(1, ("Found debug configuration: %d\n", conf->id));
+                debugConfigSeen[conf->id] = true;
                 break;
             }
 
