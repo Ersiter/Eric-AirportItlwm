@@ -14,6 +14,9 @@ allow_inherited_drift = False
 if '--allow-inherited-drift' in args:
     allow_inherited_drift = True
     args.remove('--allow-inherited-drift')
+tahoe_25d = '--tahoe-25d2140' in args
+if tahoe_25d:
+    args.remove('--tahoe-25d2140')
 ours_dir, apple_dir, sky_dir = args[:3]
 pairs = [a.split('=') for a in args[3:]]
 
@@ -24,6 +27,9 @@ def load(p):
         out = out[1:]
     while out and out[-1] == '-':
         out = out[:-1]
+    if not out:
+        print(f"Empty vtable: {p}", file=sys.stderr)
+        sys.exit(2)
     return out
 
 
@@ -71,7 +77,24 @@ def apple_table(cls):
     for d in (apple_dir, sky_dir):
         p = os.path.join(d, cls + '.vtable.txt')
         if os.path.exists(p):
-            return load(p)
+            slots = load(p)
+            # fb3e756's 25D2140 layout, cross-checked against its booted kext.
+            # Transform the independent 25E246 baseline, never the candidate.
+            if tahoe_25d and cls == 'IO80211Controller':
+                i = slots.index('__ZN17IO80211Controller22enableVirtualInterfaceEP23IO80211VirtualInterface')
+                slots[i:i] = [
+                    '__ZN17IO80211Controller21getDEVICE_ORIENTATIONEP23IO80211SkywalkInterfaceP29apple80211_device_orientation',
+                    '__ZN17IO80211Controller21setDEVICE_ORIENTATIONEP23IO80211SkywalkInterfaceP29apple80211_device_orientation',
+                    '__ZN17IO80211Controller18getACCESSORY_STATEEP23IO80211SkywalkInterfaceP32apple80211_device_accessory_info',
+                    '__ZN17IO80211Controller18setACCESSORY_STATEEP23IO80211SkywalkInterfaceP32apple80211_device_accessory_info',
+                    '__ZN17IO80211Controller21getPOWERTABLE_VERSIONEP23IO80211SkywalkInterfaceP34apple80211_powertable_version_data',
+                ]
+            if tahoe_25d and cls in ('IO80211AWDLProtocol', 'IO80211SapProtocol', 'IO80211VirtualInterface'):
+                i = slots.index('__ZN23IO80211VirtualInterface14p2pMulticastTxEjb')
+                if slots[i + 1] != '__ZN23IO80211VirtualInterface22signalMulticastPacketsEjj':
+                    raise SystemExit('unexpected 25E246 multicast layout')
+                del slots[i:i + 2]
+            return slots
     raise SystemExit('no Apple table for ' + cls)
 
 

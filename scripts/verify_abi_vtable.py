@@ -44,18 +44,17 @@ PARENT_REGEX = "^(IO80211Controller|IO80211InfraProtocol|IO80211AWDLProtocol|IO8
 
 def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
     if not os.path.isfile(kext_bin):
-        print(f"[abi-vtable] error: kext binary not found: {kext_bin}", file=sys.stderr)
-        return 1
+        print(f"[abi-vtable] INCOMPLETE: kext binary not found: {kext_bin}", file=sys.stderr)
+        return 2
 
-    if target == "AirportItlwm-Sequoia" and not baseline_override:
-        flags = os.environ.get("OTHER_CPLUSPLUSFLAGS", "").split()
-        if any(flag.split("=")[0] == "-DITL_SEQUOIA_24D_ABI" for flag in flags):
-            print("[abi-vtable] 15.2–15.3 uses the earlier 24D ABI, skipping 24H326")
-            return 0
+    flags = {f.split("=")[0] for f in os.environ.get("OTHER_CPLUSPLUSFLAGS", "").split()}
+    if target == "AirportItlwm-Sequoia" and not baseline_override and "-DITL_SEQUOIA_24D_ABI" in flags:
+        print("[abi-vtable] SKIP: no 24D baseline for 15.2–15.3")
+        return 0
 
     baseline_name = baseline_override or TARGET_BASELINE.get(target, "")
     if not baseline_name:
-        print(f"[abi-vtable] skipping target '{target}' (no KDK baseline mapped)")
+        print(f"[abi-vtable] SKIP: no baseline mapped for {target}")
         return 0
 
     baseline_dir = (
@@ -64,11 +63,8 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
         else os.path.join(BASELINES_DIR, baseline_name)
     )
     if not os.path.isdir(baseline_dir):
-        if target == "AirportItlwm-Sequoia":
-            print("[abi-vtable] missing Sequoia baseline", file=sys.stderr)
-            return 1
-        print(f"[abi-vtable] skipping target '{target}' (baseline dir missing: {baseline_dir})")
-        return 0
+        print(f"[abi-vtable] INCOMPLETE: missing baseline {baseline_dir}", file=sys.stderr)
+        return 2
 
     tmp = tempfile.mkdtemp(prefix="airportitlwm-vt-")
     try:
@@ -79,8 +75,8 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
         )
         if dump.returncode != 0:
             sys.stderr.write(dump.stderr)
-            print(f"[abi-vtable] kextvtab failed for {kext_bin}", file=sys.stderr)
-            return dump.returncode
+            print(f"[abi-vtable] INCOMPLETE: kextvtab failed for {kext_bin}", file=sys.stderr)
+            return 2
 
         active_pairs = []
         for ours, apple in CLASS_PAIRS:
@@ -89,22 +85,29 @@ def run_verify(target: str, kext_bin: str, baseline_override: str = "") -> int:
             if os.path.isfile(ours_vt) and os.path.isfile(apple_vt):
                 active_pairs.append(f"{ours}={apple}")
 
-        if target == "AirportItlwm-Sequoia" and not baseline_override:
+        if not baseline_override:
             required = {"IO80211Controller", "IO80211InfraProtocol", "IO80211AWDLProtocol"}
+            if target in ("AirportItlwm-Tahoe", "AirportItlwm-GoldenGate"):
+                required.add("IO80211SapProtocol")
             missing = required - {pair.split("=")[1] for pair in active_pairs}
             if missing:
-                print(f"[abi-vtable] missing comparisons: {sorted(missing)}", file=sys.stderr)
-                return 1
+                print(f"[abi-vtable] INCOMPLETE: missing comparisons: {sorted(missing)}", file=sys.stderr)
+                return 2
         if not active_pairs:
-            print(f"[abi-vtable] warning: no matching AirportItlwm* vtables found in {kext_bin}")
-            return 0
+            print("[abi-vtable] INCOMPLETE: no matching vtables", file=sys.stderr)
+            return 2
 
-        print(f"[abi-vtable] verifying {target} against KDK baseline {os.path.basename(baseline_dir)} ({len(active_pairs)} classes)")
         vt_cmd = [sys.executable, VTCHECK]
+        layout = os.path.basename(baseline_dir)
+        if target == "AirportItlwm-Tahoe" and not baseline_override and "-DITL_TAHOE_25D2140" in flags:
+            layout += " with 25D2140 slot adjustments"
+            vt_cmd.append("--tahoe-25d2140")
         if target == "AirportItlwm-Sonoma14.4":
             vt_cmd.append("--allow-inherited-drift")
         vt_cmd.extend([tmp, baseline_dir, baseline_dir, *active_pairs])
         chk = subprocess.run(vt_cmd, text=True)
+        status = {0: "PASS", 2: "INCOMPLETE"}.get(chk.returncode, "FAIL")
+        print(f"[abi-vtable] {status}: {target} against {layout} ({len(active_pairs)} classes)")
         return chk.returncode
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
