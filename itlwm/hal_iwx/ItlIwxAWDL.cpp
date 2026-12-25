@@ -2798,10 +2798,6 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
             if (legacy->legacy_tx_ba == LegacyTxBa::Active) {
                 if (sc->sc_awdl_peer_busy || peerQid < 0)
                     return EINPROGRESS;
-                if (sc->txq[peerQid].queued >= legacy->legacy_tx_ba_window) {
-                    sc->txq[peerQid].awdl_tx_backpressure = true;
-                    return ENOBUFS;
-                }
                 qid = peerQid;
             } else if (legacy->legacy_tx_ba == LegacyTxBa::Disable ||
                        (peerQid >= 0 && sc->txq[peerQid].queued)) {
@@ -3007,11 +3003,6 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         }
         if (peerDataQ && ring->queued >= static_cast<int>(MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark)))
             return ENOBUFS;
-    } else if ((frame[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA) {
-        if (const auto *lp = iwx_legacy_peer_find(sc, wh->i_addr1);
-            lp && lp->qid == qid &&
-            ItlAWDL::legacyQueueBackpressure(ring->queued, ring->hi_mark, kAwdlCoexBaTxQueuedMax))
-            return ENOBUFS;
     }
     if (ring->queued >= ring->hi_mark)
         return ENOBUFS;
@@ -3031,6 +3022,9 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     auto *legacy = (!sc->sc_use_mld_api && dataFrame) ? iwx_legacy_peer_find(sc, wh->i_addr1) : nullptr;
     const bool legacyPeerQueue = legacy && legacy->qid >= 0 && qid == legacy->qid &&
         IEEE80211_ADDR_EQ(wh->i_addr1, legacy->legacy_ba_peer);
+    if (legacyPeerQueue && ItlAWDL::legacyQueueBackpressure(ring->queued,
+        legacy->legacy_tx_ba_window, kAwdlCoexBaTxQueuedMax))
+        return ENOBUFS;
     const bool legacyAggregate = legacyPeerQueue &&
         legacy->legacy_tx_ba == LegacyTxBa::Active;
     const bool amsdu = (legacyAggregate || (sc->sc_use_mld_api && qosPeerData)) &&
@@ -3141,7 +3135,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         const uint32_t legacyRate = rate_n_flags | IWX_RATE_MCS_LEGACY_OFDM_MSK |
             (dataFrame && !basicRate ? iwx_rate2idx(48) : 0);
         rate_n_flags = dataFrame && !basicRate ? iwx_awdl_data_rate(sc, rate_n_flags, legacyRate,
-            iwx_num_of_ant(iwx_fw_valid_tx_ant(sc)) >= 2) : legacyRate;
+            (iwx_fw_valid_tx_ant(sc) & IWX_ANT_AB) == IWX_ANT_AB) : legacyRate;
     } else
         rate_n_flags |= dataFrame && !basicRate ? IWX_RATE_24M_PLCP : IWX_RATE_6M_PLCP;
     const uint32_t sentRate = rate_n_flags;

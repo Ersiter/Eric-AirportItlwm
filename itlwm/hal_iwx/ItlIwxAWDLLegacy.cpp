@@ -665,6 +665,8 @@ iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool
     switch (ItlAWDL::legacyDataRateTier(sc->sc_awdl_rate_step, sc->sc_listener_width, twoAntennas)) {
     case ItlAWDL::LegacyDataRateTier::Ofdm24M:
         return legacy;
+    case ItlAWDL::LegacyDataRateTier::Ht20Mcs4:
+        return IWX_RATE_MCS_HT_MSK | antenna | 4;
     case ItlAWDL::LegacyDataRateTier::Ht20Mcs5:
         return IWX_RATE_MCS_HT_MSK | antenna | 5;
     case ItlAWDL::LegacyDataRateTier::Ht20Mcs7:

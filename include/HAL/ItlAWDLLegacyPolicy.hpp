@@ -39,8 +39,23 @@ struct LegacyFilter {
     uint8_t failures;
 };
 
-inline uint8_t legacyMaxRateStep(unsigned width, bool twoAntennas) {
-    return width == 80 && twoAntennas ? 4 : 2;
+inline unsigned legacyMaxRateStep(unsigned width, bool antennasAB) {
+    return width == 80 && antennasAB ? 5 : 3;
+}
+
+// ForbiddenItlwm 3caa21bc and AirportIntel b07e578 use the failure ratio
+// of 64 attributed unicast completions, with separate up/down thresholds.
+inline void legacyRateFeedback(uint8_t &step, uint16_t &ok, uint16_t &failed,
+                               bool success, unsigned width, bool antennasAB) {
+    ++(success ? ok : failed);
+    const unsigned total = ok + failed;
+    if (total < 64)
+        return;
+    if (failed * 5U > total && step)
+        --step;
+    else if (failed * 20U < total && step < legacyMaxRateStep(width, antennasAB))
+        ++step;
+    ok = failed = 0;
 }
 
 // Hard rule: never pause non-MLD peers (IWX_STA_FLG_DISABLE_TX) during
@@ -50,38 +65,21 @@ inline bool legacyPeerPauseAllowed(bool txBaActive, int qid, int queued) {
     return txBaActive && qid >= 0 && queued > 0;
 }
 
-// Hard rule: cap non-MLD peer TX queue depth just like MLD
-// kAwdlCoexBaTxQueuedMax and ForbiddenItlwm awdlPeerTxCap.
-inline bool legacyQueueBackpressure(int queued, int hiMark, int cap = 48) {
-    const int limit = cap < hiMark ? cap : hiMark;
-    return queued >= limit;
+// Small agreements constrain the host queue. At the standard BA window
+// firmware drains the backlog in several aggregates (ForbiddenItlwm awdlPeerTxCap).
+inline bool legacyQueueBackpressure(unsigned queued, unsigned window, unsigned cap) {
+    return queued >= (window && window < 64 ? window : cap);
 }
 
 enum class LegacyDataRateTier : uint8_t {
-    Ofdm24M = 0,
-    Ht20Mcs5 = 1,
-    Ht20Mcs7 = 2,
-    Vht80Mcs4 = 3,
-    Vht80Mcs7 = 4,
+    Ofdm24M, Ht20Mcs4, Ht20Mcs5, Ht20Mcs7, Vht80Mcs4, Vht80Mcs7
 };
 
-// Gradual rate ladder aligned with ForbiddenItlwm:
-// 24M OFDM -> HT20 MCS 5 -> HT20 MCS 7 -> VHT80 2SS MCS 4 -> VHT80 2SS MCS 7.
-inline LegacyDataRateTier legacyDataRateTier(unsigned step, unsigned listenerWidth,
-                                             bool twoAntennas) {
-    if (step == 0 || listenerWidth == 0)
+inline LegacyDataRateTier legacyDataRateTier(unsigned step, unsigned width, bool antennasAB) {
+    if (!width)
         return LegacyDataRateTier::Ofdm24M;
-    if (step == 1)
-        return LegacyDataRateTier::Ht20Mcs5;
-    if (step == 2)
-        return LegacyDataRateTier::Ht20Mcs7;
-    if (step == 3)
-        return (listenerWidth == 80 && twoAntennas)
-                   ? LegacyDataRateTier::Vht80Mcs4
-                   : LegacyDataRateTier::Ht20Mcs7;
-    return (listenerWidth == 80 && twoAntennas)
-               ? LegacyDataRateTier::Vht80Mcs7
-               : LegacyDataRateTier::Ht20Mcs7;
+    const unsigned top = legacyMaxRateStep(width, antennasAB);
+    return static_cast<LegacyDataRateTier>(step < top ? step : top);
 }
 
 // Hard rule: short unicast handshake/control frames bypass the 1.5s Doze gate.

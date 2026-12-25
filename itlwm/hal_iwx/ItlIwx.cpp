@@ -9502,21 +9502,9 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
             if (!sc->sc_use_mld_api && !iwx_awdl_peer_tx_queue(sc, qid) && statusWh &&
                 !IEEE80211_IS_MULTICAST(statusWh->i_addr1) &&
                 (le16toh(tx_resp->frame_ctrl) & 0x0c) == 0x08) {
-                if (st == IWX_TX_STATUS_SUCCESS) {
-                    if (++sc->sc_awdl_rate_ok >= 48) {
-                        if (sc->sc_awdl_rate_step < ItlAWDL::legacyMaxRateStep(sc->sc_listener_width,
-                            iwx_num_of_ant(iwx_fw_valid_tx_ant(sc)) >= 2))
-                            sc->sc_awdl_rate_step++;
-                        sc->sc_awdl_rate_ok = sc->sc_awdl_rate_fail = 0;
-                    }
-                } else {
-                    sc->sc_awdl_rate_ok = 0;
-                    if (++sc->sc_awdl_rate_fail >= 3) {
-                        if (sc->sc_awdl_rate_step)
-                            sc->sc_awdl_rate_step--;
-                        sc->sc_awdl_rate_fail = 0;
-                    }
-                }
+                ItlAWDL::legacyRateFeedback(sc->sc_awdl_rate_step, sc->sc_awdl_rate_ok,
+                    sc->sc_awdl_rate_fail, st == IWX_TX_STATUS_SUCCESS, sc->sc_listener_width,
+                    (iwx_fw_valid_tx_ant(sc) & IWX_ANT_AB) == IWX_ANT_AB);
             }
         }
         if (awdlStatusKnown)
