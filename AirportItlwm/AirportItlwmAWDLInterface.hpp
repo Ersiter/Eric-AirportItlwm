@@ -28,6 +28,7 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <HAL/ItlAWDLServiceMerge.hpp>
 #include <HAL/ItlAWDLCoexGate.hpp>
+#include <HAL/ItlAWDLBulkRx.hpp>
 #include <HAL/AWDLChannelMix.hpp>
 
 class AirportItlwm;
@@ -298,7 +299,7 @@ private:
     void postPeerCacheCompletions();
     void notePeerCacheData(const uint8_t *address, uint64_t now);
     void notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
-                      uint8_t channel = 0, uint32_t rxTsf = 0);
+                      uint8_t channel = 0, uint32_t rxTsf = 0, const uint8_t *packet = nullptr);
     void requestNativePeerCache(uint64_t now);
     void publishCoexGateState();
     uint32_t fEncryptionType;
@@ -349,6 +350,7 @@ private:
         uint8_t lastDataRxChan;
         // Which of the 16 entries is current, learned from this peer's own frames.
         ItlAWDL::PeerCalibration calib;
+        ItlAWDL::BulkRx bulkRx;
     };
     PeerSchedule fPeers[8];
     unsigned fListenPeer;
@@ -388,6 +390,7 @@ private:
     uint64_t fSyncTmplSets;
     uint8_t fMITmpl[1200];          // MI payload TLVs (OOB_AUTO_REQUEST)
     uint16_t fMITmplLen;
+    bool fTrackBulkRx;
     uint64_t fRxMIServiceFrames = 0;
     ItlAWDL::ServiceMerge fServiceMerge{};
     struct PendingUnicastMI {

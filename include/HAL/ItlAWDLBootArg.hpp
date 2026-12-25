@@ -70,7 +70,7 @@ inline bool itlAWDL149AllowedFlag()
     return PE_parse_boot_argn("-itlawdl149ok", &value, sizeof(value));
 }
 
-// Share airtime by default. Only an AirDrop transfer can borrow a single BE link.
+// Share airtime by default. Dedicated mode also covers bulk reception on an advertised ASQUIC socket.
 enum : uint32_t {
     kItlAWDLCoexTimeShare = 0,
     kItlAWDLCoexDedicated = 1,

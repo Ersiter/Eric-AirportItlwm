@@ -644,6 +644,7 @@ struct ieee80211com {
     bool ic_wcl_scan_high_traffic;
     bool ic_awdl_transfer_busy;
     bool ic_awdl_airdrop_active; /* directed AirDrop registration plus same-peer data */
+    uint32_t ic_awdl_bulk_rx_ms; /* last bulk ASQUIC reception from the selected peer */
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];
     bool ic_mld_emlsr_supported;

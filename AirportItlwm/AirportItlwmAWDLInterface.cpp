@@ -719,8 +719,13 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
             const uint8_t *peerAddr = ethernetHeader + IEEE80211_ADDR_LEN;
             const uint8_t rxChan = ic && rxi ?
                 awdlChannelIndex(ic, rxi->rxi_chan, rxi->rxi_band) : 0;
-            notePeerData(peerAddr, rxNowUs, mbuf_pkthdr_len(frame), true, rxChan,
-                IEEE80211_ADDR_EQ(transmitter, peerAddr) ? rxTsf : 0);
+            const size_t length = mbuf_pkthdr_len(frame);
+            const bool direct = IEEE80211_ADDR_EQ(transmitter, peerAddr);
+            uint8_t header[ItlAWDL::BulkRx::Header];
+            const bool bulk = fTrackBulkRx && direct && length >= kAWDLBulkFrameMin &&
+                mbuf_copydata(frame, 0, sizeof(header), header) == 0;
+            notePeerData(peerAddr, rxNowUs, length, true, rxChan,
+                direct ? rxTsf : 0, bulk ? header : nullptr);
             rxTsf = 0;
             if (fNativePeerCache)
                 notePeerCacheData(peerAddr, rxNowUs);
@@ -1580,6 +1585,7 @@ stopAWTimeline(bool stopRadio)
             ic->ic_awdl_tx_pending = 0;
             ic->ic_awdl_transfer_busy = false;
             ic->ic_awdl_airdrop_active = false;
+            ic->ic_awdl_bulk_rx_ms = 0;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             ic->ic_awdl_peer_social_map = 0;
             ic->ic_awdl_peer_needs_6 = false;
@@ -1631,6 +1637,7 @@ teardownAW()
         fController->fHalService->observeTiming(nullptr);
         ieee80211com *ic = fController->fHalService->get80211Controller();
         ic->ic_awdl_airdrop_active = false;
+        ic->ic_awdl_bulk_rx_ms = 0;
         if (ic->ic_awdl_stop)
             ic->ic_awdl_stop(ic);
     }
@@ -2667,6 +2674,7 @@ noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs, size_t leng
             if (!IEEE80211_ADDR_EQ(&peer.mac, address))
                 return;
             const uint64_t now = hostUs();
+            peer.bulkRx = {};
             if (tlvs[4]) {
                 if (!airDropDataActive(peer, now))
                     peer.airDropRoles &= kAirDropLocal | kAirDropRemote;
@@ -2935,6 +2943,7 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
 {
     const auto *peer = preferredPeerSchedule(now);
     ic->ic_awdl_airdrop_active = peer && airDropDataActive(*peer, now);
+    ic->ic_awdl_bulk_rx_ms = peer ? peer->bulkRx.confirmedMs : 0;
     ic->ic_awdl_peer_social_map = peer ? peer->socialMap : 0;
     // AUX can carry discovery but not EAPOL data. Request a data-capable
     // listener only on a channel this peer actually visits.
@@ -3041,6 +3050,7 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
         peer.gateHoldState = {};
         peer.socialMap = 0;
         peer.airDropRoles = 0;
+        peer.bulkRx = {};
     }
     const bool onSix = ic && rxChan && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[rxChan]);
     if (onSix) {
@@ -5027,7 +5037,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 fDataTx += sent;
                 if (!group) {
                     const uint64_t txNowUs = hostUs();
-                    notePeerData(eh, txNowUs, length, false);
+                    size_t txLength;
+                    uint64_t queued;
+                    const uint8_t *packet = fTrackBulkRx ?
+                        fDataPlane->txFrameAt(i, txLength, queued) : nullptr;
+                    notePeerData(eh, txNowUs, length, false, 0, 0, packet);
                     if (fNativePeerCache)
                         notePeerCacheData(eh, txNowUs);
                 }
@@ -5918,6 +5932,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fEncryptionType = APPLE80211_CIPHER_NONE;
     fSyncState = 0;
     fAwdlTrafficMask = 0;
+    fTrackBulkRx = itlAWDLCoexMode() == kItlAWDLCoexDedicated;
     fCallCount = 0;
 #ifdef DEBUG
     fTxProgress = {};
@@ -6486,7 +6501,7 @@ publishCoexGateState()
 
 void AirportItlwmAWDLInterface::
 notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
-             uint8_t channel, uint32_t rxTsf)
+             uint8_t channel, uint32_t rxTsf, const uint8_t *packet)
 {
     if (!fAWRunning || !address || IEEE80211_IS_MULTICAST(address))
         return;
@@ -6497,6 +6512,11 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
     }
     if (!peer.seenUs && !peer.observedUs)
         peer.observedUs = now ? now : 1;
+
+    const uint32_t nowMs = uint32_t(now / 1000);
+    const bool wasBulk = ItlAWDL::BulkRx::active(peer.bulkRx.confirmedMs, nowMs);
+    if (packet && !peer.airDropRoles)
+        peer.bulkRx.note(packet, length, received, nowMs, fMITmpl, fMITmplLen);
 
     // A quiet gap releases the STA, but the next file need not repeat TLV 35.
     // Small background replies alone must not restart an idle transfer.
@@ -6525,7 +6545,8 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
     } else {
         peer.lastDataTxUs = now;
     }
-    if (expired || previous != peer.airDropRoles)
+    if (expired || previous != peer.airDropRoles ||
+        (!wasBulk && ItlAWDL::BulkRx::active(peer.bulkRx.confirmedMs, nowMs)))
         updatePeerChannels(fController->fHalService->get80211Controller(), now);
 }
 

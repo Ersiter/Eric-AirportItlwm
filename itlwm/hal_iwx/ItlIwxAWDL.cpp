@@ -111,6 +111,7 @@
 #endif
 #include "ItlIwx.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/ItlAWDLBulkRx.hpp>
 #include <HAL/AWDLChannels.hpp>
 #include <HAL/ItlAWDLRegdom.hpp>
 #include <HAL/ItlAWDLRx.hpp>
@@ -4391,6 +4392,13 @@ iwx_awdl_cancel_sta_drain(struct iwx_softc *sc)
     that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
 }
 
+static bool
+iwx_awdl_dedicated_transfer(const ieee80211com &ic, uint64_t nowUs)
+{
+    return ic.ic_awdl_airdrop_active ||
+        ItlAWDL::BulkRx::active(ic.ic_awdl_bulk_rx_ms, uint32_t(nowUs / 1000));
+}
+
 void ItlIwx::
 iwx_awdl_sta_coex_task(void *arg)
 {
@@ -4414,7 +4422,7 @@ iwx_awdl_sta_coex_task(void *arg)
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
         sc->sc_mld_active_links != (1U << link) ||
         (want && (sc->ns_nstate != IEEE80211_S_RUN || (sc->sc_flags & IWX_FLAG_TXFLUSH) ||
-                  !ic->ic_awdl_airdrop_active || !iwx_awdl_sta_authorized(*ic) ||
+                  !iwx_awdl_dedicated_transfer(*ic, iwx_uptime_us()) || !iwx_awdl_sta_authorized(*ic) ||
                   !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss ||
                   sc->sc_listener_chan == iwx_awdl_go_home_channel(sc)))) {
         iwx_awdl_cancel_sta_drain(sc);
@@ -4439,6 +4447,7 @@ iwx_awdl_sta_coex_task(void *arg)
     }
     sc->sc_awdl_sta_data_paused = true;
     sc->sc_flags &= ~IWX_FLAG_AWDL_DRAIN;
+    const bool registered = ic->ic_awdl_airdrop_active;
     const int err = that->iwx_mld_set_fw_link_active(sc, link, !want);
     if (generation != sc->sc_generation)
         return;
@@ -4467,6 +4476,8 @@ iwx_awdl_sta_coex_task(void *arg)
     if (sc->sc_pcitag) {
         sc->sc_pcitag->setProperty("AWDLCoexStaDataPaused", sc->sc_awdl_sta_data_paused);
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspended", want);
+        if (want)
+            sc->sc_pcitag->setProperty("AWDLCoexLastSuspendReason", registered ? "registered" : "asquic-rx");
         sc->sc_pcitag->setProperty("AWDLCoexStaLinkSuspendCount",
             sc->sc_awdl_sta_link_suspend_cnt, 32);
         if (sc->sc_awdl_coex_rewidth_cnt)
@@ -4489,11 +4500,11 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
     }
     const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
     sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    // Background AWDL unicast, BA negotiation and LLW need radio time too,
-    // but only a live AirDrop session may stop STA dequeue (including EAPOL).
+    // Require directed registration plus traffic, or a confirmed local
+    // ASQUIC receive burst. Generic unicast and BA setup cannot pause STA.
     const bool dedicated = sc->sc_use_mld_api &&
         sc->sc_awdl_coex_mode == kItlAWDLCoexDedicated &&
-        sc->sc_ic.ic_awdl_airdrop_active &&
+        iwx_awdl_dedicated_transfer(sc->sc_ic, nowUs) &&
         iwx_awdl_sta_authorized(sc->sc_ic) &&
         sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
     bool wantPause = dedicated && awdlActive && sc->sc_listener_ibss &&
