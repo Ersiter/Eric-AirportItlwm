@@ -25,10 +25,10 @@ struct mloAddrArray;
 class IO80211WorkQueue : public IOWorkLoop {
     OSDeclareAbstractStructors(IO80211WorkQueue)
 public:
-    virtual IOThread getThread() const;
-    virtual void enableAllInterrupts() const;
-    virtual void disableAllInterrupts() const;
-    virtual IOReturn runAction(int (*)(OSObject*, void*, void*, void*, void*), OSObject*, void*, void*, void*, void*);
+    virtual IOThread getThread() const override;
+    virtual void enableAllInterrupts() const override;
+    virtual void disableAllInterrupts() const override;
+    virtual IOReturn runAction(int (*)(OSObject*, void*, void*, void*, void*), OSObject*, void*, void*, void*, void*) override;
     virtual int commandSleep(void*, unsigned long long);
     virtual void commandWakeup(void*);
 private: uint8_t _layout[0x50 - sizeof(IOWorkLoop)];

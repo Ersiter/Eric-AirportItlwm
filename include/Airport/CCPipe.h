@@ -52,7 +52,7 @@ public:
     virtual void detach( IOService * provider ) APPLE_KEXT_OVERRIDE;
     virtual IOReturn newUserClient( task_t owningTask, void * securityID,
     UInt32 type, OSDictionary * properties,
-    LIBKERN_RETURNS_RETAINED IOUserClient ** handler ) = 0;
+    LIBKERN_RETURNS_RETAINED IOUserClient ** handler ) override = 0;
     virtual bool clientClose(void) = 0;
     virtual void *getCoreCapturePipeReporter(void);
     virtual bool isClientConnected(void) = 0;

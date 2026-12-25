@@ -146,24 +146,24 @@ class IO80211Controller : public IOEthernetController {
     OSDeclareAbstractStructors(IO80211Controller)
 public:
     IOReturn postMessage(IO80211SkywalkInterface *, unsigned int, void *, unsigned long, bool);
-    virtual void _RESERVEDIONetworkController6() __asm__("__ZN19IONetworkController20allocatePacketNoWaitEj");
-    virtual void _RESERVEDIONetworkController7() __asm__("__ZN19IONetworkController18setHardwareAssistsEjj");
-    virtual void free();
-    virtual bool init(OSDictionary*);
-    virtual IOReturn configureReport(IOReportChannelList*, unsigned int, void*, void*);
-    virtual IOReturn updateReport(IOReportChannelList*, unsigned int, void*, void*);
-    virtual bool start(IOService*);
-    virtual void stop(IOService*);
-    virtual IOWorkLoop* getWorkLoop() const;
-    virtual const char* stringFromReturn(int);
-    virtual int errnoFromReturn(int);
-    virtual UInt32 getFeatures() const;
-    virtual const OSString * newVendorString() const;
-    virtual const OSString * newModelString() const;
-    virtual bool createWorkLoop();
-    virtual IOReturn getHardwareAddress(IOEthernetAddress*);
-    virtual IOReturn setMulticastMode(bool);
-    virtual IOReturn setPromiscuousMode(bool);
+    virtual void _RESERVEDIONetworkController6() __asm__("__ZN19IONetworkController20allocatePacketNoWaitEj") override;
+    virtual void _RESERVEDIONetworkController7() __asm__("__ZN19IONetworkController18setHardwareAssistsEjj") override;
+    virtual void free() override;
+    virtual bool init(OSDictionary*) override;
+    virtual IOReturn configureReport(IOReportChannelList*, unsigned int, void*, void*) override;
+    virtual IOReturn updateReport(IOReportChannelList*, unsigned int, void*, void*) override;
+    virtual bool start(IOService*) override;
+    virtual void stop(IOService*) override;
+    virtual IOWorkLoop* getWorkLoop() const override;
+    virtual const char* stringFromReturn(int) override;
+    virtual int errnoFromReturn(int) override;
+    virtual UInt32 getFeatures() const override;
+    virtual const OSString * newVendorString() const override;
+    virtual const OSString * newModelString() const override;
+    virtual bool createWorkLoop() override;
+    virtual IOReturn getHardwareAddress(IOEthernetAddress*) override;
+    virtual IOReturn setMulticastMode(bool) override;
+    virtual IOReturn setPromiscuousMode(bool) override;
     virtual bool isCommandProhibited(int) = 0;
     virtual bool createWorkQueue();
 private: virtual void _abi_0c60() __asm__("__ZN17IO80211Controller14debugStateInitEv"); public:

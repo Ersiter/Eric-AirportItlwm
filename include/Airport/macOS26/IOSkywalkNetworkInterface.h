@@ -33,14 +33,14 @@ class IOSkywalkNetworkInterface : public IOSkywalkInterface {
 public:
     struct RegistrationInfo { uint8_t bytes[0x130]; };
     struct IOSkywalkTSOOptions;
-    virtual void free();
-    virtual bool init(OSDictionary*);
-    virtual bool willTerminate(IOService*, unsigned int);
-    virtual void stop(IOService*);
-    virtual void joinPMtree(IOService*);
-    virtual IOReturn setAggressiveness(unsigned long, unsigned long);
-    virtual IOReturn enable(unsigned int);
-    virtual IOReturn disable(unsigned int);
+    virtual void free() override;
+    virtual bool init(OSDictionary*) override;
+    virtual bool willTerminate(IOService*, unsigned int) override;
+    virtual void stop(IOService*) override;
+    virtual void joinPMtree(IOService*) override;
+    virtual IOReturn setAggressiveness(unsigned long, unsigned long) override;
+    virtual IOReturn enable(unsigned int) override;
+    virtual IOReturn disable(unsigned int) override;
     virtual IOReturn registerNetworkInterfaceWithLogicalLink(IOSkywalkNetworkInterface::RegistrationInfo const*, IOSkywalkLogicalLink*, IOSkywalkPacketBufferPool*, IOSkywalkPacketBufferPool*, unsigned int);
     virtual IOReturn deregisterLogicalLink();
     virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) = 0;

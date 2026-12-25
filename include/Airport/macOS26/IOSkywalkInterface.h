@@ -20,13 +20,13 @@ struct mloAddrArray;
 class IOSkywalkInterface : public IOService {
     OSDeclareAbstractStructors(IOSkywalkInterface)
 public:
-    virtual void free();
-    virtual bool init(OSDictionary*);
-    virtual bool willTerminate(IOService*, unsigned int);
-    virtual bool didTerminate(IOService*, unsigned int, bool*);
-    virtual bool handleOpen(IOService*, unsigned int, void*);
-    virtual void handleClose(IOService*, unsigned int);
-    virtual bool handleIsOpen(IOService const*) const;
+    virtual void free() override;
+    virtual bool init(OSDictionary*) override;
+    virtual bool willTerminate(IOService*, unsigned int) override;
+    virtual bool didTerminate(IOService*, unsigned int, bool*) override;
+    virtual bool handleOpen(IOService*, unsigned int, void*) override;
+    virtual void handleClose(IOService*, unsigned int) override;
+    virtual bool handleIsOpen(IOService const*) const override;
     virtual IOReturn enable(unsigned int) = 0;
     virtual IOReturn disable(unsigned int) = 0;
     virtual IOReturn clientConnectWithTask(task*, IOService*, unsigned int);

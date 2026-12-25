@@ -23,22 +23,22 @@ class IOSkywalkEthernetInterface : public IOSkywalkNetworkInterface {
     OSDeclareAbstractStructors(IOSkywalkEthernetInterface)
 public:
     struct RegistrationInfo { uint8_t bytes[0x130]; };
-    virtual void free();
-    virtual bool init(OSDictionary*);
-    virtual IOReturn newUserClient(task*, void*, unsigned int, OSDictionary*, IOUserClient**);
-    virtual IOReturn setPowerState(unsigned long, IOService*);
-    virtual IOReturn enable(unsigned int);
-    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**);
-    virtual IOReturn prepareBSDInterface(struct __ifnet*, unsigned int);
-    virtual IOReturn processBSDCommand(struct __ifnet*, unsigned int, void*);
-    virtual void * getPacketTapInfo(unsigned int*, unsigned int*);
-    virtual void enableNetworkWake(unsigned int);
-    virtual UInt getMaxTransferUnit();
-    virtual UInt getMinPacketSize();
-    virtual void * getInterfaceFamily();
-    virtual void * getInterfaceSubFamily();
-    virtual UInt getInitialMedia();
-    virtual const char * getBSDNamePrefix();
+    virtual void free() override;
+    virtual bool init(OSDictionary*) override;
+    virtual IOReturn newUserClient(task*, void*, unsigned int, OSDictionary*, IOUserClient**) override;
+    virtual IOReturn setPowerState(unsigned long, IOService*) override;
+    virtual IOReturn enable(unsigned int) override;
+    virtual SInt32 initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**) override;
+    virtual IOReturn prepareBSDInterface(struct __ifnet*, unsigned int) override;
+    virtual IOReturn processBSDCommand(struct __ifnet*, unsigned int, void*) override;
+    virtual void * getPacketTapInfo(unsigned int*, unsigned int*) override;
+    virtual void enableNetworkWake(unsigned int) override;
+    virtual UInt getMaxTransferUnit() override;
+    virtual UInt getMinPacketSize() override;
+    virtual void * getInterfaceFamily() override;
+    virtual void * getInterfaceSubFamily() override;
+    virtual UInt getInitialMedia() override;
+    virtual const char * getBSDNamePrefix() override;
     virtual IOReturn getHardwareAddress(ether_addr*);
     virtual IOReturn setHardwareAddress(ether_addr*);
     virtual void setLinkLayerAddress(ether_addr*);

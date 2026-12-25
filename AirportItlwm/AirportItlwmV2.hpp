@@ -103,7 +103,7 @@ public:
     virtual bool configureInterface(IONetworkInterface *netif) override;
     virtual UInt32 outputPacket(mbuf_t, void * param) override;
 #ifdef AIRPORT_WCL
-    virtual int bpfOutputPacket(OSObject *, UInt, mbuf_t) AIRPORT_LEGACY_OVERRIDE;
+    virtual int bpfOutputPacket(OSObject *, UInt, mbuf_t) override;
     UInt32 enqueuePacket(mbuf_t);
 #endif
 #ifdef __PRIVATE_SPI__
