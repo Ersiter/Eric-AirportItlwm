@@ -835,7 +835,8 @@ iwx_legacy_peer_step(struct iwx_softc *sc)
     if (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL))
         return;
     if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_refitting(sc) || sc->sc_awdl_peer_busy) {
-        timeout_add_msec(&sc->sc_legacy_timer, 10);
+        if (!timeout_add_msec(&sc->sc_legacy_timer, 10))
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         return;
     }
     const int generation = sc->sc_generation;
@@ -867,7 +868,9 @@ iwx_legacy_peer_step(struct iwx_softc *sc)
         if (p.resume_us && (!next || p.resume_us < next))
             next = p.resume_us;
     }
-    if (next && !timeout_add_msec(&sc->sc_legacy_timer, next > now ? (next - now + 999) / 1000 : 10)) {
+    // The latest deadline is a 250 ms probe. Round up to avoid an early expiry.
+    const int delayMs = next > now ? static_cast<int>((next - now + 999) / 1000) : 10;
+    if (next && !timeout_add_msec(&sc->sc_legacy_timer, delayMs)) {
         iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         return;
     }
