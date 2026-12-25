@@ -2523,8 +2523,9 @@ startListen(unsigned chan, uint32_t dwellTU, unsigned home, bool aligned)
 // A listen goes out this long before the slot: the firmware took about 4.4 ms
 // from the command to its START notification.
 static const int64_t kListenLeadUs = 6000;
-// Aligned with ForbiddenItlwm kFollowLeadUS (7 ms; measured BE200 ROC/SP start delay ~4.7 ms).
+// BE200 ROC/SP starts after ~4.7 ms. ForbiddenItlwm sets the AX plan lead to 12 ms at runtime.
 static const int64_t kProtectedListenLeadUs = 7000;
+static const int64_t kLegacySessionLeadUs = 12000;
 // Hunt: each social channel for this long, dwell and pause between listens. The pause keeps
 // the station link alive (a beacon every 100 TU still gets through). The first kHuntWindowUs of
 // each AWDL session (counted from its first listen) hunt at full pace, then at kHuntLateGapUs.
@@ -3426,14 +3427,15 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
     const uint8_t rxChannel = ic->ic_awdl_listener_rx_chan;
     const uint8_t passive = ic->ic_awdl_passive_chan;
     const auto usesRoc = [&](uint8_t channel) {
-        return !listener || channel == rxChannel || channel == passive;
+        return !listener || (channel == rxChannel && !ic->ic_awdl_legacy_protection) || channel == passive;
     };
     const uint32_t standingLimit = listener ? ic->ic_awdl_listener_dwell_limit_tu : 0;
     const bool protectOwnSlots = associated && ic->ic_awdl_listen_home && !homeOnly &&
         (!listener || standingLimit || rxChannel);
     const uint32_t homeTU = protectOwnSlots ? ic->ic_bss->ni_intval : 0;
     const bool protectedListen = standingLimit || mldRoc || rxChannel;
-    const int64_t lead = protectedListen ? kProtectedListenLeadUs : kListenLeadUs;
+    const int64_t lead = protectedListen ?
+        (ic->ic_awdl_legacy_protection ? kLegacySessionLeadUs : kProtectedListenLeadUs) : kListenLeadUs;
     if (homeOnly && home != ic->ic_awdl_home_chan)
         return false;
     uint64_t now = hostUs();
@@ -3769,7 +3771,11 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                     return;
                 }
             }
-            const bool rocChannel = !ic->ic_awdl_listener_chan || chan == ic->ic_awdl_listener_rx_chan || passive;
+            const auto usesRoc = [&]() {
+                return !ic->ic_awdl_listener_chan || passive ||
+                    (chan == ic->ic_awdl_listener_rx_chan && !ic->ic_awdl_legacy_protection);
+            };
+            const bool rocChannel = usesRoc();
             const bool offChannel = associated && ic->ic_awdl_listen_home &&
                 (rocChannel || ic->ic_awdl_listener_dwell_limit_tu) && !ic->ic_awdl_home_chan && chan != home;
             if (offChannel && rocChannel && now < that->fInfraNextRocUs) {
@@ -3822,9 +3828,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
                 }
                 if (!passive && (chan != ic->ic_awdl_listener_rx_chan || chan == ic->ic_awdl_listener_tx_chan))
                     that->scheduleTx(chan, txStart ? txStart : now + kListenLeadUs, txEnd);
-                const bool stillRocChannel = !ic->ic_awdl_listener_chan || passive ||
-                    chan == ic->ic_awdl_listener_rx_chan;
-                if (offChannel && stillRocChannel) {
+                if (offChannel && usesRoc()) {
                     that->fInfraNextRocUs = dwellEnd + (uint64_t)homeTU * 1024;
                     nextListen = dwellEnd;
                 }

@@ -800,6 +800,7 @@ struct ieee80211com {
     uint8_t         ic_awdl_target_5g_chan; /* MLD 5 GHz target advertised while parked on ch 6 IBSS */
     uint8_t         ic_awdl_listen_home;    /* backend can schedule a window on the infrastructure channel */
     uint8_t         ic_awdl_passive_chan;  /* receive-only peer discovery alongside a standing link */
+    bool            ic_awdl_legacy_protection; /* P2P sessions on standing PHYs, including channel 6 */
     void            (*ic_awdl_stop)(struct ieee80211com *);
     /* Why each of the listener's candidates (149, 44, 6) was left out, as bits: 1 no channel entry, 2 not in the
      * active set, 4 DFS, 8 passive and no beacon heard there, 16 band of a station link, 32 inside the station's 160 MHz group, 0x40 standing listener off on MLD; 0x80 chosen. */

@@ -10014,7 +10014,7 @@ iwx_send_cmd_impl(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
     }
     if (sc->sc_flags & IWX_FLAG_HW_ERR) {
         sc->sc_cmd_error_stage = IWX_CMD_STAGE_HW_ERR;
-        return ENXIO;
+        return (sc->sc_flags & IWX_FLAG_INIT_HW) ? EIO : ENXIO;
     }
     if (ring->ring_count == 0) {
         sc->sc_cmd_error_stage = IWX_CMD_STAGE_RING_EMPTY;
@@ -10192,6 +10192,7 @@ iwx_send_cmd_impl(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
         clock_interval_to_deadline(1, kSecondScale,
             reinterpret_cast<uint64_t *>(&deadline));
         while (generation == sc->sc_generation &&
+            !(sc->sc_flags & IWX_FLAG_HW_ERR) &&
             (txdata->flags & IWX_TXDATA_FLAG_CMD_PENDING)) {
             int result = getMainCommandGate()->commandSleep(desc, deadline, THREAD_UNINT);
             if (result != THREAD_AWAKENED) {
@@ -10210,6 +10211,10 @@ iwx_send_cmd_impl(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
         if (generation != sc->sc_generation) {
             sc->sc_cmd_error_stage = IWX_CMD_STAGE_GENERATION;
             return ENXIO;
+        }
+        if (sc->sc_flags & IWX_FLAG_HW_ERR) {
+            sc->sc_cmd_error_stage = IWX_CMD_STAGE_HW_ERR;
+            err = (sc->sc_flags & IWX_FLAG_INIT_HW) ? EIO : ENXIO;
         }
 #ifdef AIRPORT_WCL
         if (err == EWOULDBLOCK && !sc->sc_pcitag->getProperty("AirportItlwm-CmdFirstTimeout")) {
@@ -17087,8 +17092,10 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_awdl_bulk_rx_ms = 0;
     ic->ic_awdl_tx_pending = 0;
     sc->sc_awdl_discovery_stage = 0;
-    sc->sc_awdl_legacy_protection = false;
-    sc->sc_awdl_discovery_requested = sc->sc_awdl_discovery_ready = false;
+    sc->sc_ic.ic_awdl_legacy_protection = false;
+    sc->sc_awdl_handle_after_us = 0;
+    sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
+    sc->sc_awdl_discovery_ready = false;
     sc->sc_awdl_discovery_deadline_us = 0;
 
     sc->sc_awdl_uc_tx_attempt_us = 0;
@@ -18615,8 +18622,10 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_session_prot_notif *);
                 const uint32_t id = le32toh(notif->mac_id);
                 const uint32_t config = le32toh(notif->conf_id);
-                if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV) {
-                    if (sc->sc_awdl_discovery_requested && id == sc->sc_awdl_discovery_context) {
+                if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV ||
+                    config == IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION) {
+                    if (config == iwx_awdl_discovery_config(sc) && sc->sc_awdl_discovery_state &&
+                        id == sc->sc_awdl_discovery_context) {
                         const uint64_t now = iwx_uptime_us();
                         auto &ic = sc->sc_ic;
                         const bool start = le32toh(notif->start) == 1;
@@ -18629,7 +18638,9 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                                 MIN((delay + IEEE80211_DUR_TU - 1) / IEEE80211_DUR_TU, 12U);
                             sc->sc_awdl_discovery_deadline_us = MIN(sc->sc_awdl_discovery_deadline_us,
                                 now + uint64_t(sc->sc_awdl_discovery_duration_tu) * IEEE80211_DUR_TU);
-                            sc->sc_awdl_discovery_ready = now < sc->sc_awdl_discovery_deadline_us &&
+                            sc->sc_awdl_discovery_ready =
+                                sc->sc_awdl_discovery_state == IWX_AWDL_DISCOVERY_REQUESTED &&
+                                now < sc->sc_awdl_discovery_deadline_us &&
                                 !iwx_awdl_listener_refitting(sc);
                             if (sc->sc_awdl_discovery_ready && sc->sc_awdl_ba_reply_pending)
                                 iwx_awdl_ba_reply(sc);
@@ -18637,7 +18648,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                             sc->sc_awdl_discovery_ready = false;
                             // The legacy notification ABI also sends END after a rejected START.
                             if (!start || sc->sc_use_mld_api)
-                                sc->sc_awdl_discovery_requested = false;
+                                sc->sc_awdl_discovery_state = IWX_AWDL_DISCOVERY_IDLE;
                             if (start) {
                                 sc->sc_aux_roc_not_sched++;
                                 sc->sc_p2p_start_fail++;
@@ -18657,7 +18668,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                             }
                         }
                         iwx_aux_roc_sync_counters(sc);
-                    } else if (!sc->sc_use_mld_api && !sc->sc_awdl_legacy_protection &&
+                    } else if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV &&
+                        !sc->sc_use_mld_api && !sc->sc_ic.ic_awdl_legacy_protection &&
                         id == IWX_P2P_MAC_ID && sc->sc_awdl_roc_kind == IWX_AWDL_ROC_P2P_DISC &&
                         !iwx_awdl_roc_preparing(sc)) {
                         const bool start = le32toh(notif->start) != 0;
@@ -19023,6 +19035,10 @@ iwx_fatal_interrupt(IOCommandGate *gate, struct iwx_softc *sc, const char *sourc
     sc->sc_flags |= IWX_FLAG_HW_ERR;
     gate->commandWakeup(&sc->sc_init_complete);
     gate->commandWakeup(&sc->sc_uc.uc_intr);
+    auto &ring = sc->txq[IWX_DQA_CMD_QUEUE];
+    for (unsigned i = 0; i < ring.ring_count; i++)
+        if (ring.data[i].flags & IWX_TXDATA_FLAG_CMD_WAITING)
+            gate->commandWakeup(&ring.desc[i]);
     if (!(sc->sc_flags & IWX_FLAG_INIT_HW) && (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING)))
         iwx_schedule_recovery(sc, source, line);
 }
@@ -21299,6 +21315,17 @@ iwx_init_task(void *arg1)
         return;
     }
     
+    // Charge only a fault in a generation that actually used the AX scheduler.
+    if (!fatal && (sc->sc_flags & IWX_FLAG_HW_ERR) && !sc->sc_use_mld_api &&
+        sc->sc_awdl_discovery_request_us) {
+        auto action = sc->sc_awdl_sched_faults.onNewGeneration(true, true, iwx_uptime_us(),
+            &sc->sc_awdl_sched_resume_us);
+        if (action == ItlAWDL::SchedGenAction::Stop)
+            sc->sc_awdl_sched_resume_us = UINT64_MAX;
+        if (action == ItlAWDL::SchedGenAction::Pause || action == ItlAWDL::SchedGenAction::Stop)
+            XYLogE("AWDL session protection paused after %u firmware faults, resume_us=%llu\n",
+                sc->sc_awdl_sched_faults.faults, sc->sc_awdl_sched_resume_us);
+    }
     if (ifp->if_flags & IFF_RUNNING)
         that->iwx_stop(ifp);
     else

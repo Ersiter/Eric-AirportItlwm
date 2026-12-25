@@ -711,6 +711,7 @@ struct iwx_awdl_key {
 #include "iwx_be_config.h"
 #include <HAL/ItlFtm.hpp>
 #include "IwxTiming.hpp"
+#include "AWDLSchedRestart.hpp"
 
 // Per-peer ownership follows ForbiddenItlwm 11a7a84 (GPL-2.0),
 // Copyright (C) 2026 retropineaple and contributors. Firmware IDs are allocated locally.
@@ -819,6 +820,13 @@ enum iwx_awdl_listener_state : uint8_t {
 	IWX_AWDL_LISTENER_UP_IDLE,
 	IWX_AWDL_LISTENER_UP_ACTIVE,
 	IWX_AWDL_LISTENER_REFITTING,
+};
+
+enum iwx_awdl_discovery_state : uint8_t {
+	IWX_AWDL_DISCOVERY_IDLE = 0,
+	IWX_AWDL_DISCOVERY_REQUESTED,
+	IWX_AWDL_DISCOVERY_CANCELING,
+	IWX_AWDL_DISCOVERY_WAIT_END,
 };
 
 enum iwx_awdl_roc_state : uint8_t {
@@ -1181,7 +1189,6 @@ struct iwx_softc {
 	bool sc_listener_phy_owned;
 	uint8_t sc_awdl_discovery_stage, sc_awdl_discovery_phy;
 	uint8_t sc_awdl_discovery_context;
-	bool sc_awdl_legacy_protection;
 	struct task sc_awdl_sta_coex_task;
 	bool sc_awdl_sta_data_paused;
 	bool sc_awdl_sta_link_want_suspend;
@@ -1191,7 +1198,8 @@ struct iwx_softc {
 	uint32_t sc_awdl_coex_rewidth_cnt;	/* width upgrades requested after STA suspension */
 	bool sc_awdl_go_low_latency;
 	bool sc_awdl_cdb_separate_lmac;
-	bool sc_awdl_discovery_requested, sc_awdl_discovery_ready;
+	enum iwx_awdl_discovery_state sc_awdl_discovery_state;
+	bool sc_awdl_discovery_ready;
 	uint32_t sc_listener_addr_gen;	/* ic_awdl_addr_gen the standing listener was programmed with */
 	uint64_t sc_awdl_discovery_deadline_us;
 
@@ -1329,6 +1337,9 @@ struct iwx_softc {
 #endif
     IwxTiming::Session sc_timing;
     CTimeout *sc_timing_timer;
+    ItlAWDL::SchedFaultPolicy sc_awdl_sched_faults;
+    uint64_t sc_awdl_sched_resume_us;
+    uint64_t sc_awdl_handle_after_us;
 };
 
 static inline uint32_t

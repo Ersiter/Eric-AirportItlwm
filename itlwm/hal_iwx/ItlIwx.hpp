@@ -633,6 +633,7 @@ public:
     enum class LegacyRelease { Retune, Stop, SharePhy };
     int    iwx_legacy_listener_release(struct iwx_softc *, LegacyRelease);
     int    iwx_legacy_listener_setup(struct iwx_softc *);
+    int    iwx_legacy_protection_setup(struct iwx_softc *);
     static int iwx_awdl_peer_pause(struct ieee80211com *, const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     int    iwx_legacy_listener_mac(struct iwx_softc *, uint32_t, uint8_t, bool);
     void   iwx_awdl_listener_refit(struct iwx_softc *);
