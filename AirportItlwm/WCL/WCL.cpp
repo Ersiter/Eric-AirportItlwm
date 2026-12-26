@@ -584,19 +584,33 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
     return startWCLScan(scan);
 }
 
+static bool wclWildcardScan(const AirportWCL::ScanRequest &scan)
+{
+    return !scan.ssidLength && scan.channelCount != 1 &&
+        (IEEE80211_ADDR_EQ(scan.bssid, etheranyaddr) || IEEE80211_ADDR_EQ(scan.bssid, etherbroadcastaddr));
+}
+
+static bool wclRecentAWDLData(const ieee80211com *ic, uint64_t nowNs)
+{
+    const uint64_t last = __atomic_load_n(&ic->ic_awdl_last_data_us, __ATOMIC_RELAXED);
+    return last && nowNs / 1000 - last < 3000000ULL;
+}
+
 IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanRequest &scan)
 {
     auto ic = fHalService->get80211Controller();
-    // Leave an existing request intact. Directed searches and joins always take precedence.
-    if (!joinPending && !ic->ic_wcl_join_requested && ic->ic_state == IEEE80211_S_SCAN &&
-        ic->ic_awdl_standalone_roc && !scan.ssidLength && scan.channelCount != 1 &&
-        (ic->ic_if.if_flags & IFF_RUNNING)) {
-        const uint64_t last = __atomic_load_n(&ic->ic_awdl_last_data_us, __ATOMIC_RELAXED);
-        uint64_t ns;
-        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-        if (last && (IEEE80211_ADDR_EQ(scan.bssid, etheranyaddr) || IEEE80211_ADDR_EQ(scan.bssid, etherbroadcastaddr)) &&
-            ns / 1000 - last < 3000000ULL)
-            return kIOReturnBusy;
+    uint64_t nowNs;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    // ic_wcl_join_requested survives a successful managed association. In
+    // RUN, only joinPending identifies an actual WCL join in progress.
+    const bool offline = ic->ic_state == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
+        ic->ic_awdl_standalone_roc;
+    const bool associated = ic->ic_state == IEEE80211_S_RUN && portAuthorized && ic->ic_awdl_iwx;
+    if (!joinPending && (offline || associated) && (ic->ic_if.if_flags & IFF_RUNNING) &&
+        wclWildcardScan(scan) && wclRecentAWDLData(ic, nowNs)) {
+        if (associated && !scanPending && tryServeWCLScanFromCache(ic, scan, nowNs))
+            return kIOReturnSuccess;
+        return kIOReturnBusy;
     }
     // A completion may already be queued on the work loop.
     if (scanPending)
@@ -610,8 +624,6 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanReques
     if (!(ic->ic_if.if_flags & (IFF_UP | IFF_RUNNING)))
         return kIOReturnNotReady;
 
-    uint64_t nowNs = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
     updateWCLTrafficBusy(ic, nowNs);
     if (tryServeWCLScanFromCache(ic, scan, nowNs))
         return kIOReturnSuccess;
@@ -780,10 +792,7 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     }
     // Keep the completed set in place until the next hardware request.
     if (status != kIOReturnSuccess || !firmwareDone || finalFailures ||
-        deferredScan.ssidLength || deferredScan.channelCount == 1 ||
-        (!IEEE80211_ADDR_EQ(deferredScan.bssid, etheranyaddr) &&
-         !IEEE80211_ADDR_EQ(deferredScan.bssid, etherbroadcastaddr)) ||
-        !ic->ic_awdl_action_handler)
+        !wclWildcardScan(deferredScan) || !ic->ic_awdl_action_handler)
         clearWCLScanResults();
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
     // The legacy scan-complete notification still drives airportd's result
@@ -891,11 +900,15 @@ bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
 void AirportItlwmSkywalkInterface::yieldWCLScanToAWDL()
 {
     if (!scanPending || scanDeferred || scanCompleted || isWCLStopping() || joinPending ||
-        !portAuthorized || !wclScanResultCount || deferredScan.ssidLength ||
-        deferredScan.channelCount == 1 ||
-        (!IEEE80211_ADDR_EQ(deferredScan.bssid, etheranyaddr) &&
-         !IEEE80211_ADDR_EQ(deferredScan.bssid, etherbroadcastaddr)))
+        !portAuthorized || !wclScanResultCount || !wclWildcardScan(deferredScan))
         return;
+    auto *ic = fHalService->get80211Controller();
+    if (ic->ic_awdl_listener_chan) {
+        uint64_t nowNs;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+        if (!wclRecentAWDLData(ic, nowNs))
+            return;
+    }
 
     // Finish on the scan timer so the HAL abort cannot reenter the AWDL timer.
     // finishWCLScan delivers the partial set once and excludes it from cache reuse.

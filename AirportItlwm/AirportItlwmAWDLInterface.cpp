@@ -3915,9 +3915,10 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
             const bool scanYield = !previousListener &&
                 ((associated && ic->ic_wcl_scan_requested) || (ic->ic_flags & IEEE80211_F_BGSCAN));
 #ifdef AIRPORT_WCL
-            if (scanYield && associated && ic->ic_wcl_scan_requested && !ic->ic_wcl_scan_restart &&
-                (that->fHighDutyChanSeq || that->fLowLatencyDataQCount ||
-                 (that->fDataPlane && that->fDataPlane->txCount()))) {
+            if (associated && ic->ic_wcl_scan_requested && !ic->ic_wcl_scan_restart &&
+                (previousListener ? ic->ic_awdl_iwx :
+                    (that->fHighDutyChanSeq || that->fLowLatencyDataQCount ||
+                     (that->fDataPlane && that->fDataPlane->txCount())))) {
                 auto *infra = static_cast<AirportItlwmSkywalkInterface *>(that->fController->fNetIf);
                 if (infra)
                     infra->yieldWCLScanToAWDL();
