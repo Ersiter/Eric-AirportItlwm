@@ -1074,6 +1074,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
 
             case IWX_SCAN_COMPLETE_UMAC: {
                 struct iwx_umac_scan_complete *notif;
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_umac_scan_complete))
+                    break;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_umac_scan_complete *);
                 if (le32toh(notif->uid) == IWX_AWDL_LISTEN_UID) {
                     sc->sc_awdl_v14_scan_active = false;
@@ -1087,6 +1089,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
 
             case IWX_SCAN_ITERATION_COMPLETE_UMAC: {
                 struct iwx_umac_scan_iter_complete_notif *notif;
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_umac_scan_iter_complete_notif))
+                    break;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_umac_scan_iter_complete_notif *);
                 if (le32toh(notif->uid) == IWX_AWDL_LISTEN_UID)
                     break;

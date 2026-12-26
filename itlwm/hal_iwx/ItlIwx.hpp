@@ -252,18 +252,8 @@ public:
         const uint8_t ver = iwx_lookup_notif_ver(sc, grp, cmd);
         return ver != IWX_FW_CMD_VER_UNKNOWN && ver >= min_ver;
     }
-    inline bool iwx_fw_supports_mld_core_abi(struct iwx_softc *sc) {
-        if (!sc->sc_use_mld_api)
-            return false;
-        const uint8_t mac = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
-        const uint8_t link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
-        const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        return (mac >= 2 && mac <= 4) &&
-            (link == IWX_FW_CMD_VER_UNKNOWN || link == 1 || link == 2 || link == 7 || link == 8) &&
-            (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 3));
-    }
     inline bool iwx_fw_supports_mld_emlsr(struct iwx_softc *sc) {
-        if (!iwx_fw_supports_mld_core_abi(sc))
+        if (!sc->sc_use_mld_api)
             return false;
         const uint8_t queue = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
             IWX_MLD_SCD_QUEUE_CONFIG_CMD);
@@ -283,13 +273,7 @@ public:
             !sc->sc_eht_supported ||
             CSR_HW_RFID_TYPE(sc->sc_hw_rf_id) < IWL_CFG_RF_TYPE_FM)
             return false;
-        const uint8_t sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        return (sta == IWX_FW_CMD_VER_UNKNOWN || (sta >= 1 && sta <= 3)) &&
-            iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 4);
-    }
-    inline bool iwx_fw_supports_mld_sec_key(struct iwx_softc *sc) {
-        return sc->sc_use_mld_api &&
-            iwx_fw_cmd_ver_known(sc, IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD);
+        return iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 4);
     }
     int    iwx_mld_send_mac_cfg(struct iwx_softc *, const struct iwx_mld_mac_config_cmd *);
     int    iwx_mld_send_sta_cfg(struct iwx_softc *, const struct iwx_mld_sta_cfg_cmd_v2 *);

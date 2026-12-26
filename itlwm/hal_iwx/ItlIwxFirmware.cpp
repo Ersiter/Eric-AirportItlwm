@@ -695,22 +695,8 @@ iwx_read_firmware(struct iwx_softc *sc)
         err = iwx_read_firmware_file(sc);
         if (err == ENOMEM || err == EBUSY)
             return err;
-        if (!err && (sc->sc_fw_api != sc->sc_be.selected_api ||
-            (sc->sc_be.family == IwxBE::GL && sc->sc_fw_api == 107 && !sc->sc_noise_capable) ||
-            !IwxBE::compatible(sc->sc_fw_api,
-                iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
-                [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); },
-                sc->sc_be.family))) {
-            XYLog("BE firmware API/command ABI rejected: %s api %u expected %u\n",
-                sc->sc_fwname, sc->sc_fw_api, sc->sc_be.selected_api);
-            const char *state = "abi-reject";
-            if (sc->sc_fw_api != sc->sc_be.selected_api)
-                state = "api-mismatch";
-            else if (sc->sc_be.family == IwxBE::SC &&
-                    iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
-                        IWX_MLD_LINK_CONFIG_CMD) != (sc->sc_fw_api == 100 ? 7 : 8))
-                state = "unsupported-link-version";
-            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", state);
+        if (!err && sc->sc_fw_api != sc->sc_be.selected_api) {
+            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "api-mismatch");
             iwx_fw_info_free(&sc->sc_fw);
             err = ENOTSUP;
         }
@@ -1167,10 +1153,14 @@ iwx_read_firmware_file(struct iwx_softc *sc)
 parse_out:
     if (!err && sc->sc_be.family != IwxBE::None && !sc->sc_be.pnvm[0] && !haveEmbeddedPnvm)
         err = ENOENT;
-    if (!err && iwx_is_ma(sc) && (sc->sc_fw_api != 89 ||
-        !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) ||
-        iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) != 17))
+    if (!err && iwx_requires_mld(sc) &&
+        (!iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) ||
+         !IwxBE::compatible([this, sc](uint8_t group, uint8_t cmd) {
+             return iwx_lookup_cmd_ver(sc, group, cmd);
+         }))) {
+        sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "abi-reject");
         err = ENOTSUP;
+    }
     // Reject an incomplete candidate before it becomes the cached boot image.
     if (!err && (!fw->fw_sects[IWX_UCODE_TYPE_REGULAR].fw_count ||
         (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && !sc->sc_iml_len)))
@@ -1930,7 +1920,7 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     if (sc->sc_use_mld_api) {
         struct ieee80211com *ic = &sc->sc_ic;
         // Firmware command versions are available only after the ALIVE load.
-        ic->ic_mld_gmac = iwx_fw_supports_mld_sec_key(sc);
+        ic->ic_mld_gmac = true; // SEC_KEY v1/v2 validated with the MLD command set.
         ic->ic_beacon_prot = ic->ic_mld_gmac &&
             iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIGTK_SUPPORT);
         if (ic->ic_mld_gmac) {

@@ -123,6 +123,9 @@ struct iwx_api86_scan_req_v18 {
     } __packed scan_params;
 } __packed;
 
+// v14/v15 still encode the band in byte 5, v17 moves it into flags.
+static_assert(sizeof(iwx_scan_req_umac_v14) == sizeof(iwx_api86_scan_req), "scan v14/v15/v17 wire size");
+static_assert(offsetof(iwx_scan_channel_cfg_umac, v2.band) == 5, "scan v15 band");
 static_assert(sizeof(iwx_api86_scan_channel) == 8, "scan v17 channel wire size");
 static_assert(sizeof(iwx_api86_scan_general) == 36, "scan v17 general wire size");
 static_assert(sizeof(iwx_api86_scan_channels) == 540, "scan v17 channel array wire size");

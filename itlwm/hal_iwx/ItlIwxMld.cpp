@@ -326,12 +326,12 @@ iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *
             IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD),
             0, sizeof(*cmd), cmd);
     }
-    if (cmd_ver == 3) {
+    if (cmd_ver == 3 || cmd_ver == 4) {
         const uint32_t link_id = le32toh(cmd->link_id);
         if (link_id >= 32)
             return EINVAL;
         struct iwx_mld_sta_cfg_cmd_v3 v3 = {};
-        /* v2 and v3 share the 96-byte prefix, except offset 52 is trig_rnd_alloc in v2. */
+        /* v3/v4 replace the link ID with a mask. No negotiated UHR CIP or EPP. */
         memcpy(&v3, cmd, offsetof(struct iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw));
         v3.cip_defer = 0;
         v3.epp_robust = 0;
@@ -358,12 +358,20 @@ iwx_mld_send_link_cfg(struct iwx_softc *sc, const struct iwx_mld_link_config_cmd
     const uint8_t link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
         IWX_MLD_LINK_CONFIG_CMD);
     struct iwx_mld_link_config_cmd wire = *cmd;
-    if (link_ver != IWX_FW_CMD_VER_UNKNOWN && link_ver >= 3) {
+    if (link_ver >= 3) {
         wire.modify_mask &= ~htole32(IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS);
         wire.puncture_mask = 0;
     }
-    if (link_ver != IWX_FW_CMD_VER_UNKNOWN && link_ver >= 6)
+    if (link_ver >= 9) {
+        // LINK v9 reuses the high byte of flags_mask and retires four HE fields.
+        wire.htc_trig_based_pkt_ext = 0;
+        wire.rand_alloc_ecwmin = 0;
+        wire.rand_alloc_ecwmax = 0;
+        wire.frame_time_rts_th = 0;
+        memset(wire.reserved4, 0, sizeof(wire.reserved4));
+    } else if (link_ver >= 6) {
         wire.flags_mask = 0;
+    }
     return iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD),
         0, sizeof(wire), &wire);
@@ -1552,10 +1560,14 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
     }
     const int link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
         IWX_MLD_LINK_CONFIG_CMD);
-    const bool knownLinkVer = link_ver != IWX_FW_CMD_VER_UNKNOWN;
+    if (link_ver >= 9)
+        cmd->max_bssid_indicator = ni->ni_mbssid_indicator;
+    if ((ni->ni_flags & IEEE80211_NODE_HE) &&
+        (ni->ni_he_cap_elem.mac_cap_info[5] & IEEE80211_HE_MAC_CAP5_OM_CTRL_UL_MU_DATA_DIS_RX))
+        cmd->ul_mu_data_disable = 1;
     // EHT puncture moved out of LINK in v3; PHY v6 owns it from core 102 on.
     if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) &&
-        (!knownLinkVer || link_ver < 3))
+        link_ver < 3)
         cmd->puncture_mask = htole16(ni->ni_eht_puncture);
 
     cmd->bi = htole32(ni->ni_intval);
@@ -1563,8 +1575,8 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
 
     cmd->modify_mask = htole32(changes);
     cmd->flags = htole32(flags);
-    // flags_mask was removed in LINK v6; keep it zero on core 102+.
-    cmd->flags_mask = htole32(knownLinkVer && link_ver >= 6 ? 0 : flags);
+    if (link_ver < 6)
+        cmd->flags_mask = htole32(flags);
     cmd->spec_link_id = ni->ni_mld_valid ? ni->ni_mld_link_id : 0;
     cmd->listen_lmac = 0;
     cmd->action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
@@ -1824,7 +1836,7 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
         changes |= IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
     // LINK v3 removed puncture from this command; do not ask for a dead field.
     const uint8_t linkVer = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
-    if (linkVer != IWX_FW_CMD_VER_UNKNOWN && linkVer >= 3)
+    if (linkVer >= 3)
         changes &= ~IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS;
 
     memset(&link_cmd, 0, sizeof(link_cmd));
@@ -2052,10 +2064,6 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
         sta_mask &= 1U << sc->sc_mld_sta_ids[slot];
     }
 
-    if (iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD) != 1) {
-        iwx_mld_log_key_reject(k, remove, "cmd-version");
-        return ENOTSUP;
-    }
     if (mgmt_key) {
         if ((is_igtk && is_bigtk) ||
             (is_igtk && (k->k_id < 4 || k->k_id > 5)) ||
@@ -2487,11 +2495,7 @@ iwx_mld_auth(struct iwx_softc *sc)
     int err, cleanup_err;
     int generation = sc->sc_generation;
     uint32_t duration;
-    int link_version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
-
     if (ic->ic_opmode != IEEE80211_M_STA ||
-        (link_version != 1 && link_version != 2 && link_version != 7 && link_version != 8 &&
-            link_version != IWX_FW_CMD_VER_UNKNOWN) ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
         return ENOTSUP;
     if (sc->sc_mld_phy_active || (sc->sc_flags & IWX_FLAG_MAC_ACTIVE))

@@ -1295,19 +1295,15 @@ iwx_setup_he_rates(struct iwx_softc *sc)
     memset(&ic->ic_he_mcs_nss_supp, 0xff, sizeof(ic->ic_he_mcs_nss_supp));
     memset(ic->ic_ppe_thres, 0, sizeof(ic->ic_ppe_thres));
     uint8_t version = 0;
-    bool mld_he_api = false;
     ic->ic_mld_emlsr_supported = false;
-    if (sc->sc_use_mld_api) {
-        mld_he_api = iwx_fw_supports_mld_core_abi(sc);
-    } else {
+    if (!sc->sc_use_mld_api) {
         version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
             IWX_STA_HE_CTXT_CMD);
     }
     /* Preinit builds modecaps before media_init enables HT. Requiring HTON
      * here would omit 11ax from the initial capability table permanently.
      * Negotiation still requires HT and QoS on the associated node. */
-    if ((sc->sc_use_mld_api ? !mld_he_api :
-            (version != 1 && version != 2)) ||
+    if ((!sc->sc_use_mld_api && version != 1 && version != 2) ||
         !sc->sc_nvm.sku_cap_11ax_enable ||
         ic->ic_he_boot == 2 ||
         (ic->ic_userflags & IEEE80211_F_NOVHT))

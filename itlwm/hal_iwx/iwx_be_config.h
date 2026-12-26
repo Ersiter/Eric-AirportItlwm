@@ -216,56 +216,24 @@ inline bool candidate(Selection &selection, unsigned index)
     return true;
 }
 
+// Validate the wire layouts we send, independently of the firmware release.
 template <typename Lookup>
-inline bool compatible(unsigned api, bool mld, Lookup version, Family family = None)
+inline bool compatible(Lookup version)
 {
-    if (!mld)
-        return false;
     const unsigned phy = version(IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD);
     const unsigned mac = version(IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
     const unsigned link = version(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
     const unsigned sta = version(IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-    const unsigned sec = version(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD);
-    const unsigned baid = version(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD);
+    const unsigned key = version(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD);
     const unsigned rlc = version(IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD);
-    const unsigned scd = version(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD);
-    if (family == GL && api == 107)
-        return phy == 6 && mac == 4 && link == 8 && sta == 3 && rlc == 3 &&
-            sec == 1 && scd == 3 && baid == 2 &&
-            version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 18;
-    if (api == 100)
-        return (family == BZ || family == SC) && phy == 4 && mac == 3 &&
-            link == 7 && sta == 2 && rlc == 3 && sec == 1 && scd == 3 && baid == 2 &&
-            version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17;
-    if (api == 93)
-        return family == BZ && phy == 4 && mac == 2 && link == 2 &&
-            sta == IWX_FW_CMD_VER_UNKNOWN && rlc == 2 && sec == 1 && scd == 3 &&
-            baid == 2 && version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 17;
-    if (family == SC) {
-        return api >= 102 && api <= 107 &&
-            phy >= 3 && phy <= 6 &&
-            mac >= 2 && mac <= 4 &&
-            link == 8 &&
-            sta >= 1 && sta <= 3 &&
-            (rlc == 2 || rlc == 3) &&
-            sec == 1 && scd == 3 && baid == 2;
-    }
-    if (api == 86 || api == 92) {
-        /* The shipped set: unchanged, command versions included. */
-        return phy >= 3 && phy <= 5 &&
-            mac == 2 &&
-            (link == 1 || link == 2 || (api == 86 && link == IWX_FW_CMD_VER_UNKNOWN)) &&
-            (sta == 1 || sta == 2 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
-            sec == 1 && scd == 3 && baid == 2 && rlc == 2;
-    }
-    if (api < 102 || api > 109)
-        return false;
-    /* Core 102-109: measured command versions from the ucode TLV, not the API guess. */
-    return phy >= 3 && phy <= 6 &&
-        mac >= 2 && mac <= 4 &&
-        (link == 1 || link == 2 || link == 8) &&
-        sta >= 1 && sta <= 3 &&
-        (rlc == 2 || rlc == 3) &&
-        sec == 1 && scd == 3 && baid == 2;
+    const unsigned scan = version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+    // The original MVM MLD station command is not listed in TLV 48.
+    return phy >= 3 && phy <= 6 && mac >= 2 && mac <= 4 &&
+        (link == 2 || (link >= 7 && link <= 9)) &&
+        ((sta == IWX_FW_CMD_VER_UNKNOWN && link == 2) || (sta >= 1 && sta <= 4)) &&
+        (key == 1 || key == 2) && (rlc == 2 || rlc == 3) &&
+        (scan == 17 || scan == 18) &&
+        version(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) == 2 &&
+        version(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD) == 3;
 }
 }

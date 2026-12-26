@@ -333,20 +333,28 @@ struct iwx_mld_link_config_cmd {
 	uint16_t puncture_mask;
 	uint16_t frame_time_rts_th;
 	uint32_t flags;
-	uint32_t flags_mask;
+	union {
+		uint32_t flags_mask; /* through v5 */
+		struct {
+			uint8_t reserved4[3];
+			uint8_t max_bssid_indicator; /* v9 */
+		} __packed;
+	};
 	/* The below fields are for multi-bssid */
 	uint8_t ref_bssid_addr[6];
 	uint16_t reserved_for_ref_bssid_addr;
 	uint8_t bssid_index;
 	uint8_t bss_color;
 	uint8_t spec_link_id;
-	uint8_t reserved;
+	uint8_t ul_mu_data_disable;
 	uint8_t ibss_bssid_addr[6];
 	uint16_t reserved_for_ibss_bssid_addr;
-	/* v7/v8 use the first 16 bytes for NPCA and priority EDCA. Both stay disabled. */
+	/* v7 and later use the first 16 bytes for NPCA and priority EDCA. Both stay disabled. */
 	uint32_t reserved1[8];
 } __packed;
-static_assert(offsetof(iwx_mld_link_config_cmd, reserved1) == 176, "MLD LINK v7/v8 extension offset");
+static_assert(offsetof(iwx_mld_link_config_cmd, max_bssid_indicator) == 155, "MLD LINK v9 MBSSID offset");
+static_assert(offsetof(iwx_mld_link_config_cmd, ul_mu_data_disable) == 167, "MLD LINK UL MU offset");
+static_assert(offsetof(iwx_mld_link_config_cmd, reserved1) == 176, "MLD LINK v7+ extension offset");
 
 struct iwx_mld_he_pkt_ext_v2 {
 	uint8_t pkt_ext_qam_th[2][5][2];
@@ -535,7 +543,7 @@ static_assert(sizeof(iwx_mld_sta_cfg_cmd_v2) == 104, "MLD STA v2 command ABI");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw) == 96,
     "MLD STA v2 tail offset");
 
-/* STA_CONFIG v3 (core 102+): 104 -> 112 bytes. cip/epp are v4-only, so 0. */
+/* STA_CONFIG v3/v4 share the link mask and 112-byte layout. */
 struct iwx_mld_sta_cfg_cmd_v3 {
 	uint32_t sta_id;
 	uint32_t link_mask;
@@ -571,7 +579,7 @@ struct iwx_mld_sta_cfg_cmd_v3 {
 	uint8_t reserved[2];
 } __packed; /* STA_CMD_API_S_VER_3 */
 static_assert(sizeof(iwx_mld_sta_cfg_cmd_v3) == 112,
-    "MLD STA v3 command ABI");
+    "MLD STA v3/v4 command ABI");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, link_mask) == 4,
     "MLD STA v3 link_mask offset");
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, cip_defer) == 52,
@@ -587,7 +595,7 @@ static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, nmi_sta_id) == 103,
 static_assert(offsetof(iwx_mld_sta_cfg_cmd_v3, ndi_local_addr) == 104,
     "MLD STA v3 ndi_local_addr offset");
 static_assert(sizeof(iwx_mld_scd_queue_cfg_cmd) == 36, "MLD SCD v3 command ABI");
-static_assert(sizeof(iwx_mld_sec_key_cmd) == 80, "MLD SEC_KEY v1 command ABI");
+static_assert(sizeof(iwx_mld_sec_key_cmd) == 80, "MLD SEC_KEY v1/v2 command ABI");
 
 /*
  * Remain-on-channel for a P2P Device MAC, as in Linux mld/roc.c. The aux

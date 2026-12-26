@@ -1314,7 +1314,8 @@ roc:
             ic->ic_awdl_listen_chan = chan;
         return err;
     }
-    if (that->iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) != 14) {
+    const auto scan = that->iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+    if (scan != 14 && scan != 15) {
         iwx_awdl_record_listen(ic, chan, 3, ENOTSUP, 0);
         return ENOTSUP;
     }

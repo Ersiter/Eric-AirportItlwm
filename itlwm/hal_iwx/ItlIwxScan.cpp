@@ -370,7 +370,7 @@ iwx_umac_scan_size(struct iwx_softc *sc)
 
     if (scan_ver == 12)
         return sizeof(iwx_scan_req_umac_v12);
-    else if (scan_ver == 14)
+    else if (scan_ver == 14 || scan_ver == 15)
         return sizeof(iwx_scan_req_umac_v14);
     else if (scan_ver == 17)
         return sizeof(iwx_api86_scan_req);
@@ -544,7 +544,7 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 
     if (scan_ver == 12)
         return iwx_umac_scan_v12(sc, bgscan);
-    else if (scan_ver == 14)
+    else if (scan_ver == 14 || scan_ver == 15)
         return iwx_umac_scan_v14(sc, bgscan);
 
     req_len = iwx_umac_scan_size(sc);
