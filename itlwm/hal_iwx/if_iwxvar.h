@@ -1428,6 +1428,7 @@ struct iwx_softc {
     ItlBtCoex::Activity sc_bt_activity;
     uint64_t sc_bt_primary_mask;
     bool sc_bt_active;
+    uint8_t sc_ppag_revision[2], sc_tas_revision[2]; // ACPI, UEFI
 };
 
 static inline uint32_t

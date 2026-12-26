@@ -421,6 +421,44 @@ static bool readVariable(IORegistryEntry *options, const char *key, uint8_t rev,
     return valid;
 }
 
+static bool wifiFields(IOACPIPlatformDevice *device, const char *name,
+                       uint32_t *fields, unsigned capacity, unsigned &count, unsigned &rev)
+{
+    if (!device || device->validateObject(name) != kIOReturnSuccess)
+        return false;
+    OSObject *result = nullptr;
+    if (device->evaluateObject(name, &result) != kIOReturnSuccess || !result)
+        return false;
+    auto *table = OSDynamicCast(OSArray, result);
+    auto *revision = table ? OSDynamicCast(OSNumber, table->getObject(0)) : nullptr;
+    bool valid = false;
+    if (revision && revision->unsigned64BitValue() <= 5) {
+        rev = revision->unsigned32BitValue();
+        for (unsigned i = 1; i < table->getCount(); i++) {
+            auto *pkg = OSDynamicCast(OSArray, table->getObject(i));
+            if (!pkg || pkg->getCount() < 2)
+                continue;
+            auto *domain = OSDynamicCast(OSNumber, pkg->getObject(0));
+            if (!domain || domain->unsigned64BitValue() != 7)
+                continue;
+            count = pkg->getCount() - 1;
+            if (count > capacity)
+                break;
+            unsigned n = 0;
+            for (; n < count; n++) {
+                auto *entry = OSDynamicCast(OSNumber, pkg->getObject(n + 1));
+                if (!entry || entry->unsigned64BitValue() > UINT32_MAX)
+                    break;
+                fields[n] = entry->unsigned32BitValue();
+            }
+            valid = n == count;
+            break;
+        }
+    }
+    result->release();
+    return valid;
+}
+
 // ACPI returns a revision followed by domain packages. UEFI stores the
 // revision and mode before the same chain data. Validate before copying.
 static bool powerTable(IOACPIPlatformDevice *device, IORegistryEntry *options,
@@ -457,6 +495,7 @@ static bool powerTable(IOACPIPlatformDevice *device, IORegistryEntry *options,
             }
             power.geoSource = source;
             power.geoRevision = rev;
+            power.geoProfiles = profiles;
         }
         return true;
     };
@@ -481,46 +520,147 @@ static bool powerTable(IOACPIPlatformDevice *device, IORegistryEntry *options,
             return true;
     }
 
-    if (!device || device->validateObject(name) != kIOReturnSuccess)
+    uint32_t fields[97];
+    unsigned count, rev;
+    if (!wifiFields(device, name, fields, 97, count, rev))
         return false;
-    OSObject *result = nullptr;
-    if (device->evaluateObject(name, &result) != kIOReturnSuccess || !result)
+    const unsigned header = profile || rev >= 3 ? 1 : 0;
+    uint8_t data[96];
+    if (count - header > sizeof(data))
         return false;
-    auto *table = OSDynamicCast(OSArray, result);
-    auto *revision = table ? OSDynamicCast(OSNumber, table->getObject(0)) : nullptr;
-    bool valid = false;
-    if (revision && revision->unsigned64BitValue() <= 4) {
-        const unsigned rev = revision->unsigned32BitValue();
-        for (unsigned i = 1; i < table->getCount(); i++) {
-            auto *pkg = OSDynamicCast(OSArray, table->getObject(i));
-            if (!pkg || pkg->getCount() < 2)
-                continue;
-            auto *domain = OSDynamicCast(OSNumber, pkg->getObject(0));
-            if (!domain || domain->unsigned64BitValue() != 7)
-                continue;
-            const unsigned header = profile || rev >= 3 ? 2 : 1;
-            auto *mode = OSDynamicCast(OSNumber, pkg->getObject(1));
-            uint8_t data[96];
-            const unsigned count = pkg->getCount() - header;
-            if (count > sizeof(data) || !mode || mode->unsigned64BitValue() > UINT32_MAX)
-                break;
-            unsigned n = 0;
-            for (; n < count; n++) {
-                auto *entry = OSDynamicCast(OSNumber, pkg->getObject(n + header));
-                if (!entry || entry->unsigned64BitValue() > 255)
-                    break;
-                data[n] = entry->unsigned32BitValue();
-            }
-            if (n == count)
-                valid = parse(Acpi, rev, mode->unsigned32BitValue(), data, count);
-            break;
-        }
+    for (unsigned i = header; i < count; i++) {
+        if (fields[i] > 255)
+            return false;
+        data[i - header] = fields[i];
     }
-    result->release();
-    return valid;
+    return parse(Acpi, rev, fields[0], data, count - header);
 }
 
-Tables read(IOPCIDevice *device)
+static void approvedSystems(bool &gain, bool &tas)
+{
+    // Intel fw/regulatory.c. Use exact vendor names only. OpenCore placeholders
+    // and systems requiring a second board-vendor match do not qualify.
+    auto *root = IORegistryEntry::fromPath("IODeviceTree:/");
+    if (!root)
+        return;
+    auto *object = root->copyProperty("manufacturer");
+    auto *data = OSDynamicCast(OSData, object);
+    char vendor[64] = {};
+    if (data && data->getLength() && data->getLength() < sizeof(vendor))
+        memcpy(vendor, data->getBytesNoCopy(), data->getLength());
+    if (object)
+        object->release();
+    root->release();
+    const auto match = [&](const char *name) { return strcmp(vendor, name) == 0; };
+    const bool both = match("HP") || match("SAMSUNG ELECTRONICS CO., LTD") ||
+        match("Samsung") || match("Dell Inc.") || match("Alienware") ||
+        match("Microsoft Corporation") || match("HONOR") ||
+        match("ASUSTeK COMPUTER INC.") || match("ASUS");
+    gain = both || match("Razer") || match("WIKO") || match("XIAOMI");
+    tas = both || match("LENOVO") || match("Acer") || match("Micro-Star International Co., Ltd.");
+}
+
+static void antennaTables(IOACPIPlatformDevice *device, IORegistryEntry *trusted, Tables &out)
+{
+    bool gainApproved = false, tasApproved = false;
+    approvedSystems(gainApproved, tasApproved);
+    uint32_t fields[25];
+    unsigned count, rev;
+    if (gainApproved) {
+        auto &a = out.antenna;
+        struct RawGain { uint32_t flags; int8_t values[24]; } __packed raw = {};
+        const char *key = "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlanPPAG";
+        for (unsigned revision = 5; trusted && revision > 0; revision--) {
+            const unsigned bands = revision == 5 ? 12 : 11;
+            if (!readVariable(trusted, key, revision, &raw, 4 + 2 * bands))
+                continue;
+            a.source = Uefi;
+            a.revision = revision;
+            a.flags = le32toh(raw.flags);
+            for (unsigned chain = 0; chain < 2; chain++)
+                memcpy(a.gain[chain], raw.values + chain * bands, bands);
+            break;
+        }
+        if (a.source == None && wifiFields(device, "PPAG", fields, 25, count, rev)) {
+            const unsigned bands = rev == 5 ? 12 : rev == 0 ? 5 : 11;
+            if (count == 1 + 2 * bands) {
+                a.source = Acpi;
+                a.revision = rev;
+                a.flags = fields[0];
+                for (unsigned i = 0; i < 2 * bands; i++) {
+                    if (fields[i + 1] > 255) {
+                        a = {};
+                        break;
+                    }
+                    a.gain[i / bands][i % bands] = static_cast<int8_t>(fields[i + 1]);
+                }
+            }
+        }
+        if (a.revision < 4)
+            a.flags &= a.revision < 3 ? 0x3 : 0x7ff;
+    }
+
+    Tas t = {};
+    struct RawTas { uint32_t flags; uint8_t count; uint16_t list[16]; } __packed raw = {};
+    const char *key = "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlanWTAS";
+    for (unsigned revision = 2; trusted && revision > 0; revision--) {
+        if (!readVariable(trusted, key, revision, &raw, sizeof(raw)) || raw.count > 16)
+            continue;
+        t.source = Uefi;
+        t.revision = revision;
+        t.selection = le32toh(raw.flags);
+        t.count = raw.count;
+        for (unsigned i = 0; i < t.count; ++i)
+            t.blocked[i] = le16toh(raw.list[i]);
+        break;
+    }
+    if (t.source == None) {
+        if (!wifiFields(device, "WTAS", fields, 18, count, rev) ||
+            rev > 2 || count != 18 || fields[1] > 16)
+            return;
+        t.source = Acpi;
+        t.revision = rev;
+        t.selection = fields[0];
+        t.count = fields[1];
+        for (unsigned i = 0; i < t.count; i++) {
+            if (fields[i + 2] > 0xffff)
+                return;
+            t.blocked[i] = fields[i + 2];
+        }
+    }
+    if (!tasApproved && (!t.block(0x5553) || !t.block(0x4341)))
+        return;
+    out.tas = t;
+}
+
+void readMaps(Maps &maps, unsigned geoProfiles, unsigned apVersion)
+{
+    auto *options = IORegistryEntry::fromPath("IODeviceTree:/options");
+    if (!options)
+        return;
+    if (geoProfiles && readVariable(options,
+        "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlanSarGeoOffsetMapping",
+        1, maps.sar.entries, sizeof(maps.sar.entries))) {
+        for (auto &entry : maps.sar.entries) {
+            if ((entry >> 4) > geoProfiles)
+                entry &= 0x0f;
+            if ((entry & 15) > geoProfiles)
+                entry &= 0xf0;
+        }
+        maps.hasSar = true;
+    }
+    if (apVersion == 1 || apVersion == 2)
+        maps.hasAp = readVariable(options,
+            "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:CnvUefiWlanUATS",
+            1, maps.ap.uats, sizeof(maps.ap.uats));
+    if (apVersion == 2 && readVariable(options,
+        "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:CnvUefiWlanUNEB",
+        1, maps.ap.uneb, sizeof(maps.ap.uneb)))
+        maps.hasAp = true;
+    options->release();
+}
+
+Tables read(IOPCIDevice *device, bool antennas)
 {
     Tables out = {};
     auto *entry = device->copyProperty("acpi-device");
@@ -553,6 +693,8 @@ Tables read(IOPCIDevice *device)
     else if (wifiPackage(acpi, "WBEM", out.wbem))
         out.wbemSource = Acpi;
     auto *trusted = locked ? options : nullptr;
+    if (antennas)
+        antennaTables(acpi, trusted, out);
     auto &power = out.power;
     if (powerTable(acpi, trusted, "WRDS", power, &power.normal) && power.normal.enabled) {
         if (power.normal.revision >= 2)

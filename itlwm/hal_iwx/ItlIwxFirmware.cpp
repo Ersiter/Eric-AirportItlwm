@@ -733,6 +733,9 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
     sc->n_cmd_versions = 0;
+    // Linux defaults for firmware predating CMD_BIOS_TABLE.
+    memset(sc->sc_ppag_revision, 5, sizeof(sc->sc_ppag_revision));
+    memset(sc->sc_tas_revision, 2, sizeof(sc->sc_tas_revision));
     sc->sc_fw_api = 0;
     sc->sc_use_mld_api = false;
     sc->sc_iml_len = 0;
@@ -1031,6 +1034,20 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 }
                 sc->sc_iml_len = (uint32_t)tlv_len;
                 memcpy(sc->sc_iml, tlv_data, sc->sc_iml_len);
+                break;
+
+            case IWX_UCODE_TLV_CMD_BIOS_TABLE:
+                if (tlv_len % 4) {
+                    err = EINVAL;
+                    goto parse_out;
+                }
+                for (uint32_t i = 0; i < tlv_len; i += 4) {
+                    const uint8_t *entry = reinterpret_cast<const uint8_t *>(tlv_data) + i;
+                    if (entry[1] == IWX_PHY_OPS_GROUP && entry[0] == IWX_PER_PLATFORM_ANT_GAIN_CMD)
+                        memcpy(sc->sc_ppag_revision, entry + 2, 2);
+                    if (entry[1] == IWX_REGULATORY_AND_NVM_GROUP && entry[0] == IWX_TAS_CONFIG)
+                        memcpy(sc->sc_tas_revision, entry + 2, 2);
+                }
                 break;
 
             case IWX_UCODE_TLV_CMD_VERSIONS:

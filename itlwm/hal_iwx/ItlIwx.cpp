@@ -3229,6 +3229,162 @@ out:
     return !err && manual && !oem && !sc->sc_mcc_fixed ? EOPNOTSUPP : err;
 }
 
+static unsigned
+iwx_antenna_gain_config(const ItlLari::Antenna &a, uint8_t version, bool china,
+    uint8_t maxRevision, uint8_t (&buffer)[32])
+{
+    if (!a.source || a.revision > maxRevision)
+        return 0;
+    uint32_t flags = a.flags;
+    unsigned offset = 4, bands = 11;
+    switch (version) {
+    case 1:
+        if (!flags)
+            return 0;
+        flags &= china ? 3U : 1U;
+        bands = 5;
+        break;
+    case 5:
+        flags &= 0x27;
+        break;
+    case 7:
+    case 8:
+        if (version == 8)
+            bands = 12;
+        offset = 8;
+        buffer[0] = a.source;
+        buffer[1] = a.revision;
+        break;
+    default:
+        return 0;
+    }
+    flags = htole32(flags);
+    memcpy(buffer + offset - 4, &flags, sizeof(flags));
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < bands; ++j) {
+            const int gain = a.gain[i][j];
+            if (version == 1 && (gain < -16 || gain > (j ? 40 : 24)))
+                return 0;
+            buffer[offset + i * bands + j] = static_cast<uint8_t>(gain);
+        }
+    return version == 1 ? 16 : version == 5 ? 28 : 32;
+}
+
+static unsigned
+iwx_tas_config(const ItlLari::Tas &t, uint8_t version, bool canada,
+    uint8_t maxRevision, uint8_t (&buffer)[72])
+{
+    if (!t.source || t.revision > maxRevision)
+        return 0;
+    if (version == 5) {
+        buffer[0] = t.count;
+        for (unsigned i = 0; i < t.count; i++) {
+            uint16_t mcc = htole16(t.blocked[i]);
+            memcpy(buffer + 2 + 2 * i, &mcc, sizeof(mcc));
+        }
+        buffer[36] = t.source;
+        buffer[37] = t.revision;
+        uint32_t flags = htole32(t.selection);
+        memcpy(buffer + 40, &flags, sizeof(flags));
+        return 44;
+    }
+    if (version != 4 || !(t.selection & 1))
+        return 0;
+    buffer[0] = t.count;
+    for (unsigned i = 0; i < t.count; i++) {
+        uint32_t mcc = htole32(t.blocked[i]);
+        memcpy(buffer + 4 + 4 * i, &mcc, sizeof(mcc));
+    }
+    if (t.revision > 0) {
+        buffer[68] = (t.selection >> 1) & 1;
+        buffer[69] = (t.selection >> 2) & 1;
+        buffer[70] = (t.selection >> 16) & 1;
+    }
+    if (t.revision > 1 && canada)
+        buffer[71] = (t.selection >> 15) & 1;
+    return 72;
+}
+
+int ItlIwx::
+iwx_configure_platform(struct iwx_softc *sc)
+{
+    const int generation = sc->sc_generation;
+    const auto tables = ItlLari::read(sc->sc_pcitag, true);
+    const auto send = [&](uint32_t id, const void *buffer, uint16_t length) {
+        const int ret = iwx_send_cmd_pdu(sc, id, 0, length, buffer);
+        return generation == sc->sc_generation ? ret : ENXIO;
+    };
+    const auto rf = CSR_HW_RFID_TYPE(sc->sc_hw_rf_id);
+    if (rf != IWL_CFG_RF_TYPE_JF1 && rf != IWL_CFG_RF_TYPE_JF2 &&
+        iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_SET_PPAG) && tables.antenna.source) {
+        uint8_t gain[32] = {};
+        const unsigned length = iwx_antenna_gain_config(tables.antenna,
+            iwx_lookup_cmd_ver(sc, IWX_PHY_OPS_GROUP, IWX_PER_PLATFORM_ANT_GAIN_CMD),
+            iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_PPAG_CHINA_BIOS_SUPPORT),
+            sc->sc_ppag_revision[tables.antenna.source - 1], gain);
+        if (length) {
+            const int ret = send(IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_PLATFORM_ANT_GAIN_CMD),
+                gain, length);
+            if (ret)
+                return ret;
+        }
+    }
+    int error = ItlLari::configurePower(tables.power,
+        iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD),
+        iwx_lookup_cmd_ver(sc, IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD),
+        [&](bool geo, const void *buffer, uint16_t length) {
+            return send(geo ? IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD) :
+                IWX_REDUCE_TX_POWER_CMD, buffer, length);
+        });
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    sc->sc_pcitag->setProperty("AirportItlwm-SarError", error, 32);
+    if (error)
+        return error;
+
+    const bool sgom = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
+        IWX_SAR_OFFSET_MAPPING_TABLE_CMD) == 2;
+    const auto apVersion = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
+        IWX_MCC_ALLOWED_AP_TYPE_CMD);
+    ItlLari::Maps maps = {};
+    ItlLari::readMaps(maps, sgom ? tables.power.geoProfiles : 0, apVersion);
+    if (maps.hasSar) {
+        error = send(IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_SAR_OFFSET_MAPPING_TABLE_CMD),
+            &maps.sar, sizeof(maps.sar));
+        if (error)
+            return error;
+    }
+    if (tables.tas.source && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TAS_CFG)) {
+        uint8_t tas[72] = {};
+        const unsigned length = iwx_tas_config(tables.tas,
+            iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP, IWX_TAS_CONFIG),
+            iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_UHB_CANADA_TAS_SUPPORT),
+            sc->sc_tas_revision[tables.tas.source - 1], tas);
+        if (length) {
+            const int ret = send(IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_TAS_CONFIG),
+                tas, length);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            sc->sc_pcitag->setProperty("AirportItlwm-TasError", ret, 32);
+        }
+    }
+    if (maps.hasAp) {
+        // v1 ends in two reserved zero bytes, in place of v2's UNII-9 map.
+        const int ret = send(IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_MCC_ALLOWED_AP_TYPE_CMD),
+            &maps.ap, apVersion == 1 ? sizeof(maps.ap.uats) + 2 : sizeof(maps.ap));
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-ApTypeError", ret, 32);
+    }
+    if (sc->sc_nvm.lar_enabled) {
+        const int ret = iwx_send_lari_config_cmd(sc, tables);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-LariError", ret, 32);
+    }
+    return 0;
+}
+
 int ItlIwx::
 iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
 {
@@ -3508,29 +3664,11 @@ iwx_init_hw(struct iwx_softc *sc)
         goto err;
     }
 
-    {
-        const auto tables = ItlLari::read(sc->sc_pcitag);
-        err = ItlLari::configurePower(tables.power,
-            iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD),
-            iwx_lookup_cmd_ver(sc, IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD),
-            [&](bool geo, const void *buffer, uint16_t length) {
-                const int ret = iwx_send_cmd_pdu(sc, geo ?
-                    IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD) :
-                    IWX_REDUCE_TX_POWER_CMD, 0, length, buffer);
-                return generation == sc->sc_generation ? ret : ENXIO;
-            });
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        sc->sc_pcitag->setProperty("AirportItlwm-SarError", err, 32);
-        if (err)
-            goto err;
-        if (sc->sc_nvm.lar_enabled) {
-            const int lariError = iwx_send_lari_config_cmd(sc, tables);
-            if (generation != sc->sc_generation)
-                return ENXIO;
-            sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
-        }
-    }
+    err = iwx_configure_platform(sc);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err)
+        goto err;
 
     if (sc->sc_nvm.lar_enabled) {
         char lastMcc[3] = {};

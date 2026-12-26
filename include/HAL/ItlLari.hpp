@@ -21,7 +21,7 @@ struct Power {
     ChainLimits normal, standalone;
     uint32_t flags;
     uint8_t geo[8][4][3];
-    uint8_t geoRevision;
+    uint8_t geoRevision, geoProfiles;
     Source geoSource;
 };
 
@@ -106,8 +106,48 @@ int configurePower(const Power &power, unsigned chainVersion, unsigned geoVersio
     return error;
 }
 
+struct Antenna {
+    uint8_t revision;
+    Source source;
+    uint32_t flags;
+    int8_t gain[2][12];
+};
+
+struct Tas {
+    uint32_t selection;
+    uint16_t blocked[16];
+    uint8_t count, revision;
+    Source source;
+
+    bool block(uint16_t country)
+    {
+        for (unsigned i = 0; i < count; i++)
+            if (blocked[i] == country)
+                return true;
+        if (count >= 16)
+            return false;
+        blocked[count++] = country;
+        return true;
+    }
+};
+
+struct Maps {
+    struct {
+        uint8_t entries[26 * 13];
+        uint16_t reserved;
+    } sar;
+    struct {
+        uint8_t uats[26 * 13], uneb[26 * 13];
+    } ap;
+    bool hasSar, hasAp;
+};
+
+void readMaps(Maps &, unsigned geoProfiles, unsigned apVersion);
+
 struct Tables {
     Power power;
+    Antenna antenna;
+    Tas tas;
     uint32_t dsm[Count];
     uint32_t valid;
     uint32_t wbem;
@@ -131,5 +171,5 @@ struct Tables {
     }
 };
 
-Tables read(IOPCIDevice *device);
+Tables read(IOPCIDevice *device, bool antennas = false);
 }
