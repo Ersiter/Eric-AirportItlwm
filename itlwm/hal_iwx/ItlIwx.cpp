@@ -2282,18 +2282,7 @@ applyMacAddress()
                          IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN | IWX_FLAG_RFKILL)))
         return kIOReturnUnsupported;
 
-    const bool legacyConfig = !isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG);
-    if (legacyConfig && (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
-        return kIOReturnUnsupported;
-
-    uint8_t previous[ETHER_ADDR_LEN];
-    IEEE80211_ADDR_COPY(previous, ic->ic_myaddr);
     IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
-    const int generation = sc->sc_generation;
-    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0 && generation == sc->sc_generation) {
-        IEEE80211_ADDR_COPY(ic->ic_myaddr, previous);
-        return kIOReturnUnsupported;
-    }
     return kIOReturnSuccess;
 }
 

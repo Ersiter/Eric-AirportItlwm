@@ -1152,7 +1152,10 @@ parse_out:
             version(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) == IWX_FW_CMD_VER_UNKNOWN;
         sc->sc_use_mld_api = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) &&
             IwxBE::compatible(version);
-        if (!sc->sc_use_mld_api && (!legacy || sc->sc_be.family != IwxBE::None))
+        const auto tlc = version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+        if ((!sc->sc_use_mld_api && (!legacy || sc->sc_be.family != IwxBE::None)) ||
+            version(IWX_LONG_GROUP, IWX_SCAN_CFG_CMD) != 5 ||
+            (tlc != 4 && !(sc->sc_use_mld_api && tlc == 6)))
             err = ENOTSUP;
     }
     // Reject incomplete images before caching them.

@@ -2117,8 +2117,6 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     bool peerHe)
 {
     const int version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
-    if (version > 4 && version != 6 && version != IWX_FW_CMD_VER_UNKNOWN)
-        return ENOTSUP;
 
     struct iwx_tlc_config_cmd_v4 tlc = {};
     tlc.sta_id = staId;
@@ -2227,30 +2225,6 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     };
     if (staId == IWX_AWDL_PEER_STA_ID && !tryHe)
         sc->sc_awdl_he_active = false;
-    if (version < 4 || version == IWX_FW_CMD_VER_UNKNOWN) {
-        struct iwl_tlc_config_cmd_v3 tlcV3 = {
-            .sta_id = tlc.sta_id,
-            .max_ch_width = tlc.max_ch_width,
-            .mode = tlc.mode,
-            .chains = tlc.chains,
-            .amsdu = tlc.mode != IWX_TLC_MNG_MODE_NON_HT && tlc.max_mpdu_len != 0,
-            .flags = tlc.flags,
-            .non_ht_rates = tlc.non_ht_rates,
-            .ht_rates = {
-                { tlc.ht_rates[0][0], tlc.ht_rates[0][1] },
-                { tlc.ht_rates[1][0], tlc.ht_rates[1][1] },
-            },
-            .max_mpdu_len = tlc.max_mpdu_len,
-            .sgi_ch_width_supp = tlc.sgi_ch_width_supp,
-        };
-        uint16_t cmdSize = sizeof(tlcV3);
-        if (version == IWX_FW_CMD_VER_UNKNOWN || version < 3)
-            cmdSize -= 4;
-        recordTlcReq(version == IWX_FW_CMD_VER_UNKNOWN ? 2 : static_cast<uint8_t>(version),
-            &tlcV3, cmdSize);
-        return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
-            IWX_TLC_MNG_CONFIG_CMD), IWX_CMD_ASYNC, cmdSize, &tlcV3);
-    }
     if (version == 4) {
         if (tryHe) {
             struct iwx_tlc_config_cmd_v4 heTlc = tlc;

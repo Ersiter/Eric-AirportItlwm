@@ -500,15 +500,9 @@ public:
     int    iwx_rm_sta(struct iwx_softc *, struct iwx_node *);
     uint8_t iwx_umac_scan_fill_channels(struct iwx_softc *sc,
                                 struct iwx_scan_channel_cfg_umac *chan, int n_ssids, int bgscan);
-    int iwx_fill_probe_req_v1(struct iwx_softc *sc, struct iwx_scan_probe_req_v1 *preq1);
     int    iwx_fill_probe_req(struct iwx_softc *, struct iwx_scan_probe_req *);
     int    iwx_config_umac_scan(struct iwx_softc *);
-    int    iwx_config_legacy_umac_scan(struct iwx_softc *);
-    int iwx_umac_scan_size(struct iwx_softc *sc);
-    struct iwx_scan_umac_chan_param *iwx_get_scan_req_umac_chan_param(struct iwx_softc *sc, struct iwx_scan_req_umac *req);
-    void *iwx_get_scan_req_umac_data(struct iwx_softc *sc, struct iwx_scan_req_umac *req);
     int    iwx_umac_scan(struct iwx_softc *, int);
-    int    iwx_umac_scan_v12(struct iwx_softc *, int);
     int    iwx_umac_scan_v14(struct iwx_softc *, int);
     int    iwx_umac_scan_v17(struct iwx_softc *, int);
     void    iwx_mcc_update(struct iwx_softc *, struct iwx_mcc_chub_notif *);

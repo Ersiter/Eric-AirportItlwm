@@ -1634,7 +1634,7 @@ iwx_mld_p2p_stop(struct iwx_softc *sc)
         sc->sc_aux_roc_qid = sc->sc_ic.ic_awdl_roc_qid = -1;
         sc->sc_p2p_queue = 0;
     }
-    if (sc->sc_aux_roc_sta && isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG)) {
+    if (sc->sc_aux_roc_sta) {
         struct iwx_mld_mvm_remove_sta_cmd cmd = {};
         cmd.sta_id = htole32(IWX_AUX_STA_ID);
         const int err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,

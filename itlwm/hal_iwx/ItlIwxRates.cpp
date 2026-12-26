@@ -110,98 +110,6 @@ static const char *iwx_rs_pretty_bw(u8 bw)
     return pretty_bw[bw];
 }
 
-static uint8_t iwx_rs_extract_rate(uint32_t rate_n_flags)
-{
-    /* also works for HT because bits 7:6 are zero there */
-    return (uint8_t)(rate_n_flags & IWX_RATE_LEGACY_RATE_MSK_V1);
-}
-
-static int iwx_hwrate_to_plcp_idx(uint32_t rate_n_flags)
-{
-    int idx = 0;
-
-    if (rate_n_flags & IWX_RATE_MCS_HT_MSK_V1) {
-        idx = rate_n_flags & IWX_RATE_HT_MCS_RATE_CODE_MSK_V1;
-        idx += IWX_RATE_MCS_0_INDEX;
-
-        /* skip 9M not supported in HT*/
-        if (idx >= IWX_RATE_9M_INDEX)
-            idx += 1;
-        if ((idx >= IWX_FIRST_HT_RATE) && (idx <= IWX_LAST_HT_RATE))
-            return idx;
-    } else if (rate_n_flags & IWX_RATE_MCS_VHT_MSK_V1 ||
-           rate_n_flags & IWX_RATE_MCS_HE_MSK_V1) {
-        idx = rate_n_flags & IWX_RATE_VHT_MCS_RATE_CODE_MSK;
-        idx += IWX_RATE_MCS_0_INDEX;
-
-        /* skip 9M not supported in VHT*/
-        if (idx >= IWX_RATE_9M_INDEX)
-            idx++;
-        if ((idx >= IWX_FIRST_VHT_RATE) && (idx <= IWX_LAST_VHT_RATE))
-            return idx;
-        if ((rate_n_flags & IWX_RATE_MCS_HE_MSK_V1) &&
-            (idx <= IWX_LAST_HE_RATE))
-            return idx;
-    } else {
-        /* legacy rate format, search for match in table */
-
-        uint8_t legacy_rate = iwx_rs_extract_rate(rate_n_flags);
-        for (idx = 0; idx < ARRAY_SIZE(iwx_rates); idx++)
-            if (iwx_rates[idx].plcp == legacy_rate)
-                return idx;
-    }
-
-    return IWX_RATE_INVALID;
-}
-
-static int iwx_rs_pretty_print_rate_v1(char *buf, int bufsz, const u32 rate)
-{
-    const char *type;
-    uint8_t mcs = 0, nss = 0;
-    uint8_t ant = (rate & IWX_RATE_MCS_ANT_AB_MSK) >> IWX_RATE_MCS_ANT_POS;
-    uint32_t bw = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK_V1) >>
-        IWX_RATE_MCS_CHAN_WIDTH_POS;
-
-    if (!(rate & IWX_RATE_MCS_HT_MSK_V1) &&
-        !(rate & IWX_RATE_MCS_VHT_MSK_V1) &&
-        !(rate & IWX_RATE_MCS_HE_MSK_V1)) {
-        int index = iwx_hwrate_to_plcp_idx(rate);
-
-        return snprintf(buf, bufsz, "Legacy | ANT: %s Rate: %s Mbps",
-                 iwx_rs_pretty_ant(ant),
-                 index == IWX_RATE_INVALID ? "BAD" :
-                 iwx_rate_mcs[index].mbps);
-    }
-
-    if (rate & IWX_RATE_MCS_VHT_MSK_V1) {
-        type = "VHT";
-        mcs = rate & IWX_RATE_VHT_MCS_RATE_CODE_MSK;
-        nss = ((rate & IWX_RATE_VHT_MCS_NSS_MSK)
-               >> IWX_RATE_VHT_MCS_NSS_POS) + 1;
-    } else if (rate & IWX_RATE_MCS_HT_MSK_V1) {
-        type = "HT";
-        mcs = rate & IWX_RATE_HT_MCS_INDEX_MSK_V1;
-        nss = ((rate & IWX_RATE_HT_MCS_NSS_MSK_V1)
-               >> IWX_RATE_HT_MCS_NSS_POS_V1) + 1;
-    } else if (rate & IWX_RATE_MCS_HE_MSK_V1) {
-        type = "HE";
-        mcs = rate & IWX_RATE_VHT_MCS_RATE_CODE_MSK;
-        nss = ((rate & IWX_RATE_VHT_MCS_NSS_MSK)
-               >> IWX_RATE_VHT_MCS_NSS_POS) + 1;
-    } else {
-        type = "Unknown"; /* shouldn't happen */
-    }
-
-    return snprintf(buf, bufsz,
-             "0x%x: %s | ANT: %s BW: %s MCS: %d NSS: %d %s%s%s%s%s",
-             rate, type, iwx_rs_pretty_ant(ant), iwx_rs_pretty_bw(bw), mcs, nss,
-             (rate & IWX_RATE_MCS_SGI_MSK_V1) ? "SGI " : "NGI ",
-             (rate & IWX_RATE_MCS_STBC_MSK) ? "STBC " : "",
-             (rate & IWX_RATE_MCS_LDPC_MSK_V1) ? "LDPC " : "",
-             (rate & IWX_RATE_HE_DUAL_CARRIER_MODE_MSK) ? "DCM " : "",
-             (rate & IWX_RATE_MCS_BF_MSK) ? "BF " : "");
-}
-
 static bool iwx_he_is_sgi(u32 rate_n_flags)
 {
     u32 type = rate_n_flags & IWX_RATE_MCS_HE_TYPE_MSK;
@@ -821,7 +729,6 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     struct iwx_tlc_config_cmd_v4 cfg_cmd;
     uint32_t cmd_id;
     int i;
-    uint16_t cmd_size;
     uint8_t cmdver;
     uint8_t sta_id = IWX_STATION_ID;
 
@@ -906,16 +813,13 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
     }
 
     if (awdlPeer) {
-        const int tlcVer = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
-        if (tlcVer <= 4 || tlcVer == 6 || tlcVer == IWX_FW_CMD_VER_UNKNOWN) {
-            if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
-                if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
-                    const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
-                    return iwx_awdl_configure_tlc(sc, 1U << awdlStation, awdlStation,
-                        sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1].id, &peer->ht,
-                        peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
-                }
-        }
+        if (const auto *peer = iwx_legacy_peer_find(sc, nullptr, -1, awdlStation))
+            if (peer->ht.hc_id == IEEE80211_ELEMID_HTCAPS) {
+                const uint16_t maxMpdu = iwx_awdl_tx_amsdu_enabled() ? kAwdlAmsduMaxMpdu : 0;
+                return iwx_awdl_configure_tlc(sc, 1U << awdlStation, awdlStation,
+                    sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1].id, &peer->ht,
+                    peer->vht.ie ? &peer->vht : nullptr, maxMpdu);
+            }
         // Fallback before peer-cache HT/VHT IEs arrive: match listener width and local streams.
         const bool twoStreams = sc->sc_ic.ic_sup_mcs[1] != 0;
         const bool wide80 = !sc->sc_use_mld_api && sc->sc_listener_width == 80;
@@ -955,8 +859,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
             for (unsigned int bw = 0; bw < IWX_TLC_MCS_PER_BW_NUM_V4; bw++)
                 cfg_cmd.ht_rates[ss][bw] = htole16(le32toh(rates.ht_rates[ss][bw]));
     }
-    if (sc->sc_use_mld_api &&
-        iwx_fw_cmd_ver_at_least(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD, 6)) {
+    if (cmdver == 6) {
         struct iwx_tlc_config_cmd_v6 cfg_cmd_v6 = {};
 
         cfg_cmd_v6.sta_mask = htole32(1U << sta_id);
@@ -989,121 +892,8 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
         return iwx_send_cmd_pdu(sc, cmd_id, IWX_CMD_ASYNC,
             sizeof(cfg_cmd_v6), &cfg_cmd_v6);
     }
-    if (cmdver == 4) {
-        iwx_note_tlc_request(sc, 4, &cfg_cmd, sizeof(cfg_cmd));
-        return iwx_send_cmd_pdu(sc, cmd_id, IWX_CMD_ASYNC,
-                                sizeof(cfg_cmd), &cfg_cmd);
-    } else if (cmdver < 4 || cmdver == IWX_FW_CMD_VER_UNKNOWN) {
-        if (awdlPeer && iwx_awdl_tx_amsdu_enabled())
-            cfg_cmd.max_mpdu_len = htole16(kAwdlAmsduMaxMpdu);
-        struct iwl_tlc_config_cmd_v3 cfg_cmd_v3 = {
-            .sta_id = cfg_cmd.sta_id,
-            .max_ch_width = cfg_cmd.max_ch_width,
-            .mode = cfg_cmd.mode,
-            .chains = cfg_cmd.chains,
-            .amsdu = cfg_cmd.mode != IWX_TLC_MNG_MODE_NON_HT && cfg_cmd.max_mpdu_len != 0,
-            .flags = cfg_cmd.flags,
-            .non_ht_rates = cfg_cmd.non_ht_rates,
-            .ht_rates = {
-                { cfg_cmd.ht_rates[0][0], cfg_cmd.ht_rates[0][1] },
-                { cfg_cmd.ht_rates[1][0], cfg_cmd.ht_rates[1][1] },
-            },
-            .max_mpdu_len = cfg_cmd.max_mpdu_len,
-            .sgi_ch_width_supp = cfg_cmd.sgi_ch_width_supp,
-        };
-
-        cmd_size = sizeof(cfg_cmd_v3);
-
-        /* In old versions of the API the struct is 4 bytes smaller */
-        if (cmdver == IWX_FW_CMD_VER_UNKNOWN || cmdver < 3)
-            cmd_size -= 4;
-
-        iwx_note_tlc_request(sc, 3, &cfg_cmd_v3, cmd_size);
-        return iwx_send_cmd_pdu(sc, cmd_id, IWX_CMD_ASYNC, cmd_size,
-                                &cfg_cmd_v3);
-    } else {
-        return -EINVAL;
-    }
-}
-
-static uint32_t iwx_new_rate_from_v1(uint32_t rate_v1)
-{
-    uint32_t rate_v2 = 0;
-    uint32_t dup = 0;
-
-    if (rate_v1 == 0)
-        return rate_v1;
-    /* convert rate */
-    if (rate_v1 & IWX_RATE_MCS_HT_MSK_V1) {
-        uint32_t nss = 0;
-
-        rate_v2 |= IWX_RATE_MCS_HT_MSK;
-        rate_v2 |=
-        rate_v1 & IWX_RATE_HT_MCS_RATE_CODE_MSK_V1;
-        nss = (rate_v1 & IWX_RATE_HT_MCS_MIMO2_MSK) >>
-        IWX_RATE_HT_MCS_NSS_POS_V1;
-        rate_v2 |= nss << IWX_RATE_MCS_NSS_POS;
-    } else if (rate_v1 & IWX_RATE_MCS_VHT_MSK_V1 ||
-               rate_v1 & IWX_RATE_MCS_HE_MSK_V1) {
-        rate_v2 |= rate_v1 & IWX_RATE_VHT_MCS_RATE_CODE_MSK;
-
-        rate_v2 |= rate_v1 & IWX_RATE_VHT_MCS_MIMO2_MSK;
-
-        if (rate_v1 & IWX_RATE_MCS_HE_MSK_V1) {
-            uint32_t he_type_bits = rate_v1 & IWX_RATE_MCS_HE_TYPE_MSK_V1;
-            uint32_t he_type = he_type_bits >> IWX_RATE_MCS_HE_TYPE_POS_V1;
-            uint32_t he_106t = (rate_v1 & IWX_RATE_MCS_HE_106T_MSK_V1) >>
-            IWX_RATE_MCS_HE_106T_POS_V1;
-            uint32_t he_gi_ltf = (rate_v1 & IWX_RATE_MCS_HE_GI_LTF_MSK_V1) >>
-            IWX_RATE_MCS_HE_GI_LTF_POS;
-
-            if ((he_type_bits == IWX_RATE_MCS_HE_TYPE_SU_V1 ||
-                 he_type_bits == IWX_RATE_MCS_HE_TYPE_EXT_SU_V1) &&
-                he_gi_ltf == IWX_RATE_MCS_HE_SU_4_LTF)
-            /* the new rate have an additional bit to
-             * represent the value 4 rather then using SGI
-             * bit for this purpose - as it was done in the old
-             * rate */
-                he_gi_ltf += (rate_v1 & IWX_RATE_MCS_SGI_MSK_V1) >>
-                IWX_RATE_MCS_SGI_POS_V1;
-
-            rate_v2 |= he_gi_ltf << IWX_RATE_MCS_HE_GI_LTF_POS;
-            rate_v2 |= he_type << IWX_RATE_MCS_HE_TYPE_POS;
-            rate_v2 |= he_106t << IWX_RATE_MCS_HE_106T_POS;
-            rate_v2 |= rate_v1 & IWX_RATE_HE_DUAL_CARRIER_MODE_MSK;
-            rate_v2 |= IWX_RATE_MCS_HE_MSK;
-        } else {
-            rate_v2 |= IWX_RATE_MCS_VHT_MSK;
-        }
-        /* if legacy format */
-    } else {
-        uint32_t legacy_rate = iwx_hwrate_to_plcp_idx(rate_v1);
-
-        WARN_ON(legacy_rate < 0);
-        rate_v2 |= legacy_rate;
-        if (!(rate_v1 & IWX_RATE_MCS_CCK_MSK_V1))
-            rate_v2 |= IWX_RATE_MCS_LEGACY_OFDM_MSK;
-    }
-
-    /* convert flags */
-    if (rate_v1 & IWX_RATE_MCS_LDPC_MSK_V1)
-        rate_v2 |= IWX_RATE_MCS_LDPC_MSK;
-    rate_v2 |= (rate_v1 & IWX_RATE_MCS_CHAN_WIDTH_MSK_V1) |
-    (rate_v1 & IWX_RATE_MCS_ANT_AB_MSK) |
-    (rate_v1 & IWX_RATE_MCS_STBC_MSK) |
-    (rate_v1 & IWX_RATE_MCS_BF_MSK);
-
-    dup = (rate_v1 & IWX_RATE_MCS_DUP_MSK_V1) >> IWX_RATE_MCS_DUP_POS_V1;
-    if (dup) {
-        rate_v2 |= IWX_RATE_MCS_DUP_MSK;
-        rate_v2 |= dup << IWX_RATE_MCS_CHAN_WIDTH_POS;
-    }
-
-    if ((!(rate_v1 & IWX_RATE_MCS_HE_MSK_V1)) &&
-        (rate_v1 & IWX_RATE_MCS_SGI_MSK_V1))
-        rate_v2 |= IWX_RATE_MCS_SGI_MSK;
-
-    return rate_v2;
+    iwx_note_tlc_request(sc, 4, &cfg_cmd, sizeof(cfg_cmd));
+    return iwx_send_cmd_pdu(sc, cmd_id, IWX_CMD_ASYNC, sizeof(cfg_cmd), &cfg_cmd);
 }
 
 /* Bitrate follows the firmware's current modulation, independently of peer capabilities. */
@@ -1195,7 +985,6 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
     uint32_t rate_n_flags;
     int i;
     char pretty_rate[100];
-    uint8_t notifver;
     uint32_t format;
 
     uint32_t flags = le32toh(notif->flags);
@@ -1271,15 +1060,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
     rs = &ni->ni_rates;
 
     rate_n_flags = le32toh(notif->rate);
-    notifver = iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_UPDATE_NOTIF);
-    if (notifver < 3 || notifver == IWX_FW_CMD_VER_UNKNOWN) {
-        iwx_rs_pretty_print_rate_v1(pretty_rate, sizeof(pretty_rate),
-                                    rate_n_flags);
-        rate_n_flags = iwx_new_rate_from_v1(rate_n_flags);
-    } else {
-        iwx_rs_pretty_print_rate(pretty_rate, sizeof(pretty_rate),
-                                 rate_n_flags);
-    }
+    iwx_rs_pretty_print_rate(pretty_rate, sizeof(pretty_rate), rate_n_flags);
     XYLog("%s new rate: %s\n", __FUNCTION__, pretty_rate);
     format = rate_n_flags & IWX_RATE_MCS_MOD_TYPE_MSK;
     ni->ni_he_txrate_kbps = format == IWX_RATE_MCS_EHT_MSK ?

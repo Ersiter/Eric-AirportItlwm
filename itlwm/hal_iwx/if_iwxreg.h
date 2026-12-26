@@ -5922,41 +5922,6 @@ enum iwx_tlc_mng_ht_rates {
 #define IWX_TLC_MCS_PER_BW_NUM_V4   (IWX_TLC_MCS_PER_BW_320 + 1)
 
 /**
- * struct iwx_tlc_config_cmd - TLC configuration
- * @sta_id: station id
- * @reserved1: reserved
- * @max_ch_width: max supported channel width from @enum iwx_tlc_mng_cfg_cw
- * @mode: &enum iwx_tlc_mng_cfg_mode
- * @chains: bitmask of IWX_TLC_MNG_CHAIN_*_MSK
- * @amsdu: TX amsdu is supported
- * @flags: bitmask of IWX_TLC_MNG_CFG_*
- * @non_ht_rates: bitmap of supported legacy rates
- * @ht_rates: bitmap of &enum iwl_tlc_mng_ht_rates, per &enum IWL_TLC_MCS_PER_BW
- *  <nss, channel-width> pair (0 - 80mhz width and below, 1 - 160mhz).
- * @max_mpdu_len: max MPDU length, in bytes
- * @sgi_ch_width_supp: bitmap of SGI support per channel width
- *               use (1 << @enum iwx_tlc_mng_cfg_cw)
- * @reserved2: reserved
- * @max_tx_op: max TXOP in uSecs for all AC (BK, BE, VO, VI),
- *           set zero for no limit.
- */
-struct iwl_tlc_config_cmd_v3 {
-    uint8_t sta_id;
-    uint8_t reserved1[3];
-    uint8_t max_ch_width;
-    uint8_t mode;
-    uint8_t chains;
-    uint8_t amsdu;
-    uint16_t flags;
-    uint16_t non_ht_rates;
-    uint16_t ht_rates[IWX_TLC_NSS_MAX][IWX_TLC_MCS_PER_BW_NUM_V3];
-    uint16_t max_mpdu_len;
-    uint8_t sgi_ch_width_supp;
-    uint8_t reserved2;
-    uint32_t max_tx_op;
-} __packed; /* TLC_MNG_CONFIG_CMD_API_S_VER_3 */
-
-/**
  * struct iwx_tlc_config_cmd_v4 - TLC configuration
  * @sta_id: station id
  * @reserved1: reserved
@@ -6821,19 +6786,6 @@ struct iwx_scan_probe_segment {
     uint16_t len;
 } __packed;
 
-/* iwx_scan_probe_req - PROBE_REQUEST_FRAME_API_S_VER_2
- * @mac_header: first (and common) part of the probe
- * @band_data: band specific data
- * @common_data: last (and common) part of the probe
- * @buf: raw data block
- */
-struct iwx_scan_probe_req_v1 {
-    struct iwx_scan_probe_segment mac_header;
-    struct iwx_scan_probe_segment band_data[2];
-    struct iwx_scan_probe_segment common_data;
-    uint8_t buf[IWX_SCAN_OFFLOAD_PROBE_REQ_SIZE];
-} __packed;
-
 /* iwl_scan_probe_req - PROBE_REQUEST_FRAME_API_S_VER_v2
  * @mac_header: first (and common) part of the probe
  * @band_data: band specific data
@@ -6985,101 +6937,10 @@ struct iwx_scan_offload_profile_cfg {
 
 /* UMAC Scan API */
 
-#define IWX_SCAN_CONFIG_FLAG_ACTIVATE            (1 << 0)
-#define IWX_SCAN_CONFIG_FLAG_DEACTIVATE            (1 << 1)
-#define IWX_SCAN_CONFIG_FLAG_FORBID_CHUB_REQS        (1 << 2)
-#define IWX_SCAN_CONFIG_FLAG_ALLOW_CHUB_REQS        (1 << 3)
-#define IWX_SCAN_CONFIG_FLAG_SET_TX_CHAINS        (1 << 8)
-#define IWX_SCAN_CONFIG_FLAG_SET_RX_CHAINS        (1 << 9)
-#define IWX_SCAN_CONFIG_FLAG_SET_AUX_STA_ID        (1 << 10)
-#define IWX_SCAN_CONFIG_FLAG_SET_ALL_TIMES        (1 << 11)
-#define IWX_SCAN_CONFIG_FLAG_SET_EFFECTIVE_TIMES    (1 << 12)
-#define IWX_SCAN_CONFIG_FLAG_SET_CHANNEL_FLAGS        (1 << 13)
-#define IWX_SCAN_CONFIG_FLAG_SET_LEGACY_RATES        (1 << 14)
-#define IWX_SCAN_CONFIG_FLAG_SET_MAC_ADDR        (1 << 15)
-#define IWX_SCAN_CONFIG_FLAG_SET_FRAGMENTED        (1 << 16)
-#define IWX_SCAN_CONFIG_FLAG_CLEAR_FRAGMENTED        (1 << 17)
-#define IWX_SCAN_CONFIG_FLAG_SET_CAM_MODE        (1 << 18)
-#define IWX_SCAN_CONFIG_FLAG_CLEAR_CAM_MODE        (1 << 19)
-#define IWX_SCAN_CONFIG_FLAG_SET_PROMISC_MODE        (1 << 20)
-#define IWX_SCAN_CONFIG_FLAG_CLEAR_PROMISC_MODE        (1 << 21)
-
-/* Bits 26-31 are for num of channels in channel_array */
-#define IWX_SCAN_CONFIG_N_CHANNELS(n) ((n) << 26)
-
-/* OFDM basic rates */
-#define IWX_SCAN_CONFIG_RATE_6M        (1 << 0)
-#define IWX_SCAN_CONFIG_RATE_9M        (1 << 1)
-#define IWX_SCAN_CONFIG_RATE_12M    (1 << 2)
-#define IWX_SCAN_CONFIG_RATE_18M    (1 << 3)
-#define IWX_SCAN_CONFIG_RATE_24M    (1 << 4)
-#define IWX_SCAN_CONFIG_RATE_36M    (1 << 5)
-#define IWX_SCAN_CONFIG_RATE_48M    (1 << 6)
-#define IWX_SCAN_CONFIG_RATE_54M    (1 << 7)
-/* CCK basic rates */
-#define IWX_SCAN_CONFIG_RATE_1M        (1 << 8)
-#define IWX_SCAN_CONFIG_RATE_2M        (1 << 9)
-#define IWX_SCAN_CONFIG_RATE_5M        (1 << 10)
-#define IWX_SCAN_CONFIG_RATE_11M    (1 << 11)
-
-/* Bits 16-27 are for supported rates */
-#define IWX_SCAN_CONFIG_SUPPORTED_RATE(rate)    ((rate) << 16)
-
-#define IWX_CHANNEL_FLAG_EBS                (1 << 0)
-#define IWX_CHANNEL_FLAG_ACCURATE_EBS            (1 << 1)
-#define IWX_CHANNEL_FLAG_EBS_ADD            (1 << 2)
-#define IWX_CHANNEL_FLAG_PRE_SCAN_PASSIVE2ACTIVE    (1 << 3)
-
-/**
- * struct iwx_scan_dwell
- * @active:        default dwell time for active scan
- * @passive:        default dwell time for passive scan
- * @fragmented:        default dwell time for fragmented scan
- * @extended:        default dwell time for channels 1, 6 and 11
- */
-struct iwx_scan_dwell {
-    uint8_t active;
-    uint8_t passive;
-    uint8_t fragmented;
-    uint8_t extended;
-} __packed;
-
 
 #define IWX_SCAN_TWO_LMACS 2
 #define IWX_SCAN_LB_LMAC_IDX 0 /* low-band */
 #define IWX_SCAN_HB_LMAC_IDX 1 /* high-band */
-
-/**
- * struct iwx_scan_config
- * @flags:            enum scan_config_flags
- * @tx_chains:            valid_tx antenna - ANT_* definitions
- * @rx_chains:            valid_rx antenna - ANT_* definitions
- * @legacy_rates:        default legacy rates - enum scan_config_rates
- * @out_of_channel_time:    default max out of serving channel time
- * @suspend_time:        default max suspend time
- * @dwell_active:        default dwell time for active scan
- * @dwell_passive:        default dwell time for passive scan
- * @dwell_fragmented:        default dwell time for fragmented scan
- * @dwell_extended:        default dwell time for channels 1, 6 and 11
- * @mac_addr:            default mac address to be used in probes
- * @bcast_sta_id:        the index of the station in the fw
- * @channel_flags:        default channel flags - enum iwx_channel_flags
- *                scan_config_channel_flag
- * @channel_array:        default supported channels
- */
-struct iwx_scan_config_v2 {
-    uint32_t flags;
-    uint32_t tx_chains;
-    uint32_t rx_chains;
-    uint32_t legacy_rates;
-    uint32_t out_of_channel_time[IWX_SCAN_TWO_LMACS];
-    uint32_t suspend_time[IWX_SCAN_TWO_LMACS];
-    struct iwx_scan_dwell dwell;
-    uint8_t mac_addr[ETHER_ADDR_LEN];
-    uint8_t bcast_sta_id;
-    uint8_t channel_flags;
-    uint8_t channel_array[];
-} __packed; /* SCAN_CONFIG_DB_CMD_API_S_2 */
 
 /**
  * struct iwx_scan_config
@@ -7099,6 +6960,8 @@ struct iwx_scan_config {
     uint32_t tx_chains;
     uint32_t rx_chains;
 } __packed; /* SCAN_CONFIG_DB_CMD_API_S_5 */
+static_assert(sizeof(iwx_scan_config) == 12 && offsetof(iwx_scan_config, tx_chains) == 4,
+    "SCAN_CFG_CMD v5");
 
 /**
  * iwx_umac_scan_flags
@@ -7236,193 +7099,9 @@ struct iwx_scan_umac_schedule {
     uint8_t reserved;
 } __packed; /* SCAN_SCHED_PARAM_API_S_VER_1 */
 
-/**
- * struct iwx_scan_req_umac_tail - the rest of the UMAC scan request command
- *      parameters following channels configuration array.
- * @schedule: two scheduling plans.
- * @delay: delay in TUs before starting the first scan iteration
- * @reserved: for future use and alignment
- * @preq: probe request with IEs blocks
- * @direct_scan: list of SSIDs for directed active scan
- */
-struct iwx_scan_req_umac_tail_v1 {
-    /* SCAN_PERIODIC_PARAMS_API_S_VER_1 */
-    struct iwx_scan_umac_schedule schedule[IWX_MAX_SCHED_SCAN_PLANS];
-    uint16_t delay;
-    uint16_t reserved;
-    /* SCAN_PROBE_PARAMS_API_S_VER_1 */
-    struct iwx_scan_probe_req_v1 preq;
-    struct iwx_ssid_ie direct_scan[IWX_PROBE_OPTION_MAX];
-} __packed;
-
-/**
- * struct iwx_scan_req_umac_tail - the rest of the UMAC scan request command
- *      parameters following channels configuration array.
- * @schedule: two scheduling plans.
- * @delay: delay in TUs before starting the first scan iteration
- * @reserved: for future use and alignment
- * @preq: probe request with IEs blocks
- * @direct_scan: list of SSIDs for directed active scan
- */
-struct iwx_scan_req_umac_tail_v2 {
-    /* SCAN_PERIODIC_PARAMS_API_S_VER_1 */
-    struct iwx_scan_umac_schedule schedule[IWX_MAX_SCHED_SCAN_PLANS];
-    uint16_t delay;
-    uint16_t reserved;
-    /* SCAN_PROBE_PARAMS_API_S_VER_2 */
-    struct iwx_scan_probe_req preq;
-    struct iwx_ssid_ie direct_scan[IWX_PROBE_OPTION_MAX];
-} __packed;
-
-/**
- * struct iwx_scan_umac_chan_param
- * @flags: channel flags &enum iwl_scan_channel_flags
- * @count: num of channels in scan request
- * @reserved: for future use and alignment
- */
-struct iwx_scan_umac_chan_param {
-    uint8_t flags;
-    uint8_t count;
-    uint16_t reserved;
-} __packed; /* SCAN_CHANNEL_PARAMS_API_S_VER_1 */
-
 #define IWX_SCAN_LB_LMAC_IDX 0
 #define IWX_SCAN_HB_LMAC_IDX 1
 
-/**
- * struct iwx_scan_req_umac
- * @flags: &enum iwl_umac_scan_flags
- * @uid: scan id, &enum iwl_umac_scan_uid_offsets
- * @ooc_priority: out of channel priority - &enum iwl_scan_priority
- * @general_flags: &enum iwl_umac_scan_general_flags
- * @scan_start_mac_id: report the scan start TSF time according to this mac TSF
- * @extended_dwell: dwell time for channels 1, 6 and 11
- * @active_dwell: dwell time for active scan per LMAC
- * @passive_dwell: dwell time for passive scan per LMAC
- * @fragmented_dwell: dwell time for fragmented passive scan
- * @adwell_default_n_aps: for adaptive dwell the default number of APs
- *    per channel
- * @adwell_default_n_aps_social: for adaptive dwell the default
- *    number of APs per social (1,6,11) channel
- * @general_flags2: &enum iwl_umac_scan_general_flags2
- * @adwell_max_budget: for adaptive dwell the maximal budget of TU to be added
- *    to total scan time
- * @max_out_time: max out of serving channel time, per LMAC - for CDB there
- *    are 2 LMACs (high band and low band)
- * @suspend_time: max suspend time, per LMAC - for CDB there are 2 LMACs
- * @scan_priority: scan internal prioritization &enum iwl_scan_priority
- * @num_of_fragments: Number of fragments needed for full coverage per band.
- *    Relevant only for fragmented scan.
- * @channel: &struct iwx_scan_umac_chan_param
- * @reserved: for future use and alignment
- * @reserved3: for future use and alignment
- * @data: &struct iwx_scan_channel_cfg_umac and
- *    &struct iwx_scan_req_umac_tail
- */
-struct iwx_scan_req_umac {
-    uint32_t flags;
-    uint32_t uid;
-    uint32_t ooc_priority;
-    /* SCAN_GENERAL_PARAMS_API_S_VER_1 */
-    uint16_t general_flags;
-    uint8_t reserved;
-    uint8_t scan_start_mac_id;
-    union {
-        struct {
-            uint8_t extended_dwell;
-            uint8_t active_dwell;
-            uint8_t passive_dwell;
-            uint8_t fragmented_dwell;
-            uint32_t max_out_time;
-            uint32_t suspend_time;
-            uint32_t scan_priority;
-            struct iwx_scan_umac_chan_param channel;
-            uint8_t data[];
-        } v1; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_1 */
-        struct {
-            uint8_t extended_dwell;
-            uint8_t active_dwell;
-            uint8_t passive_dwell;
-            uint8_t fragmented_dwell;
-            uint32_t max_out_time[2];
-            uint32_t suspend_time[2];
-            uint32_t scan_priority;
-            struct iwx_scan_umac_chan_param channel;
-            uint8_t data[];
-        } v6; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_6 */
-        struct {
-            uint8_t active_dwell;
-            uint8_t passive_dwell;
-            uint8_t fragmented_dwell;
-            uint8_t adwell_default_n_aps;
-            uint8_t adwell_default_n_aps_social;
-            uint8_t reserved3;
-            uint16_t adwell_max_budget;
-            uint32_t max_out_time[2];
-            uint32_t suspend_time[2];
-            uint32_t scan_priority;
-            struct iwx_scan_umac_chan_param channel;
-            uint8_t data[];
-        } v7; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_7 */
-        struct {
-            uint8_t active_dwell[2];
-            uint8_t reserved2;
-            uint8_t adwell_default_n_aps;
-            uint8_t adwell_default_n_aps_social;
-            uint8_t general_flags2;
-            uint16_t adwell_max_budget;
-            uint32_t max_out_time[2];
-            uint32_t suspend_time[2];
-            uint32_t scan_priority;
-            uint8_t passive_dwell[2];
-            uint8_t num_of_fragments[2];
-            struct iwx_scan_umac_chan_param channel;
-            uint8_t data[];
-        } v8; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_8 */
-        struct {
-            uint8_t active_dwell[2];
-            uint8_t adwell_default_hb_n_aps;
-            uint8_t adwell_default_lb_n_aps;
-            uint8_t adwell_default_n_aps_social;
-            uint8_t general_flags2;
-            uint16_t adwell_max_budget;
-            uint32_t max_out_time[2];
-            uint32_t suspend_time[2];
-            uint32_t scan_priority;
-            uint8_t passive_dwell[2];
-            uint8_t num_of_fragments[2];
-            struct iwx_scan_umac_chan_param channel;
-            uint8_t data[];
-        } v9; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_9 */
-    };
-} __packed;
-
-#define IWX_SCAN_REQ_UMAC_SIZE_V8 sizeof(struct iwx_scan_req_umac)
-#define IWX_SCAN_REQ_UMAC_SIZE_V7 48
-#define IWX_SCAN_REQ_UMAC_SIZE_V6 44
-#define IWX_SCAN_REQ_UMAC_SIZE_V1 36
-
-/**
- * struct iwx_scan_probe_params_v3
- * @preq: scan probe request params
- * @ssid_num: number of valid SSIDs in direct scan array
- * @short_ssid_num: number of valid short SSIDs in short ssid array
- * @bssid_num: number of valid bssid in bssids array
- * @reserved: reserved
- * @direct_scan: list of ssids
- * @short_ssid: array of short ssids
- * @bssid_array: array of bssids
- */
-struct iwx_scan_probe_params_v3 {
-    struct iwx_scan_probe_req preq;
-    uint8_t ssid_num;
-    uint8_t short_ssid_num;
-    uint8_t bssid_num;
-    uint8_t reserved;
-    struct iwx_ssid_ie direct_scan[IWX_PROBE_OPTION_MAX];
-    uint32_t short_ssid[IWX_SCAN_SHORT_SSID_MAX_SIZE];
-    uint8_t bssid_array[IWX_SCAN_BSSID_MAX_SIZE][ETHER_ADDR_LEN];
-} __packed; /* SCAN_PROBE_PARAMS_API_S_VER_3 */
 
 /**
  * struct iwx_scan_probe_params_v4
@@ -7445,29 +7124,6 @@ struct iwx_scan_probe_params_v4 {
 } __packed; /* SCAN_PROBE_PARAMS_API_S_VER_4 */
 
 #define IWX_SCAN_MAX_NUM_CHANS_V3 67
-
-/**
- * struct iwx_scan_channel_params_v4
- * @flags: channel flags &enum iwl_scan_channel_flags
- * @count: num of channels in scan request
- * @num_of_aps_override: override the number of APs the FW uses to calculate
- *    dwell time when adaptive dwell is used
- * @reserved: for future use and alignment
- * @channel_config: array of explicit channel configurations
- *                  for 2.4Ghz and 5.2Ghz bands
- * @adwell_ch_override_bitmap: when using adaptive dwell, override the number
- *    of APs value with &num_of_aps_override for the channel.
- *    To cast channel to index, use &iwl_mvm_scan_ch_and_band_to_idx
- */
-struct iwx_scan_channel_params_v4 {
-    uint8_t flags;
-    uint8_t count;
-    uint8_t num_of_aps_override;
-    uint8_t reserved;
-    struct iwx_scan_channel_cfg_umac channel_config[IWX_SCAN_MAX_NUM_CHANS_V3];
-    uint8_t adwell_ch_override_bitmap[16];
-} __packed; /* SCAN_CHANNEL_PARAMS_API_S_VER_4 also
-           SCAN_CHANNEL_PARAMS_API_S_VER_5 */
 
 /**
  * struct iwx_scan_channel_params_v6
@@ -7546,20 +7202,6 @@ struct iwx_scan_periodic_parms_v1 {
 } __packed; /* SCAN_PERIODIC_PARAMS_API_S_VER_1 */
 
 /**
- * struct iwx_scan_req_params_v12
- * @general_params: &struct iwl_scan_general_params_v10
- * @channel_params: &struct iwl_scan_channel_params_v4
- * @periodic_params: &struct iwl_scan_periodic_parms_v1
- * @probe_params: &struct iwl_scan_probe_params_v3
- */
-struct iwx_scan_req_params_v12 {
-    struct iwx_scan_general_params_v10 general_params;
-    struct iwx_scan_channel_params_v4 channel_params;
-    struct iwx_scan_periodic_parms_v1 periodic_params;
-    struct iwx_scan_probe_params_v3 probe_params;
-} __packed; /* SCAN_REQUEST_PARAMS_API_S_VER_12 */
-
-/**
  * struct iwx_scan_req_params_v14
  * @general_params: &struct iwl_scan_general_params_v10
  * @channel_params: &struct iwl_scan_channel_params_v6
@@ -7572,18 +7214,6 @@ struct iwx_scan_req_params_v14 {
     struct iwx_scan_periodic_parms_v1 periodic_params;
     struct iwx_scan_probe_params_v4 probe_params;
 } __packed; /* SCAN_REQUEST_PARAMS_API_S_VER_14 */
-
-/**
- * struct iwx_scan_req_umac_v12
- * @uid: scan id, &enum iwl_umac_scan_uid_offsets
- * @ooc_priority: out of channel priority - &enum iwl_scan_priority
- * @scan_params: scan parameters
- */
-struct iwx_scan_req_umac_v12 {
-    uint32_t uid;
-    uint32_t ooc_priority;
-    struct iwx_scan_req_params_v12 scan_params;
-} __packed; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_12 */
 
 /**
  * struct iwx_scan_req_umac_v14
