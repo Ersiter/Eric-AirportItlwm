@@ -2794,7 +2794,21 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
             *reasonOut = ItlAWDL::SendGateReason::Away;
         return end;
     }
+    const auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    const bool iwx = ic && ic->ic_awdl_iwx;
     const auto *peer = group ? nullptr : findPeerSchedule(address, now);
+    if (peer && !ItlAWDL::canGatePeer(iwx, peer->calib, peer->seenUs, now)) {
+        // The old rotation cannot veto a reply to this peer. Require an actual
+        // reception on the current channel before sending without its clock.
+        const bool data = peer->lastDataRxChan && peer->lastDataRxUs >= peer->observedUs;
+        const uint8_t heard = data ? peer->lastDataRxChan : peer->observedChannel;
+        const uint64_t when = data ? peer->lastDataRxUs : peer->observedUs;
+        if (heard == chan && when && when <= now && now - when <= kPeerStaleUs)
+            return now;
+        if (reasonOut)
+            *reasonOut = ItlAWDL::SendGateReason::Away;
+        return end;
+    }
     if (!group) {
         const bool clocked = peer && peer->slotUs && peer->pm;
         const unsigned current = clocked ? peerChannelAt(*peer, now) : 0;
@@ -2833,7 +2847,8 @@ dataTxTime(const uint8_t *address, uint8_t chan, uint64_t now, uint64_t end, boo
         uint64_t common = end;
         bool haveSchedule = false;
         for (const auto &record : fPeers) {
-            if (!peerScheduleFresh(record, now))
+            if (!peerScheduleFresh(record, now) ||
+                !ItlAWDL::canGatePeer(iwx, record.calib, record.seenUs, now))
                 continue;
             haveSchedule = true;
             if (!record.slotUs || !record.pm)
@@ -4090,12 +4105,14 @@ updatePeerPauses(ieee80211com *ic, uint64_t now)
     uint64_t next = UINT64_MAX;
     constexpr uint64_t observedUs = 4 * 1024;
     for (auto &peer : fPeers) {
-        if (!peerScheduleFresh(peer, now) || !peer.slotUs || !peer.pm) {
+        if (!peerScheduleFresh(peer, now) || !peer.slotUs || !peer.pm ||
+            !ItlAWDL::canGatePeer(ic->ic_awdl_iwx, peer.calib, peer.seenUs, now)) {
             if (peer.pauseState.paused)
                 peer.pauseState.step(false, now);
             continue;
         }
-        next = MIN(next, peer.seenUs + kPeerStaleUs + 1);
+        const uint64_t expires = peer.seenUs + (ic->ic_awdl_iwx ? ItlAWDL::kIwxPeerGateUs : kPeerStaleUs + 1);
+        next = MIN(next, expires);
         const bool heardHere = peer.observedChannel == channel && peer.observedUs &&
             now >= peer.observedUs && now - peer.observedUs < observedUs;
         if (heardHere)
@@ -5003,14 +5020,14 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 frameRetryAt = queuedUs;
                 return EAGAIN;
             }
+            if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh))
+                return EINVAL;
+            group = IEEE80211_IS_MULTICAST(eh);
             if (now - queuedUs > kDataMaxAgeUs)
                 return ETIMEDOUT;
             if (backpressure)
                 return EAGAIN;
-            if (length < sizeof(eh) || copyAt(i, 0, sizeof(eh), eh))
-                return EINVAL;
 
-            group = IEEE80211_IS_MULTICAST(eh);
             // Normal AWDL unicast uses TID 0 so a peer ADDBA can select the
             // backend's existing aggregation queue; LLW keeps its TID 6.
             qos = !group && (lowLatency ? ic->ic_awdl_llw_qos : ic->ic_awdl_tx_qos);
@@ -5072,6 +5089,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 for (auto &peer : fPeers) {
                     if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
                         continue;
+                    if (!ItlAWDL::canGatePeer(ic->ic_awdl_iwx, peer.calib, peer.seenUs, txUs)) {
+                        peer.gateHoldState.step(false, txUs);
+                        break;
+                    }
                     const uint64_t gateLimitUs = ItlAWDL::sendGateHoldLimitUs(
                         toScheduleView(peer), fTxChan, ic->ic_awdl_announce_home_chan, txUs);
                     if (frameRetryAt == txUs) {
@@ -5110,7 +5131,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             int result = buildFrame(i, eh, length, overhead, qos);
             bool peerHere = false;
             for (auto &peer : fPeers) {
-                if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh))
+                if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh) ||
+                    !ItlAWDL::canGatePeer(ic->ic_awdl_iwx, peer.calib, peer.seenUs, txUs))
                     continue;
                 const auto view = toScheduleView(peer);
                 peerHere = ItlAWDL::peerChannelAt(view, txUs) == fTxChan &&

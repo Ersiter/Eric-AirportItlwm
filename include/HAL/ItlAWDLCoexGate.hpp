@@ -203,6 +203,14 @@ struct PeerCalibration {
     }
 };
 
+// ForbiddenItlwm AWDLPeerSchedule: timing may gate IWX for two seconds.
+// The discovery cache outlives this interval and still identifies the peer.
+constexpr uint64_t kIwxPeerGateUs = 2000000;
+inline bool canGatePeer(bool iwx, const PeerCalibration &calib, uint64_t seenUs, uint64_t nowUs)
+{
+    return !iwx || (calib.known() && seenUs && nowUs >= seenUs && nowUs - seenUs < kIwxPeerGateUs);
+}
+
 struct PeerPauseState {
     uint64_t pausedSinceUs;
     uint64_t pausedTotalUs;
