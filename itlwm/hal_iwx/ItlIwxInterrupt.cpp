@@ -1014,6 +1014,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 IWX_NVM_GET_INFO):
             case IWX_ADD_STA_KEY:
             case IWX_PHY_CONFIGURATION_CMD:
+            case IWX_REDUCE_TX_POWER_CMD:
+            case IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD):
             case IWX_TX_ANT_CONFIGURATION_CMD:
             case IWX_ADD_STA:
             case IWX_MAC_CONTEXT_CMD:

@@ -3209,7 +3209,7 @@ out:
 }
 
 int ItlIwx::
-iwx_send_lari_config_cmd(struct iwx_softc *sc)
+iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
 {
     using namespace ItlLari;
     const uint8_t ver = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE);
@@ -3224,7 +3224,6 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc)
     default: return ENOTSUP;
     }
     const int generation = sc->sc_generation;
-    const auto tables = ItlLari::read(sc->sc_pcitag);
     const auto *v = tables.dsm;
     const auto rf = CSR_HW_RFID_TYPE(sc->sc_hw_rf_id);
     const bool hrJf = rf == IWL_CFG_RF_TYPE_HR1 || rf == IWL_CFG_RF_TYPE_HR2 ||
@@ -3484,6 +3483,30 @@ iwx_init_hw(struct iwx_softc *sc)
         goto err;
     }
 
+    {
+        const auto tables = ItlLari::read(sc->sc_pcitag);
+        err = ItlLari::configurePower(tables.power,
+            iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD),
+            iwx_lookup_cmd_ver(sc, IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD),
+            [&](bool geo, const void *buffer, uint16_t length) {
+                const int ret = iwx_send_cmd_pdu(sc, geo ?
+                    IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD) :
+                    IWX_REDUCE_TX_POWER_CMD, 0, length, buffer);
+                return generation == sc->sc_generation ? ret : ENXIO;
+            });
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-SarError", err, 32);
+        if (err)
+            goto err;
+        if (sc->sc_nvm.lar_enabled) {
+            const int lariError = iwx_send_lari_config_cmd(sc, tables);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
+        }
+    }
+
     if (sc->sc_nvm.lar_enabled) {
         char lastMcc[3] = {};
         uint8_t lastSource = IWX_MCC_SOURCE_OLD_FW;
@@ -3504,11 +3527,6 @@ iwx_init_hw(struct iwx_softc *sc)
          * or the boot argument when one was given. Choosing one of the three
          * skipped the first step after every re-init.
          */
-        const int lariError = iwx_send_lari_config_cmd(sc);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
-
         sc->sc_mcc_poll_us = iwx_uptime_us();
         err = iwx_send_update_mcc_cmd(sc, "ZZ",
             isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_WIFI_MCC_UPDATE) ||

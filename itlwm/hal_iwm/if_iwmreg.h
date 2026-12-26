@@ -316,6 +316,7 @@
 #define IWM_CSR_HW_REV_TYPE_2x00    (0x0000100)
 #define IWM_CSR_HW_REV_TYPE_105        (0x0000110)
 #define IWM_CSR_HW_REV_TYPE_135        (0x0000120)
+#define IWM_CSR_HW_REV_TYPE_3160     (0x0000164)
 #define IWM_CSR_HW_REV_TYPE_7265D    (0x0000210)
 #define IWM_CSR_HW_REV_TYPE_NONE    (0x00001F0)
 
@@ -841,6 +842,8 @@ enum iwm_msix_ivar_for_cause {
 #define IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY    38
 #define IWM_UCODE_TLV_API_ADAPTIVE_DWELL_V2    42
 #define IWM_UCODE_TLV_API_SCAN_EXT_CHAN_VER    58
+#define IWM_UCODE_TLV_API_REDUCE_TX_POWER 45
+#define IWM_UCODE_TLV_API_SAR_TABLE_VER 55
 #define IWM_NUM_UCODE_TLV_API            128
 
 #define IWM_UCODE_TLV_API_BITS \
@@ -949,6 +952,7 @@ enum iwm_msix_ivar_for_cause {
 #define IWM_UCODE_TLV_CAPA_LMAC_UPLOAD            79
 #define IWM_UCODE_TLV_CAPA_EXTEND_SHARED_MEM_CFG    80
 #define IWM_UCODE_TLV_CAPA_LQM_SUPPORT            81
+#define IWM_UCODE_TLV_CAPA_TX_POWER_ACK           84
 
 #define IWM_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT 117
 #define IWM_REGULATORY_AND_NVM_GROUP 0x0c
@@ -2100,6 +2104,7 @@ struct iwm_agn_scd_bc_tbl {
 #define IWM_LONG_GROUP        0x1
 #define IWM_SYSTEM_GROUP    0x2
 #define IWM_MAC_CONF_GROUP    0x3
+#define IWM_PER_CHAIN_LIMIT_OFFSET_CMD 0x05
 #define IWM_PHY_OPS_GROUP    0x4
 #define IWM_DATA_PATH_GROUP    0x5
 #define IWM_PROT_OFFLOAD_GROUP    0xb

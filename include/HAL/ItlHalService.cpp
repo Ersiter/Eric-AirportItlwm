@@ -421,6 +421,105 @@ static bool readVariable(IORegistryEntry *options, const char *key, uint8_t rev,
     return valid;
 }
 
+// ACPI returns a revision followed by domain packages. UEFI stores the
+// revision and mode before the same chain data. Validate before copying.
+static bool powerTable(IOACPIPlatformDevice *device, IORegistryEntry *options,
+                       const char *name, Power &power, ChainLimits *profile)
+{
+    const auto parse = [&](Source source, unsigned rev, uint32_t mode,
+                           const uint8_t *data, unsigned count) {
+        if (profile) {
+            if (rev > 3 || (source == Uefi && rev < 2) ||
+                (profile == &power.standalone && (rev < 2 || rev != power.normal.revision)))
+                return false;
+            const unsigned bands = rev == 0 ? 5 : rev == 3 ? 12 : 11;
+            if (count != bands * (rev >= 2 ? 4 : 2))
+                return false;
+            for (unsigned i = 0; i < 2; i++)
+                memcpy(profile->values[i], data + i * bands, bands);
+            profile->source = source;
+            profile->revision = rev;
+            profile->enabled = mode & 1;
+            if (profile == &power.normal && source == Acpi)
+                power.flags = mode >> 1;
+        } else {
+            if (rev > 4 || (source == Uefi && rev < 3))
+                return false;
+            const unsigned bands = rev == 4 ? 4 : rev >= 2 ? 3 : 2;
+            const unsigned profiles = rev < 3 ? 3 : mode;
+            if (profiles < 3 || profiles > 8 || count != 3 * bands * (rev < 3 ? 3 : 8))
+                return false;
+            for (unsigned i = 0; i < profiles; i++) {
+                memcpy(power.geo[i], data + 3 * i * bands, 3 * bands);
+                if (source == Acpi)
+                    for (unsigned j = bands; j < 4; j++)
+                        memcpy(power.geo[i][j], power.geo[i][1], 3);
+            }
+            power.geoSource = source;
+            power.geoRevision = rev;
+        }
+        return true;
+    };
+
+    if (options) {
+        char key[90];
+        snprintf(key, sizeof(key), "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlan%s", name);
+        OSObject *object = options->copyProperty(key);
+        auto *value = OSDynamicCast(OSData, object);
+        const unsigned header = profile ? 5 : 2;
+        bool valid = false;
+        if (value && value->getLength() >= header) {
+            const auto *raw = static_cast<const uint8_t *>(value->getBytesNoCopy());
+            uint32_t mode = raw[1];
+            if (profile)
+                memcpy(&mode, raw + 1, sizeof(mode));
+            valid = parse(Uefi, raw[0], le32toh(mode), raw + header, value->getLength() - header);
+        }
+        if (object)
+            object->release();
+        if (valid)
+            return true;
+    }
+
+    if (!device || device->validateObject(name) != kIOReturnSuccess)
+        return false;
+    OSObject *result = nullptr;
+    if (device->evaluateObject(name, &result) != kIOReturnSuccess || !result)
+        return false;
+    auto *table = OSDynamicCast(OSArray, result);
+    auto *revision = table ? OSDynamicCast(OSNumber, table->getObject(0)) : nullptr;
+    bool valid = false;
+    if (revision && revision->unsigned64BitValue() <= 4) {
+        const unsigned rev = revision->unsigned32BitValue();
+        for (unsigned i = 1; i < table->getCount(); i++) {
+            auto *pkg = OSDynamicCast(OSArray, table->getObject(i));
+            if (!pkg || pkg->getCount() < 2)
+                continue;
+            auto *domain = OSDynamicCast(OSNumber, pkg->getObject(0));
+            if (!domain || domain->unsigned64BitValue() != 7)
+                continue;
+            const unsigned header = profile || rev >= 3 ? 2 : 1;
+            auto *mode = OSDynamicCast(OSNumber, pkg->getObject(1));
+            uint8_t data[96];
+            const unsigned count = pkg->getCount() - header;
+            if (count > sizeof(data) || !mode || mode->unsigned64BitValue() > UINT32_MAX)
+                break;
+            unsigned n = 0;
+            for (; n < count; n++) {
+                auto *entry = OSDynamicCast(OSNumber, pkg->getObject(n + header));
+                if (!entry || entry->unsigned64BitValue() > 255)
+                    break;
+                data[n] = entry->unsigned32BitValue();
+            }
+            if (n == count)
+                valid = parse(Acpi, rev, mode->unsigned32BitValue(), data, count);
+            break;
+        }
+    }
+    result->release();
+    return valid;
+}
+
 Tables read(IOPCIDevice *device)
 {
     Tables out = {};
@@ -453,12 +552,21 @@ Tables read(IOPCIDevice *device)
         out.wbemSource = Uefi;
     else if (wifiPackage(acpi, "WBEM", out.wbem))
         out.wbemSource = Acpi;
+    auto *trusted = locked ? options : nullptr;
+    auto &power = out.power;
+    if (powerTable(acpi, trusted, "WRDS", power, &power.normal) && power.normal.enabled) {
+        if (power.normal.revision >= 2)
+            powerTable(acpi, trusted, "WSSS", power, &power.standalone);
+        powerTable(acpi, trusted, "WGDS", power, nullptr);
+    }
     if (wifiTable("Puncturing", 0, &out.puncturing, sizeof(out.puncturing)))
         out.puncturingSource = Uefi;
     if (entry)
         entry->release();
     if (options)
         options->release();
+    device->setProperty("AirportItlwm-SarSource", !power.normal.enabled ? "none" :
+        power.normal.source == Uefi ? "UEFI" : "ACPI");
     device->setProperty("AirportItlwm-DsmSource", out.source == Uefi ? "UEFI" :
         out.source == Acpi ? "ACPI" : "none");
     device->setProperty("AirportItlwm-WbemSource", out.wbemSource == Uefi ? "UEFI" :

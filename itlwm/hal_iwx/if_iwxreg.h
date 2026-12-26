@@ -2077,6 +2077,7 @@ struct iwx_tx_queue_cfg_rsp {
 #define IWX_SYSTEM_GROUP    0x2
 #define IWX_SYSTEM_NOTIF_FC 0xfc
 #define IWX_MAC_CONF_GROUP    0x3
+#define IWX_PER_CHAIN_LIMIT_OFFSET_CMD 0x05
 #define IWX_PHY_OPS_GROUP    0x4
 #define IWX_DATA_PATH_GROUP    0x5
 #define IWX_STA_HE_CTXT_CMD    0x7

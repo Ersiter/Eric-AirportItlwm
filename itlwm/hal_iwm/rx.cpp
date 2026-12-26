@@ -1287,6 +1287,8 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 
             case IWM_ADD_STA_KEY:
             case IWM_PHY_CONFIGURATION_CMD:
+            case IWM_REDUCE_TX_POWER_CMD:
+            case IWM_WIDE_ID(IWM_PHY_OPS_GROUP, IWM_PER_CHAIN_LIMIT_OFFSET_CMD):
             case IWM_TX_ANT_CONFIGURATION_CMD:
             case IWM_ADD_STA:
             case IWM_MAC_CONTEXT_CMD:

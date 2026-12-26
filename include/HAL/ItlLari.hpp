@@ -9,7 +9,105 @@ enum Function : uint8_t {
 };
 enum Source : uint8_t { None, Acpi, Uefi };
 
+// Intel WRDS and WSSS profile 1. The firmware supports two active chains.
+struct ChainLimits {
+    uint8_t values[2][12];
+    uint8_t revision;
+    Source source;
+    bool enabled;
+};
+
+struct Power {
+    ChainLimits normal, standalone;
+    uint32_t flags;
+    uint8_t geo[8][4][3];
+    uint8_t geoRevision;
+    Source geoSource;
+};
+
+// Wire lengths include the 10-byte common header. The first table is used
+// on these radios, matching iwl_sar_fill_profile(IWL_NUM_CHAIN_TABLES).
+struct PowerCommand {
+    uint8_t bytes[136];
+
+    unsigned chains(const ChainLimits &profile, uint32_t flags, unsigned version, bool standalone)
+    {
+        uint8_t offset, bands, length, flagsOffset = 0;
+        switch (version) {
+        case 3: offset = 16; bands = 5; length = 36; break;
+        case 4: offset = 16; bands = 5; length = 40; break;
+        case 5: offset = 16; bands = 5; length = 44; break;
+        case 8: offset = 16; bands = 11; flagsOffset = 112; length = 120; break;
+        case 9: offset = 12; bands = 5; length = 40; break;
+        case 10: offset = 10; bands = 11; flagsOffset = 104; length = 108; break;
+        case 11:
+        case 12: offset = 10; bands = 12; flagsOffset = 112; length = 116; break;
+        default: return 0;
+        }
+        memset(bytes, 0, sizeof(bytes));
+        bytes[0] = standalone ? 8 : 2;
+        for (unsigned chain = 0; chain < 2; chain++)
+            for (unsigned band = 0; band < bands; band++)
+                bytes[offset + 2 * (chain * bands + band)] = profile.values[chain][band];
+        if (flagsOffset && !standalone) {
+            const uint32_t value = htole32(flags);
+            memcpy(bytes + flagsOffset, &value, sizeof(value));
+        }
+        return length;
+    }
+
+    unsigned geography(const Power &power, unsigned version)
+    {
+        if (version < 1 || version > 6)
+            return 0;
+        unsigned profiles = version < 4 ? 3 : 8;
+        unsigned bands = version == 6 ? 4 : version == 5 || version == 3 ? 3 : 2;
+        memset(bytes, 0, sizeof(bytes));
+        // PER_CHAIN_LIMIT_OFFSET_SET_TABLES is zero. Each entry is LE16 + u8 + u8.
+        unsigned pos = 4;
+        for (unsigned i = 0; i < profiles; i++)
+            for (unsigned j = 0; j < bands; j++) {
+                const auto &band = power.geo[i][j];
+                bytes[pos] = band[0];
+                bytes[pos + 2] = band[1];
+                bytes[pos + 3] = band[2];
+                pos += 4;
+            }
+        if (version == 1)
+            return pos;
+        if (version == 6) {
+            bytes[pos] = power.geoSource;
+            bytes[pos + 1] = power.geoRevision;
+        } else {
+            bytes[pos] = power.geoRevision == 1;
+        }
+        return pos + 4;
+    }
+};
+
+template<class Send>
+int configurePower(const Power &power, unsigned chainVersion, unsigned geoVersion, Send send)
+{
+    if (!power.normal.enabled)
+        return 0;
+    PowerCommand cmd;
+    unsigned length = cmd.chains(power.normal, power.flags, chainVersion, false);
+    if (!length)
+        return ENOTSUP;
+    int error = send(false, cmd.bytes, length);
+    if (!error && chainVersion == 12 && power.standalone.enabled) {
+        length = cmd.chains(power.standalone, 0, chainVersion, true);
+        error = send(false, cmd.bytes, length);
+    }
+    if (!error && geoVersion && power.geoSource != None) {
+        length = cmd.geography(power, geoVersion);
+        error = length ? send(true, cmd.bytes, length) : ENOTSUP;
+    }
+    return error;
+}
+
 struct Tables {
+    Power power;
     uint32_t dsm[Count];
     uint32_t valid;
     uint32_t wbem;

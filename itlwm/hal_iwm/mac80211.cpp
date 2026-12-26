@@ -5344,10 +5344,33 @@ iwm_init_hw(struct iwm_softc *sc)
         sc->sc_mcc_fixed = false;
     }
 
-    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT)) {
-        if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT)) {
+    {
+        const auto tables = ItlLari::read(sc->sc_pcitag);
+        // Intel backported geographic SAR to the 7260/7265 and 7265D.
+        // The 8000 series has incomplete support even when the command is listed.
+        const bool ack = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_TX_POWER_ACK);
+        const bool geo = sc->sc_device_family == IWM_DEVICE_FAMILY_9000 ||
+            (sc->sc_device_family == IWM_DEVICE_FAMILY_7000 &&
+                (ack ? (sc->sc_hw_rev & IWM_CSR_HW_REV_TYPE_MSK) == IWM_CSR_HW_REV_TYPE_7265D :
+                    sc->sc_hw_rev != IWM_CSR_HW_REV_TYPE_3160));
+        unsigned chainVersion = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_REDUCE_TX_POWER) ?
+            5 : ack ? 4 : 3;
+        unsigned geoVersion = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_SAR_TABLE_VER) ? 2 : 1;
+        err = ItlLari::configurePower(tables.power, chainVersion, geo ? geoVersion : 0,
+            [&](bool geographic, const void *buffer, uint16_t length) {
+                const int ret = iwm_send_cmd_pdu(sc, geographic ?
+                    IWM_WIDE_ID(IWM_PHY_OPS_GROUP, IWM_PER_CHAIN_LIMIT_OFFSET_CMD) :
+                    IWM_REDUCE_TX_POWER_CMD, 0, length, buffer);
+                return generation == sc->sc_generation ? ret : ENXIO;
+            });
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-SarError", err, 32);
+        if (err)
+            goto err;
+        if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT) &&
+            isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT)) {
             // AC 9000 API 46 uses LARI v1 and omits its command version from TLV 48.
-            const auto tables = ItlLari::read(sc->sc_pcitag);
             uint32_t config = htole32(tables.config(sc->sc_device_family == IWM_DEVICE_FAMILY_9000, true));
             const int lariError = config ? iwm_send_cmd_pdu(sc,
                 IWM_WIDE_ID(IWM_REGULATORY_AND_NVM_GROUP, IWM_LARI_CONFIG_CHANGE),
@@ -5356,6 +5379,8 @@ iwm_init_hw(struct iwm_softc *sc)
                 return ENXIO;
             sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
         }
+    }
+    if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT)) {
         err = iwm_send_update_mcc_cmd(sc, "ZZ");
         if (err) {
             XYLogF("%s: could not init LAR (error %d)\n",
