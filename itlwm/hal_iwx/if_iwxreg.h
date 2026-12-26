@@ -80,6 +80,9 @@ struct iwx_pnvm_info_dram {
 #define IWX_CSR_CTXT_INFO_BA    0x40
 
 #define IWX_CSR_CTXT_INFO_BOOT_CTRL         0x0
+#define IWX_CSR_IPC_SLEEP_CONTROL          0x114
+#define IWX_CSR_IPC_SLEEP_CONTROL_SUSPEND  3
+#define IWX_CSR_IPC_SLEEP_CONTROL_RESUME   0
 #define IWX_CSR_CTXT_INFO_ADDR              0x118
 #define IWX_CSR_IML_DATA_ADDR               0x120
 #define IWX_CSR_IML_SIZE_ADDR               0x128
@@ -2044,7 +2047,6 @@ struct iwx_tx_queue_cfg_rsp {
 #define IWX_WOWLAN_TSC_RSC_PARAM    0xe2
 #define IWX_WOWLAN_TKIP_PARAM        0xe3
 #define IWX_WOWLAN_KEK_KCK_MATERIAL    0xe4
-#define IWX_WOWLAN_GET_STATUSES        0xe5
 #define IWX_WOWLAN_TX_POWER_PER_DB    0xe6
 #define IWX_WOWLAN_WAKE_PKT_NOTIFICATION 0xfc
 #define IWX_WOWLAN_INFO_NOTIFICATION    0xfd
@@ -2091,6 +2093,7 @@ struct iwx_tx_queue_cfg_rsp {
 /* DATA_PATH group subcommand IDs */
 #define IWX_DQA_ENABLE_CMD    0x00
 #define IWX_TLC_MNG_CONFIG_CMD    0x0f
+#define IWX_RSC_NOTIF            0xf1
 #define IWX_RX_NO_DATA_NOTIF    0xf5
 #define IWX_TLC_MNG_UPDATE_NOTIF 0xf7
 
@@ -2101,6 +2104,7 @@ struct iwx_tx_queue_cfg_rsp {
 
 #define IWX_LARI_CONFIG_EXTENSION 0x08
 #define IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_UNII4_US_CA 96
+#define IWX_UCODE_TLV_CAPA_OFFLOAD_BTM_SUPPORT 113
 #define IWX_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT 117
 #define IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_5G9_FOR_CA 123
 #define IWX_UCODE_TLV_CAPA_FW_ACCEPTS_RAW_DSM_TABLE 129

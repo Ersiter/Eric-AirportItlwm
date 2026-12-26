@@ -54,16 +54,6 @@ static int iwx_survey_noise(const iwx_channel_survey &survey)
     return -int(strongest + loss);
 }
 
-struct iwx_wowlan_wake_pkt_notification {
-    uint32_t length;
-    uint8_t station_id;
-    uint8_t reserved[3];
-} __packed;
-
-struct iwx_d3_end_notification {
-    uint32_t flags;
-} __packed;
-
 // Whether a notification's payload holds a whole T. The fixed-size notifications in iwx_rx_bmiss and iwx_rx_pkt were read without
 // checking, so a short record made the driver read past it or into the next one (audit HL05).
 #define IWX_NOTIF_FITS(pkt, T) (iwx_rx_packet_payload_len(pkt) >= sizeof(T))
@@ -1006,37 +996,19 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             }
 
             case IWX_WIDE_ID(IWX_PROT_OFFLOAD_GROUP,
-                    IWX_WOWLAN_WAKE_PKT_NOTIFICATION): {
-                if (iwx_rx_packet_payload_len(pkt) >=
-                    sizeof(iwx_wowlan_wake_pkt_notification)) {
-                    const auto *notif = reinterpret_cast<
-                        const iwx_wowlan_wake_pkt_notification *>(pkt->data);
-                    sc->sc_pcitag->setProperty("ItlwmWowWakePacketLength",
-                        le32toh(notif->length), 32);
-                }
+                    IWX_WOWLAN_WAKE_PKT_NOTIFICATION):
+                iwx_handle_wowlan_info(pkt, IwxWowPacket);
                 break;
-            }
-
             case IWX_WIDE_ID(IWX_PROT_OFFLOAD_GROUP,
                     IWX_WOWLAN_INFO_NOTIFICATION):
-                sc->sc_pcitag->setProperty("ItlwmWowInfoLength",
-                    iwx_rx_packet_payload_len(pkt), 32);
-                iwx_handle_wowlan_info(this, pkt);
+                iwx_handle_wowlan_info(pkt, IwxWowInfo);
                 break;
-
-            case IWX_WIDE_ID(IWX_PROT_OFFLOAD_GROUP,
-                    IWX_D3_END_NOTIFICATION): {
-                if (iwx_rx_packet_payload_len(pkt) >=
-                    sizeof(iwx_d3_end_notification)) {
-                    const auto *notif = reinterpret_cast<
-                        const iwx_d3_end_notification *>(pkt->data);
-                    sc->sc_pcitag->setProperty("ItlwmWowD3EndFlags",
-                        le32toh(notif->flags), 32);
-                }
-                wowD3EndNotified = true;
-                sc->sc_pcitag->setProperty("ItlwmWowD3State", "D3_END_NOTIFIED");
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF):
+                iwx_handle_wowlan_info(pkt, IwxWowRsc);
                 break;
-            }
+            case IWX_WIDE_ID(IWX_PROT_OFFLOAD_GROUP, IWX_D3_END_NOTIFICATION):
+                iwx_handle_wowlan_info(pkt, IwxWowEnd);
+                break;
 
             case IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP,
                 IWX_NVM_GET_INFO):
@@ -1864,6 +1836,7 @@ iwx_fatal_interrupt(IOCommandGate *gate, struct iwx_softc *sc, const char *sourc
     if (sc->sc_flags & IWX_FLAG_SHUTDOWN)
         return;
     sc->sc_flags |= IWX_FLAG_HW_ERR;
+    gate->commandWakeup(&sc->sc_wow_events);
     gate->commandWakeup(&sc->sc_init_complete);
     gate->commandWakeup(&sc->sc_uc.uc_intr);
     auto &ring = sc->txq[IWX_DQA_CMD_QUEUE];
@@ -1872,6 +1845,20 @@ iwx_fatal_interrupt(IOCommandGate *gate, struct iwx_softc *sc, const char *sourc
             gate->commandWakeup(&ring.desc[i]);
     if (!(sc->sc_flags & IWX_FLAG_INIT_HW) && (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING)))
         iwx_schedule_recovery(sc, source, line);
+}
+
+void ItlIwx::
+iwx_sx_wakeup()
+{
+    auto *sc = &com;
+    if (!sc->sc_sx_target || !sc->prph_info_dma.vaddr)
+        return;
+    const auto *info = reinterpret_cast<const volatile struct iwx_prph_info *>(
+        sc->prph_info_dma.vaddr);
+    if (le32toh(info->sleep_notif) == sc->sc_sx_target) {
+        sc->sc_wow_events |= IwxSxComplete;
+        getMainCommandGate()->commandWakeup(&sc->sc_wow_events);
+    }
 }
 
 int ItlIwx::
@@ -1985,6 +1972,9 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
         that->wakeupOn(&sc->sc_fw);
     }
 
+    if (r1 & IWX_CSR_INT_BIT_WAKEUP)
+        that->iwx_sx_wakeup();
+
     if (r1 & (IWX_CSR_INT_BIT_FH_RX | IWX_CSR_INT_BIT_SW_RX |
               IWX_CSR_INT_BIT_RX_PERIODIC)) {
         if (r1 & (IWX_CSR_INT_BIT_FH_RX | IWX_CSR_INT_BIT_SW_RX)) {
@@ -2086,6 +2076,9 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         return 1;
     }
+
+    if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_WAKEUP)
+        that->iwx_sx_wakeup();
 
     if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_ALIVE) {
         int i;

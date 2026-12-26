@@ -1417,6 +1417,10 @@ struct iwx_softc {
     bool sc_scan_noise;
     bool sc_monitor_switching;
     iwx_air_monitor sc_monitor;
+    int sc_wow_events;
+    uint32_t sc_sx_target;
+    uint32_t sc_wow_assoc_gen;
+    struct iwx_wow_resume *sc_wow_resume;
 };
 
 static inline uint32_t

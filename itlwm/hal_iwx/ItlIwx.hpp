@@ -786,8 +786,9 @@ int    iwx_send_lari_config_cmd(struct iwx_softc *);
     bool wowEnabled;
     bool wowSupported;
     bool wowInD3;
-    bool wowD3EndNotified;
-    bool wowInfoProcessed;
+    int iwx_d3_handshake(bool suspend);
+    void iwx_sx_wakeup();
+    void iwx_handle_wowlan_info(struct iwx_rx_packet *, int);
 #ifdef ITL_MACOS27
     bool updatingStationPower = false;
 #endif

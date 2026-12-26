@@ -219,6 +219,7 @@ detach(IOPCIDevice *device)
             timeout_del(&that->com.sc_ic.ic_bgscan_timeout);
             that->com.sc_flags |= IWX_FLAG_SHUTDOWN;
             that->com.sc_generation++;
+            that->getMainCommandGate()->commandWakeup(&that->com.sc_wow_events);
             iwx_drop_pending_tx(&that->com);
             pci->setBusMasterEnable(false);
             auto intr = that->com.ih;
@@ -234,6 +235,7 @@ detach(IOPCIDevice *device)
     sc->sc_flags |= IWX_FLAG_SHUTDOWN;
     sc->sc_generation++;
 #ifndef AIRPORT_VTD
+    wakeupOn(&sc->sc_wow_events);
     iwx_drop_pending_tx(sc);
 #endif
     sc->sc_mld_mac_associated = 0;
@@ -537,8 +539,9 @@ initWithController(IOEthernetController *controller, IOWorkLoop *workloop,
     wowEnabled = false;
     wowSupported = false;
     wowInD3 = false;
-    wowD3EndNotified = false;
-    wowInfoProcessed = false;
+    com.sc_wow_events = 0;
+    com.sc_sx_target = 0;
+    com.sc_wow_resume = nullptr;
     return true;
 }
 
@@ -3788,6 +3791,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     sc->sc_ftm = {};
     sc->sc_generation++;
+    wowInD3 = false;
+    sc->sc_sx_target = 0;
+    sc->sc_wow_resume = nullptr;
+    getMainCommandGate()->commandWakeup(&sc->sc_wow_events);
     if (sc->sc_monitor.active)
         sc->sc_pcitag->removeProperty("AirportItlwm-AirMonitor");
     sc->sc_monitor = {};

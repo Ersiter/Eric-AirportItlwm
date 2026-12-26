@@ -78,11 +78,6 @@ struct iwx_wowlan_pattern_v2 {
     } data;
 } __packed;
 
-struct iwx_wowlan_patterns_cmd_v1 {
-    uint32_t count;
-    iwx_wowlan_pattern_v1 patterns[];
-} __packed;
-
 struct iwx_wowlan_patterns_cmd_v3 {
     uint8_t count;
     uint8_t sta_id;
@@ -95,26 +90,6 @@ struct iwx_wowlan_all_rsc_tsc_v5 {
     uint64_t multicast[2][8];
     uint32_t sta_id;
     uint8_t mcast_key_id_map[4];
-} __packed;
-
-struct iwx_wowlan_kek_kck_v2 {
-    uint8_t kck[32];
-    uint8_t kek[32];
-    uint16_t kck_length;
-    uint16_t kek_length;
-    uint64_t replayCounter;
-} __packed;
-
-struct iwx_wowlan_kek_kck_v3 {
-    uint8_t kck[32];
-    uint8_t kek[32];
-    uint16_t kck_length;
-    uint16_t kek_length;
-    uint64_t replayCounter;
-    uint32_t akm;
-    uint32_t gtk_cipher;
-    uint32_t igtk_cipher;
-    uint32_t bigtk_cipher;
 } __packed;
 
 struct iwx_wowlan_kek_kck_v4 {
@@ -150,23 +125,12 @@ struct iwx_proto_ns_config {
     uint16_t reserved;
 } __packed;
 
-struct iwx_proto_offload_v3_large {
-    iwx_proto_common common;
-    uint32_t valid_ipv6;
-    iwx_proto_targ_addr targets[12];
-    iwx_proto_ns_config ns[4];
-} __packed;
-
 struct iwx_proto_offload_v4 {
     uint32_t sta_id;
     iwx_proto_common common;
     uint32_t valid_ipv6;
     iwx_proto_targ_addr targets[12];
     iwx_proto_ns_config ns[4];
-} __packed;
-
-struct iwx_wowlan_get_status_cmd {
-    uint32_t sta_id;
 } __packed;
 
 static_assert(sizeof(iwx_d3_manager_config_cmd) == 12,
@@ -177,43 +141,10 @@ static_assert(sizeof(iwx_wowlan_config_cmd) == 12,
     "WOWLAN_CONFIGURATION v7 ABI");
 static_assert(sizeof(iwx_wowlan_all_rsc_tsc_v5) == 200,
     "WOWLAN_TSC_RSC_PARAM v5 ABI");
-static_assert(sizeof(iwx_wowlan_kek_kck_v2) == 76,
-    "WOWLAN_KEK_KCK_MATERIAL v2 ABI");
-static_assert(sizeof(iwx_wowlan_kek_kck_v3) == 92,
-    "WOWLAN_KEK_KCK_MATERIAL v3 ABI");
 static_assert(sizeof(iwx_wowlan_kek_kck_v4) == 96,
     "WOWLAN_KEK_KCK_MATERIAL v4 ABI");
-static_assert(sizeof(iwx_proto_offload_v3_large) == 424,
-    "legacy protocol offload ABI");
 static_assert(sizeof(iwx_proto_offload_v4) == 428,
     "MLD protocol offload ABI");
-
-struct iwx_wowlan_aes_tsc {
-    uint64_t pn;
-} __packed;
-
-struct iwx_wowlan_rsc_v2 {
-    iwx_wowlan_aes_tsc unicast[16];
-    iwx_wowlan_aes_tsc multicast[16];
-    iwx_wowlan_aes_tsc tsc;
-} __packed;
-
-struct iwx_wowlan_gtk_status_v1 {
-    uint8_t key_index;
-    uint8_t reserved[3];
-    uint8_t decrypt_key[16];
-    uint8_t tkip_mic[8];
-    iwx_wowlan_rsc_v2 rsc;
-} __packed;
-
-struct iwx_wowlan_gtk_status_v2 {
-    uint8_t key[32];
-    uint8_t key_len;
-    uint8_t key_flags;
-    uint8_t reserved[2];
-    uint8_t tkip_mic[8];
-    iwx_wowlan_rsc_v2 rsc;
-} __packed;
 
 struct iwx_wowlan_igtk_status_v1 {
     uint8_t key[32];
@@ -328,73 +259,6 @@ static_assert(sizeof(iwx_wowlan_info_notification_v5) == 680,
 static_assert(sizeof(iwx_wowlan_info_notification_v6) == 696,
     "WOWLAN_INFO_NOTIFICATION v6 ABI");
 
-struct iwx_wowlan_status_v6 {
-    iwx_wowlan_gtk_status_v1 gtk;
-    uint64_t replay;
-    uint16_t pattern;
-    uint16_t non_qos;
-    uint16_t qos[8];
-    uint32_t reasons;
-    uint32_t rekeys;
-    uint32_t transmitted_ndps;
-    uint32_t received_beacons;
-    uint32_t packet_length;
-    uint32_t packet_buffer_size;
-    uint8_t packet[];
-} __packed;
-
-struct iwx_wowlan_status_v7 {
-    iwx_wowlan_gtk_status_v2 gtk[2];
-    iwx_wowlan_igtk_status_v1 igtk[2];
-    uint64_t replay;
-    uint16_t pattern;
-    uint16_t non_qos;
-    uint16_t qos[8];
-    uint32_t reasons;
-    uint32_t rekeys;
-    uint32_t transmitted_ndps;
-    uint32_t received_beacons;
-    uint32_t packet_length;
-    uint32_t packet_buffer_size;
-    uint8_t packet[];
-} __packed;
-
-static void
-iwx_apply_wowlan_state(struct iwx_softc *sc, struct iwx_node *node,
-    const uint64_t *unicastPn, const uint64_t *multicastPn,
-    uint64_t tscPn, uint8_t groupKeyId, const uint8_t *groupKey,
-    unsigned groupKeyLen, const uint16_t *qosSeq, uint8_t qosSeqMask,
-    bool hasNonQosSeq, uint16_t nonQosSeq,
-    uint32_t wakeReasons, uint32_t rekeys)
-{
-    auto *ic = &sc->sc_ic;
-    for (unsigned tid = 0; tid < IwxWowMaxTid; tid++) {
-        node->in_ni.ni_pairwise_key.k_rsc[tid] = MAX(
-            node->in_ni.ni_pairwise_key.k_rsc[tid], unicastPn[tid]);
-        if (groupKeyId < nitems(ic->ic_nw_keys))
-            ic->ic_nw_keys[groupKeyId].k_rsc[tid] = MAX(
-                ic->ic_nw_keys[groupKeyId].k_rsc[tid],
-                multicastPn[tid]);
-    }
-    if (groupKeyId < nitems(ic->ic_nw_keys) && groupKeyLen) {
-        auto &key = ic->ic_nw_keys[groupKeyId];
-        const unsigned length = MIN(groupKeyLen, sizeof(key.k_key));
-        memcpy(key.k_key, groupKey, length);
-        key.k_len = length;
-        key.k_tsc = MAX(key.k_tsc, tscPn);
-    }
-    if (hasNonQosSeq)
-        node->in_ni.ni_txseq =
-            (uint16_t)((nonQosSeq + 0x10) & 0x0fff);
-    for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
-        if (qosSeqMask & (1U << tid))
-            node->in_ni.ni_qos_txseqs[tid] =
-                (uint16_t)((qosSeq[tid] + 0x10) & 0x0fff);
-    sc->sc_pcitag->setProperty("ItlwmWowWakeReason", wakeReasons, 32);
-    sc->sc_pcitag->setProperty("ItlwmWowRekeys", rekeys, 32);
-}
-
-
 static void
 iwx_solicited_node_address(const struct sockaddr_in6 *address, uint8_t *out)
 {
@@ -409,151 +273,270 @@ iwx_solicited_node_address(const struct sockaddr_in6 *address, uint8_t *out)
 }
 
 
-void
-iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet)
+struct iwx_wow_mlo_key {
+    uint8_t key[32];
+    uint16_t flags;
+    uint8_t pn[6];
+} __packed;
+
+struct iwx_wow_resume {
+    uint8_t info[sizeof(iwx_wowlan_info_notification_v6) + 24 * sizeof(iwx_wow_mlo_key)];
+    size_t length;
+    iwx_wowlan_all_rsc_tsc_v5 rsc;
+    uint32_t endFlags;
+    bool expectPacket;
+};
+
+void ItlIwx::
+iwx_handle_wowlan_info(struct iwx_rx_packet *packet, int event)
 {
-    auto *node = reinterpret_cast<struct iwx_node *>(that->com.sc_ic.ic_bss);
-    if (!node || !packet)
+    auto *sc = &com;
+    auto *state = sc->sc_wow_resume;
+    if (!state)
         return;
-    const size_t payloadLen = iwx_rx_packet_payload_len(packet);
-    const uint8_t *payload = packet->data;
-    uint8_t version = that->iwx_lookup_notif_ver(&that->com,
-        IWX_PROT_OFFLOAD_GROUP,
-        IWX_WOWLAN_INFO_NOTIFICATION);
-    if (version == IWX_FW_CMD_VER_UNKNOWN) {
-        if (that->com.sc_use_mld_api && payloadLen >=
-            sizeof(iwx_wowlan_info_notification_v6))
-            version = 6;
-        else if (payloadLen >= sizeof(iwx_wowlan_info_notification_v3))
-            version = 3;
-        else if (payloadLen >= sizeof(iwx_wowlan_info_notification_v5))
-            version = 5;
-        else if (payloadLen >= sizeof(iwx_wowlan_info_notification_v1))
-            version = 1;
+    const auto len = iwx_rx_packet_payload_len(packet);
+    if ((sc->sc_wow_events & event) && event != IwxWowRsc)
+        return;
+    if (event == IwxWowInfo && len <= sizeof(state->info)) {
+        state->length = len;
+        memcpy(state->info, packet->data, len);
+    } else if (event == IwxWowRsc && len == sizeof(state->rsc) &&
+        iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF) == 1) {
+        memcpy(&state->rsc, packet->data, len);
+    } else if (event == IwxWowPacket && len >= 8) {
+        const uint32_t length = LE_READ_4(packet->data);
+        const unsigned sta = sc->sc_use_mld_api && sc->sc_mld_active_sta_mask ?
+            __builtin_ctz(sc->sc_mld_active_sta_mask) : IWX_STATION_ID;
+        if (packet->data[4] != sta || length > len - 8)
+            sc->sc_wow_events |= IwxWowInvalid;
+        else
+            sc->sc_pcitag->setProperty("ItlwmWowWakePacketLength", length, 32);
+    } else if (event == IwxWowEnd && len == sizeof(uint32_t)) {
+        state->endFlags = LE_READ_4(packet->data);
+    } else {
+        sc->sc_wow_events |= IwxWowInvalid;
     }
+    sc->sc_wow_events |= event;
+    getMainCommandGate()->commandWakeup(&sc->sc_wow_events);
+}
 
-    uint64_t unicastPn[IwxWowMaxTid] = {};
-    uint64_t multicastPn[IwxWowMaxTid] = {};
-    uint64_t tscPn = 0;
-    uint16_t qosSeq[IwxWowMaxTid] = {};
-    uint8_t qosSeqMask = 0;
-    uint16_t nonQosSeq = 0;
-    uint8_t groupKeyId = UINT8_MAX;
-    uint8_t groupKey[32] = {};
-    uint8_t groupKeyLen = 0;
-    uint32_t wakeReasons = 0;
-    uint32_t rekeys = 0;
-    uint32_t wakePacketLength = 0;
+static ieee80211_mld_link_info *
+iwx_wow_active_link(iwx_softc *sc)
+{
+    auto &ic = sc->sc_ic;
+    if (sc->sc_use_mld_api && sc->sc_mld_primary_link < ic.ic_mld_link_count) {
+        auto &link = ic.ic_mld_links[sc->sc_mld_primary_link];
+        if (link.assoc_accepted && link.ni)
+            return &link;
+    }
+    return nullptr;
+}
 
-    const auto consumeGtk = [&](const auto &gtk) {
-        if (!gtk.key_len)
-            return;
-        if (gtk.key_flags & 0x80) {
-            groupKeyId = gtk.key_flags & 0x3;
-            groupKeyLen = MIN(gtk.key_len, sizeof(groupKey));
-            memcpy(groupKey, gtk.key, groupKeyLen);
+static bool
+iwx_wow_key(ieee80211com *ic, ieee80211_mld_link_info *link,
+    unsigned kid, bool current, const uint8_t *data, unsigned len,
+    const uint8_t *mic, uint64_t pn)
+{
+    auto &key = link ? link->keys[kid] : ic->ic_nw_keys[kid];
+    auto *node = link ? link->ni : ic->ic_bss;
+    if (len) {
+        const auto cipher = kid < 4 ? ic->ic_bss->ni_rsngroupcipher :
+            ic->ic_bss->ni_rsngroupmgmtcipher;
+        const bool tkip = cipher == IEEE80211_CIPHER_TKIP && len == 16 && mic;
+        if (!cipher || len > sizeof(key.k_key) ||
+            (int)(tkip ? 32 : len) != ieee80211_cipher_keylen(cipher))
+            return false;
+        if (key.k_cipher != cipher || key.k_len != (tkip ? 32 : len) ||
+            memcmp(key.k_key, data, len) || (tkip && memcmp(key.k_key + 24, mic, 8))) {
+            // The firmware installed the new key. Replace only the host mirror.
+            const bool sw = (key.k_flags & IEEE80211_KEY_SWCRYPTO) ||
+                (kid >= 4 && cipher == IEEE80211_CIPHER_BIP);
+            if (key.k_priv)
+                ieee80211_delete_key(ic, node, &key);
+            key = {};
+            key.k_id = kid;
+            key.k_flags = (link ? IEEE80211_KEY_MLO : 0) |
+                (kid < 4 ? IEEE80211_KEY_GROUP :
+                 kid < 6 ? IEEE80211_KEY_IGTK : IEEE80211_KEY_BIGTK);
+            key.k_cipher = cipher;
+            key.k_len = tkip ? 32 : len;
+            memcpy(key.k_key, data, len);
+            if (tkip)
+                memcpy(key.k_key + 24, mic, 8);
+            if (sw && ieee80211_set_key(ic, node, &key))
+                return false;
         }
-        for (unsigned tid = 0; tid < IwxWowMaxTid; tid++) {
-            unicastPn[tid] = MAX(unicastPn[tid],
-                le64toh(gtk.sc.unicast[tid]));
-            multicastPn[tid] = MAX(multicastPn[tid],
-                le64toh(gtk.sc.multicast[tid]));
+    }
+    if (!key.k_cipher)
+        return false;
+    if (kid >= 4)
+        key.k_mgmt_rsc = MAX(key.k_mgmt_rsc, pn);
+    else if (pn)
+        for (auto &rsc : key.k_rsc)
+            rsc = MAX(rsc, pn);
+    if (current && kid < 4) {
+        if (link)
+            link->def_txkey = kid;
+        else
+            ic->ic_def_txkey = kid;
+    } else if (current && kid < 6) {
+        if (link)
+            link->igtk_kid = kid;
+        else
+            ic->ic_igtk_kid = kid;
+    }
+    return true;
+}
+
+static bool
+iwx_apply_wowlan_state(ItlIwx *that, iwx_wow_resume &state)
+{
+    auto *sc = &that->com;
+    auto *ic = &sc->sc_ic;
+    auto *bss = ic->ic_bss;
+    auto *link = iwx_wow_active_link(sc);
+    auto *keys = link ? link->keys : ic->ic_nw_keys;
+    const auto qid = sc->sc_tid_data[0].qid;
+    if (!bss || !bss->ni_port_valid || bss->ni_assoc_gen != sc->sc_wow_assoc_gen ||
+        ic->ic_state != IEEE80211_S_RUN ||
+        qid >= nitems(sc->txq) || sc->txq[qid].queued || !sc->txq[qid].ring_count)
+        return false;
+    const unsigned sta = sc->sc_use_mld_api && sc->sc_mld_active_sta_mask ?
+        __builtin_ctz(sc->sc_mld_active_sta_mask) : IWX_STATION_ID;
+    const auto version = that->iwx_lookup_notif_ver(sc,
+        IWX_PROT_OFFLOAD_GROUP, IWX_WOWLAN_INFO_NOTIFICATION);
+    sc->sc_pcitag->setProperty("ItlwmWowInfoVersion", version, 32);
+    sc->sc_pcitag->setProperty("ItlwmWowInfoLength", state.length, 32);
+
+    const auto restore = [&](const auto &info, unsigned count,
+                             const iwx_wowlan_all_rsc_tsc_v5 &rsc) {
+        if (count > 24 || state.length != sizeof(info) + count * sizeof(iwx_wow_mlo_key) ||
+            info.stationId != sta || (bss->ni_pairwise_key.k_cipher && le32toh(rsc.sta_id) != sta))
+            return false;
+        const uint32_t reasons = le32toh(info.reasons);
+        const uint32_t rekeys = le32toh(info.rekeys);
+        // Magic packet, bitmask or one of the four TCP SYN pattern reasons.
+        state.expectPacket = reasons & (IwxWowWakeMagic | IwxWowWakePattern | (15U << 18));
+        sc->sc_pcitag->setProperty("ItlwmWowWakeReason", reasons, 32);
+        sc->sc_pcitag->setProperty("ItlwmWowRekeys", rekeys, 32);
+        if (reasons & (IwxWowWakeBeaconMiss | IwxWowWakeLinkChange |
+            IwxWowWakeGtkRekeyFail | (1U << 6))) // uCode error, not the filter bitmap
+            return false;
+
+        const auto *extra = reinterpret_cast<const iwx_wow_mlo_key *>(state.info + sizeof(info));
+        for (unsigned i = 0; i < count; i++) {
+            const unsigned flags = le16toh(extra[i].flags);
+            const unsigned kid = (flags >> 1) & 7;
+            const unsigned type = (flags >> 8) & 3;
+            if (type != (kid < 4 ? 0 : kid < 6 ? 1 : 2))
+                return false;
+            ieee80211_mld_link_info *other = nullptr;
+            for (unsigned j = 0; j < ic->ic_mld_link_count; j++) {
+                auto &candidate = ic->ic_mld_links[j];
+                if (candidate.assoc_accepted && candidate.ni &&
+                    candidate.ap_link_id == ((flags >> 4) & 15))
+                    other = &candidate;
+            }
+            if (!other || other == link || !iwx_wow_key(ic, other, kid, flags & 0x400,
+                extra[i].key, (flags & 1) ? 32 : 16, nullptr, LE_READ_6(extra[i].pn)))
+                return false;
         }
+        if (rekeys) {
+            const uint64_t replay = le64toh(info.replay);
+            if (bss->ni_replaycnt_ok && replay < bss->ni_replaycnt)
+                return false;
+            bss->ni_replaycnt = replay;
+            bss->ni_replaycnt_ok = 1;
+            that->wowConfig.rekey.replayCounter = replay;
+        }
+        return true;
     };
 
-    const auto consumeMgmtKey = [&](const auto &material,
-                                    unsigned baseIndex) {
-        if (!material.key_len || !(material.key_flags & 0x40))
-            return;
-        const unsigned index = baseIndex + (material.key_flags & 1);
-        if (index >= nitems(that->com.sc_ic.ic_nw_keys))
-            return;
-        auto &key = that->com.sc_ic.ic_nw_keys[index];
-        const unsigned length = MIN(material.key_len,
-            sizeof(key.k_key));
-        memcpy(key.k_key, material.key, length);
-        key.k_len = length;
-        key.k_mgmt_rsc = MAX(key.k_mgmt_rsc, LE_READ_6(material.ipn));
+    const auto update = [&](const auto &material, unsigned base, unsigned status,
+                            const uint8_t *mic, uint64_t ipn) {
+        if (!status)
+            return true;
+        const unsigned kid = base + (material.key_flags & (base ? 1 : 3));
+        if (status > 2 || (status == 2 && !material.key_len))
+            return false;
+        return iwx_wow_key(ic, link, kid, material.key_flags & (base ? 0x40 : 0x80),
+            material.key, status == 2 ? material.key_len : 0, mic, ipn);
     };
-
-    bool parsed = false;
-    if (version == 1 && payloadLen >=
-        sizeof(iwx_wowlan_info_notification_v1)) {
-        auto *notif = reinterpret_cast<
-            const iwx_wowlan_info_notification_v1 *>(payload);
-        for (const auto &gtk : notif->gtk)
-            consumeGtk(gtk);
-        for (const auto &igtk : notif->igtk)
-            consumeMgmtKey(igtk, 4);
-        for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
-            qosSeq[tid] = le16toh(notif->qos[tid]);
-        qosSeqMask = 0xff;
-        wakeReasons = le32toh(notif->reasons);
-        rekeys = le32toh(notif->rekeys);
-        wakePacketLength = le32toh(notif->wakePacketLength);
-        parsed = true;
-    } else if (version == 3 && payloadLen >=
-        sizeof(iwx_wowlan_info_notification_v3)) {
-        auto *notif = reinterpret_cast<
-            const iwx_wowlan_info_notification_v3 *>(payload);
-        for (const auto &gtk : notif->gtk)
-            consumeGtk(gtk);
-        for (const auto &igtk : notif->igtk)
-            consumeMgmtKey(igtk, 4);
-        for (const auto &bigtk : notif->bigtk)
-            consumeMgmtKey(bigtk, 6);
-        for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
-            qosSeq[tid] = le16toh(notif->qos[tid]);
-        qosSeqMask = 0xff;
-        wakeReasons = le32toh(notif->reasons);
-        rekeys = le32toh(notif->rekeys);
-        parsed = true;
-    } else if (version == 5 && payloadLen >=
-        sizeof(iwx_wowlan_info_notification_v5)) {
-        auto *notif = reinterpret_cast<
-            const iwx_wowlan_info_notification_v5 *>(payload);
-        for (const auto &gtk : notif->gtk)
-            consumeGtk(gtk);
-        for (const auto &igtk : notif->igtk)
-            consumeMgmtKey(igtk, 4);
-        for (const auto &bigtk : notif->bigtk)
-            consumeMgmtKey(bigtk, 6);
-        if (notif->offloadedTid < IwxWowMaxTid) {
-            qosSeq[notif->offloadedTid] = le16toh(notif->qos);
-            qosSeqMask |= (uint8_t)(1U << notif->offloadedTid);
-        }
-        wakeReasons = le32toh(notif->reasons);
-        rekeys = le32toh(notif->rekeys);
-        parsed = true;
-    } else if ((version == 6 || that->com.sc_use_mld_api) && payloadLen >=
-        sizeof(iwx_wowlan_info_notification_v6)) {
-        auto *notif = reinterpret_cast<
-            const iwx_wowlan_info_notification_v6 *>(payload);
-        for (const auto &gtk : notif->gtk)
-            consumeGtk(gtk);
-        for (const auto &igtk : notif->igtk)
-            consumeMgmtKey(igtk, 4);
-        for (const auto &bigtk : notif->bigtk)
-            consumeMgmtKey(bigtk, 6);
-        if (notif->offloadedTid < IwxWowMaxTid) {
-            qosSeq[notif->offloadedTid] = le16toh(notif->qos);
-            qosSeqMask |= (uint8_t)(1U << notif->offloadedTid);
-        }
-        wakeReasons = le32toh(notif->reasons);
-        rekeys = le32toh(notif->rekeys);
-        parsed = true;
+    const auto legacy = [&](const auto &info) {
+        for (const auto &k : info.gtk)
+            if (!update(k, 0, k.key_len ? 2 : 0, k.tkip_mic, 0))
+                return false;
+        for (const auto &k : info.igtk)
+            if (!update(k, 4, k.key_len ? 2 : 0, nullptr, LE_READ_6(k.ipn)))
+                return false;
+        return true;
+    };
+    const auto beacon = [&](const auto &info) {
+        for (const auto &k : info.bigtk)
+            if (!update(k, 6, k.key_len ? 2 : 0, nullptr, LE_READ_6(k.ipn)))
+                return false;
+        return true;
+    };
+    const auto &seq = bss->ni_qos_txseqs;
+    const auto next = [](uint16_t last) { return ((le16toh(last) >> 4) + 1) & 0xfff; };
+    const iwx_wowlan_all_rsc_tsc_v5 *rsc = nullptr;
+    if (version == 1 && state.length == sizeof(iwx_wowlan_info_notification_v1)) {
+        const auto &info = *reinterpret_cast<const iwx_wowlan_info_notification_v1 *>(state.info);
+        rsc = &info.gtk[0].sc;
+        if (!restore(info, 0, *rsc) || !legacy(info))
+            return false;
+        for (unsigned t = 0; t < IwxWowMaxTid; t++)
+            bss->ni_qos_txseqs[t] = next(info.qos[t]);
+    } else if (version == 3 && state.length == sizeof(iwx_wowlan_info_notification_v3)) {
+        const auto &info = *reinterpret_cast<const iwx_wowlan_info_notification_v3 *>(state.info);
+        rsc = &info.gtk[0].sc;
+        if (!restore(info, 0, *rsc) || !legacy(info) || !beacon(info))
+            return false;
+        for (unsigned t = 0; t < IwxWowMaxTid; t++)
+            bss->ni_qos_txseqs[t] = next(info.qos[t]);
+    } else if (version == 5 && state.length >= sizeof(iwx_wowlan_info_notification_v5)) {
+        const auto &info = *reinterpret_cast<const iwx_wowlan_info_notification_v5 *>(state.info);
+        rsc = &info.gtk[0].sc;
+        if (info.offloadedTid || !restore(info, info.mloKeyCount, *rsc) ||
+            !legacy(info) || !beacon(info))
+            return false;
+        bss->ni_qos_txseqs[0] = next(info.qos);
+    } else if (version == 6 && state.length >= sizeof(iwx_wowlan_info_notification_v6)) {
+        const auto &info = *reinterpret_cast<const iwx_wowlan_info_notification_v6 *>(state.info);
+        rsc = &state.rsc;
+        if (info.offloadedTid || !restore(info, info.mloKeyCount, *rsc))
+            return false;
+        for (const auto &k : info.gtk)
+            if (!update(k, 0, k.key_status, k.tkip_mic, 0))
+                return false;
+        for (const auto &k : info.igtk)
+            if (!update(k, 4, k.key_status, nullptr, LE_READ_6(k.ipn)))
+                return false;
+        for (const auto &k : info.bigtk)
+            if (!update(k, 6, k.key_status, nullptr, LE_READ_6(k.ipn)))
+                return false;
+        bss->ni_qos_txseqs[0] = next(info.qos);
+    } else {
+        return false;
     }
-
-    if (!parsed)
-        return;
-    iwx_apply_wowlan_state(&that->com, node, unicastPn, multicastPn,
-        tscPn, groupKeyId, groupKey, groupKeyLen, qosSeq, qosSeqMask,
-        false, nonQosSeq, wakeReasons, rekeys);
-    that->wowInfoProcessed = true;
-    that->com.sc_pcitag->setProperty("ItlwmWowInfoVersion", version, 32);
-    if (wakePacketLength)
-        that->com.sc_pcitag->setProperty("ItlwmWowWakePacketLength",
-            wakePacketLength, 32);
+    auto &pair = bss->ni_pairwise_key;
+    if (pair.k_cipher) {
+        for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
+            pair.k_rsc[tid] = MAX(pair.k_rsc[tid], le64toh(rsc->unicast[tid]));
+        for (unsigned kid = 0; kid < 4; kid++) {
+            const auto slot = rsc->mcast_key_id_map[kid];
+            if (!keys[kid].k_cipher || slot == 0xff)
+                continue;
+            if (slot >= nitems(rsc->multicast))
+                return false;
+            for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
+                keys[kid].k_rsc[tid] = MAX(keys[kid].k_rsc[tid],
+                    le64toh(rsc->multicast[slot][tid]));
+        }
+    }
+    auto &queue = sc->txq[qid];
+    queue.cur = queue.tail = seq[0] % queue.ring_count;
+    return true;
 }
 
 bool ItlIwx::
@@ -620,8 +603,8 @@ IOReturn ItlIwx::
 enterD3Wowlan()
 {
     struct ieee80211com *ic = &com.sc_ic;
-    wowD3EndNotified = false;
-    wowInfoProcessed = false;
+    if (wowInD3 || com.sc_sx_target || com.sc_wow_resume)
+        return kIOReturnBusy;
     if (!wowEnabled && !wowConfig.magicPacket)
         return kIOReturnNotReady;
     if (ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
@@ -636,10 +619,33 @@ enterD3Wowlan()
             "virtual-interface-busy");
         return kIOReturnBusy;
     }
+    const auto cmdVersion = [&](uint8_t cmd) {
+        return iwx_lookup_cmd_ver(&com, 0, cmd);
+    };
+    const auto configVersion = cmdVersion(IWX_WOWLAN_CONFIGURATION);
+    const auto infoVersion = iwx_lookup_notif_ver(&com,
+        IWX_PROT_OFFLOAD_GROUP, IWX_WOWLAN_INFO_NOTIFICATION);
+    if ((configVersion != 6 && configVersion != 7) ||
+        (infoVersion != 1 && infoVersion != 3 && infoVersion != 5 && infoVersion != 6) ||
+        cmdVersion(IWX_D3_CONFIG_CMD) != 4 || cmdVersion(IWX_PROT_OFFLOAD_CONFIG_CMD) != 4 ||
+        cmdVersion(IWX_WOWLAN_TSC_RSC_PARAM) != 5 ||
+        cmdVersion(IWX_WOWLAN_KEK_KCK_MATERIAL) != 4 ||
+        cmdVersion(IWX_WOWLAN_PATTERNS) != 3 ||
+        iwx_lookup_notif_ver(&com, IWX_PROT_OFFLOAD_GROUP, IWX_D3_END_NOTIFICATION) != 1 ||
+        (infoVersion == 6 && iwx_lookup_notif_ver(&com, IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF) != 1))
+        return kIOReturnUnsupported;
+
+    const uint32_t staMask = com.sc_use_mld_api ?
+        com.sc_mld_active_sta_mask : 1U << IWX_STATION_ID;
+    if (!staMask || (staMask & (staMask - 1)))
+        return kIOReturnBusy;
+    const uint32_t staId = __builtin_ctz(staMask);
+    auto *link = iwx_wow_active_link(&com);
+    auto *keys = link ? link->keys : ic->ic_nw_keys;
     if (ic->ic_bss->ni_rsnprotos != 0) {
         bool hasGroupKey = false;
-        for (unsigned kid = 0; kid < MIN(nitems(ic->ic_nw_keys), 4U); kid++) {
-            if (ic->ic_nw_keys[kid].k_cipher != 0) {
+        for (unsigned kid = 0; kid < 4; kid++) {
+            if (keys[kid].k_cipher != 0) {
                 hasGroupKey = true;
                 break;
             }
@@ -651,11 +657,24 @@ enterD3Wowlan()
         }
     }
 
-    auto *node = reinterpret_cast<struct iwx_node *>(ic->ic_bss);
-    if (!node)
-        return kIOReturnNotReady;
-    const uint32_t staId = node->in_id;
-
+    const int generation = com.sc_generation;
+    auto *bss = ic->ic_bss;
+    const uint32_t association = bss->ni_assoc_gen;
+    const auto current = [&] {
+        return generation == com.sc_generation && ic->ic_state == IEEE80211_S_RUN &&
+            ic->ic_bss == bss && bss->ni_assoc_gen == association && bss->ni_port_valid &&
+            (!com.sc_use_mld_api || com.sc_mld_active_sta_mask == staMask);
+    };
+    const int qid = iwx_tvqm_alloc_txq(&com, 0, bss->ni_qos_txseqs[0]);
+    if (qid < 0 || !current())
+        return kIOReturnError;
+    if (com.txq[qid].queued)
+        return kIOReturnBusy;
+    com.sc_wow_events = 0;
+    const auto send = [&](uint32_t cmd, uint16_t len, const void *data) {
+        const int result = iwx_send_cmd_pdu(&com, cmd, 0, len, data);
+        return result ? result : current() ? 0 : ENXIO;
+    };
     int error = 0;
     ifaddr_t *addresses4 = nullptr;
     ifaddr_t *addresses6 = nullptr;
@@ -670,246 +689,6 @@ enterD3Wowlan()
                 break;
             }
         }
-    }
-
-    if (com.sc_use_mld_api) {
-        auto *offload = static_cast<iwx_proto_offload_v4 *>(IOMalloc(
-            sizeof(iwx_proto_offload_v4)));
-        if (!offload) {
-            error = ENOMEM;
-            goto done;
-        }
-        memset(offload, 0, sizeof(*offload));
-        offload->sta_id = htole32(staId);
-        offload->common.enabled = htole32(IwxProtoOffloadBtm);
-        offload->common.host_ipv4 = ipv4;
-        memcpy(offload->common.mac, ic->ic_myaddr, IEEE80211_ADDR_LEN);
-        if (ipv4)
-            offload->common.enabled = htole32(
-                le32toh(offload->common.enabled) | IwxProtoOffloadArp |
-                IwxProtoOffloadIpv4Valid);
-        if (ifp && ifnet_get_address_list_family(ifp, &addresses6,
-                AF_INET6) == 0) {
-            uint32_t count = 0;
-            for (ifaddr_t *cur = addresses6; cur && *cur && count < 4; cur++) {
-                struct sockaddr_in6 address = {};
-                if (ifaddr_address(*cur,
-                        reinterpret_cast<sockaddr *>(&address),
-                        sizeof(address)) != 0 ||
-                    address.sin6_family != AF_INET6)
-                    continue;
-                memcpy(offload->targets[count].address,
-                    &address.sin6_addr, sizeof(address.sin6_addr));
-                offload->targets[count].config_number = htole32(count);
-                memcpy(offload->ns[count].source,
-                    &address.sin6_addr, sizeof(address.sin6_addr));
-                iwx_solicited_node_address(&address,
-                    offload->ns[count].destination);
-                memcpy(offload->ns[count].mac, ic->ic_myaddr,
-                    IEEE80211_ADDR_LEN);
-                count++;
-            }
-            offload->valid_ipv6 = htole32(count);
-            if (count)
-                offload->common.enabled = htole32(
-                    le32toh(offload->common.enabled) | IwxProtoOffloadNs |
-                    IwxProtoOffloadIpv6Valid);
-        }
-        error = iwx_send_cmd_pdu(&com, IWX_PROT_OFFLOAD_CONFIG_CMD, 0,
-            sizeof(*offload), offload);
-        IOFree(offload, sizeof(*offload));
-    } else {
-        auto *offload = static_cast<iwx_proto_offload_v3_large *>(IOMalloc(
-            sizeof(iwx_proto_offload_v3_large)));
-        if (!offload) {
-            error = ENOMEM;
-            goto done;
-        }
-        memset(offload, 0, sizeof(*offload));
-        offload->common.enabled = htole32(IwxProtoOffloadBtm);
-        offload->common.host_ipv4 = ipv4;
-        memcpy(offload->common.mac, ic->ic_myaddr, IEEE80211_ADDR_LEN);
-        if (ipv4)
-            offload->common.enabled = htole32(
-                le32toh(offload->common.enabled) | IwxProtoOffloadArp |
-                IwxProtoOffloadIpv4Valid);
-        if (ifp && ifnet_get_address_list_family(ifp, &addresses6,
-                AF_INET6) == 0) {
-            uint32_t count = 0;
-            for (ifaddr_t *cur = addresses6; cur && *cur && count < 4; cur++) {
-                struct sockaddr_in6 address = {};
-                if (ifaddr_address(*cur,
-                        reinterpret_cast<sockaddr *>(&address),
-                        sizeof(address)) != 0 ||
-                    address.sin6_family != AF_INET6)
-                    continue;
-                memcpy(offload->targets[count].address,
-                    &address.sin6_addr, sizeof(address.sin6_addr));
-                offload->targets[count].config_number = htole32(count);
-                memcpy(offload->ns[count].source,
-                    &address.sin6_addr, sizeof(address.sin6_addr));
-                iwx_solicited_node_address(&address,
-                    offload->ns[count].destination);
-                memcpy(offload->ns[count].mac, ic->ic_myaddr,
-                    IEEE80211_ADDR_LEN);
-                count++;
-            }
-            offload->valid_ipv6 = htole32(count);
-            if (count)
-                offload->common.enabled = htole32(
-                    le32toh(offload->common.enabled) | IwxProtoOffloadNs |
-                    IwxProtoOffloadIpv6Valid);
-        }
-        error = iwx_send_cmd_pdu(&com, IWX_PROT_OFFLOAD_CONFIG_CMD, 0,
-            sizeof(*offload), offload);
-        IOFree(offload, sizeof(*offload));
-    }
-    if (error)
-        goto done;
-
-    {
-        bool haveRsc = ic->ic_bss->ni_pairwise_key.k_cipher != 0;
-        for (unsigned kid = 0; kid < MIN(nitems(ic->ic_nw_keys), 4U);
-                kid++)
-            if (ic->ic_nw_keys[kid].k_cipher != 0)
-                haveRsc = true;
-        if (!haveRsc)
-            goto rsc_done;
-        iwx_wowlan_all_rsc_tsc_v5 rsc = {};
-        memset(rsc.mcast_key_id_map, 0xff, sizeof(rsc.mcast_key_id_map));
-        rsc.sta_id = htole32(staId);
-        for (unsigned tid = 0; tid < 8; tid++)
-            rsc.unicast[tid] = htole64(
-                ic->ic_bss->ni_pairwise_key.k_rsc[tid]);
-        unsigned mcastSlot = 0;
-        for (unsigned kid = 0;
-                kid < MIN(nitems(ic->ic_nw_keys), 4U) && mcastSlot < 2;
-                kid++) {
-            const struct ieee80211_key *key = &ic->ic_nw_keys[kid];
-            if (key->k_cipher == 0 ||
-                (kid != (unsigned)ic->ic_def_txkey &&
-                    !(key->k_flags & IEEE80211_KEY_GROUP)))
-                continue;
-            for (unsigned tid = 0; tid < 8; tid++)
-                rsc.multicast[mcastSlot][tid] =
-                    htole64(key->k_rsc[tid]);
-            rsc.mcast_key_id_map[kid] = (uint8_t)mcastSlot++;
-        }
-        error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_TSC_RSC_PARAM,
-            com.sc_use_mld_api ? 0 : IWX_CMD_ASYNC,
-            sizeof(rsc), &rsc);
-    }
-rsc_done:
-    if (error)
-        goto done;
-
-    if (wowConfig.rekey.valid) {
-        const uint8_t firmwareVersion = iwx_lookup_cmd_ver(&com,
-            iwx_cmd_groupid(IWX_WOWLAN_KEK_KCK_MATERIAL),
-            iwx_cmd_opcode(IWX_WOWLAN_KEK_KCK_MATERIAL));
-        const bool unknownVersion =
-            firmwareVersion == IWX_FW_CMD_VER_UNKNOWN;
-        const bool useV4 = (!unknownVersion && firmwareVersion >= 4) ||
-            (unknownVersion && com.sc_use_mld_api);
-        const bool useV3 = !useV4 &&
-            ((!unknownVersion && firmwareVersion >= 3) || unknownVersion);
-        if (useV4) {
-            iwx_wowlan_kek_kck_v4 cmd = {};
-            cmd.sta_id = htole32(staId);
-            cmd.kck_length = htole16(wowConfig.rekey.kckLength);
-            cmd.kek_length = htole16(wowConfig.rekey.kekLength);
-            cmd.replayCounter = htole64(wowConfig.rekey.replayCounter);
-            cmd.akm = htole32(wowConfig.rekey.akm);
-            cmd.gtk_cipher = htole32(wowConfig.rekey.gtkCipher);
-            cmd.igtk_cipher = htole32(wowConfig.rekey.igtkCipher);
-            cmd.bigtk_cipher = htole32(wowConfig.rekey.bigtkCipher);
-            memcpy(cmd.kck, wowConfig.rekey.kck, wowConfig.rekey.kckLength);
-            memcpy(cmd.kek, wowConfig.rekey.kek, wowConfig.rekey.kekLength);
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_KEK_KCK_MATERIAL,
-                0, sizeof(cmd), &cmd);
-        } else if (useV3) {
-            iwx_wowlan_kek_kck_v3 cmd = {};
-            cmd.kck_length = htole16(wowConfig.rekey.kckLength);
-            cmd.kek_length = htole16(wowConfig.rekey.kekLength);
-            cmd.replayCounter = htole64(wowConfig.rekey.replayCounter);
-            cmd.akm = htole32(wowConfig.rekey.akm);
-            cmd.gtk_cipher = htole32(wowConfig.rekey.gtkCipher);
-            cmd.igtk_cipher = htole32(wowConfig.rekey.igtkCipher);
-            cmd.bigtk_cipher = htole32(wowConfig.rekey.bigtkCipher);
-            memcpy(cmd.kck, wowConfig.rekey.kck, wowConfig.rekey.kckLength);
-            memcpy(cmd.kek, wowConfig.rekey.kek, wowConfig.rekey.kekLength);
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_KEK_KCK_MATERIAL,
-                0, sizeof(cmd), &cmd);
-        } else {
-            iwx_wowlan_kek_kck_v2 cmd = {};
-            cmd.kck_length = htole16(wowConfig.rekey.kckLength);
-            cmd.kek_length = htole16(wowConfig.rekey.kekLength);
-            cmd.replayCounter = htole64(wowConfig.rekey.replayCounter);
-            memcpy(cmd.kck, wowConfig.rekey.kck, wowConfig.rekey.kckLength);
-            memcpy(cmd.kek, wowConfig.rekey.kek, wowConfig.rekey.kekLength);
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_KEK_KCK_MATERIAL,
-                0, sizeof(cmd), &cmd);
-        }
-    }
-    if (error)
-        goto done;
-
-    if (wowConfig.patternCount) {
-        const uint32_t count = MIN(wowConfig.patternCount,
-            (uint32_t)ItlWowMaxPatterns);
-        const uint8_t patternVersion = iwx_lookup_cmd_ver(&com,
-            iwx_cmd_groupid(IWX_WOWLAN_PATTERNS),
-            iwx_cmd_opcode(IWX_WOWLAN_PATTERNS));
-        const bool usePatternV3 = com.sc_use_mld_api ||
-            (patternVersion != IWX_FW_CMD_VER_UNKNOWN && patternVersion >= 3) ||
-            isset(com.sc_ucode_api,
-                IWX_UCODE_TLV_API_WOWLAN_TCP_SYN_WAKE);
-        if (usePatternV3) {
-            const size_t size = sizeof(iwx_wowlan_patterns_cmd_v3) +
-                count * sizeof(iwx_wowlan_pattern_v2);
-            auto *cmd = static_cast<iwx_wowlan_patterns_cmd_v3 *>(IOMalloc(size));
-            if (!cmd) {
-                error = ENOMEM;
-                goto done;
-            }
-            memset(cmd, 0, size);
-            cmd->count = count;
-            cmd->sta_id = (uint8_t)staId;
-            for (uint32_t i = 0; i < count; i++) {
-                auto &pattern = cmd->patterns[i].data.bitmask;
-                const uint8_t length = wowConfig.patternLengths[i];
-                memset(pattern.mask, 0xff, (length + 7) / 8);
-                memcpy(pattern.pattern, wowConfig.patterns[i], length);
-                pattern.mask_size = (length + 7) / 8;
-                pattern.pattern_size = length;
-            }
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_PATTERNS, 0,
-                (uint16_t)size, cmd);
-            IOFree(cmd, size);
-        } else {
-            const size_t size = sizeof(iwx_wowlan_patterns_cmd_v1) +
-                count * sizeof(iwx_wowlan_pattern_v1);
-            auto *cmd = static_cast<iwx_wowlan_patterns_cmd_v1 *>(IOMalloc(size));
-            if (!cmd) {
-                error = ENOMEM;
-                goto done;
-            }
-            memset(cmd, 0, size);
-            cmd->count = htole32(count);
-            for (uint32_t i = 0; i < count; i++) {
-                auto &pattern = cmd->patterns[i];
-                const uint8_t length = wowConfig.patternLengths[i];
-                memset(pattern.mask, 0xff, (length + 7) / 8);
-                memcpy(pattern.pattern, wowConfig.patterns[i], length);
-                pattern.mask_size = (length + 7) / 8;
-                pattern.pattern_size = length;
-            }
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_PATTERNS, 0,
-                (uint16_t)size, cmd);
-            IOFree(cmd, size);
-        }
-        if (error)
-            goto done;
     }
 
     {
@@ -933,17 +712,9 @@ rsc_done:
             IwxWowEnableNbnsFiltering | IwxWowEnableDhcpFiltering;
         if (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP)
             flags |= IwxWowFlag11wAssoc;
-        if (ic->ic_igtk_kid >= 0 &&
-            ic->ic_igtk_kid < nitems(ic->ic_nw_keys) &&
-            ieee80211_is_bip_cipher(
-                ic->ic_nw_keys[ic->ic_igtk_kid].k_cipher))
+        if (ic->ic_beacon_prot && (keys[6].k_cipher || keys[7].k_cipher))
             flags |= IwxWowHasBeaconProtection;
-        const uint8_t firmwareVersion = iwx_lookup_cmd_ver(&com,
-            iwx_cmd_groupid(IWX_WOWLAN_CONFIGURATION),
-            iwx_cmd_opcode(IWX_WOWLAN_CONFIGURATION));
-        if ((firmwareVersion != IWX_FW_CMD_VER_UNKNOWN && firmwareVersion > 6) ||
-            (firmwareVersion == IWX_FW_CMD_VER_UNKNOWN &&
-                com.sc_use_mld_api)) {
+        if (configVersion == 7) {
             iwx_wowlan_config_cmd cmd = {};
             cmd.wakeup_filter = htole32(wakeupFilter);
             cmd.flags = flags;
@@ -951,36 +722,179 @@ rsc_done:
                 (ic->ic_bss->ni_flags & IEEE80211_NODE_HT) != 0;
             cmd.offloading_tid = 0;
             cmd.sta_id = staId;
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_CONFIGURATION, 0,
-                sizeof(cmd), &cmd);
+            error = send(IWX_WOWLAN_CONFIGURATION, sizeof(cmd), &cmd);
         } else {
             iwx_wowlan_config_cmd_v6 cmd = {};
             cmd.wakeup_filter = htole32(wakeupFilter);
-            if (firmwareVersion < 6)
-                cmd.non_qos_seq = htole16(
-                    ic->ic_bss->ni_txseq & 0x0fff);
+            // Firmware increments before use. net80211 stores the next 12-bit SSN.
             for (unsigned tid = 0; tid < nitems(cmd.qos_seq); tid++)
-                cmd.qos_seq[tid] = htole16(
-                    ic->ic_bss->ni_qos_txseqs[tid] & 0x0fff);
+                cmd.qos_seq[tid] = htole16(((bss->ni_qos_txseqs[tid] - 1U) & 0xfff) << 4);
             cmd.flags = flags;
             cmd.is_11n_connection =
                 (ic->ic_bss->ni_flags & IEEE80211_NODE_HT) != 0;
             cmd.offloading_tid = 0;
             cmd.sta_id = staId;
-            error = iwx_send_cmd_pdu(&com, IWX_WOWLAN_CONFIGURATION, 0,
-                sizeof(cmd), &cmd);
+            error = send(IWX_WOWLAN_CONFIGURATION, sizeof(cmd), &cmd);
         }
     }
     if (error)
         goto done;
 
+    if (bss->ni_pairwise_key.k_cipher) {
+        iwx_wowlan_all_rsc_tsc_v5 rsc = {};
+        memset(rsc.mcast_key_id_map, 0xff, sizeof(rsc.mcast_key_id_map));
+        rsc.sta_id = htole32(staId);
+        for (unsigned tid = 0; tid < 8; tid++)
+            rsc.unicast[tid] = htole64(
+                ic->ic_bss->ni_pairwise_key.k_rsc[tid]);
+        unsigned mcastSlot = 0;
+        for (unsigned kid = 0; kid < 4; kid++) {
+            const auto *key = &keys[kid];
+            if (!key->k_cipher || !(key->k_flags & IEEE80211_KEY_GROUP))
+                continue;
+            if (mcastSlot == nitems(rsc.multicast)) {
+                error = EOVERFLOW;
+                goto done;
+            }
+            for (unsigned tid = 0; tid < 8; tid++)
+                rsc.multicast[mcastSlot][tid] =
+                    htole64(key->k_rsc[tid]);
+            rsc.mcast_key_id_map[kid] = (uint8_t)mcastSlot++;
+        }
+        error = send(IWX_WOWLAN_TSC_RSC_PARAM, sizeof(rsc), &rsc);
+    }
+    if (error)
+        goto done;
+
+    if (wowConfig.rekey.valid) {
+        iwx_wowlan_kek_kck_v4 cmd = {};
+        cmd.sta_id = htole32(staId);
+        cmd.kck_length = htole16(wowConfig.rekey.kckLength);
+        cmd.kek_length = htole16(wowConfig.rekey.kekLength);
+        cmd.replayCounter = htole64(wowConfig.rekey.replayCounter);
+        cmd.akm = htole32(wowConfig.rekey.akm);
+        cmd.gtk_cipher = htole32(wowConfig.rekey.gtkCipher);
+        cmd.igtk_cipher = htole32(wowConfig.rekey.igtkCipher);
+        cmd.bigtk_cipher = htole32(wowConfig.rekey.bigtkCipher);
+        memcpy(cmd.kck, wowConfig.rekey.kck, wowConfig.rekey.kckLength);
+        memcpy(cmd.kek, wowConfig.rekey.kek, wowConfig.rekey.kekLength);
+        error = send(IWX_WOWLAN_KEK_KCK_MATERIAL, sizeof(cmd), &cmd);
+        explicit_bzero(&cmd, sizeof(cmd));
+    }
+    if (error)
+        goto done;
+
+    if (wowConfig.patternCount) {
+        const uint32_t count = MIN(wowConfig.patternCount,
+            (uint32_t)ItlWowMaxPatterns);
+        const size_t size = sizeof(iwx_wowlan_patterns_cmd_v3) +
+            count * sizeof(iwx_wowlan_pattern_v2);
+        auto *cmd = static_cast<iwx_wowlan_patterns_cmd_v3 *>(IOMalloc(size));
+        if (!cmd) {
+            error = ENOMEM;
+            goto done;
+        }
+        memset(cmd, 0, size);
+        cmd->count = count;
+        cmd->sta_id = (uint8_t)staId;
+        for (uint32_t i = 0; i < count; i++) {
+            auto &pattern = cmd->patterns[i].data.bitmask;
+            const uint8_t length = wowConfig.patternLengths[i];
+            if (!length || length > sizeof(pattern.pattern)) {
+                IOFree(cmd, size);
+                error = EINVAL;
+                goto done;
+            }
+            memset(pattern.mask, 0xff, (length + 7) / 8);
+            memcpy(pattern.pattern, wowConfig.patterns[i], length);
+            pattern.mask_size = (length + 7) / 8;
+            pattern.pattern_size = length;
+        }
+        error = send(IWX_WOWLAN_PATTERNS, (uint16_t)size, cmd);
+        IOFree(cmd, size);
+        if (error)
+            goto done;
+    }
+
+    {
+        auto *offload = static_cast<iwx_proto_offload_v4 *>(IOMalloc(
+            sizeof(iwx_proto_offload_v4)));
+        if (!offload) {
+            error = ENOMEM;
+            goto done;
+        }
+        memset(offload, 0, sizeof(*offload));
+        offload->sta_id = htole32(staId);
+        if (iwx_fw_has_capa(&com, IWX_UCODE_TLV_CAPA_OFFLOAD_BTM_SUPPORT))
+            offload->common.enabled = htole32(IwxProtoOffloadBtm);
+        offload->common.host_ipv4 = ipv4;
+        memcpy(offload->common.mac, ic->ic_myaddr, IEEE80211_ADDR_LEN);
+        if (ipv4)
+            offload->common.enabled = htole32(
+                le32toh(offload->common.enabled) | IwxProtoOffloadArp |
+                IwxProtoOffloadIpv4Valid);
+        if (ifp && ifnet_get_address_list_family(ifp, &addresses6,
+                AF_INET6) == 0) {
+            uint32_t count = 0;
+            unsigned configs = 0;
+            for (ifaddr_t *cur = addresses6; cur && *cur && count < nitems(offload->targets); cur++) {
+                struct sockaddr_in6 address = {};
+                if (ifaddr_address(*cur,
+                        reinterpret_cast<sockaddr *>(&address),
+                        sizeof(address)) != 0 ||
+                    address.sin6_family != AF_INET6)
+                    continue;
+                uint8_t dest[16];
+                iwx_solicited_node_address(&address, dest);
+                unsigned index = 0;
+                while (index < configs && memcmp(dest, offload->ns[index].destination, sizeof(dest)))
+                    index++;
+                if (index == configs) {
+                    if (configs == nitems(offload->ns))
+                        continue;
+                    memcpy(offload->ns[index].destination, dest, sizeof(dest));
+                    memcpy(offload->ns[index].mac, ic->ic_myaddr, IEEE80211_ADDR_LEN);
+                    configs++;
+                }
+                memcpy(offload->targets[count].address, &address.sin6_addr, sizeof(address.sin6_addr));
+                offload->targets[count].config_number = htole32(index);
+                count++;
+            }
+            offload->valid_ipv6 = htole32(count);
+            if (count)
+                offload->common.enabled = htole32(
+                    le32toh(offload->common.enabled) | IwxProtoOffloadNs |
+                    IwxProtoOffloadIpv6Valid);
+        }
+        error = send(IWX_PROT_OFFLOAD_CONFIG_CMD, sizeof(*offload), offload);
+        IOFree(offload, sizeof(*offload));
+    }
+    if (error)
+        goto done;
+
+    if (com.txq[qid].queued || com.sc_tid_data[0].qid != qid) {
+        error = EBUSY;
+        goto done;
+    }
     {
         iwx_d3_manager_config_cmd cmd = {};
         cmd.min_sleep_time = htole32(10 * 1000 * 1000);
-        error = iwx_send_cmd_pdu(&com, IWX_D3_CONFIG_CMD, 0,
-            sizeof(cmd), &cmd);
+        error = send(IWX_D3_CONFIG_CMD, sizeof(cmd), &cmd);
     }
+    if (!error && current()) {
+        IWX_SETBITS(&com, IWX_CSR_HW_IF_CONFIG_REG, IWX_CSR_HW_IF_CONFIG_REG_PERSIST_MODE);
+        error = iwx_d3_handshake(true);
+    }
+    if (!error && !current())
+        error = ENXIO;
     if (!error) {
+        iwx_disable_interrupts(&com);
+        com.sc_flags &= ~IWX_FLAG_USE_ICT;
+        const uint32_t release = com.sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+            IWX_CSR_GP_CNTRL_REG_FLAG_BZ_MAC_ACCESS_REQ | IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT :
+            IWX_CSR_GP_CNTRL_REG_FLAG_MAC_ACCESS_REQ | IWX_CSR_GP_CNTRL_REG_FLAG_INIT_DONE;
+        IWX_CLRBITS(&com, IWX_CSR_GP_CNTRL, release);
+        com.sc_wow_assoc_gen = association;
         wowInD3 = true;
         com.sc_pcitag->setProperty("ItlwmWowD3State", "ENTERED");
         com.sc_pcitag->setProperty("ItlwmWowIPv4",
@@ -997,153 +911,105 @@ done:
     return error ? kIOReturnError : kIOReturnSuccess;
 }
 
+int ItlIwx::
+iwx_d3_handshake(bool suspend)
+{
+    auto *sc = &com;
+    if (sc->sc_device_family < IWX_DEVICE_FAMILY_AX210)
+        return 0;
+    if (!sc->prph_info_dma.vaddr)
+        return ENXIO;
+
+    sc->sc_wow_events &= ~IwxSxComplete;
+    sc->sc_sx_target = suspend ? IwxSxD3 : IwxSxD0;
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        IWX_WRITE(sc, IWX_CSR_IPC_SLEEP_CONTROL, suspend ?
+            IWX_CSR_IPC_SLEEP_CONTROL_SUSPEND : IWX_CSR_IPC_SLEEP_CONTROL_RESUME);
+    } else {
+        if (!iwx_nic_lock(sc)) {
+            sc->sc_sx_target = 0;
+            return EBUSY;
+        }
+        iwx_write_umac_prph(sc, IWX_UREG_DOORBELL_TO_ISR6, suspend ?
+            IWX_UREG_DOORBELL_TO_ISR6_SUSPEND : IWX_UREG_DOORBELL_TO_ISR6_RESUME);
+        iwx_nic_unlock(sc);
+    }
+    const int error = iwx_wait_notification(sc, &sc->sc_wow_events,
+        IwxSxComplete, 2000);
+    sc->sc_sx_target = 0;
+    return error;
+}
+
 IOReturn ItlIwx::
 exitD3Wowlan()
 {
     if (!wowInD3)
         return kIOReturnNotReady;
-    auto *bss = reinterpret_cast<struct iwx_node *>(com.sc_ic.ic_bss);
-    if (!bss)
-        return kIOReturnNotReady;
 
-    iwx_wowlan_get_status_cmd statusCmd = {};
-    statusCmd.sta_id = htole32(bss->in_id);
-    const uint8_t statusVersion = iwx_lookup_cmd_ver(&com,
-        iwx_cmd_groupid(IWX_WOWLAN_GET_STATUSES),
-        iwx_cmd_opcode(IWX_WOWLAN_GET_STATUSES));
-    struct iwx_host_cmd cmd = {};
-    cmd.id = IWX_WOWLAN_GET_STATUSES;
-    if (statusVersion != IWX_FW_CMD_VER_UNKNOWN) {
-        cmd.len[0] = (uint16_t)sizeof(statusCmd);
-        cmd.data[0] = &statusCmd;
+    auto *sc = &com;
+    const int generation = sc->sc_generation;
+    auto *state = static_cast<iwx_wow_resume *>(IOMalloc(sizeof(iwx_wow_resume)));
+    if (!state) {
+        wowInD3 = false;
+        return kIOReturnNoMemory;
     }
-    cmd.flags = IWX_CMD_WANT_RESP;
-    cmd.resp_pkt_len = 4096;
-    int error = iwx_send_cmd(&com, &cmd);
-    bool parsed = false;
-    if (!error && cmd.resp_pkt) {
-        struct iwx_rx_packet *packet = cmd.resp_pkt;
-        if ((packet->hdr.group_id & IWX_CMD_FAILED_MSK) == 0) {
-            const size_t payloadLen = iwx_rx_packet_payload_len(packet);
-            const uint8_t *payload = packet->data;
-            uint64_t unicastPn[8] = {};
-            uint64_t multicastPn[8] = {};
-            uint64_t tscPn = 0;
-            uint8_t groupKeyId = UINT8_MAX;
-            uint8_t groupKey[32] = {};
-            uint8_t groupKeyLen = 0;
-            uint32_t wakeReasons = 0;
-            uint32_t rekeys = 0;
-            uint16_t nonQosSeq = 0;
-            uint16_t qosSeq[8] = {};
-
-            const bool parseV7 = statusVersion >= 7 ||
-                (statusVersion == IWX_FW_CMD_VER_UNKNOWN &&
-                    payloadLen >= sizeof(iwx_wowlan_status_v7));
-            if (parseV7 && payloadLen >= sizeof(iwx_wowlan_status_v7)) {
-                auto *status = reinterpret_cast<
-                    const iwx_wowlan_status_v7 *>(payload);
-                for (const auto &gtk : status->gtk) {
-                    if (!gtk.key_len)
-                        continue;
-                    const uint8_t keyId = gtk.key_flags & 0x3;
-                    if (gtk.key_flags & 0x80) {
-                        groupKeyId = keyId;
-                        groupKeyLen = MIN(gtk.key_len,
-                            sizeof(groupKey));
-                        memcpy(groupKey, gtk.key, groupKeyLen);
-                    }
-                    for (unsigned tid = 0; tid < nitems(unicastPn);
-                            tid++) {
-                        unicastPn[tid] = MAX(unicastPn[tid],
-                            le64toh(gtk.rsc.unicast[tid].pn));
-                        multicastPn[tid] = MAX(multicastPn[tid],
-                            le64toh(gtk.rsc.multicast[tid].pn));
-                    }
-                    tscPn = MAX(tscPn, le64toh(gtk.rsc.tsc.pn));
-                }
-                for (const auto &igtk : status->igtk) {
-                    if (!igtk.key_len || !(igtk.key_flags & 0x40))
-                        continue;
-                    const unsigned index = 4 + (igtk.key_flags & 1);
-                    if (index >= nitems(com.sc_ic.ic_nw_keys))
-                        continue;
-                    auto &key = com.sc_ic.ic_nw_keys[index];
-                    const unsigned length = MIN(igtk.key_len,
-                        sizeof(key.k_key));
-                    memcpy(key.k_key, igtk.key, length);
-                    key.k_len = length;
-                    key.k_mgmt_rsc = MAX(key.k_mgmt_rsc,
-                        LE_READ_6(igtk.ipn));
-                }
-                wakeReasons = le32toh(status->reasons);
-                rekeys = le32toh(status->rekeys);
-                nonQosSeq = le16toh(status->non_qos);
-                for (unsigned tid = 0;
-                        tid < MIN(nitems(qosSeq), nitems(status->qos));
-                        tid++)
-                    qosSeq[tid] = le16toh(status->qos[tid]);
-                parsed = true;
-            } else if (payloadLen >= sizeof(iwx_wowlan_status_v6)) {
-                auto *status = reinterpret_cast<
-                    const iwx_wowlan_status_v6 *>(payload);
-                groupKeyId = status->gtk.key_index & 0x3;
-                groupKeyLen = sizeof(status->gtk.decrypt_key);
-                memcpy(groupKey, status->gtk.decrypt_key, groupKeyLen);
-                for (unsigned tid = 0; tid < nitems(unicastPn);
-                        tid++) {
-                    unicastPn[tid] = le64toh(
-                        status->gtk.rsc.unicast[tid].pn);
-                    multicastPn[tid] = le64toh(
-                        status->gtk.rsc.multicast[tid].pn);
-                }
-                tscPn = le64toh(status->gtk.rsc.tsc.pn);
-                wakeReasons = le32toh(status->reasons);
-                rekeys = le32toh(status->rekeys);
-                nonQosSeq = le16toh(status->non_qos);
-                for (unsigned tid = 0;
-                        tid < MIN(nitems(qosSeq), nitems(status->qos));
-                        tid++)
-                    qosSeq[tid] = le16toh(status->qos[tid]);
-                parsed = true;
-            }
-
-            if (parsed)
-                iwx_apply_wowlan_state(&com, bss, unicastPn,
-                    multicastPn, tscPn, groupKeyId, groupKey,
-                    groupKeyLen, qosSeq, 0xff, true, nonQosSeq,
-                    wakeReasons, rekeys);
-            com.sc_pcitag->setProperty("ItlwmWowStatusVersion",
-                parseV7 ? 7 : 6, 32);
-            if (!parsed)
-                error = EPROTO;
-        } else {
-            error = EIO;
-        }
-    }
-    if (cmd.resp_pkt)
-        iwx_free_resp(&com, &cmd);
-
-    const bool notificationState = wowInfoProcessed;
-    wowInfoProcessed = false;
-    if ((error || !parsed) && notificationState) {
-        error = 0;
-        parsed = true;
-        com.sc_pcitag->setProperty("ItlwmWowExitSource", "notification");
+    memset(state, 0, sizeof(*state));
+    sc->sc_wow_events = 0;
+    sc->sc_wow_resume = state;
+    const bool bz = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
+    const uint32_t request = bz ? IWX_CSR_GP_CNTRL_REG_FLAG_BZ_MAC_ACCESS_REQ :
+        IWX_CSR_GP_CNTRL_REG_FLAG_MAC_ACCESS_REQ;
+    const uint32_t ready = bz ? IWX_CSR_GP_CNTRL_REG_FLAG_MAC_STATUS :
+        IWX_CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY;
+    IWX_SETBITS(sc, IWX_CSR_GP_CNTRL, request | (bz ?
+        IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT : IWX_CSR_GP_CNTRL_REG_FLAG_INIT_DONE));
+    int error = 0;
+    if (!iwx_poll_bit(sc, IWX_CSR_GP_CNTRL, ready, ready, 25000)) {
+        error = ETIMEDOUT;
     } else {
-        com.sc_pcitag->setProperty("ItlwmWowExitSource", "status");
+        iwx_conf_msix_hw(sc, 0);
+        if (sc->sc_msix)
+            iwx_enable_interrupts(sc);
+        else
+            iwx_ict_reset(sc);
+        IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL, request);
+        if (IWX_READ(sc, IWX_CSR_RESET) & IWX_CSR_RESET_REG_FLAG_NEVO_RESET)
+            error = EIO;
+        else
+            error = iwx_d3_handshake(false);
     }
-    wowInD3 = false;
-    com.sc_pcitag->setProperty("ItlwmWowD3EndNotificationSeen",
-        wowD3EndNotified);
-    com.sc_pcitag->setProperty("ItlwmWowD3State", "EXITED");
-    if (error || !parsed) {
-        if (!error)
+    if (!error) {
+        int required = IwxWowInfo | IwxWowEnd;
+        const auto *bss = sc->sc_ic.ic_bss;
+        if (bss && bss->ni_pairwise_key.k_cipher &&
+            iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF) == 1)
+            required |= IwxWowRsc;
+        error = iwx_wait_notification(sc, &sc->sc_wow_events, required, 334);
+    }
+    if (!error && (generation != sc->sc_generation ||
+        (sc->sc_wow_events & IwxWowInvalid) || (state->endFlags & 1) ||
+        !iwx_apply_wowlan_state(this, *state)))
+        error = EPROTO;
+    if (!error && state->expectPacket)
+        error = iwx_wait_notification(sc, &sc->sc_wow_events, IwxWowPacket, 334);
+    if (sc->sc_wow_resume == state) {
+        sc->sc_wow_resume = nullptr;
+        wowInD3 = false;
+    }
+    if (generation != sc->sc_generation) {
+        error = ENXIO;
+    } else {
+        if (!error && (sc->sc_wow_events & IwxWowInvalid))
             error = EPROTO;
-        com.sc_pcitag->setProperty("ItlwmWowExitError", error, 32);
-        return kIOReturnError;
+        sc->sc_pcitag->setProperty("ItlwmWowD3EndFlags", state->endFlags, 32);
+        sc->sc_pcitag->setProperty("ItlwmWowD3EndNotificationSeen",
+            (sc->sc_wow_events & IwxWowEnd) != 0);
+        sc->sc_pcitag->setProperty("ItlwmWowD3State", error ? "RESTART" : "EXITED");
+        sc->sc_pcitag->setProperty("ItlwmWowExitError", error, 32);
     }
-    return kIOReturnSuccess;
+    explicit_bzero(state, sizeof(*state));
+    IOFree(state, sizeof(*state));
+    return error ? kIOReturnError : kIOReturnSuccess;
 }
 
 bool ItlIwx::

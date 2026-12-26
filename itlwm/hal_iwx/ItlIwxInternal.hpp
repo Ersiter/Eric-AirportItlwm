@@ -164,7 +164,10 @@ bool iwx_valid_mcc(const char *mcc);
 void iwx_setkey_queue_reset(struct iwx_softc *sc);
 void iwx_scan_state_reset(struct iwx_softc *sc);
 void iwx_publish_tx_state(struct iwx_softc *sc);
-void iwx_handle_wowlan_info(ItlIwx *that, struct iwx_rx_packet *packet);
+enum {
+    IwxSxComplete = 1, IwxWowInfo = 2, IwxWowRsc = 4, IwxWowEnd = 8,
+    IwxWowInvalid = 16, IwxWowPacket = 32, IwxSxD3 = 0xd3, IwxSxD0 = 0xd0,
+};
 unsigned iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len);
 #ifdef AIRPORT_WCL
 void iwx_publish_diagnostics(struct iwx_softc *sc);

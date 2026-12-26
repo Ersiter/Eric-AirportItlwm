@@ -10,6 +10,9 @@ iwx_lookup_cmd_ver(struct iwx_softc *sc, uint8_t grp, uint8_t cmd)
     const struct iwx_fw_cmd_version *entry;
     int i;
 
+    // Short commands share the LONG_GROUP version table. Notifications do not.
+    if (!grp)
+        grp = IWX_LONG_GROUP;
     for (i = 0; i < sc->n_cmd_versions; i++) {
         entry = &sc->cmd_versions[i];
         if (entry->group == grp && entry->cmd == cmd)
