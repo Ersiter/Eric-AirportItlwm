@@ -502,7 +502,7 @@ private:
     bool fTxPeriodicSync = false;
     uint64_t fNextPsfUs = 0, fPsfRetryUs = 0;
     uint64_t fLastPsfUs = 0;
-    bool deferRoutineSync(uint64_t now) const;
+    uint64_t nextRoutinePsfUs(uint64_t now) const;
     int64_t fNextMiSlotK = 0;
     uint32_t fTxMIOffsetUs;
     uint32_t fTxMIBitmap;

@@ -85,15 +85,18 @@ iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
     const bool same = iwx_awdl_mld_go_phy(sc, chan, desired, owned) &&
         owned == sc->sc_listener_phy_owned && live.channel == desired.channel &&
         live.id == desired.id && live.color == desired.color;
-    if (!same || !owned || !iwx_awdl_listener_is_up(sc) ||
-        live.mld_width != IEEE80211_CHAN_WIDTH_20 || live.mld_center_freq != live.channel->ic_freq ||
-        desired.mld_width != IEEE80211_CHAN_WIDTH_80) {
+    const bool widening = same && owned && iwx_awdl_listener_is_up(sc) &&
+        ((live.mld_width == IEEE80211_CHAN_WIDTH_20 && live.mld_center_freq == live.channel->ic_freq &&
+            (desired.mld_width == IEEE80211_CHAN_WIDTH_40 || desired.mld_width == IEEE80211_CHAN_WIDTH_80)) ||
+         (live.mld_width == IEEE80211_CHAN_WIDTH_40 && desired.mld_width == IEEE80211_CHAN_WIDTH_80 &&
+            live.mld_center_freq && live.mld_center_freq == iwx_awdl_pair_center(sc, chan)));
+    if (!widening) {
         sc->sc_awdl_widen_since_us = 0;
         return same && live.mld_width == desired.mld_width && live.mld_center_freq == desired.mld_center_freq;
     }
 
     // ForbiddenItlwm AWDLListenerWidth: opening a wider channel is optional.
-    // Keep admitting windows on the valid 20 MHz PHY while waiting, including
+    // Keep admitting windows on the valid narrower PHY while waiting, including
     // the HELLO/Ask exchange that triggered station suspension in the first place.
     constexpr uint64_t settleUs = 3000000, quietUs = 2000000;
     const uint64_t now = iwx_uptime_us();
@@ -1205,15 +1208,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         ic->ic_awdl_second_roc = ic->ic_awdl_second_chan != 0;
     }
     ic->ic_awdl_passive_chan = ibss && chan == 44 && iwx_awdl_ctrl_chan(sc, 149) ? 149 : 0;
-    if (go && chan != 6) {
-        // AUX ROC covers discovery on 6; GO retains every data station and queue.
-        ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan =
-            isset(ic->ic_chan_active, 6) ? 6 : 0;
-        ic->ic_awdl_target_5g_chan = 0;
-    } else {
-        ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan = 0;
-        ic->ic_awdl_target_5g_chan = go && chan == 6 ? iwx_awdl_discovery_target(sc) : 0;
-    }
+    // Only the standing data link owns peers. Channel 6 stays on AUX ROC.
+    ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan =
+        go && isset(ic->ic_chan_active, 6) ? 6 : 0;
     if (go)
         XYLog("AWDL %s primary=%u center=%u mode=%u phy=%u(%s)\n",
             ibss ? "IBSS" : "GO", chan,
@@ -1577,7 +1574,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_tlc_rate = 0;
-    sc->sc_awdl_tlc_rate_kbps = 0;
+    sc->sc_awdl_tx_rate_kbps = 0;
     sc->sc_awdl_peer_rate_ready = false;
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;

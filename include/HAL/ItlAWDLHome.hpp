@@ -21,11 +21,11 @@ inline unsigned dataEntries(const uint8_t (&plan)[16], uint8_t ch)
 // Infrastructure pairs may carry traffic, but by themselves do not establish
 // that a peer moved its AWDL schedule to the station's primary.
 inline uint8_t nativeDataChannel(uint8_t native, const uint8_t (&peer)[16],
-    uint8_t current, uint8_t live, bool needsDiscovery)
+    uint8_t current, uint8_t live)
 {
     if (live && live == current)
         return data5GHz(live) && !socialBit(live) ? live : 0;
-    if (!data5GHz(native) || socialBit(native) || needsDiscovery)
+    if (!data5GHz(native) || socialBit(native))
         return 0;
     return dataEntries(peer, native) ? native : 0;
 }

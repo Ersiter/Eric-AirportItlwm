@@ -153,10 +153,10 @@ inline uint8_t peer5GHz(uint8_t common, const uint8_t *slots, uint8_t current,
     return preferred5GHz(choices, slots, current, home);
 }
 
-// AC and pre-MLD AX must hear a peer's discovery window before committing
-// their only data context to a 5 GHz channel the peer has not visited yet.
+// An independent IWM listener can park on 6 for management frames
+// until the peer offers a data slot on 5 GHz.
 inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t current,
-    uint8_t data, bool auxiliary, bool discovery, uint8_t visits)
+    uint8_t data, bool discovery, uint8_t visits)
 {
     if (!common)
         return 0;
@@ -166,8 +166,6 @@ inline uint8_t legacyListener(uint8_t common, const uint8_t *slots, uint8_t curr
         return data;
     if (slots[2])
         return 6;
-    if (auxiliary)
-        return data;
     if (common & socialBit(current))
         return current;
     return discovery || !(common & kSocial149) ? 6 : data;

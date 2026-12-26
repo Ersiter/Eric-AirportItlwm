@@ -60,6 +60,10 @@ The interface keeps the [macOS plan and real-time peer registrations](../include
 
 上层分别维护 [macOS 计划与实时会话登记](../include/HAL/ItlAWDLNativePlan.hpp) 和三位社交信道图。[IWX 策略](../include/HAL/ItlAWDLHome.hpp) 比较选中对端访问的信道与本机偏好，排除主网保留槽 6、7、14、15。检查时分开读取主网主信道、监听信道和共享状态。硬件门槛见[信道与 PHY 切换](Intel-Wi-Fi-7.md#discovery-data-and-the-station-phy)。
 
+On IWX, channel 6 is reserved for discovery and management. A missing 5 GHz candidate cannot promote it to a data link. IWM also treats independent discovery and auxiliary visits on 6 as management only. Its existing associated home and IWN PAN remain distinct. Check `AWDLGoTxState` for the MLD data queue’s window budget.
+
+IWX 的信道 6 仅用于发现和管理，无可用 5 GHz 候选时等待新计划。IWM 独立发现和辅助访问 6 时也不承载数据。IWM 已关联的同信道模式与 IWN PAN 仍按原硬件条件运行。MLD 队列的剩余时间限制见 `AWDLGoTxState`。
+
 ## Changes across branches · 跨分支维护
 
 Keep shared fixes separate from feature changes. Check whether the same defect exists on main and move the isolated fix first. For source moves, compare target membership and method bodies before changing behavior. Before distributing a build, check the working tree, loaded version and ABI result. A commit label alone cannot identify local edits.

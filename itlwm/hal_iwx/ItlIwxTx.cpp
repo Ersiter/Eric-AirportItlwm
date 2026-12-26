@@ -419,6 +419,11 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         sample.acked += done;
         sample.retries += ba_res->retry_cnt;
         sample.rate = le32toh(ba_res->tx_rate);
+        if (done && sample.rate) {
+            const uint32_t kbps = iwx_rate_kbps(sample.rate);
+            if (kbps)
+                sc->sc_awdl_tx_rate_kbps = kbps;
+        }
         sample.rate_us = iwx_uptime_us();
         sample.channel = sc->sc_listener_chan;
     }

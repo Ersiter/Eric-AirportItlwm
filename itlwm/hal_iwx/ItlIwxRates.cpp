@@ -1107,7 +1107,7 @@ static uint32_t iwx_new_rate_from_v1(uint32_t rate_v1)
 }
 
 /* Bitrate follows the firmware's current modulation, independently of peer capabilities. */
-static uint32_t
+uint32_t
 iwx_rate_kbps(uint32_t rate)
 {
     const uint32_t format = rate & IWX_RATE_MCS_MOD_TYPE_MSK;
@@ -1217,7 +1217,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         }
         if (flags & IWX_TLC_NOTIF_FLAG_RATE) {
             sc->sc_awdl_tlc_rate = le32toh(notif->rate);
-            sc->sc_awdl_tlc_rate_kbps = iwx_rate_kbps(sc->sc_awdl_tlc_rate);
+            sc->sc_awdl_tx_rate_kbps = iwx_rate_kbps(sc->sc_awdl_tlc_rate);
         }
         if (sc->sc_pcitag) {
             char rateStr[96] = {};

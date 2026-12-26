@@ -1616,9 +1616,7 @@ stopAWTimeline()
             ic->ic_awdl_bulk_rx_ms = 0;
             ic->ic_awdl_local_cycle_tu = ic->ic_awdl_peer_cycle_tu = 0;
             ic->ic_awdl_peer_social_map = 0;
-            ic->ic_awdl_peer_needs_6 = false;
             ic->ic_awdl_peer_5g_visits = 0;
-            ic->ic_awdl_discovery_data = false;
             memset(ic->ic_awdl_peer_channel_slots, 0, sizeof(ic->ic_awdl_peer_channel_slots));
             ic->ic_awdl_pick_5g = ic->ic_awdl_live_5g = 0;
             if (ic->ic_awdl_stop)
@@ -1909,13 +1907,13 @@ sampleTxProgress(ieee80211com *ic, uint64_t now)
     }
     snprintf(sample, sizeof(sample),
         "us=%llu ch=%u staRun=%u suspended=%u peer44=%u pending=%u queued=%llu sent=%llu ack=%u rx=%u fail=%u busy=%u held=%llu "
-        "peer6=%u peer149=%u social=%u target5=%u needs6=%u amsdu=%llu jumps=%llu raw149=%u raw44=%u calibrated=%u",
+        "peer6=%u peer149=%u social=%u target5=%u dataMap=%u amsdu=%llu jumps=%llu raw149=%u raw44=%u calibrated=%u",
         now, ic->ic_awdl_listener_chan, unsigned(last.staRun),
         unsigned(last.suspended), ic->ic_awdl_peer_channel_slots[1], pending,
         fDataPlane->txQueued(), last.sent, last.acked, last.received, last.failed,
         ic->ic_awdl_tx_busy, fCoexGateHolds, ic->ic_awdl_peer_channel_slots[2],
         ic->ic_awdl_peer_channel_slots[0], ic->ic_awdl_peer_social_map, ic->ic_awdl_target_5g_chan,
-        unsigned(ic->ic_awdl_peer_needs_6), fDataTxAmsdu, fPeerPhaseJumps, raw149, raw44,
+        unsigned(ic->ic_awdl_data_social_map), fDataTxAmsdu, fPeerPhaseJumps, raw149, raw44,
         unsigned(peer && peer->calib.calibrated));
     setProperty(name, sample);
     publishDataState();
@@ -2919,14 +2917,6 @@ baTxReady(const uint8_t *peer, uint8_t channel) const
 const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
 preferredPeerSchedule(uint64_t now) const
 {
-    for (const auto &request : fPendingUnicastMI) {
-        if (request.expiresUs > now) {
-            if (const auto *peer = findPeerSchedule(request.peer, now))
-                return peer;
-            if (observedPeerChannel(now, request.peer))
-                return nullptr;
-        }
-    }
     // An incoming transfer can start while an older directed TX peer is still cached.
     const PeerSchedule *active = nullptr;
     uint64_t latest = 0;
@@ -2936,6 +2926,19 @@ preferredPeerSchedule(uint64_t now) const
             peerScheduleFresh(peer, now)) {
             active = &peer;
             latest = last;
+        }
+    }
+    // A pending service announcement must not move the data listener
+    // away from a peer whose file transfer is still making progress.
+    if (active && (airDropDataActive(*active, now) ||
+        ItlAWDL::BulkRx::active(active->bulkRx.confirmedMs, uint32_t(now / 1000))))
+        return active;
+    for (const auto &request : fPendingUnicastMI) {
+        if (request.expiresUs > now) {
+            if (const auto *peer = findPeerSchedule(request.peer, now))
+                return peer;
+            if (observedPeerChannel(now, request.peer))
+                return nullptr;
         }
     }
     if (active)
@@ -2971,18 +2974,6 @@ static bool awdlBonjourGroup(const uint8_t *dst)
 {
     static const uint8_t group[] = {0x33, 0x33, 0, 0, 0, 0xfb};
     return IEEE80211_ADDR_EQ(dst, group);
-}
-
-// awdl0 carries Bonjour over IPv6. A query can be the first queued packet,
-// before there is a peer address for a directed MI or a TCP connection.
-static bool awdlBonjourQuery(const uint8_t *frame, size_t len)
-{
-    static const uint8_t mdns[16] = {0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb};
-    if (len < 14 + 40 + 8 + 12 || !awdlBonjourGroup(frame) || frame[12] != 0x86 || frame[13] != 0xdd)
-        return false;
-    const uint8_t *ip = frame + 14, *udp = ip + 40;
-    return ip[6] == 17 && !memcmp(ip + 24, mdns, sizeof(mdns)) &&
-        ((udp[2] << 8) | udp[3]) == 5353 && !(udp[8 + 2] & 0x80);
 }
 
 void AirportItlwmAWDLInterface::
@@ -3047,39 +3038,16 @@ updatePeerChannels(ieee80211com *ic, uint64_t now) const
         else if (channel == 6)
             slots[2]++;
     };
-    ic->ic_awdl_peer_needs_6 = false;
     ic->ic_awdl_peer_5g_visits = 0;
     ic->ic_awdl_live_5g = 0;
-    ic->ic_awdl_discovery_data = false;
     if (peer) {
         ic->ic_awdl_peer_5g_visits = ItlAWDL::peerSocialSlots(peer->channels, slots);
-        // A Wi-Fi slot is not a channel preference, but is still a rendezvous.
-        const bool directed = fTxPeerUs && now >= fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs &&
-            IEEE80211_ADDR_EQ(&fTxPeer, &peer->mac);
         const bool received = peer->lastDataRxUs && peer->lastDataRxUs <= now &&
             now - peer->lastDataRxUs <= kPeerCacheActiveUs;
         const bool nativeLive = ic->ic_awdl_iwx && !ranging && ItlAWDL::nonSocialFiveGHz(peer->lastDataRxChan) &&
             IEEE80211_IS_CHAN_5GHZ(&ic->ic_channels[peer->lastDataRxChan]);
         if (received && (peer->lastDataRxChan == 149 || peer->lastDataRxChan == 44 || nativeLive))
             ic->ic_awdl_live_5g = peer->lastDataRxChan;
-        const bool onlySix = slots[2] && !(ic->ic_awdl_peer_5g_visits & ItlAWDL::kSocial44) &&
-            !(received && (peer->lastDataRxChan == 44 || nativeLive)) &&
-            !(ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_native_5g) &&
-              ItlAWDL::dataEntries(ic->ic_awdl_peer_plan, ic->ic_awdl_native_5g));
-        ic->ic_awdl_peer_needs_6 = onlySix && (directed || received);
-        if (onlySix && !ic->ic_awdl_sta_link_suspended && ic->ic_awdl_listener_chan != 149) {
-            // A cached TX destination alone must not tear down a working 44 link.
-            bool need = (received && peer->lastDataRxChan == 6) ||
-                ((peer->airDropRoles & (kAirDropLocal | kAirDropRemote)) &&
-                 !(peer->airDropRoles & (kAirDropIdle | kAirDropData)));
-            for (unsigned i = 0; !need && fDataPlane && i < fDataPlane->txCount(); ++i) {
-                size_t len;
-                uint64_t due;
-                const auto *frame = fDataPlane->txFrameAt(i, len, due);
-                need = frame && (IEEE80211_ADDR_EQ(frame, &peer->mac) || awdlBonjourQuery(frame, len));
-            }
-            ic->ic_awdl_discovery_data = need;
-        }
     } else {
         count(slots, observedPeerChannel(now));
     }
@@ -3347,6 +3315,15 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     constexpr unsigned half = ItlAWDL::kPeerSeqEntries / 2;
     const unsigned first = idx / half * half + half - 2;
     const bool stationPair = idx < ItlAWDL::kPeerSeqEntries && idx >= first;
+    if (ic && ic->ic_awdl_iwx && ic->ic_awdl_shared_phy && ic->ic_awdl_listener_chan &&
+        ic->ic_state == IEEE80211_S_RUN && !ic->ic_awdl_sta_link_suspended && !awdlNeedsStationBreak(ic)) {
+        // A borrowed PHY remains tuned during the infrastructure slots and
+        // gaps in the OS plan. A real discovery visit still takes the radio.
+        if (c->channel == 6 && !(c->flags & APPLE80211_C_FLAG_6GHZ) &&
+            ic->ic_awdl_listener_rx_chan == 6 && !listenerTransfer(ic, nowUs))
+            return 6;
+        return ic->ic_awdl_listener_chan;
+    }
     if (ic && ic->ic_awdl_shared_phy && !ic->ic_awdl_iwx) {
         // The listener stays on the AP except for scheduled AUX visits. Keep
         // the native discovery slot and space visits by at least a beacon.
@@ -3480,22 +3457,15 @@ advertisedChannelAt(uint16_t seq, uint64_t nowUs) const
     auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
 
     uint8_t ch = ownChannelAt(seq, nowUs);
-    // The receive-only PHY cannot ACK frames addressed to awdl0.
-    if (ic && ch == ic->ic_awdl_passive_chan)
+    // Like ForbiddenItlwm's schedch6quiet, keep the actual management
+    // visit but never offer it to the peer as a unicast data window.
+    if (ic && (ch == ic->ic_awdl_passive_chan ||
+        ieee80211_awdl_management_only(ic, ch)))
         ch = 0;
-    // Announce the 5 GHz target during discovery, keeping slot 8 on channel 6.
-    // The peer decides whether and when to add the target to its sequence.
-    if (ic && ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan) {
-        if (idx == 8 || (idx == 0 && ic->ic_awdl_discovery_data))
-            ch = 6;
-        else if (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(ic->ic_awdl_target_5g_chan))
-            ch = !(c->flags & APPLE80211_C_FLAG_6GHZ) && c->channel == ic->ic_awdl_target_5g_chan ?
-                ic->ic_awdl_target_5g_chan : 0;
-        else if (idx == 6 || idx == 7 || idx == 14 || idx == 15)
-            ch = 0;
-        else
-            ch = ic->ic_awdl_target_5g_chan;
-    }
+    // IWM can retune its only listener for discovery. Advertise its actual
+    // data target, leaving the discovery and infrastructure entries free.
+    if (ic && ic->ic_awdl_listener_chan == 6 && !ic->ic_awdl_shared_phy && ic->ic_awdl_standalone_roc)
+        ch = idx == 8 || idx % 8 >= 6 ? 0 : ic->ic_awdl_target_5g_chan;
     // An entry the peer cannot encode (a DFS channel, say) makes it drop the whole action frame.
     if (ch && ic &&
         !IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[ch]) && !ItlAWDL::fixedScheduleChannel(ch))
@@ -3985,6 +3955,7 @@ listenTimerFired(OSObject *owner, IOTimerEventSource *timer)
 // send during an aligned listen dwell, on the P2P station's queue, in the
 // peer's AW: PSF at 1 ms, data at 4 ms and MI at its requested offset.
 static const uint8_t kAWDLBssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+static const uint8_t kAWDLBroadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static const uint32_t kTxPSFAtUs = 1000;
 static const uint32_t kTxDataAtUs = 4000;
 enum : uint8_t {
@@ -4023,23 +3994,32 @@ setTxReclaimHook(bool enabled)
     }, this, &enabled);
 }
 
-// ForbiddenItlwm 147b383. Never suppress MI, discovery on 6 or the first sync.
-bool AirportItlwmAWDLInterface::
-deferRoutineSync(uint64_t now) const
+// ForbiddenItlwm 147b383. Preserve first contact and channel 6. A peer
+// can enter the listener channel partway through a local slot.
+uint64_t AirportItlwmAWDLInterface::
+nextRoutinePsfUs(uint64_t now) const
 {
-    if (fTxChan == 6 || !fLastPsfUs || now - fLastPsfUs >= 1000000 || !fChanSeqValid)
-        return false;
+    if (fTxChan == 6 || !fLastPsfUs || !fChanSeqValid)
+        return now;
     const auto *peer = preferredPeerSchedule(now);
     if (!peer || !peer->calib.known() || !peer->slotUs || !peer->pm ||
         !memchr(peer->channels, fTxChan, sizeof(peer->channels)) || peerChannelAt(*peer, now) == fTxChan)
-        return false;
+        return now;
     for (const auto &other : fPeers) {
         if (&other == peer || !other.hasChannels || !other.seenUs || now - other.seenUs >= 10000000)
             continue;
         if (!other.calib.known() || !other.slotUs || !other.pm || peerChannelAt(other, now) == fTxChan)
-            return false;
+            return now;
     }
-    return true;
+    const auto *ic = fController->fHalService->get80211Controller();
+    if (ic && ic->ic_awdl_iwx) {
+        if (!ItlAWDL::canGatePeer(true, peer->calib, peer->seenUs, now))
+            return now;
+        const auto overlap = dataTxTime(kAWDLBroadcast, fTxChan, now, fTxEndUs);
+        if (overlap < fTxEndUs)
+            return overlap;
+    }
+    return now - fLastPsfUs >= 1000000 ? now : fTxEndUs;
 }
 
 void AirportItlwmAWDLInterface::
@@ -4049,15 +4029,12 @@ scheduleTx(uint8_t chan, uint64_t slotStartUs, uint64_t windowEndUs)
         return;
     // Send the native service MI at the first shared discovery visit even
     // when the template was already broadcast on an unshared 5 GHz channel.
-    const bool entering = fTxChan != chan;
     fTxChan = chan;
     fTxSlotUs = slotStartUs;
     fTxEndUs = windowEndUs;
     fTxDataUs = kTxDataAtUs;
     fPeerPauseUs = 0;
     const auto *ic = fController->fHalService->get80211Controller();
-    if (entering && chan == 6 && ic->ic_awdl_discovery_data && fMITmplLen && !fMIChangedUs)
-        fMIChangedUs = hostUs();
     if (ic->ic_awdl_peer_pause)
         fPeerPauseUs = hostUs();
     fTxPollUs = 0;
@@ -4164,12 +4141,16 @@ nextMiTxUs(uint64_t now)
     const uint64_t miOffsetUs = (fMIChangedUs || discoveryChan) ? kTxPSFAtUs :
         (fTxMIOffsetUs ? MIN(MAX(uint64_t(fTxMIOffsetUs), minAwOffset), maxAwOffset) : minAwOffset);
     const int64_t slot = int64_t(slotUs());
-    // With periodic PSF suppressed, aim the existing MI at an idle peer's
-    // first awake AW on the data channel. Keep macOS's bitmap and retry delay.
-    const auto *idle = fTxPeriodicSync && !fMIChangedUs && fAfTxMode == 3 && !isSyncMaster() &&
-        (fTxChan == 44 || fTxChan == 149 || (ic && ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(fTxChan))) ?
+    // Keep macOS's MI bitmap and the first announcement on discovery.
+    // IWX can share the multicast rendezvous even when it starts after
+    // the requested MI offset, or when the Mac is the sync master.
+    const bool iwx = ic && ic->ic_awdl_iwx;
+    const bool followIdle = iwx ? ItlAWDL::data5GHz(fTxChan) :
+        (fTxChan == 44 || fTxChan == 149) && !fMIChangedUs && fAfTxMode == 3 && !isSyncMaster();
+    const auto *idle = fTxPeriodicSync && followIdle ?
         preferredPeerSchedule(now) : nullptr;
     if (idle && (fRealTimePeers.contains(idle->mac.octet) || !idle->calib.known() ||
+        !ItlAWDL::canGatePeer(iwx, idle->calib, idle->seenUs, now) ||
         !ItlAWDL::isPeerDozing(toScheduleView(*idle), fTxChan, now)))
         idle = nullptr;
     const uint64_t slotTime = fTxPeriodicSync ? MAX(now, fTxSlotUs) : fTxSlotUs;
@@ -4189,7 +4170,12 @@ nextMiTxUs(uint64_t now)
             continue;
         const uint64_t retry = k == fNextMiSlotK ? fTxMIRetryUs : 0;
         uint64_t at = uint64_t(start) + miOffsetUs;
-        if (idle) {
+        if (iwx && idle) {
+            const uint64_t earliest = MAX(MAX(now, retry), uint64_t(start) + kTxPSFAtUs);
+            const uint64_t overlap = dataTxTime(kAWDLBroadcast, fTxChan, earliest, end);
+            if (overlap < end)
+                return overlap;
+        } else if (idle) {
             const int64_t aw = idle->slotUs / idle->pm;
             const int64_t first = idle->refUs + floorDiv(start - idle->refUs + aw - 1, aw) * aw;
             for (uint64_t t = first + kTxPSFAtUs; t < at && t < end; t += aw) {
@@ -4317,11 +4303,10 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         const uint64_t txUs = hostUs();
         if (txUs < that->nextMiTxUs(txUs) || txUs >= that->fTxEndUs)
             return;
-        static const uint8_t group[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
         // A standing-window or discovery-window broadcast advertises to any peer listening in this slot.
         const uint64_t at = (that->fTxPeriodicSync || discoveryChan) ?
             (that->fTxEndUs - txUs >= 2 * 1024 ? txUs : that->fTxEndUs) :
-            that->dataTxTime(group, that->fTxChan, txUs, that->fTxEndUs);
+            that->dataTxTime(kAWDLBroadcast, that->fTxChan, txUs, that->fTxEndUs);
         if (at != txUs) {
             that->fTxMIRetryUs = at;
             return;
@@ -4352,9 +4337,11 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     if (that->fNextPsfUs && psfNow >= MAX(that->fNextPsfUs, that->fPsfRetryUs) &&
         psfNow < that->fTxEndUs) {
         int err = 0;
-        if (that->fAfTxMode == 3 && !that->isSyncMaster())
+        const bool skip = that->fAfTxMode == 3 && !that->isSyncMaster();
+        const uint64_t psfAt = !skip && that->fSyncTmplLen ? that->nextRoutinePsfUs(psfNow) : that->fTxEndUs;
+        if (skip)
             that->fTxSkipMode++;
-        else if (that->fSyncTmplLen && !that->deferRoutineSync(psfNow)) {
+        else if (psfAt == psfNow) {
             // ForbiddenItlwm sync-first: let earlier descriptors retire before timestamping PSF.
             const uint64_t limit = that->fNextPsfUs + 6000;
             if (psfNow < limit && ic->ic_awdl_sync_busy && ic->ic_awdl_sync_busy(ic, that->fTxChan)) {
@@ -4364,7 +4351,10 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
             }
             err = that->sendAWDLFrame(false, that->fTxChan, nullptr, that->fSyncTmpl, that->fSyncTmplLen);
         }
-        if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
+        if (psfAt > psfNow && psfAt < that->fTxEndUs) {
+            that->fNextPsfUs = psfAt;
+            that->fPsfRetryUs = 0;
+        } else if (err == EAGAIN || err == EBUSY || err == ENOBUFS) {
             that->fPsfRetryUs = psfNow + 4 * 1024;
         } else if (that->fTxPeriodicSync) {
             const int64_t slot = int64_t(that->slotUs());
@@ -4537,7 +4527,7 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         q[2] = (uint8_t)((v >> 16) & 0xff);
         q[3] = (uint8_t)((v >> 24) & 0xff);
     };
-    // Global operating class of a 20 MHz channel (IEEE 802.11 Annex E).
+    // Global operating class of the actual listener (IEEE 802.11 Annex E).
     auto channelNumber = [ic](uint8_t channel) -> uint8_t {
         if (ic && channel && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[channel]))
             return ieee80211_chan2number(ic, &ic->ic_channels[channel]);
@@ -4551,6 +4541,11 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
             ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_80 &&
             (c == 44 || c == 149 || (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(c))))
             return 128;
+        if (ic && ic->ic_awdl_iwx && ic->ic_awdl_listener_chan == c &&
+            ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_40 && ItlAWDL::data5GHz(c) && c != 165) {
+            const unsigned first = c < 149 ? 36 : 149;
+            return (c < 149 ? 116 : 126) + (((c - first) / 4) & 1);
+        }
         if (c <= 48) return 115;
         if (c <= 64) return 118;
         if (c <= 144) return 121;
@@ -4662,14 +4657,25 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (hasDataPath && listenerChan) {
             uint8_t *dv = p + dataPathOff + 3;
             const size_t map = ItlAWDL::socialMapOffset(dv, dataPathLen);
-            const uint8_t advertised = ItlAWDL::socialBit(listenerChan) | ic->ic_awdl_aux_map |
-                ItlAWDL::socialBit(ic->ic_awdl_listener_rx_chan) |
+            // TLV 12 lists supported data channels. A 36 listener can
+            // later move to a permitted 44, but an AUX visit cannot ACK.
+            const bool discovery = listenerChan == 6 && ic->ic_awdl_standalone_roc && !ic->ic_awdl_shared_phy;
+            uint8_t advertised = (discovery ? 0 : ItlAWDL::socialBit(listenerChan)) |
                 ItlAWDL::socialBit(ic->ic_awdl_target_5g_chan);
-            if (map && advertised) {
+            if (ic->ic_awdl_iwx)
+                advertised |= ic->ic_awdl_data_social_map;
+            else
+                advertised |= (ic->ic_awdl_aux_map & ~ItlAWDL::kSocial6) |
+                    ItlAWDL::socialBit(ic->ic_awdl_listener_rx_chan);
+            if (map && (advertised || ic->ic_awdl_iwx || discovery)) {
                 put16(dv + map, advertised);
                 const size_t ext = ItlAWDL::socialExtensionOffset(dv, dataPathLen, map);
-                if (ext)
-                    dv[ext] |= ItlAWDL::kSupportsSocialMap;
+                if (ext) {
+                    if (advertised)
+                        dv[ext] |= ItlAWDL::kSupportsSocialMap;
+                    else
+                        dv[ext] &= ~ItlAWDL::kSupportsSocialMap;
+                }
             }
         }
     }
@@ -5100,7 +5106,11 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                         peer.gateHoldState.step(false, txUs, gateLimitUs);
                     } else {
                         const int stepResult = peer.gateHoldState.step(true, txUs, gateLimitUs);
-                        if (!peer.gateHoldState.paused) {
+                        // On a trusted recurring visit keep the real next-open
+                        // time. A pause timeout is not evidence of peer presence.
+                        const bool scheduled = ic->ic_awdl_iwx &&
+                            ItlAWDL::countChannelEntries(toScheduleView(peer), fTxChan);
+                        if (!peer.gateHoldState.paused && !scheduled) {
                             if (stepResult < 0)
                                 ++fCoexGateForcedResumes;
                             frameRetryAt = txUs;
@@ -5130,16 +5140,18 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
 
             const size_t frameLength = overhead + length - sizeof(eh);
             int result = buildFrame(i, eh, length, overhead, qos);
-            bool peerHere = false;
+            uint64_t runEnd = txUs;
             for (auto &peer : fPeers) {
                 if (!peerScheduleFresh(peer, txUs) || !IEEE80211_ADDR_EQ(&peer.mac, eh) ||
                     !ItlAWDL::canGatePeer(ic->ic_awdl_iwx, peer.calib, peer.seenUs, txUs))
                     continue;
                 const auto view = toScheduleView(peer);
-                peerHere = ItlAWDL::peerChannelAt(view, txUs) == fTxChan &&
-                    ItlAWDL::peerChannelAt(view, txUs + kDataMarginUs) == fTxChan;
+                runEnd = ItlAWDL::peerRunEnd(view, fTxChan, txUs, fTxEndUs);
                 break;
             }
+            const bool peerHere = runEnd >= txUs + kDataMarginUs;
+            if (peerHere && !shortFrame && sky && ic->ic_awdl_iwx)
+                ic->ic_awdl_tx_window_end_us = runEnd - ItlAWDL::kPeerPauseEarlyUs;
             // Aggregate only while the peer is on our slot and the frame is not
             // a short control/ACK-sized packet; long A-MSDUs must not straddle
             // the end of the window.
@@ -5157,6 +5169,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (!result && sent == 1)
                 result = transmit(ic, fTxChan, frame, frameLength);
+            ic->ic_awdl_tx_window_end_us = 0;
             const bool waitForDataWindow = result == EINPROGRESS && ieee80211_awdl_management_only(ic, fTxChan);
             frameRetryAt = waitForDataWindow ? fTxEndUs : txUs + 1024;
             // A paused or not-yet-created station only blocks its own destination.

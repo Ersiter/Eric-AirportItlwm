@@ -1220,7 +1220,7 @@ iwx_legacy_listener_refit(struct iwx_softc *sc, uint8_t requested)
     }
     auto *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
     const uint8_t want = requested ? iwx_awdl_listener_pick(sc, requested) :
-        iwx_awdl_listener_pick(sc, 0, ic->ic_awdl_listener_rx_chan == 6);
+        iwx_awdl_listener_pick(sc);
     if (requested && (!want || (requested != ic->ic_awdl_second_chan &&
         requested != sc->sc_listener_chan) || iwx_legacy_any(sc)))
         return;
@@ -1535,11 +1535,7 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
         return ENOTSUP;
     const bool protection = iwx_legacy_can_protect(sc);
-    const bool aux6 = protection && !sc->sc_sap.stack &&
-        in->in_phyctxt != &sc->sc_phyctxt[IWX_P2P_PHY_IDX] &&
-        isset(ic->ic_chan_active, 6);
-    uint8_t dataTarget;
-    const uint8_t chan = iwx_awdl_listener_pick(sc, 0, aux6, &dataTarget);
+    const uint8_t chan = iwx_awdl_listener_pick(sc);
     if (!chan)
         return ENOTSUP;
     const auto next = iwx_legacy_listener_phy(sc, chan);
@@ -1570,7 +1566,6 @@ iwx_legacy_listener_setup(struct iwx_softc *sc)
     sc->sc_aux_roc_qid = queue;
     ic->ic_awdl_roc_qid = queue;
     iwx_legacy_publish_channel(sc, chan, phy->mld_width);
-    ic->ic_awdl_target_5g_chan = chan == 6 ? dataTarget : 0;
     sc->sc_awdl_handle_after_us = protection ? iwx_uptime_us() + kAwdlSchedSettleUS : 0;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
     ic->ic_awdl_listener_stage = 0;

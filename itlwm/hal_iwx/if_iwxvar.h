@@ -864,7 +864,7 @@ struct iwx_awdl_ba_sample {
     uint64_t published_us, handed, rate_us;
     int16_t qid;
     uint16_t channel;
-    uint32_t depth, last_done;
+    uint32_t depth, last_done, window_holds;
     uint32_t reports, sent, acked, retries, rate, peak, empty;
     uint32_t rx_data, rx_ampdu, rx_baid, rx_rate;
 };
@@ -1264,7 +1264,7 @@ struct iwx_softc {
 	uint32_t sc_awdl_tlc_amsdu_size;
 	uint32_t sc_awdl_tlc_amsdu_enabled;
 	uint32_t sc_awdl_tlc_rate;
-	uint32_t sc_awdl_tlc_rate_kbps;
+	uint32_t sc_awdl_tx_rate_kbps;
 	bool sc_awdl_tlc_amsdu_valid;
 	uint32_t sc_awdl_tlc_amsdu_notifs; /* notifications that carried the AMSDU flag */
 	uint32_t sc_awdl_amsdu_gate_fw;    /* limit taken from a usable FW TLC notification */

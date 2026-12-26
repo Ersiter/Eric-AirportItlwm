@@ -437,6 +437,24 @@ inline bool evaluatePeerPause(const PeerScheduleView &peer, uint8_t chan, uint64
     return scheduledPause && !heardHere;
 }
 
+// End of this continuous visit, capped by the actual local dwell. A hole
+// between two visits (44,149,44,44,44) cannot be spent on the first run.
+inline uint64_t peerRunEnd(const PeerScheduleView &peer, uint8_t chan, uint64_t from, uint64_t endUs)
+{
+    if (!chan || peerChannelAt(peer, from) != chan)
+        return from;
+    const int64_t first = slotIndexAt(peer, from);
+    for (unsigned i = 1; i <= kPeerSeqEntries; ++i) {
+        const int64_t slot = first + i;
+        const uint64_t boundary = static_cast<uint64_t>(peer.refUs + slot * peer.slotUs);
+        if (boundary >= endUs)
+            break;
+        if (peerChannelForSlot(peer, slot) != chan)
+            return boundary;
+    }
+    return endUs;
+}
+
 // Unicast send gate combining channel availability (Away + early/late margins)
 // and idle-schedule active AW gating (Doze).
 inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t chan,
@@ -451,20 +469,6 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     const auto boundaryAfter = [&](uint64_t us) -> uint64_t {
         const int64_t k = slotIndexAt(peer, us);
         return static_cast<uint64_t>(ref + (k + 1) * slotUs);
-    };
-    const auto runEnd = [&](uint64_t from, uint64_t *rawEndOut) -> uint64_t {
-        for (unsigned i = 0; i < kPeerSeqEntries && from < endUs; ++i) {
-            const uint64_t boundary = boundaryAfter(from);
-            if (peerChannelAt(peer, boundary) != chan) {
-                if (rawEndOut)
-                    *rawEndOut = boundary;
-                return boundary < endUs ? boundary : endUs;
-            }
-            from = boundary;
-        }
-        if (rawEndOut)
-            *rawEndOut = endUs;
-        return endUs;
     };
     const auto runStart = [&](uint64_t from) -> uint64_t {
         for (unsigned i = 0; i < kPeerSeqEntries; ++i) {
@@ -490,9 +494,8 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     for (unsigned i = 0; i <= maxSteps && candidate + guardUs <= endUs; ++i) {
         if (peerChannelAt(peer, candidate) == chan) {
             const uint64_t rs = runStart(candidate);
-            uint64_t rawRe = endUs;
-            const uint64_t re = runEnd(candidate, &rawRe);
-            const bool peerLeavesBeforeEnd = rawRe < endUs;
+            const uint64_t re = peerRunEnd(peer, chan, candidate, endUs);
+            const bool peerLeavesBeforeEnd = re < endUs;
             const uint64_t tailMargin = (peerLeavesBeforeEnd && kPeerPauseEarlyUs > guardUs) ? kPeerPauseEarlyUs : guardUs;
             const uint64_t earliestInRun = rs + minLeadUs;
             const uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;

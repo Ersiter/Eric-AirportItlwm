@@ -3825,7 +3825,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_tlc_amsdu_size = 0;
     sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_tlc_rate = 0;
-    sc->sc_awdl_tlc_rate_kbps = 0;
+    sc->sc_awdl_tx_rate_kbps = 0;
     sc->sc_awdl_tlc_amsdu_valid = false;
     sc->sc_awdl_tlc_amsdu_notifs = 0;
     sc->sc_awdl_amsdu_gate_fw = 0;
@@ -3844,6 +3844,8 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_awdl_tx_pending = 0;
     sc->sc_ic.ic_awdl_legacy_protection = false;
     sc->sc_ic.ic_awdl_shared_phy = false;
+    sc->sc_ic.ic_awdl_data_social_map = 0;
+    sc->sc_ic.ic_awdl_tx_window_end_us = 0;
     sc->sc_awdl_share = {};
     sc->sc_awdl_widen_since_us = 0;
     sc->sc_awdl_rewidth_chan = 0;

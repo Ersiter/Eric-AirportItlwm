@@ -776,9 +776,7 @@ struct ieee80211com {
     uint16_t        ic_awdl_peer_cycle_tu; /* zero without a fresh selected schedule */
     bool            ic_awdl_sta_link_suspended; /* confirmed firmware state, not the request */
     uint8_t         ic_awdl_peer_social_map; /* TLV 12 of the selected peer, zero if unknown */
-    bool            ic_awdl_peer_needs_6; /* directed data, peer visits 6 but not 44 */
     uint8_t         ic_awdl_peer_5g_visits; /* raw 44/149 mask including station slots */
-    bool            ic_awdl_discovery_data; /* selected peer needs a data-capable discovery link */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);
@@ -790,7 +788,7 @@ struct ieee80211com {
     uint8_t         ic_awdl_listener_tx_chan; /* management TX on the separate channel */
     uint8_t         ic_awdl_home_chan;      /* required infrastructure channel, 0 = unrestricted */
     uint8_t         ic_awdl_announce_home_chan; /* MLD 5 GHz data home for slot announcements, 0 = none */
-    uint8_t         ic_awdl_target_5g_chan; /* MLD 5 GHz target advertised while parked on ch 6 IBSS */
+    uint8_t         ic_awdl_target_5g_chan; /* IWM data target during a discovery visit */
     uint8_t         ic_awdl_listen_home;    /* backend can schedule a window on the infrastructure channel */
     uint8_t         ic_awdl_passive_chan;  /* receive-only peer discovery alongside a standing link */
     bool            ic_awdl_legacy_protection; /* P2P sessions on standing PHYs, including channel 6 */
@@ -1021,10 +1019,17 @@ struct ieee80211com {
     uint8_t         ic_awdl_native_5g;   /* raw 5 GHz preference, separate from social fallback */
     uint8_t         ic_awdl_native_plan[16];
     uint8_t         ic_awdl_peer_plan[16];
+    uint8_t         ic_awdl_data_social_map; /* permitted 5 GHz data contexts, excluding AUX */
+    uint64_t        ic_awdl_tx_window_end_us; /* current synchronous data submission only */
 };
 
 static inline bool ieee80211_awdl_management_only(const struct ieee80211com *ic, uint8_t chan)
 {
+    // A discovery visit never substitutes for a data link. IWN PAN and
+    // IWM sharing an associated home on 6 own a real station there.
+    if (chan == 6 && (ic->ic_awdl_iwx || (ic->ic_awdl_standalone_roc &&
+        !(ic->ic_awdl_shared_phy && ic->ic_awdl_listener_chan == chan))))
+        return true;
     return chan && (chan == ic->ic_awdl_listener_tx_chan ||
         (ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan));
 }

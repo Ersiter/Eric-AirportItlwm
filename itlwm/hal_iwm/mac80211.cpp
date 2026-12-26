@@ -3376,7 +3376,7 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
     ic->ic_awdl_shared_phy = false;
     ic->ic_awdl_aux_map = 0;
     ic->ic_awdl_second_chan = 0;
-    ic->ic_awdl_target_5g_chan = 0;
+    ic->ic_awdl_listener_tx_chan = ic->ic_awdl_target_5g_chan = 0;
     ic->ic_awdl_listener_width = 0;
     ic->ic_awdl_roc_qid = -1;
     sc->sc_awdl_listener_chan = 0;
@@ -3673,7 +3673,7 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             ItlAWDL::alternate5GHz(current, home, common) : 0;
         const bool visit = ic->ic_awdl_dual_plan && ic->ic_awdl_second_chan &&
             (chan == current || chan == ic->ic_awdl_second_chan) && (common & ItlAWDL::socialBit(chan));
-        target = visit ? chan : ItlAWDL::legacyListener(common, slots, current, data, false, chan == 6,
+        target = visit ? chan : ItlAWDL::legacyListener(common, slots, current, data, chan == 6,
             ic->ic_awdl_peer_5g_visits);
     }
 
@@ -3728,7 +3728,8 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     }
     if (!sc->sc_awdl_listener_up || sc->sc_awdl_shared != shared)
         return EAGAIN;
-    ic->ic_awdl_target_5g_chan = sc->sc_awdl_listener_chan == 6 ? data : 0;
+    ic->ic_awdl_listener_tx_chan = !shared && sc->sc_awdl_listener_chan == 6 ? 6 : 0;
+    ic->ic_awdl_target_5g_chan = ic->ic_awdl_listener_tx_chan ? data : 0;
     if (shared) {
         if (!iwm_awdl_share_home(sc, home))
             return EAGAIN;
@@ -3809,6 +3810,9 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         ic->ic_awdl_tx_busy++;
         return EBUSY;
     }
+    if (ieee80211_awdl_management_only(ic, chan) &&
+        (frame[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA)
+        return EINPROGRESS;
     if (chan != sc->sc_awdl_listener_chan)
         return that->iwm_awdl_roc_tx(sc, chan, frame, len);
     const auto *wh = reinterpret_cast<const struct ieee80211_frame *>(frame);

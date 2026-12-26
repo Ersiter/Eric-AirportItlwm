@@ -1855,7 +1855,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_awdl_tx = iwx_awdl_tx;
     ic->ic_awdl_sync_busy = [](ieee80211com *ic, uint8_t chan) {
         auto *sc = static_cast<iwx_softc *>(IC2IFP(ic)->if_softc);
-        const int qid = ieee80211_awdl_management_only(ic, chan) ?
+        const int qid = iwx_awdl_listener_is_up(sc) && ieee80211_awdl_management_only(ic, chan) ?
             sc->sc_awdl_ch6_qid : sc->sc_aux_roc_qid;
         return qid > 0 && qid < int(nitems(sc->txq)) && sc->txq[qid].queued != 0;
     };
