@@ -961,6 +961,7 @@ out:
 void ItlIwx::
 iwx_apm_stop(struct iwx_softc *sc)
 {
+    sc->sc_uc.uc_ok = 0;
     if (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ) {
         IWX_SETBITS(sc, IWX_CSR_DBG_LINK_PWR_MGMT_REG,
                     IWX_CSR_RESET_LINK_PWR_MGMT_DISABLED);
@@ -1255,6 +1256,59 @@ iwx_start_hw(struct iwx_softc *sc)
 }
 
 
+// Teardown holds the workloop gate. Poll the masked cause register rather
+// than waiting for an interrupt handler on the same workloop.
+int ItlIwx::
+iwx_fw_reset_handshake(struct iwx_softc *sc)
+{
+    const uint32_t cause = sc->sc_msix ? IWX_CSR_MSIX_HW_INT_CAUSES_AD : IWX_CSR_INT;
+    const uint32_t ack = sc->sc_msix ? (uint32_t)IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE :
+        IWX_CSR_INT_BIT_RESET_DONE;
+    const auto offline = [](uint32_t v) {
+        return v == 0xffffffffU || (v & 0xfffffff0U) == 0xa5a5a5a0U;
+    };
+    if (offline(IWX_READ(sc, cause)))
+        return ENXIO;
+    if (sc->sc_flags & IWX_FLAG_USE_ICT)
+        IWX_WRITE(sc, IWX_CSR_DRAM_INT_TBL_REG, 0);
+    IWX_WRITE(sc, cause, ack);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        IWX_WRITE(sc, IWX_CSR_DOORBELL_VECTOR, IWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
+    } else {
+        if (!iwx_nic_lock(sc))
+            return EBUSY;
+        iwx_write_umac_prph(sc, IWX_UREG_DOORBELL_TO_ISR6,
+            IWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
+        iwx_nic_unlock(sc);
+    }
+
+    const uint64_t deadline = iwx_uptime_us() + 200000; // Linux FW_RESET_TIMEOUT
+    int err = ETIMEDOUT;
+    for (;;) {
+        const uint32_t value = IWX_READ(sc, cause);
+        if (offline(value))
+            return ENXIO;
+        if (value & ack) {
+            IWX_WRITE(sc, cause, ack);
+            err = 0;
+            break;
+        }
+        if (iwx_uptime_us() >= deadline)
+            break;
+        IOSleep(1);
+    }
+    // IMR_UREG_CHICK is UREG_CHICK plus the Gen3 UMAC PRPH offset.
+    if (!iwx_nic_lock(sc))
+        return err ? err : EBUSY;
+    const uint32_t control = iwx_read_umac_prph(sc, IWX_UREG_CHICK);
+    if (!offline(control))
+        iwx_write_umac_prph(sc, IWX_UREG_CHICK, control | IWX_UREG_CHICK_HALT_UMAC);
+    else if (!err)
+        err = ENXIO;
+    iwx_nic_unlock(sc);
+    return err;
+}
+
 void ItlIwx::
 iwx_stop_device(struct iwx_softc *sc)
 {
@@ -1281,6 +1335,16 @@ iwx_stop_device(struct iwx_softc *sc)
         sc->sc_pcitag->removeProperty("AirportItlwm-TimingSample");
     }
     iwx_disable_interrupts(sc);
+    if (sc->sc_uc.uc_ok && sc->sc_fw_api > 77 && !wowlanEntered() &&
+        iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_FW_RESET_HANDSHAKE) &&
+        (!(sc->sc_flags & IWX_FLAG_HW_ERR) ||
+         iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_RESET_DURING_ASSERT))) {
+        sc->sc_uc.uc_ok = 0;
+        const int reset = iwx_fw_reset_handshake(sc);
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareResetError", reset, 32);
+        if (reset)
+            XYLogE("%s: firmware reset handshake failed: %d\n", DEVNAME(sc), reset);
+    }
     sc->sc_flags &= ~IWX_FLAG_USE_ICT;
 
     iwx_disable_rx_dma(sc);

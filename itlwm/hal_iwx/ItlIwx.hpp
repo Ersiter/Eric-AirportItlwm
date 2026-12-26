@@ -354,6 +354,7 @@ public:
     void    iwx_init_msix_hw(struct iwx_softc *);
     void    iwx_conf_msix_hw(struct iwx_softc *, int);
     int    iwx_start_hw(struct iwx_softc *);
+    int     iwx_fw_reset_handshake(struct iwx_softc *);
     void    iwx_stop_device(struct iwx_softc *);
     void    iwx_free_gen3_fw_and_mld_state(struct iwx_softc *);
     void    iwx_nic_config(struct iwx_softc *);

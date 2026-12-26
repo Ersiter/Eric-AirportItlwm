@@ -658,6 +658,7 @@ enum iwx_fw_ini_allocation_id {
 #define IWX_CSR_MBOX_SET_REG_OS_ALIVE    0x20
 
 #define IWX_CSR_DRAM_INT_TBL_REG    (0x0A0)
+#define IWX_CSR_DOORBELL_VECTOR      (0x130)
 #define IWX_CSR_MAC_SHADOW_REG_CTRL    (0x0A8) /* 6000 and up */
 
 /* LTR control (since IWL_DEVICE_FAMILY_22000) */
@@ -721,6 +722,7 @@ enum iwx_fw_ini_allocation_id {
 #define IWX_CSR_INT_BIT_RF_KILL    (1 << 7)  /* HW RFKILL switch GP_CNTRL[27] toggled */
 #define IWX_CSR_INT_BIT_CT_KILL    (1 << 6)  /* Critical temp (chip too hot) rfkill */
 #define IWX_CSR_INT_BIT_SW_RX    (1 << 3)  /* Rx, command responses */
+#define IWX_CSR_INT_BIT_RESET_DONE (1U << 2)
 #define IWX_CSR_INT_BIT_WAKEUP    (1 << 1)  /* NIC controller waking up (pwr mgmt) */
 #define IWX_CSR_INT_BIT_ALIVE    (1 << 0)  /* uCode interrupts once it initializes */
 
@@ -1137,7 +1139,8 @@ enum iwx_fw_ini_allocation_id {
 
 #define IWX_UREG_DOORBELL_TO_ISR6        0xA05C04
 #define IWX_UREG_DOORBELL_TO_ISR6_NMI_BIT    (1 << 0)
-#define iWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE ((1 << 0) | (1 << 1))
+#define IWX_UREG_CHICK_HALT_UMAC (1U << 31)
+#define IWX_UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE ((1 << 0) | (1 << 1))
 #define IWX_UREG_DOORBELL_TO_ISR6_SUSPEND    (1 << 18)
 #define IWX_UREG_DOORBELL_TO_ISR6_RESUME    (1 << 19)
 #define IWX_UREG_DOORBELL_TO_ISR6_PNVM    (1 << 20)
@@ -1474,6 +1477,8 @@ enum iwx_msix_ivar_for_cause {
 #define IWX_UCODE_TLV_CAPA_BIGTK_TX_SUPPORT          109
 #define IWX_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT        121
 
+#define IWX_UCODE_TLV_CAPA_FW_RESET_HANDSHAKE 57
+#define IWX_UCODE_TLV_CAPA_RESET_DURING_ASSERT 128
 #define IWX_NUM_UCODE_TLV_CAPA 256
 
 /*
