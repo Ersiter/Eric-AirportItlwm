@@ -192,6 +192,12 @@ struct iwx_mac_low_latency_cmd {
 #define IWX_MLD_RX_BAID_MODIFY 1
 #define IWX_MLD_RX_BAID_REMOVE 2
 #define IWX_MLD_RLC_CONFIG_CMD 0x08
+#define IWX_RFH_QUEUE_CONFIG_CMD 0x0d
+struct iwx_rfh_queue_config {
+    uint8_t num_queues, no_rss_mode, split_rb, reserved;
+} __packed;
+static_assert(sizeof(iwx_rfh_queue_config) == 4 && offsetof(iwx_rfh_queue_config, split_rb) == 2,
+    "RFH_QUEUE_CONFIG_API_S_VER_3");
 #define IWX_MLD_MISSED_BEACONS_NOTIF 0xf6
 
 enum iwx_esr_mode_action {

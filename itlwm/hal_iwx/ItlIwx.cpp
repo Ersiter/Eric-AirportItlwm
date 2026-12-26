@@ -3728,6 +3728,21 @@ iwx_init_hw(struct iwx_softc *sc)
         }
     }
 
+    // RXQ0 already has DMA addresses in the context. RFH counts only extra
+    // queues. Version 3 can split a large frame across our existing 4K RBs.
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
+        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_RFH_QUEUE_CONFIG_CMD) == 3) {
+        iwx_rfh_queue_config config = {};
+        config.split_rb = 1;
+        err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
+            IWX_RFH_QUEUE_CONFIG_CMD), 0, sizeof(config), &config);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-RxSplitError", err, 32);
+        if (err)
+            goto err;
+    }
+
     err = iwx_config_umac_scan(sc);
     if (err) {
         XYLogE("%s: could not configure scan (error %d)\n",
