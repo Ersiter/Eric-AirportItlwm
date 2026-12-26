@@ -7,13 +7,13 @@ iwx_update_phy_load(struct iwx_softc *sc, const uint8_t *data, size_t phy_size)
 {
     for (int phy = 0; phy < IWX_STATS_MAX_PHY_OPERATIONAL; phy++) {
         const uint8_t *entry = data + phy * phy_size;
-        uint32_t by_us = le32toh(*(const uint32_t *)(entry + 4));
-        uint32_t not_by_us = le32toh(*(const uint32_t *)(entry + 8));
+        const uint32_t by_us = le32toh(*(const uint32_t *)(entry + 4));
+        const uint32_t not_by_us = le32toh(*(const uint32_t *)(entry + 8));
 
-        if (by_us > 100 || not_by_us > 100 ||
-            sc->sc_mld_emlsr_active)
+        if (by_us <= 100)
+            sc->sc_mld_phy_load_by_us[phy] = by_us;
+        if (not_by_us > 100)
             continue;
-        sc->sc_mld_phy_load_by_us[phy] = by_us;
         /* Weight the old value by one half, as iwlmld does. */
         sc->sc_mld_phy_load[phy] = (not_by_us >> 1) +
             (sc->sc_mld_phy_load[phy] >> 1);

@@ -436,6 +436,8 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     if (!new_sta_mask)
         return EINVAL;
     if (link_mask == old_links && new_sta_mask == old_sta_mask) {
+        if (sc->sc_mld_primary_link != primary_link)
+            sc->sc_mld_load_level = 0;
         sc->sc_mld_primary_link = primary_link;
         sc->sc_mld_emlsr_active = emlsr_active;
         ic->ic_wcl_active_mld_link = primary_link;
@@ -493,6 +495,8 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     }
     XYLogE("%s: active links 0x%x -> 0x%x, primary %u, EMLSR %d\n", __FUNCTION__,
         old_links, link_mask, primary_link, emlsr_active);
+    if (sc->sc_mld_primary_link != primary_link)
+        sc->sc_mld_load_level = 0;
     sc->sc_mld_active_links = link_mask;
     sc->sc_mld_active_sta_mask = new_sta_mask;
     sc->sc_mld_primary_link = primary_link;
@@ -595,6 +599,7 @@ enum {
 enum {
     IWX_MLD_TASK_TICK   = (1U << 0),
     IWX_MLD_TASK_SELECT = (1U << 1),
+    IWX_MLD_TASK_LOAD_SCAN = (1U << 2),
 };
 
 static const char *
@@ -957,7 +962,9 @@ iwx_mld_mlo_scan(struct iwx_softc *sc)
         ic->ic_mgt_timer != 0 || ic->ic_bgscan_start == NULL)
         return false;
     memset(sc->sc_scan_mlo_chans, 0, sizeof(sc->sc_scan_mlo_chans));
-    for (int i = 1; i < ic->ic_mld_link_count; i++) {
+    for (int i = 0; i < ic->ic_mld_link_count; i++) {
+        if (i == sc->sc_mld_primary_link)
+            continue;
         const struct ieee80211_node *ni = iwx_mld_link_node(sc, i);
 
         if (ni != NULL && ni->ni_chan != NULL)
@@ -1021,6 +1028,18 @@ iwx_mld_request_periodic_stats(struct iwx_softc *sc, bool enable)
         IWX_SYSTEM_STATISTICS_CMD), 0, sizeof(cmd), &cmd);
 }
 
+// iwl_mld_chan_load_requires_scan() uses hysteresis to avoid repeated scans
+// while the load stays near a boundary. Values are percentages, not QBSS units.
+static uint8_t
+iwx_mld_load_level(uint8_t previous, uint32_t load)
+{
+    static const uint8_t high[] = {45, 70, 85};
+    for (unsigned i = nitems(high); i > 0; i--)
+        if (load >= high[i - 1] || (previous >= i && load >= high[i - 1] - 5U))
+            return i;
+    return 0;
+}
+
 /*
  * iwl_mld_handle_stats_oper_notif(): per-PHY channel load and per-link
  * beacon energy. The per-PHY entry grew with each notification version.
@@ -1035,17 +1054,49 @@ iwx_mld_handle_stats_oper_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
     const size_t links_offset = 4;
     const size_t phy_offset = links_offset + IWX_FW_MAX_LINKS * IWX_STATS_PER_LINK_SIZE;
 
-    if (version == IWX_FW_CMD_VER_UNKNOWN || version <= 3)
+    if (version == 3)
         phy_size = IWX_STATS_PER_PHY_SIZE_V1;
     else if (version == 4)
         phy_size = IWX_STATS_PER_PHY_SIZE_V2;
-    else
+    else if (version == 5)
         phy_size = IWX_STATS_PER_PHY_SIZE_V3;
+    else
+        return;
     if (length != phy_offset + IWX_STATS_MAX_PHY_OPERATIONAL * phy_size +
-        IWX_STATION_COUNT * sizeof(uint32_t))
+        IWX_STATION_COUNT * sizeof(uint32_t) || !sc->sc_mld_emlsr_enabled)
         return;
 
+    const unsigned slot = sc->sc_mld_primary_link;
+    if (slot >= IWX_STATS_MAX_PHY_OPERATIONAL || !(sc->sc_mld_active_links & (1U << slot)))
+        return;
+    for (unsigned i = 0; i < IWX_FW_MAX_LINKS; i++) {
+        if (!(sc->sc_mld_active_links & (1U << i)))
+            continue;
+        const uint32_t energy = le32toh(*(const uint32_t *)(data +
+            links_offset + i * IWX_STATS_PER_LINK_SIZE));
+        if (energy && energy <= 128)
+            sc->sc_mld_link_energy[i] = energy;
+    }
+
+    const uint32_t oldLoad = sc->sc_mld_phy_load[slot];
     iwx_update_phy_load(sc, data + phy_offset, phy_size);
+    const uint32_t load = sc->sc_mld_phy_load[slot];
+    const auto *primary = iwx_mld_link_node(sc, slot);
+    if (!primary || !primary->ni_chan)
+        return;
+    const uint8_t oldLevel = sc->sc_mld_load_level;
+    if (primary->ni_chan_util >= 0)
+        sc->sc_mld_load_level = iwx_mld_load_level(oldLevel, load);
+    const auto crossed = [&](uint32_t threshold) {
+        return oldLoad <= threshold && load > threshold;
+    };
+    const bool retry = !sc->sc_mld_emlsr_active &&
+        (crossed(iwx_mld_min_chan_load_thresh(primary)) ||
+         crossed(25) || crossed(40) || crossed(50));
+    if (retry || sc->sc_mld_load_level > oldLevel) {
+        __atomic_fetch_or(&sc->sc_mld_task_flags, IWX_MLD_TASK_LOAD_SCAN, __ATOMIC_RELAXED);
+        iwx_add_task(sc, sc->sc_nswq, &sc->mld_tpt_task);
+    }
 }
 
 /*
@@ -1058,11 +1109,13 @@ iwx_mld_handle_beacon_filter_notif(struct iwx_softc *sc, struct iwx_rx_packet *p
 {
     const struct iwx_beacon_filter_notif *notif =
         (const struct iwx_beacon_filter_notif *)pkt->data;
-    uint32_t link = le32toh(notif->link_id);
-
-    if (iwx_rx_packet_payload_len(pkt) != sizeof(*notif) || link >= IWX_MLD_MAX_LINKS)
+    if (iwx_rx_packet_payload_len(pkt) != sizeof(*notif) || !sc->sc_mld_emlsr_enabled)
         return;
-    sc->sc_mld_link_energy[link] = (uint8_t)MIN(le32toh(notif->average_energy), 255);
+    const uint32_t link = le32toh(notif->link_id);
+    const uint32_t energy = le32toh(notif->average_energy);
+    if (link < IWX_MLD_MAX_LINKS && (sc->sc_mld_active_links & (1U << link)) &&
+        energy && energy <= 128)
+        sc->sc_mld_link_energy[link] = energy;
 }
 
 /* Arm the traffic window and the statistics when the association is an MLO one. */
@@ -1103,6 +1156,7 @@ void ItlIwx::
 iwx_mld_emlsr_stop(struct iwx_softc *sc)
 {
     sc->sc_mld_emlsr_enabled = 0;
+    sc->sc_mld_load_level = 0;
     timeout_del(&sc->sc_mld_tpt_timer);
     iwx_del_task(sc, sc->sc_nswq, &sc->mld_tpt_task);
     sc->sc_mld_task_flags = 0;
@@ -1149,6 +1203,10 @@ iwx_mld_tpt_task(void *arg)
         return;
     if (flags & IWX_MLD_TASK_SELECT)
         that->iwx_mld_apply_link_selection(sc);
+    else if ((flags & IWX_MLD_TASK_LOAD_SCAN) && !sc->sc_mld_emlsr_blocked &&
+        !sc->sc_mld_link_update_pending && ic->ic_bss->ni_port_valid &&
+        !iwx_awdl_away_from_sta(sc) && !iwx_awdl_listener_setting_up(sc))
+        that->iwx_mld_mlo_scan(sc);
     if (!(flags & IWX_MLD_TASK_TICK))
         return;
 
@@ -1192,7 +1250,7 @@ iwx_mld_tpt_task(void *arg)
             iwx_mld_link_node(sc, sc->sc_mld_primary_link);
 
         if (primary != NULL && primary->ni_chan_util >= 0 &&
-            (unsigned int)primary->ni_chan_util <
+            iwx_mld_get_chan_load(sc, sc->sc_mld_primary_link, primary) <
             IWX_MLD_PERCENT_TO_255(IWX_MLD_EXIT_EMLSR_CHAN_LOAD)) {
             iwx_mld_exit_emlsr(sc, IWX_MLD_EMLSR_EXIT_CHAN_LOAD);
             return;
@@ -2854,7 +2912,10 @@ iwx_mld_run_stop(struct iwx_softc *sc)
     if (err)
         return err;
 #ifdef AIRPORT_WCL
+    const bool periodic = sc->sc_mld_emlsr_enabled;
     iwx_mld_emlsr_stop(sc);
+    if (periodic && (err = iwx_mld_request_periodic_stats(sc, false)) != 0)
+        return err;
 #endif
     err = iwx_awdl_mld_standing_stop(sc, false);
     if (err)

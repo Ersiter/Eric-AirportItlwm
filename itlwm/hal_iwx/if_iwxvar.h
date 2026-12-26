@@ -1421,6 +1421,7 @@ struct iwx_softc {
     uint32_t sc_sx_target;
     uint32_t sc_wow_assoc_gen;
     struct iwx_wow_resume *sc_wow_resume;
+    uint8_t sc_mld_load_level;
 };
 
 static inline uint32_t
