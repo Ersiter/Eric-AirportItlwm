@@ -950,6 +950,9 @@ enum iwm_msix_ivar_for_cause {
 #define IWM_UCODE_TLV_CAPA_EXTEND_SHARED_MEM_CFG    80
 #define IWM_UCODE_TLV_CAPA_LQM_SUPPORT            81
 
+#define IWM_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT 117
+#define IWM_REGULATORY_AND_NVM_GROUP 0x0c
+#define IWM_LARI_CONFIG_CHANGE 0x01
 #define IWM_NUM_UCODE_TLV_CAPA 128
 
 /* The default calibrate table size if not specified by firmware file */

@@ -2099,27 +2099,24 @@ struct iwx_tx_queue_cfg_rsp {
 #define IWX_LARI_CONFIG_CHANGE     0x01
 #define IWX_NVM_GET_INFO    0x02
 
-#define IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK (1U << 7)
-#define IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12              0x7fU
-#define IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK               (1U << 0)
-
-struct iwx_lari_config_change_cmd {
-    uint32_t config_bitmap;
-    uint32_t oem_uhb_allow_bitmap;
-    uint32_t oem_11ax_allow_bitmap;
-    uint32_t oem_unii4_allow_bitmap;
-    uint32_t chan_state_active_bitmap;
-    uint32_t force_disable_channels_bitmap;
-    uint32_t edt_bitmap;
-    uint32_t oem_320mhz_allow_bitmap;
-    uint32_t oem_11be_allow_bitmap;
-} __packed;
+#define IWX_LARI_CONFIG_EXTENSION 0x08
+#define IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_UNII4_US_CA 96
+#define IWX_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT 117
+#define IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_5G9_FOR_CA 123
+#define IWX_UCODE_TLV_CAPA_FW_ACCEPTS_RAW_DSM_TABLE 129
 
 struct iwx_bios_config_hdr {
     uint8_t table_source;
     uint8_t table_revision;
     uint8_t reserved[2];
 } __packed; /* BIOS_CONFIG_HDR_API_S_VER_1 */
+
+struct iwx_lari_config_extension_cmd {
+    struct iwx_bios_config_hdr dsm_table_hdr;
+    uint32_t oem_uhb_allow_extension_bitmap;
+    uint32_t reserved[10];
+} __packed;
+static_assert(sizeof(iwx_lari_config_extension_cmd) == 48, "LARI extension v1 size");
 
 struct iwx_lari_config_change_cmd_v15 {
     uint32_t config_bitmap;
@@ -2144,7 +2141,8 @@ struct iwx_lari_config_change_cmd_v15 {
     /* since version 15 */
     uint32_t oem_supported_dsm_bitmap;
 } __packed; /* LARI_CHANGE_CONF_CMD_S_VER_12..15 */
-static_assert(sizeof(struct iwx_lari_config_change_cmd) == 36, "LARI v11/v12 size");
+static_assert(offsetof(iwx_lari_config_change_cmd_v15, edt_bitmap) == 24, "LARI v6 size");
+static_assert(offsetof(iwx_lari_config_change_cmd_v15, oem_320mhz_allow_bitmap) == 28, "LARI v8 size");
 static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_11bn_allow_bitmap) == 36, "LARI v12 size");
 static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_uhb_allow_extension_bitmap) == 48, "LARI v13 size");
 static_assert(offsetof(struct iwx_lari_config_change_cmd_v15, oem_supported_dsm_bitmap) == 104, "LARI v14 size");

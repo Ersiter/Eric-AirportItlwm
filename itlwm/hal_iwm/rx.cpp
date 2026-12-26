@@ -1439,6 +1439,7 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_WIDE_ID(IWM_DATA_PATH_GROUP, IWM_DQA_ENABLE_CMD):
                 break;
 
+            case IWM_WIDE_ID(IWM_REGULATORY_AND_NVM_GROUP, IWM_LARI_CONFIG_CHANGE):
             case IWM_WIDE_ID(IWM_SYSTEM_GROUP, IWM_SOC_CONFIGURATION_CMD):
                 break;
                 

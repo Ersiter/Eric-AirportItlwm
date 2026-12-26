@@ -124,6 +124,7 @@
 #include <HAL/AWDLChannels.hpp>
 #include <HAL/ItlAWDLRegdom.hpp>
 #include <HAL/ItlCountryBootArg.hpp>
+#include <HAL/ItlLari.hpp>
 #include <HAL/ItlAWDLRx.hpp>
 #include <HAL/ItlTx.hpp>
 #include <net/ethernet.h>
@@ -5344,6 +5345,17 @@ iwm_init_hw(struct iwm_softc *sc)
     }
 
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT)) {
+        if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT)) {
+            // AC 9000 API 46 uses LARI v1 and omits its command version from TLV 48.
+            const auto tables = ItlLari::read(sc->sc_pcitag);
+            uint32_t config = htole32(tables.config(sc->sc_device_family == IWM_DEVICE_FAMILY_9000, true));
+            const int lariError = config ? iwm_send_cmd_pdu(sc,
+                IWM_WIDE_ID(IWM_REGULATORY_AND_NVM_GROUP, IWM_LARI_CONFIG_CHANGE),
+                0, sizeof(config), &config) : 0;
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
+        }
         err = iwm_send_update_mcc_cmd(sc, "ZZ");
         if (err) {
             XYLogF("%s: could not init LAR (error %d)\n",

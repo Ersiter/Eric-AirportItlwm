@@ -14,6 +14,8 @@
 
 #include "ItlHalService.hpp"
 #include "ItlAWDLRx.hpp"
+#include "ItlLari.hpp"
+#include <IOKit/acpi/IOACPIPlatformDevice.h>
 
 #define super OSObject
 OSDefineMetaClassAndAbstractStructors(ItlHalService, OSObject)
@@ -326,3 +328,141 @@ bool ItlHalService::prepareDma(IOPCIDevice *device, uint8_t addressBits, uint32_
     return dmaArena != nullptr;
 }
 #endif
+
+namespace ItlLari {
+static bool wifiPackage(IOACPIPlatformDevice *device, const char *method, uint32_t &value)
+{
+    if (!device || device->validateObject(method) != kIOReturnSuccess)
+        return false;
+    OSObject *result = nullptr;
+    if (device->evaluateObject(method, &result) != kIOReturnSuccess || !result)
+        return false;
+    auto *table = OSDynamicCast(OSArray, result);
+    auto *rev = table ? OSDynamicCast(OSNumber, table->getObject(0)) : nullptr;
+    bool found = false;
+    if (rev && !rev->unsigned64BitValue()) {
+        for (unsigned i = 1; i < table->getCount(); ++i) {
+            auto *pair = OSDynamicCast(OSArray, table->getObject(i));
+            if (!pair || pair->getCount() != 2)
+                continue;
+            auto *domain = OSDynamicCast(OSNumber, pair->getObject(0));
+            auto *data = OSDynamicCast(OSNumber, pair->getObject(1));
+            if (domain && domain->unsigned64BitValue() == 7 && data && data->unsigned64BitValue() <= UINT32_MAX) {
+                value = data->unsigned32BitValue();
+                found = true;
+                break;
+            }
+        }
+    }
+    result->release();
+    return found;
+}
+
+static void acpiDsm(IOACPIPlatformDevice *device, Tables &out)
+{
+    if (!device || device->validateObject("_DSM") != kIOReturnSuccess)
+        return;
+    const uint8_t guid[] = {0xbf, 0x02, 0x12, 0xf2, 0x78, 0x8f, 0xc6, 0x4d,
+                            0xa5, 0xb3, 0x1f, 0x73, 0x8e, 0x28, 0x5a, 0xde};
+    OSObject *args[] = {OSData::withBytes(guid, sizeof(guid)), OSNumber::withNumber(0ULL, 32),
+                        nullptr, OSArray::withCapacity(1)};
+    if (args[0] && args[1] && args[3]) {
+        for (unsigned i = 0; i < Count; ++i) {
+            if (i == 5 || i == 11 || (i && !(out.dsm[Query] & (1U << i))))
+                continue;
+            args[2] = OSNumber::withNumber(i, 32);
+            if (!args[2])
+                break;
+            OSObject *result = nullptr;
+            const auto err = device->evaluateObject("_DSM", &result, args, 4);
+            args[2]->release();
+            args[2] = nullptr;
+            if (err != kIOReturnSuccess || !result)
+                continue;
+            uint32_t value = 0;
+            const unsigned width = i == DisableSrd || i == Indonesia5G2 ? 1 : 4;
+            bool valid = false;
+            if (auto *number = OSDynamicCast(OSNumber, result)) {
+                valid = number->unsigned64BitValue() <= (width == 1 ? UINT8_MAX : UINT32_MAX);
+                value = number->unsigned32BitValue();
+            } else if (auto *data = OSDynamicCast(OSData, result)) {
+                const unsigned len = data->getLength();
+                valid = len != 0;
+                if (valid)
+                    memcpy(&value, data->getBytesNoCopy(), len < width ? len : width);
+            }
+            result->release();
+            if (valid) {
+                out.dsm[i] = value;
+                out.valid |= 1U << i;
+            }
+        }
+    }
+    for (auto *arg : args) {
+        if (arg)
+            arg->release();
+    }
+    if (out.dsm[Query])
+        out.source = Acpi;
+}
+
+static bool readVariable(IORegistryEntry *options, const char *key, uint8_t rev,
+                         void *dst, unsigned size)
+{
+    OSObject *object = options ? options->copyProperty(key) : nullptr;
+    if (!object)
+        return false;
+    auto *data = OSDynamicCast(OSData, object);
+    const bool valid = data && data->getLength() >= size + 1 &&
+        *static_cast<const uint8_t *>(data->getBytesNoCopy()) == rev;
+    if (valid)
+        memcpy(dst, data->getBytesNoCopy(1, size), size);
+    object->release();
+    return valid;
+}
+
+Tables read(IOPCIDevice *device)
+{
+    Tables out = {};
+    auto *entry = device->copyProperty("acpi-device");
+    auto *acpi = entry ? static_cast<IOACPIPlatformDevice *>(entry->metaCast("IOACPIPlatformDevice")) : nullptr;
+    auto *options = IORegistryEntry::fromPath("IODeviceTree:/options");
+    // GLUI takes precedence over GLAI. On x86 unknown or unlocked tables
+    // cannot provide GeneralCfg/WBEM. Do not probe writability by writing EFI.
+    uint8_t glui = 0;
+    uint32_t glai = 0;
+    const bool locked = (readVariable(options, "6C5BED75-0EE8-4D45-980B-4D8131BA84B5:UefiCnvCommonGLUI",
+                          0, &glui, sizeof(glui)) && (glui == 1 || glui == 2)) ||
+        (wifiPackage(acpi, "GLAI", glai) && (glai == 1 || glai == 2));
+    const auto wifiTable = [options](const char *name, uint8_t rev, void *dst, unsigned size) {
+        char key[90];
+        snprintf(key, sizeof(key), "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA:UefiCnvWlan%s", name);
+        return readVariable(options, key, rev, dst, size);
+    };
+    uint32_t functions[32] = {};
+    if (locked && wifiTable("GeneralCfg", 4, functions, sizeof(functions)) && functions[Query]) {
+        out.source = Uefi;
+        out.valid = functions[Query] | 1U;
+        for (unsigned i = 0; i < Count; ++i)
+            if (out.valid & (1U << i))
+                out.dsm[i] = functions[i];
+    } else {
+        acpiDsm(acpi, out);
+    }
+    if (locked && wifiTable("WBEM", 0, &out.wbem, sizeof(out.wbem)))
+        out.wbemSource = Uefi;
+    else if (wifiPackage(acpi, "WBEM", out.wbem))
+        out.wbemSource = Acpi;
+    if (wifiTable("Puncturing", 0, &out.puncturing, sizeof(out.puncturing)))
+        out.puncturingSource = Uefi;
+    if (entry)
+        entry->release();
+    if (options)
+        options->release();
+    device->setProperty("AirportItlwm-DsmSource", out.source == Uefi ? "UEFI" :
+        out.source == Acpi ? "ACPI" : "none");
+    device->setProperty("AirportItlwm-WbemSource", out.wbemSource == Uefi ? "UEFI" :
+        out.wbemSource == Acpi ? "ACPI" : "none");
+    return out;
+}
+}

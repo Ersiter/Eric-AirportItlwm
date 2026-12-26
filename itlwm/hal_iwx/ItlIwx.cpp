@@ -1,6 +1,7 @@
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
+#include <HAL/ItlLari.hpp>
 #include <IOKit/network/IONetworkMedium.h>
 
 static bool iwx_resolved_mcc(const char *mcc);
@@ -3207,43 +3208,77 @@ out:
 int ItlIwx::
 iwx_send_lari_config_cmd(struct iwx_softc *sc)
 {
-    if (!sc->sc_use_mld_api || !itlAWDLStandingFlag())
-        return 0;
-    const uint8_t lariVer = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
-        IWX_LARI_CONFIG_CHANGE);
-    size_t cmdSize = 0;
-    switch (lariVer) {
-    case 11:
-    case 12:
-        cmdSize = sizeof(struct iwx_lari_config_change_cmd);
-        break;
-    case 13:
-        cmdSize = offsetof(struct iwx_lari_config_change_cmd_v15,
-            oem_uhb_allow_extension_bitmap);
-        break;
-    case 14:
-        cmdSize = offsetof(struct iwx_lari_config_change_cmd_v15,
-            oem_supported_dsm_bitmap);
-        break;
-    case 15:
-        cmdSize = sizeof(struct iwx_lari_config_change_cmd_v15);
-        break;
-    default:
-        return 0;
+    using namespace ItlLari;
+    const uint8_t ver = iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE);
+    iwx_lari_config_change_cmd_v15 cmd = {};
+    uint16_t size;
+    switch (ver) {
+    case 6: size = offsetof(iwx_lari_config_change_cmd_v15, edt_bitmap); break;
+    case 8: size = offsetof(iwx_lari_config_change_cmd_v15, oem_320mhz_allow_bitmap); break;
+    case 12: size = offsetof(iwx_lari_config_change_cmd_v15, oem_11bn_allow_bitmap); break;
+    case 14: size = offsetof(iwx_lari_config_change_cmd_v15, oem_supported_dsm_bitmap); break;
+    case 15: size = sizeof(cmd); break;
+    default: return ENOTSUP;
     }
-
-    struct iwx_lari_config_change_cmd_v15 cmd{};
-    cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
-    cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
-    cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
-
-    const int err = iwx_send_cmd_pdu(sc,
-        IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
-        0, cmdSize, &cmd);
-    if (err)
-        XYLogE("%s: LARI_CONFIG_CHANGE (ver=%u) failed (error %d)\n",
-            DEVNAME(sc), lariVer, err);
-    return err;
+    const int generation = sc->sc_generation;
+    const auto tables = ItlLari::read(sc->sc_pcitag);
+    const auto *v = tables.dsm;
+    const auto rf = CSR_HW_RFID_TYPE(sc->sc_hw_rf_id);
+    const bool hrJf = rf == IWL_CFG_RF_TYPE_HR1 || rf == IWL_CFG_RF_TYPE_HR2 ||
+        rf == IWL_CFG_RF_TYPE_JF1 || rf == IWL_CFG_RF_TYPE_JF2;
+    const bool raw = ver >= 13 || iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_FW_ACCEPTS_RAW_DSM_TABLE);
+    uint32_t unii4 = v[Unii4], active = v[ActiveChannels];
+    if (!raw) {
+        unii4 &= 0x3f;
+        active &= 0x7f;
+        if (ver < 12 && !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_5G9_FOR_CA))
+            unii4 &= 0x0f;
+        if (ver < 12 && !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_UNII4_US_CA))
+            active &= 0x1f;
+        if (ver < 8)
+            active &= ~(1U << 4);
+    }
+    cmd.config_bitmap = htole32(tables.config(ver < 13 && hrJf,
+        ver < 13 && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_CHINA_22_REG_SUPPORT)));
+    cmd.oem_uhb_allow_bitmap = htole32(v[Enable6E]);
+    cmd.oem_11ax_allow_bitmap = htole32(raw ? v[Enable11ax] : v[Enable11ax] & 0xf);
+    cmd.oem_unii4_allow_bitmap = htole32(unii4);
+    cmd.chan_state_active_bitmap = htole32(active);
+    cmd.force_disable_channels_bitmap = htole32(raw ? v[DisableChannels] : v[DisableChannels] & 0x7ff);
+    cmd.edt_bitmap = htole32(raw ? v[EnergyThreshold] : v[EnergyThreshold] & 0x7ffff0);
+    cmd.oem_320mhz_allow_bitmap = htole32(tables.wbem);
+    cmd.oem_11be_allow_bitmap = htole32(v[Enable11be]);
+    const iwx_bios_config_hdr header = {tables.source, uint8_t(tables.source == Uefi ? 4 : 0), {}};
+    if (ver >= 14) {
+        cmd.oem_11bn_allow_bitmap = htole32(v[Enable11bn]);
+        cmd.oem_unii9_enable = htole32(v[Unii9]);
+        cmd.oem_uhb_allow_extension_bitmap = htole32(v[Regulatory]);
+        cmd.wcpe_bitmap = htole32(tables.puncturing);
+        cmd.oem_supported_dsm_bitmap = htole32(v[Query]);
+    }
+    // Send the extension before CONFIG_CHANGE triggers the new profile.
+    if (tables.has(Regulatory) && iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
+        IWX_LARI_CONFIG_EXTENSION) == 1) {
+        iwx_lari_config_extension_cmd ext = {};
+        ext.dsm_table_hdr = header;
+        ext.oem_uhb_allow_extension_bitmap = htole32(v[Regulatory]);
+        const int err = iwx_send_cmd_pdu(sc,
+            IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_EXTENSION), 0, sizeof(ext), &ext);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
+            return err;
+    }
+    const iwx_lari_config_change_cmd_v15 empty = {};
+    if (memcmp(&cmd, &empty, size) == 0)
+        return 0;
+    if (ver >= 14) {
+        cmd.bios_hdr = header;
+        cmd.bios_wcpe_hdr.table_source = tables.puncturingSource;
+        cmd.bios_wbem_hdr.table_source = tables.wbemSource;
+    }
+    return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP, IWX_LARI_CONFIG_CHANGE),
+        0, size, &cmd);
 }
 
 int ItlIwx::
@@ -3466,8 +3501,10 @@ iwx_init_hw(struct iwx_softc *sc)
          * or the boot argument when one was given. Choosing one of the three
          * skipped the first step after every re-init.
          */
-        // Configure LARI before initial MCC query on BE MLD firmware (matches upstream mld/init.c).
-        iwx_send_lari_config_cmd(sc);
+        const int lariError = iwx_send_lari_config_cmd(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        sc->sc_pcitag->setProperty("AirportItlwm-LariError", lariError, 32);
 
         sc->sc_mcc_poll_us = iwx_uptime_us();
         err = iwx_send_update_mcc_cmd(sc, "ZZ",
