@@ -841,30 +841,24 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 iwx_rx_tx_cmd(sc, pkt, data);
                 break;
 
-            case IWX_BT_PROFILE_NOTIFICATION: {
-                /*
-                 * REPLY_BT_COEX_PROFILE_NOTIF (iwl-hcmd.c): struct iwl_bt_coex_profile_notif is
-                 * mbox_msg[4], then bt_ci_compliance, bt_traffic_load, bt_activity_grading,
-                 * ttc_status, rrc_status and - from API v5 - wifi_loss_low_rssi /
-                 * wifi_loss_mid_high_rssi. This firmware's payload is longer than that layout,
-                 * so read what the layout covers and log the size alongside it.
-                 */
-                static uint32_t btProfileSeen;
-                const uint32_t plen = iwx_rx_packet_payload_len(pkt);
-                const uint8_t *pl = pkt->data;
-                auto le32At = [pl, plen](uint32_t off) -> uint32_t {
-                    uint32_t v = 0;
-                    if (off + sizeof(v) <= plen)
-                        memcpy(&v, pl + off, sizeof(v));
-                    return le32toh(v);
-                };
-                btProfileSeen++;
-                if (btProfileSeen == 1 || (btProfileSeen % 8) == 0)
-                    XYLog("%s: BT coex profile len=%u ci=%u load=%u grade=%u ttc=%u rrc=%u "
-                        "loss<65=%u loss>65=%u\n",
-                        DEVNAME(sc), plen, le32At(16), le32At(20), le32At(24),
-                        plen > 28 ? pl[28] : 0, plen > 29 ? pl[29] : 0,
-                        plen > 30 ? pl[30] : 0, plen > 31 ? pl[31] : 0);
+            case IWX_BT_PROFILE_NOTIFICATION:
+                if (iwx_lookup_notif_ver(sc, 0, IWX_BT_PROFILE_NOTIFICATION) == 5)
+                    sc->sc_bt_activity.update(pkt->data, iwx_rx_packet_payload_len(pkt));
+                break;
+
+            case IWX_WIDE_ID(IWX_BT_COEX_GROUP, IWX_BT_COEX_PROFILE_NOTIF): {
+                const ItlBtCoex::Profile idle = {};
+                if (iwx_lookup_notif_ver(sc, IWX_BT_COEX_GROUP, IWX_BT_COEX_PROFILE_NOTIF) != 1 ||
+                    iwx_rx_packet_payload_len(pkt) != sizeof(idle))
+                    break;
+                const bool active = memcmp(pkt->data, &idle, sizeof(idle)) != 0;
+                if (active != sc->sc_bt_active) {
+                    sc->sc_bt_active = active;
+                    sc->sc_pcitag->setProperty("AirportItlwm-BtCoexActive", active);
+#ifdef AIRPORT_WCL
+                    iwx_mld_bt_changed(sc);
+#endif
+                }
                 break;
             }
 
@@ -1033,6 +1027,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             case IWX_TIME_QUOTA_CMD:
             case IWX_REMOVE_STA:
             case IWX_TXPATH_FLUSH:
+            case IWX_BT_COEX_CI:
             case IWX_BT_CONFIG:
             case IWX_MCC_UPDATE_CMD:
             case IWX_TIME_EVENT_CMD:

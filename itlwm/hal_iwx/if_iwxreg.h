@@ -2020,6 +2020,8 @@ struct iwx_tx_queue_cfg_rsp {
 /* BT Coex */
 #define IWX_BT_COEX_PRIO_TABLE    0xcc
 #define IWX_BT_COEX_PROT_ENV    0xcd
+#define IWX_BT_COEX_GROUP             0x09
+#define IWX_BT_COEX_PROFILE_NOTIF     0xff
 #define IWX_BT_PROFILE_NOTIFICATION    0xce
 #define IWX_BT_COEX_CI    0x5d
 

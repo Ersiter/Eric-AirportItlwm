@@ -112,6 +112,7 @@
 #include <IOKit/IODMACommand.h>
 #include <HAL/ItlTx.hpp>
 #include <HAL/ItlSap.hpp>
+#include <HAL/ItlBtCoex.hpp>
 
 #define IWL_CFG_ANY (~0)
 
@@ -1424,6 +1425,9 @@ struct iwx_softc {
     uint8_t sc_mld_load_level;
     uint8_t sc_ext_cca_request; // firmware link ID + 1, zero when idle
     uint8_t sc_ext_cca_peer[IEEE80211_ADDR_LEN];
+    ItlBtCoex::Activity sc_bt_activity;
+    uint64_t sc_bt_primary_mask;
+    bool sc_bt_active;
 };
 
 static inline uint32_t

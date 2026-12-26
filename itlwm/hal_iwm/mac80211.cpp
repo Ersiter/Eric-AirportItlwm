@@ -4270,6 +4270,11 @@ iwm_run(struct iwm_softc *sc)
         }
     }
     
+    if (ic->ic_opmode == IEEE80211_M_STA) {
+        err = iwm_bt_station(sc, &in->in_ni);
+        if (err)
+            return err;
+    }
     /* Update STA again, for HT-related settings such as MIMO. */
      err = iwm_add_sta_cmd(sc, in, 1, 0);
      if (err) {
@@ -4365,6 +4370,10 @@ iwm_run_stop(struct iwm_softc *sc)
     int err, i, tid;
     
     splassert(IPL_NET);
+    err = iwm_bt_station(sc, nullptr);
+    if (err)
+        return err;
+
 
     if (sc->sc_awdl_listener_up || sc->sc_awdl_context_up ||
         sc->sc_awdl_mac_up || sc->sc_awdl_binding_up || sc->sc_awdl_sta_up ||
@@ -5263,6 +5272,8 @@ iwm_init_hw(struct iwm_softc *sc)
         goto err;
     }
     
+    sc->sc_bt_activity = {};
+    sc->sc_bt_primary_mask = 0;
     err = iwm_send_bt_init_conf(sc);
     if (err) {
         XYLogF("%s: could not init bt coex (error %d)\n",

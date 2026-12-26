@@ -123,6 +123,25 @@
 #include <IOKit/IOLib.h>
 
 int ItlIwm::
+iwm_bt_station(struct iwm_softc *sc, const struct ieee80211_node *station)
+{
+    const auto mask = ItlBtCoex::primaryMask(station);
+    if (sc->sc_bt_primary_mask == mask)
+        return 0;
+    const int generation = sc->sc_generation;
+    ItlBtCoex::Channels cmd = {};
+    cmd.primary = htole64(mask);
+    const int error = iwm_send_cmd_pdu(sc, IWM_BT_COEX_CI, 0, sizeof(cmd), &cmd);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (error)
+        XYLogE("%s: Bluetooth channel inhibition command failed (%d)\n", __FUNCTION__, error);
+    else
+        sc->sc_bt_primary_mask = mask;
+    return 0;
+}
+
+int ItlIwm::
 iwm_send_bt_init_conf(struct iwm_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);

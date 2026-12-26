@@ -392,6 +392,23 @@ iwx_mld_set_fw_link_active(struct iwx_softc *sc, int link_slot, int active)
     return iwx_mld_send_link_cfg(sc, &cmd);
 }
 
+static bool
+iwx_mld_bt_conflict(const iwx_softc *sc, uint8_t links)
+{
+    if (!sc->sc_bt_active)
+        return false;
+    const auto &ic = sc->sc_ic;
+    for (unsigned slot = 0; slot < IWX_MLD_MAX_LINKS; slot++) {
+        if (!(links & (1U << slot)))
+            continue;
+        const auto *node = slot == 0 ? ic.ic_bss :
+            slot < ic.ic_mld_link_count ? ic.ic_mld_links[slot].ni : nullptr;
+        if (node && node->ni_chan && IEEE80211_IS_CHAN_2GHZ(node->ni_chan))
+            return true;
+    }
+    return false;
+}
+
 int ItlIwx::
 iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     uint8_t primary_link, bool emlsr_active)
@@ -423,7 +440,8 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     if (!link_mask || (link_mask & ~configured_links))
         return EINVAL;
     /* Reserve a link for standing AWDL throughout its setup and lifetime. */
-    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_is_up(sc)) {
+    if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_is_up(sc) ||
+        (emlsr_active && iwx_mld_bt_conflict(sc, link_mask))) {
         link_mask = 1U << primary_link;
         emlsr_active = false;
     }
@@ -504,6 +522,11 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     ic->ic_wcl_active_mld_link = primary_link;
     if (generation == sc->sc_generation)
         sc->sc_mld_link_updates--;
+#ifdef AIRPORT_WCL
+    // A BT transition can arrive during a firmware command sleep.
+    if (emlsr_active && sc->sc_bt_active)
+        iwx_mld_bt_changed(sc);
+#endif
     return 0;
 
 rollback_added:
@@ -794,6 +817,8 @@ iwx_mld_emlsr_pair_allowed(struct iwx_softc *sc, int a, int b)
 
     if (na == NULL || nb == NULL || na->ni_chan == NULL || nb->ni_chan == NULL)
         return false;
+    if (iwx_mld_bt_conflict(sc, (1U << a) | (1U << b)))
+        return false;
     bw_a = iwx_mld_width_mhz(na);
     bw_b = iwx_mld_width_mhz(nb);
     if (bw_a < 0 || bw_b < 0)
@@ -944,8 +969,6 @@ iwx_mld_exit_emlsr(struct iwx_softc *sc, int reason)
         iwx_mld_emlsr_exit_name(reason), keep);
     iwx_mld_schedule_active_links(sc, 1U << keep, keep, false, false);
     iwx_mld_note_emlsr_exit(sc, reason);
-    /* The channel statistics are not valid while in EMLSR. */
-    memset(sc->sc_mld_phy_load, 0, sizeof(sc->sc_mld_phy_load));
 }
 
 /*
@@ -1013,6 +1036,24 @@ iwx_mld_apply_link_selection(struct iwx_softc *sc)
         return;
     iwx_mld_schedule_active_links(sc, links, primary, emlsr, false);
     sc->sc_mld_pending_soft = 1;
+}
+
+void ItlIwx::
+iwx_mld_bt_changed(struct iwx_softc *sc)
+{
+    if (!sc->sc_mld_emlsr_enabled || sc->sc_ic.ic_state != IEEE80211_S_RUN)
+        return;
+    if (!sc->sc_bt_active) {
+        if (!sc->sc_mld_emlsr_active && !sc->sc_mld_emlsr_blocked) {
+            __atomic_fetch_or(&sc->sc_mld_task_flags, IWX_MLD_TASK_LOAD_SCAN, __ATOMIC_RELAXED);
+            iwx_add_task(sc, sc->sc_nswq, &sc->mld_tpt_task);
+        }
+        return;
+    }
+    if (sc->sc_mld_emlsr_active && iwx_mld_bt_conflict(sc, sc->sc_mld_active_links)) {
+        const uint8_t primary = sc->sc_mld_primary_link;
+        iwx_mld_schedule_active_links(sc, 1U << primary, primary, false, false);
+    }
 }
 
 int ItlIwx::

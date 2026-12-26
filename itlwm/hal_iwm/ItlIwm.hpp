@@ -118,6 +118,7 @@ public:
     virtual IOReturn setMulticastList(IOEthernetAddress *addr, int count) override;
     
     //utils
+    int iwm_bt_station(struct iwm_softc *, const struct ieee80211_node *);
     int    iwm_send_bt_init_conf(struct iwm_softc *);
     
     //fw

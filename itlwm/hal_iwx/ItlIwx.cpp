@@ -2798,6 +2798,27 @@ iwx_sf_config(struct iwx_softc *sc, int new_state)
 }
 
 int ItlIwx::
+iwx_bt_station(struct iwx_softc *sc, const struct ieee80211_node *station)
+{
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
+        return 0;
+    const auto mask = ItlBtCoex::primaryMask(station);
+    if (sc->sc_bt_primary_mask == mask)
+        return 0;
+    const int generation = sc->sc_generation;
+    ItlBtCoex::Channels cmd = {};
+    cmd.primary = htole64(mask);
+    const int error = iwx_send_cmd_pdu(sc, IWX_BT_COEX_CI, 0, sizeof(cmd), &cmd);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (error)
+        XYLogE("%s: Bluetooth channel inhibition command failed (%d)\n", __FUNCTION__, error);
+    else
+        sc->sc_bt_primary_mask = mask;
+    return 0;
+}
+
+int ItlIwx::
 iwx_send_bt_init_conf(struct iwx_softc *sc)
 {
     XYLog("%s\n", __FUNCTION__);
@@ -3421,6 +3442,10 @@ iwx_init_hw(struct iwx_softc *sc)
      * firmware. Sending it again here triggers a firmware assert on AX101.
      */
 
+    sc->sc_bt_activity = {};
+    sc->sc_bt_primary_mask = 0;
+    sc->sc_bt_active = false;
+    sc->sc_pcitag->removeProperty("AirportItlwm-BtCoexActive");
     err = iwx_send_bt_init_conf(sc);
     if (err) {
         XYLogE("%s: could not init bt coex (error %d)\n",

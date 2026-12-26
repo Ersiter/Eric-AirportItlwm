@@ -25,6 +25,11 @@
 uint16_t ItlIwm::
 iwm_coex_agg_time_limit(struct iwm_softc *sc, struct ieee80211_node *ni)
 {
+    const auto &bt = sc->sc_bt_activity;
+    if (ni && ni->ni_chan && IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) &&
+        bt.constrained(IWM_STA_PHY) && bt.primary != ItlBtCoex::Activity::Loose &&
+        bt.primary != 0xff)
+        return LINK_QUAL_AGG_TIME_LIMIT_BT_ACT;
     return LINK_QUAL_AGG_TIME_LIMIT_DEF;
 }
 
@@ -73,72 +78,28 @@ iwm_coex_tx_prio(struct iwm_softc *sc, struct ieee80211_frame *wh, uint8_t ac)
 bool ItlIwm::
 iwm_coex_is_ant_avail(struct iwm_softc *sc, u8 ant)
 {
-#if 0
-    /* there is no other antenna, shared antenna is always available */
-    if (mvm->cfg->bt_shared_single_ant)
-        return true;
-#endif
-    
-    if (ant & sc->non_shared_ant)
-        return true;
-    
-#ifdef notyet_coex
-    return le32_to_cpu(mvm->last_bt_notif.bt_activity_grading) <
-                BT_HIGH_TRAFFIC;
-#else
-    return true;
-#endif
+    const auto *bss = sc->sc_ic.ic_bss;
+    return !bss || !bss->ni_chan || !IEEE80211_IS_CHAN_2GHZ(bss->ni_chan) ||
+        (ant & sc->non_shared_ant) || iwm_coex_is_shared_ant_avail(sc);
 }
 
 bool ItlIwm::
 iwm_coex_is_mimo_allowed(struct iwm_softc *sc, struct ieee80211_node *ni)
 {
-#ifdef notyet_coex
-    struct iwm_node *in = (struct iwm_node *)ni;
-    struct iwm_phy_ctxt *phy_ctxt = in->in_phyctxt;
-    enum iwl_bt_coex_lut_type lut_type;
-
-    if (sc->last_bt_notif.ttc_status & BIT(phy_ctxt->id))
-        return true;
-
-    if (le32_to_cpu(sc->last_bt_notif.bt_activity_grading) <
-        BT_HIGH_TRAFFIC)
-        return true;
-
-    /*
-     * In Tight / TxTxDis, BT can't Rx while we Tx, so use both antennas
-     * since BT is already killed.
-     * In Loose, BT can Rx while we Tx, so forbid MIMO to let BT Rx while
-     * we Tx.
-     * When we are in 5GHz, we'll get BT_COEX_INVALID_LUT allowing MIMO.
-     */
-    lut_type = iwl_get_coex_type(mvm, mvmsta->vif);
-    return lut_type != BT_COEX_LOOSE_LUT;
-#else
-    return true;
-#endif
+    const auto &bt = sc->sc_bt_activity;
+    return !ni || !ni->ni_chan || !IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) ||
+        !bt.constrained(IWM_STA_PHY) || bt.primary != ItlBtCoex::Activity::Loose;
 }
 
 bool ItlIwm::
-iwm_coex_is_tpc_allowed(struct iwm_softc *mvm, bool is5G)
+iwm_coex_is_tpc_allowed(struct iwm_softc *sc, bool is5G)
 {
-    if (is5G)
-        return false;
-    
-#ifdef notyet_coex
-    return le32_to_cpu(mvm->last_bt_notif.bt_activity_grading) >= BT_LOW_TRAFFIC;
-#else
-    return false;
-#endif
+    return !is5G && sc->sc_bt_activity.grade >= ItlBtCoex::Activity::Low;
 }
 
 bool ItlIwm::
-iwm_coex_is_shared_ant_avail(struct iwm_softc *mvm)
+iwm_coex_is_shared_ant_avail(struct iwm_softc *sc)
 {
-#ifdef notyet_coex
-    return le32_to_cpu(mvm->last_bt_notif.bt_activity_grading) < BT_HIGH_TRAFFIC;
-#else
-    return mvm->sc_device_family == IWM_DEVICE_FAMILY_9000 &&
-            (iwm_fw_valid_tx_ant(mvm) & IWM_ANT_B);
-#endif
+    return !sc->sc_bt_activity.exclusive() ||
+        !(iwm_fw_valid_tx_ant(sc) & sc->non_shared_ant);
 }

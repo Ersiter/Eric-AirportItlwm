@@ -121,6 +121,7 @@
 #include <net80211/ieee80211_ra.h>
 #include <net80211/ieee80211_radiotap.h>
 #include <HAL/ItlSap.hpp>
+#include <HAL/ItlBtCoex.hpp>
 
 #include <IOKit/network/IOMbufMemoryCursor.h>
 #include <IOKit/IODMACommand.h>
@@ -896,6 +897,8 @@ struct iwm_softc {
     } lq_sta;
     int tx_protection;
     struct iwm_awdl_roc sc_awdl_roc;
+    ItlBtCoex::Activity sc_bt_activity;
+    uint64_t sc_bt_primary_mask;
 };
 
 struct iwm_node {

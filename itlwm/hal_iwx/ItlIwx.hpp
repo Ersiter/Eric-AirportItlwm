@@ -711,6 +711,7 @@ public:
     void iwx_mld_apply_link_selection(iwx_softc *);
     bool iwx_mld_mlo_scan(iwx_softc *);
     void iwx_mld_mlo_scan_done(iwx_softc *);
+    void iwx_mld_bt_changed(iwx_softc *);
     int iwx_mld_request_periodic_stats(iwx_softc *, bool);
     void iwx_mld_handle_stats_oper_notif(iwx_softc *, struct iwx_rx_packet *);
     void iwx_mld_handle_beacon_filter_notif(iwx_softc *, struct iwx_rx_packet *);
@@ -740,6 +741,7 @@ public:
     void    iwx_fill_sf_command(struct iwx_softc *, struct iwx_sf_cfg_cmd *,
             struct ieee80211_node *);
     int    iwx_sf_config(struct iwx_softc *, int);
+    int iwx_bt_station(struct iwx_softc *, const struct ieee80211_node *);
     int    iwx_send_bt_init_conf(struct iwx_softc *);
     int    iwx_send_soc_conf(struct iwx_softc *);
     int    iwx_send_update_mcc_cmd(struct iwx_softc *, const char *, uint8_t, bool manual = false);

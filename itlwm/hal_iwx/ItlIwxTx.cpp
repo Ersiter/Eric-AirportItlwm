@@ -828,6 +828,9 @@ uint32_t ItlIwx::
 iwx_get_tx_ant(struct iwx_softc *sc, struct ieee80211_node *ni,
                                const struct iwx_rate *rinfo, int type, struct ieee80211_frame *wh)
 {
+    if (sc->sc_bt_activity.exclusive() && ni && ni->ni_chan &&
+        IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) && (iwx_fw_valid_tx_ant(sc) & IWX_ANT_B))
+        return IWX_ANT_B << IWX_RATE_MCS_ANT_POS;
     return ((1 << sc->sc_mgmt_last_antenna_idx) << IWX_RATE_MCS_ANT_POS);
 }
 

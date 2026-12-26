@@ -567,6 +567,11 @@ iwx_run(struct iwx_softc *sc)
         }
     }
 
+    if (ic->ic_opmode == IEEE80211_M_STA) {
+        err = iwx_bt_station(sc, &in->in_ni);
+        if (err)
+            return err;
+    }
     /* We have now been assigned an associd by the AP. */
     err = iwx_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_MODIFY, 1);
     if (err) {
@@ -678,6 +683,10 @@ iwx_run_stop(struct iwx_softc *sc, bool peerDisconnected)
     int err, i;
 
     splassert(IPL_NET);
+    err = iwx_bt_station(sc, nullptr);
+    if (err)
+        return err;
+
 
     err = iwx_flush_sta(sc, in);
     if (err) {

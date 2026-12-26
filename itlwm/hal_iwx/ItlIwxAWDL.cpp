@@ -3266,7 +3266,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     cmd->hdr.idx = idx;
 
     /* AUX ROC uses an explicit HE SU MCS 0, 20 MHz, one stream on 6 GHz. */
-    uint32_t rate_n_flags = (1 << sc->sc_mgmt_last_antenna_idx) << IWX_RATE_MCS_ANT_POS;
+    const bool dedicated = chan == 6 && sc->sc_bt_activity.exclusive() &&
+        (iwx_fw_valid_tx_ant(sc) & IWX_ANT_B);
+    const unsigned antenna = dedicated ? IWX_ANT_B : 1U << sc->sc_mgmt_last_antenna_idx;
+    uint32_t rate_n_flags = antenna << IWX_RATE_MCS_ANT_POS;
     uint8_t cmdver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_TX_CMD);
     if (usePeerRate) {
         rate_n_flags = 0;
@@ -3277,7 +3280,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         const uint32_t legacyRate = rate_n_flags | IWX_RATE_MCS_LEGACY_OFDM_MSK |
             (dataFrame && !basicRate ? iwx_rate2idx(48) : 0);
         rate_n_flags = dataFrame && !basicRate ? iwx_awdl_data_rate(sc, rate_n_flags, legacyRate,
-            (iwx_fw_valid_tx_ant(sc) & IWX_ANT_AB) == IWX_ANT_AB) : legacyRate;
+            !dedicated && (iwx_fw_valid_tx_ant(sc) & IWX_ANT_AB) == IWX_ANT_AB) : legacyRate;
     } else
         rate_n_flags |= dataFrame && !basicRate ? IWX_RATE_24M_PLCP : IWX_RATE_6M_PLCP;
     const uint32_t sentRate = rate_n_flags;

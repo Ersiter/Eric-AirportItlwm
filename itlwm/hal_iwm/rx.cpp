@@ -1167,6 +1167,10 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 iwm_rx_tx_ba_notif(sc, pkt, data);
                 break;
                 
+            case IWM_BT_PROFILE_NOTIFICATION:
+                sc->sc_bt_activity.update(pkt->data, iwm_rx_packet_payload_len(pkt));
+                break;
+
             case IWM_MISSED_BEACONS_NOTIFICATION:
                 if (IWM_NOTIF_FITS(pkt, struct iwm_missed_beacons_notif))
                     iwm_rx_bmiss(sc, pkt, data);
@@ -1310,6 +1314,7 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
             case IWM_LQ_CMD:
             case IWM_WIDE_ID(IWM_LONG_GROUP,
                              IWM_FW_PAGING_BLOCK_CMD):
+            case IWM_BT_COEX_CI:
             case IWM_BT_CONFIG:
             case IWM_REPLY_THERMAL_MNG_BACKOFF:
             case IWM_NVM_ACCESS_CMD:
