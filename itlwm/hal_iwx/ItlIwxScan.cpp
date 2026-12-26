@@ -1269,6 +1269,11 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
     const bool mlo_scan = sc->sc_scan_mlo;
     sc->sc_scan_mlo = 0;
+    if (sc->sc_scan_noise) {
+        sc->sc_scan_noise = false;
+        ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+        return;
+    }
     if (scan_aborting) {
         ic->ic_flags &= ~(IEEE80211_F_BGSCAN |
                           IEEE80211_F_DISABLE_BG_AUTO_CONNECT);

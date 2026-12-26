@@ -1093,6 +1093,10 @@ void AirportItlwmSkywalkInterface::postWCLScanResult(const ieee80211_node *node,
     memcpy(metadata->ssid, ssid, ssidBytes);
     memcpy(metadata->bssid, bssid, 6);
     metadata->rssi = IWM_MIN_DBM + node->ni_rssi;
+    if (node->ni_chan)
+        metadata->noise = fHalService->getDriverInfo()->getBSSNoise(node->ni_chan);
+    if (metadata->noise < 0)
+        metadata->snr = (int16_t)(metadata->rssi - metadata->noise);
     metadata->interval = node->ni_intval;
     metadata->capability = capability;
     /*

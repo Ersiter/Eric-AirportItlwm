@@ -85,6 +85,8 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     }
 #endif
     general_params->flags = htole16(gen_flags);
+    if (!scanActive && sc->sc_noise_capable)
+        general_params->flags2 |= IWX_UMAC_SCAN_GEN_FLAGS2_COLLECT_CHANNEL_STATS;
 
     general_params->adwell_default_social_chn =
         IWX_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL;
@@ -131,6 +133,10 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         scanSSID = ic->ic_wcl_scan_ssid;
     }
 #endif
+    if (sc->sc_scan_noise) {
+        scanActive = false;
+        scanSSIDLength = 0;
+    }
     int err = 0, async = bgscan;
     ScanReqPtr req;
     size_t req_len;
@@ -168,7 +174,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     }
     auto *cp = &req->scan_params.channel_params;
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
-    if (iwx_awdl_scan_p2p_go_concurrent(sc) &&
+    if (!sc->sc_scan_noise && iwx_awdl_scan_p2p_go_concurrent(sc) &&
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN))
         cp->flags |= IWX_SCAN_CHANNEL_FLAG_FORCE_EBS;
 #ifdef AIRPORT_WCL
@@ -244,6 +250,8 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     int batchBand = -1;
     for (; channelIndex <= IEEE80211_CHAN_MAX; channelIndex++) {
         auto c = &ic->ic_channels[channelIndex];
+        if (sc->sc_scan_noise && c != ieee80211_mld_active_node(ic)->ni_chan)
+            continue;
         if (!isset(ic->ic_chan_active, channelIndex) || !c->ic_freq || !c->ic_flags)
             continue;
         /* Scan for the other MLD links: those channels only, 6 GHz non-PSC included. */

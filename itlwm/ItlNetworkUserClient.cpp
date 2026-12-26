@@ -390,7 +390,8 @@ sSCAN_RESULT(OSObject* target, void* data, bool isSet)
     ni->rsn_groupmgmtcipher = (enum itl80211_cipher)that->fNextNodeToSend->ni_rsngroupmgmtcipher;
     ni->supported_rsnakms = that->fNextNodeToSend->ni_supported_rsnakms;
     ni->supported_rsnprotos = that->fNextNodeToSend->ni_supported_rsnprotos;
-    ni->noise = 0;
+    ni->noise = that->fNextNodeToSend->ni_chan ?
+        that->fDriverInfo->getBSSNoise(that->fNextNodeToSend->ni_chan) : 0;
     ni->rssi = -(0 - IWM_MIN_DBM - that->fNextNodeToSend->ni_rssi);
     memcpy(ni->bssid, that->fNextNodeToSend->ni_bssid, 6);
     memcpy(ni->ssid, that->fNextNodeToSend->ni_essid, 32);

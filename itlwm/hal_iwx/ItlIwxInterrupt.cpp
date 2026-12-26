@@ -2,6 +2,40 @@
 
 #include "ItlIwxInternal.hpp"
 
+// Average power, not dB (iwlwifi iwl_average_neg_dbm). Q24 relative to
+// the strongest sample keeps 22 contributions in a 32-bit accumulator.
+static int iwx_survey_noise(const iwx_channel_survey &survey)
+{
+    static const uint32_t power[] = {
+        16777216, 13326616, 10585708, 8408526, 6679130,
+        5305422, 4214246, 3347495, 2659010, 2112126
+    };
+    auto relative = [](unsigned db) {
+        uint32_t value = power[db % 10];
+        for (; db >= 10 && value; db -= 10)
+            value /= 10;
+        return value;
+    };
+    unsigned strongest = 128;
+    for (uint8_t sample : survey.noise)
+        if (sample && sample < strongest)
+            strongest = sample;
+    if (strongest == 128)
+        return 0;
+    unsigned sum = 0, count = 0;
+    for (uint8_t sample : survey.noise) {
+        if (!sample || sample >= 128)
+            continue;
+        sum += relative(sample - strongest);
+        count++;
+    }
+    unsigned loss = 0;
+    // Round at a half-dB power ratio (10^-0.05 in Q16).
+    while (sum / count < ((uint64_t)relative(loss) * 58409 >> 16))
+        loss++;
+    return -int(strongest + loss);
+}
+
 struct iwx_wowlan_wake_pkt_notification {
     uint32_t length;
     uint8_t station_id;
@@ -886,13 +920,44 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 break;
             }
 
+            case IWX_WIDE_ID(IWX_SCAN_GROUP, IWX_CHANNEL_SURVEY_NOTIF): {
+                if (iwx_rx_packet_payload_len(pkt) != sizeof(iwx_channel_survey) ||
+                    !sc->sc_noise_capable)
+                    break;
+                const iwx_channel_survey *survey;
+                SYNC_RESP_STRUCT(survey, pkt, const iwx_channel_survey *);
+                const uint32_t band = le32toh(survey->band);
+                const unsigned flags = band == IWX_PHY_BAND_24 ? IEEE80211_CHAN_2GHZ :
+                    band == IWX_PHY_BAND_5 ? IEEE80211_CHAN_5GHZ :
+                    band == IWX_PHY_BAND_6 ? IEEE80211_CHAN_6GHZ : 0;
+                if (!flags)
+                    break;
+                const unsigned index = ieee80211_ieee2chanidx(&sc->sc_ic,
+                    le32toh(survey->channel), flags);
+                if (!index)
+                    break;
+                const int noise = iwx_survey_noise(*survey);
+                if (noise < 0) {
+                    __atomic_store_n(&sc->sc_noise_sample[index],
+                        (iwx_uptime_us() << 8) | uint64_t(-noise), __ATOMIC_RELAXED);
+                    if (sc->sc_scan_noise)
+                        XYLog("home survey band=%u channel=%u noise=%d dBm\n",
+                            band, le32toh(survey->channel), noise);
+                }
+                break;
+            }
+
             case IWX_STATISTICS_NOTIFICATION: {
                 struct iwx_notif_statistics *stats;
                 struct iwx_notif_statistics_v11 *stats_v11;
                 if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_NEW_RX_STATS)) {
+                    if (iwx_rx_packet_payload_len(pkt) < offsetof(struct iwx_notif_statistics, rx.general.beacon_silence_rssi_c) + sizeof(uint32_t))
+                        break;
                     SYNC_RESP_STRUCT(stats, pkt, struct iwx_notif_statistics *);
                     sc->sc_noise = iwx_get_noise((uint8_t *)&stats->rx.general.beacon_silence_rssi_a);
                 } else {
+                    if (iwx_rx_packet_payload_len(pkt) < offsetof(struct iwx_notif_statistics_v11, rx.general.beacon_silence_rssi_c) + sizeof(uint32_t))
+                        break;
                     SYNC_RESP_STRUCT(stats_v11, pkt, struct iwx_notif_statistics_v11 *);
                     sc->sc_noise = iwx_get_noise((uint8_t *)&stats_v11->rx.general.beacon_silence_rssi_a);
                 }

@@ -21,7 +21,7 @@ public:
     
     virtual const char *getFirmwareVersion() = 0;
     
-    virtual int16_t getBSSNoise() = 0;
+    virtual int16_t getBSSNoise(const struct ieee80211_channel *channel = nullptr) = 0;
     
     virtual bool is5GBandSupport() = 0;
     

@@ -339,6 +339,8 @@ iwx_leave_bss(struct iwx_softc *sc)
 int ItlIwx::
 iwx_auth(struct iwx_softc *sc)
 {
+    sc->sc_noise = 0;
+    sc->sc_noise_next_us = 0;
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
     memset(rx_in->dup_data.last_seq, 0xff, sizeof(rx_in->dup_data.last_seq));
     memset(rx_in->dup_data.last_sub_frame, 0, sizeof(rx_in->dup_data.last_sub_frame));

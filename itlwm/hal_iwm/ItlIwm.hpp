@@ -98,7 +98,7 @@ public:
     //driver info
     virtual const char *getFirmwareVersion() override;
     
-    virtual int16_t getBSSNoise() override;
+    virtual int16_t getBSSNoise(const struct ieee80211_channel *channel = nullptr) override;
     
     virtual bool is5GBandSupport() override;
     

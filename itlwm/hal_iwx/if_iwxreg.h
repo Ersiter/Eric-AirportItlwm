@@ -7131,6 +7131,17 @@ struct iwx_scan_config {
 #define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB (1 << 0)
 #define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB (1 << 1)
 #define IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_DONT_TOGGLE_ANT   (1 << 2)
+#define IWX_UMAC_SCAN_GEN_FLAGS2_COLLECT_CHANNEL_STATS    (1 << 3)
+#define IWX_SCAN_GROUP 0x06
+#define IWX_CHANNEL_SURVEY_NOTIF 0xfb
+struct iwx_channel_survey {
+    uint32_t channel;
+    uint32_t band;
+    uint8_t noise[22];
+    uint8_t reserved[2];
+    uint32_t active_time, busy_time, tx_time, rx_time;
+} __packed;
+static_assert(sizeof(iwx_channel_survey) == 48, "SCAN_CHANNEL_SURVEY_NTF_API_S_VER_1");
 
 /**
  * UMAC scan general flags version 2

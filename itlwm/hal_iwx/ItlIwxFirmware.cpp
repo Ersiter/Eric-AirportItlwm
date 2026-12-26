@@ -1183,8 +1183,12 @@ out:
     if (err) {
         sc->sc_iml_len = 0;
         iwx_fw_info_free(fw);
-    } else
+    } else {
+        const auto scan = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+        sc->sc_noise_capable = (scan == 17 || scan == 18) &&
+            iwx_lookup_notif_ver(sc, IWX_SCAN_GROUP, IWX_CHANNEL_SURVEY_NOTIF) == 1;
         fw->fw_status = IWX_FW_STATUS_DONE;
+    }
     if (!err && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
         isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_MULTI_QUEUE_RX_SUPPORT))
         sc->sc_ic.ic_caps |= IEEE80211_C_GCMP_256;

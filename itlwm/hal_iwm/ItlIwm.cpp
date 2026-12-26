@@ -352,9 +352,14 @@ getTxQueueSize()
 }
 
 int16_t ItlIwm::
-getBSSNoise()
+getBSSNoise(const struct ieee80211_channel *channel)
 {
-    return com.sc_noise;
+    auto &ic = com.sc_ic;
+    if (ic.ic_state != IEEE80211_S_RUN || !ic.ic_bss ||
+        (channel && channel != ic.ic_bss->ni_chan))
+        return 0;
+    const int noise = com.sc_noise;
+    return noise < 0 && noise > -127 ? noise : 0;
 }
 
 bool ItlIwm::

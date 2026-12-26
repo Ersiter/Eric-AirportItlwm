@@ -4043,6 +4043,7 @@ iwm_awdl_clear_keys(struct iwm_softc *sc)
 int ItlIwm::
 iwm_auth(struct iwm_softc *sc)
 {
+    sc->sc_noise = 0;
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;

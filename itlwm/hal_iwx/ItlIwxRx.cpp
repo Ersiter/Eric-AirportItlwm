@@ -248,7 +248,7 @@ iwx_get_noise(const uint8_t *beacon_silence_rssi)
 
     total = nbant = noise = 0;
     for (i = 0; i < 3; i++) {
-        noise = letoh32(beacon_silence_rssi[i]) & 0xff;
+        noise = beacon_silence_rssi[i * sizeof(uint32_t)];
         if (noise) {
             total += noise;
             nbant++;
@@ -256,7 +256,7 @@ iwx_get_noise(const uint8_t *beacon_silence_rssi)
     }
 
     /* There should be at least one antenna but check anyway. */
-    return (nbant == 0) ? -127 : (total / nbant) - 107;
+    return nbant ? (total / nbant) - 107 : 0;
 }
 
 int ItlIwx::
@@ -511,7 +511,7 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
             chan_flags &= ~IEEE80211_CHAN_HT;
         tap->wr_chan_flags = htole16(chan_flags);
         tap->wr_dbm_antsignal = (int8_t)rxi->rxi_rssi;
-        tap->wr_dbm_antnoise = (int8_t)sc->sc_noise;
+        tap->wr_dbm_antnoise = (int8_t)getBSSNoise(&ic->ic_channels[chanidx]);
         tap->wr_tsft = device_timestamp;
         if (rate_n_flags & IWX_RATE_MCS_HT_MSK) {
             uint8_t mcs = (rate_n_flags &

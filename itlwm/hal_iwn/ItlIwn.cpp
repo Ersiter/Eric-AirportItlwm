@@ -333,9 +333,14 @@ getTxQueueSize()
 }
 
 int16_t ItlIwn::
-getBSSNoise()
+getBSSNoise(const struct ieee80211_channel *channel)
 {
-    return com.noise;
+    auto &ic = com.sc_ic;
+    if (ic.ic_state != IEEE80211_S_RUN || !ic.ic_bss ||
+        (channel && channel != ic.ic_bss->ni_chan))
+        return 0;
+    const int noise = com.noise;
+    return noise < 0 && noise > -127 ? noise : 0;
 }
 
 bool ItlIwn::
@@ -6411,6 +6416,7 @@ iwn_rxon_ht40_enabled(struct iwn_softc *sc)
 int ItlIwn::
 iwn_auth(struct iwn_softc *sc, int arg)
 {
+    sc->noise = 0;
     XYLog("%s\n", __FUNCTION__);
     struct iwn_ops *ops = &sc->ops;
     struct ieee80211com *ic = &sc->sc_ic;

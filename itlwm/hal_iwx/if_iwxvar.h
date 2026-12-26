@@ -1358,6 +1358,11 @@ struct iwx_softc {
     ItlAWDL::SchedFaultPolicy sc_awdl_sched_faults;
     uint64_t sc_awdl_sched_resume_us;
     uint64_t sc_awdl_handle_after_us;
+    uint64_t sc_noise_sample[IEEE80211_CHAN_MAX + 1]; // uptime in us << 8 | -dBm
+    uint64_t sc_noise_next_us;
+    bool sc_noise_capable;
+    bool sc_noise_requested;
+    bool sc_scan_noise;
 };
 
 static inline uint32_t
