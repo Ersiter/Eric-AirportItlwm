@@ -1957,13 +1957,15 @@ iwx_watchdog(struct _ifnet *ifp)
     ifp->if_timer = 0;
     if (sc->sc_monitor.active) {
         const auto &mon = sc->sc_monitor;
-        char state[448];
+        char state[640];
         snprintf(state, sizeof(state),
             "ch=%u band=%u width=%u center=%u ppdu=%llu data=%llu us=%llu he=%llu eht=%llu "
-            "mu=%llu trigger=%llu other_aid=%llu ndp=%llu missing_mpdu=%llu ru=%llu tb=%llu rate=0x%x",
+            "mu=%llu trigger=%llu other_aid=%llu ndp=%llu missing_mpdu=%llu ru=%llu tb=%llu rate=0x%x "
+            "vht_mu=%llu vht_member=%llu us20=%llu us40=%llu us80=%llu us160=%llu us320=%llu",
             mon.channel, mon.band, mon.width_mhz, mon.center_mhz, mon.ppdus, mon.with_data,
             mon.medium_us, mon.he, mon.eht, mon.mu, mon.trigger, mon.unmatched, mon.ndp,
-            mon.missing_mpdu, mon.ru_valid, mon.tb_valid, mon.last_rate);
+            mon.missing_mpdu, mon.ru_valid, mon.tb_valid, mon.last_rate, mon.vht_mu, mon.vht_member,
+            mon.width_us[0], mon.width_us[1], mon.width_us[2], mon.width_us[3], mon.width_us[4]);
         sc->sc_pcitag->setProperty("AirportItlwm-AirMonitor", state);
         ifp->if_timer = 1;
     }

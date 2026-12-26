@@ -1264,6 +1264,16 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     sc->txq[qid].data[idx].host_cmd_id == code)
                     sc->sc_monitor.active = true;
                 break;
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MU_GROUP_MGMT_NOTIF): {
+                auto &mon = sc->sc_monitor;
+                if (mon.active && iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP,
+                    IWX_MU_GROUP_MGMT_NOTIF) == 1 && iwx_rx_packet_payload_len(pkt) ==
+                    sizeof(mon.membership) + sizeof(mon.user_position)) {
+                    memcpy(mon.membership, pkt->data, sizeof(mon.membership));
+                    memcpy(mon.user_position, pkt->data + sizeof(mon.membership), sizeof(mon.user_position));
+                }
+                break;
+            }
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_PHY_AIR_SNIFFER_NOTIF): {
                 auto &mon = sc->sc_monitor;
                 if (!mon.active || !IWX_NOTIF_FITS(pkt, struct iwx_phy_air_sniffer_notif))
@@ -1286,7 +1296,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     ndp = (sig & (1U << 31)) && !(sig & 0x7ff);
                 }
                 mon.record(le32toh(event->gp2), le32toh(event->frame_time),
-                    rate, event->status == 1, event->flags, ndp);
+                    rate, event->status == 1, event->flags, ndp,
+                    mode == IWX_RATE_MCS_VHT_MSK ? le32toh(event->sigs[1]) : 0);
                 break;
             }
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_NO_DATA_NOTIF): {

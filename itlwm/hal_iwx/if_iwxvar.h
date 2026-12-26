@@ -899,12 +899,15 @@ struct iwx_air_monitor {
     uint16_t width_mhz, center_mhz;
     uint32_t last_gp2;
     uint64_t ndp, missing_mpdu;
+    uint64_t width_us[5]; // RATE_MCS widths 20, 40, 80, 160, 320 MHz
+    uint64_t vht_mu, vht_member;
+    uint8_t membership[8], user_position[16];
     uint64_t ppdus, medium_us, he, eht, mu, trigger, unmatched, ru_valid, tb_valid, with_data;
     bool awaiting_data;
     uint32_t last_rate;
 
     void record(uint32_t gp2, uint32_t duration, uint32_t rate, bool other, uint8_t flags,
-                bool nullData)
+                bool nullData, uint32_t vhtSig = 0)
     {
         if (!duration || (ppdus && gp2 == last_gp2))
             return;
@@ -912,6 +915,9 @@ struct iwx_air_monitor {
         last_rate = rate;
         ++ppdus;
         medium_us += duration;
+        const unsigned width = (rate & IWX_RATE_MCS_CHAN_WIDTH_MSK) >> IWX_RATE_MCS_CHAN_WIDTH_POS;
+        if (width < nitems(width_us))
+            width_us[width] += duration;
         unmatched += other;
         missing_mpdu += awaiting_data;
         ndp += nullData;
@@ -919,7 +925,16 @@ struct iwx_air_monitor {
         ru_valid += (flags & 2) != 0;
         tb_valid += (flags & 1) != 0;
         const auto mode = rate & IWX_RATE_MCS_MOD_TYPE_MSK;
-        if (mode == IWX_RATE_MCS_HE_MSK || mode == IWX_RATE_MCS_EHT_MSK) {
+        if (mode == IWX_RATE_MCS_VHT_MSK) {
+            const unsigned group = (vhtSig >> 4) & 0x3f;
+            if (group && group != 63) {
+                ++vht_mu;
+                const unsigned position = (user_position[group / 4] >> (2 * (group % 4))) & 3;
+                if ((membership[group / 8] & (1U << (group % 8))) &&
+                    position == ((vhtSig >> 24) & 3))
+                    ++vht_member;
+            }
+        } else if (mode == IWX_RATE_MCS_HE_MSK || mode == IWX_RATE_MCS_EHT_MSK) {
             he += mode == IWX_RATE_MCS_HE_MSK;
             eht += mode == IWX_RATE_MCS_EHT_MSK;
             mu += (rate & IWX_RATE_MCS_HE_TYPE_MSK) == IWX_RATE_MCS_HE_TYPE_MU;

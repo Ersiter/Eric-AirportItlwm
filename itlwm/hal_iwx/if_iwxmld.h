@@ -108,6 +108,7 @@ struct iwx_datapath_monitor_notif {
 #define IWX_BEACON_FILTER_IN_NOTIF 0xf8
 #define IWX_HE_AIR_SNIFFER_CONFIG_CMD 0x13
 #define IWX_PHY_AIR_SNIFFER_NOTIF 0xf9
+#define IWX_MU_GROUP_MGMT_NOTIF 0xfe
 struct iwx_he_monitor_cmd {
     uint8_t bssid[6];
     uint16_t reserved;
