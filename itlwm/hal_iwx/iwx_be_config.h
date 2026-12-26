@@ -123,6 +123,14 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
 inline unsigned apiAt(const Selection &selection, unsigned index)
 {
     unsigned limit = selection.max_api;
+    if (selection.family == GL) {
+        const unsigned gl[] = {107, 92, 86};
+        for (unsigned api : gl) {
+            if ((!limit || api <= limit) && index-- == 0)
+                return api;
+        }
+        return 0;
+    }
     if (strcmp(selection.prefix, "iwlwifi-bz-b0-hr-b0") == 0) {
         const unsigned hr[] = {100, 93};
         for (unsigned api : hr) {
@@ -163,18 +171,13 @@ inline unsigned apiAt(const Selection &selection, unsigned index)
         /* 92 stays the unconditional fallback for every gated core build. */
         return index == 0 ? 92 : 0;
     }
-    const unsigned adapted[] = {92, 86};
-    for (unsigned api : adapted) {
-        if (api > limit || (api == 86 && selection.family != GL))
-            continue;
-        if (index-- == 0)
-            return api;
-    }
-    return 0;
+    return !index && limit >= 92 ? 92 : 0;
 }
 
 inline unsigned fallbackApi(const Selection &selection)
 {
+    if (selection.family == GL && selection.selected_api == 107)
+        return 92;
     if (selection.family != BZ)
         return 0;
     if (selection.selected_api == 100)
@@ -195,7 +198,8 @@ inline bool candidate(Selection &selection, unsigned index)
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
     else
         snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", prefix, api);
-    if (selection.family == SC || api == 100 || strcmp(prefix, "iwlwifi-bz-b0-wh-b0") == 0) {
+    if (selection.family == SC || (selection.family == GL && api == 107) ||
+        api == 100 || strcmp(prefix, "iwlwifi-bz-b0-wh-b0") == 0) {
         // These images carry PNVM in TLV 74. No independent file is published.
         selection.pnvm[0] = '\0';
         return true;
@@ -225,6 +229,10 @@ inline bool compatible(unsigned api, bool mld, Lookup version, Family family = N
     const unsigned baid = version(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD);
     const unsigned rlc = version(IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD);
     const unsigned scd = version(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD);
+    if (family == GL && api == 107)
+        return phy == 6 && mac == 4 && link == 8 && sta == 3 && rlc == 3 &&
+            sec == 1 && scd == 3 && baid == 2 &&
+            version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 18;
     if (api == 100)
         return (family == BZ || family == SC) && phy == 4 && mac == 3 &&
             link == 7 && sta == 2 && rlc == 3 && sec == 1 && scd == 3 && baid == 2 &&

@@ -696,6 +696,7 @@ iwx_read_firmware(struct iwx_softc *sc)
         if (err == ENOMEM || err == EBUSY)
             return err;
         if (!err && (sc->sc_fw_api != sc->sc_be.selected_api ||
+            (sc->sc_be.family == IwxBE::GL && sc->sc_fw_api == 107 && !sc->sc_noise_capable) ||
             !IwxBE::compatible(sc->sc_fw_api,
                 iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT),
                 [this, sc](unsigned group, unsigned cmd) { return iwx_lookup_cmd_ver(sc, group, cmd); },

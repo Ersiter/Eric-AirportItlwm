@@ -12,7 +12,7 @@ The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. 
 
 | Family | PCI IDs | Bundled candidates |
 |---|---|---|
-| GL · BE200 / BE202 | `272B` | GL FM 92, 86 |
+| GL · BE200 / BE202 | `272B` | GL FM c107, 92, 86 |
 | BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107, c106, 92. BZ GF 92. BZ HR 100 or 93. BZ WH c107 |
 | SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c107. SC GF 100 |
 
@@ -128,6 +128,8 @@ Check [Golden Gate dependencies](../AirportItlwm/WCL/GoldenGate.md) for 27. Sono
 ## Build and references
 
 Run `scripts/build.sh` for the current Tahoe Debug target. The wrapper embeds the UTC commit date and source revision. The [build workflow](../.github/workflows/main.yml) lists the ABI flags for older point releases.
+
+GL c107 uses [Intel’s firmware image](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/refs/heads/main/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode) with embedded PNVM. It adds channel survey notifications for passive noise measurements. The driver keeps GL 92 and 86 with their respective calibration files. The existing `itlwm_gl_api=92` or `itlwm_gl_api=86` limit excludes c107.
 
 GL API 86 resources came from [zxystd’s Ventura test package](https://github.com/OpenIntelWireless/itlwm/files/15457871/Ventura.zip). The original BZ API 92 resources came from linux-firmware at `a21b7f3e500b`. The [Intel firmware license](../iwlwifi-firmware-license) applies to the bundled images.
 

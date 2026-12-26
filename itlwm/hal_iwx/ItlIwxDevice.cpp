@@ -1301,13 +1301,15 @@ iwx_preinit(struct iwx_softc *sc)
             if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
                 const unsigned fallback = IwxBE::fallbackApi(sc->sc_be);
                 if (attempt == kPreinitMaxAttempts - 1 && fallback && !sc->sc_be.pinned) {
-                    XYLogE("%s: BZ API %u failed after FLR (err=%d); falling back to API %u\n",
+                    XYLogE("%s: BE API %u failed after FLR (err=%d); falling back to API %u\n",
                            DEVNAME(sc), sc->sc_fw_api, err, fallback);
                     sc->sc_be.max_api = fallback;
                     sc->sc_iml_len = 0;
                     iwx_fw_info_free(&sc->sc_fw);
-                    sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)fallback, 32);
-                    sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", fallback == 93 ? "fallback-93" : "fallback-92");
+                    if (sc->sc_be.family == IwxBE::BZ) {
+                        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)fallback, 32);
+                        sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", fallback == 93 ? "fallback-93" : "fallback-92");
+                    }
                 } else {
                     XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
                            DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
@@ -1630,10 +1632,11 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         int gl_api = 0;
         PE_parse_boot_argn("itlwm_gl_api", &gl_api, sizeof(gl_api));
         if (gl_api != 0 && gl_api != 86 && gl_api != 92) {
-            XYLogE("Invalid itlwm_gl_api=%d; adapted BE APIs: 86, 92\n", gl_api);
+            XYLogE("Invalid itlwm_gl_api=%d; use 0 (auto), 86 or 92\n", gl_api);
             return false;
         }
-        sc->sc_be.max_api = gl_api;
+        sc->sc_be.max_api = gl_api ? gl_api : 107;
+        sc->sc_be.pinned = gl_api != 0;
     } else if (sc->sc_be.family == IwxBE::BZ) {
         int bz_core = 0;
         const bool forced = PE_parse_boot_argn("itlbzcore", &bz_core, sizeof(bz_core)) != 0;
