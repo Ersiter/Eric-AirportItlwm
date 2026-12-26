@@ -11,6 +11,7 @@
 #endif
 #include <HAL/ItlAWDLBootArg.hpp>
 #include "AirportItlwmSkywalkInterface.hpp"
+#include "AirportMonitor.hpp"
 #include "WCL/WCL.hpp"
 #include <sys/CTimeout.hpp>
 #include <libkern/c++/OSMetaClass.h>
@@ -582,9 +583,18 @@ getCHANNEL(struct apple80211_channel_data *cd)
         cd->channel.version = APPLE80211_VERSION;
         cd->channel.channel = ieee80211_chan2number(ic, chan);
         cd->channel.flags = ieeeChanFlag2apple(chan->ic_flags, ni->ni_chw);
+        if (ic->ic_opmode == IEEE80211_M_MONITOR && ni->ni_chw == IEEE80211_CHAN_WIDTH_40 &&
+            (ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK) == IEEE80211_HTOP0_SCO_SCB)
+            cd->channel.flags &= ~APPLE80211_C_FLAG_EXT_ABV;
         return kIOReturnSuccess;
     }
     return 6;
+}
+
+IOReturn AirportItlwmSkywalkInterface::
+setCHANNEL(struct apple80211_channel_data *data)
+{
+    return airportTuneMonitor(fHalService, data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::

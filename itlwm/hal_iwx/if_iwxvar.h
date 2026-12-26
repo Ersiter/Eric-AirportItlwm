@@ -896,12 +896,15 @@ struct iwx_awdl_ba_sample {
 struct iwx_air_monitor {
     bool active;
     uint8_t channel, band;
+    uint16_t width_mhz, center_mhz;
     uint32_t last_gp2;
+    uint64_t ndp, missing_mpdu;
     uint64_t ppdus, medium_us, he, eht, mu, trigger, unmatched, ru_valid, tb_valid, with_data;
     bool awaiting_data;
     uint32_t last_rate;
 
-    void record(uint32_t gp2, uint32_t duration, uint32_t rate, bool other, uint8_t flags)
+    void record(uint32_t gp2, uint32_t duration, uint32_t rate, bool other, uint8_t flags,
+                bool nullData)
     {
         if (!duration || (ppdus && gp2 == last_gp2))
             return;
@@ -910,7 +913,9 @@ struct iwx_air_monitor {
         ++ppdus;
         medium_us += duration;
         unmatched += other;
-        awaiting_data = !other;
+        missing_mpdu += awaiting_data;
+        ndp += nullData;
+        awaiting_data = !other && !nullData;
         ru_valid += (flags & 2) != 0;
         tb_valid += (flags & 1) != 0;
         const auto mode = rate & IWX_RATE_MCS_MOD_TYPE_MSK;

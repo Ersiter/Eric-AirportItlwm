@@ -43,7 +43,6 @@ void iwx_record_diagnostic(struct iwx_softc *sc, const char *event,
     int old_state = -1, int next_state = -1,
     const struct iwx_rx_packet *response = nullptr, uint32_t raw_status = 0);
 #endif
-void iwx_schedule_recovery(struct iwx_softc *, const char *, int);
 bool iwx_tx_status_is_acked(uint16_t);
 bool iwx_legacy_any(const struct iwx_softc *, bool queue = false);
 iwx_legacy_peer *iwx_legacy_peer_find(struct iwx_softc *, const uint8_t *address = nullptr,

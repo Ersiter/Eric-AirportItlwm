@@ -7,6 +7,7 @@
 //
 
 #include "AirportItlwm.hpp"
+#include "AirportMonitor.hpp"
 #include "WCL/WCL.hpp"
 #include <sys/_netstat.h>
 
@@ -443,8 +444,11 @@ getCHANNEL(OSObject *object,
         memset(cd, 0, sizeof(apple80211_channel_data));
         cd->version = APPLE80211_VERSION;
         cd->channel.version = APPLE80211_VERSION;
-        cd->channel.channel = ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan);
+        cd->channel.channel = ieee80211_chan2number(ic, ic->ic_bss->ni_chan);
         cd->channel.flags = ieeeChanFlag2apple(ic->ic_bss->ni_chan->ic_flags, ic->ic_bss->ni_chw);
+        if (ic->ic_opmode == IEEE80211_M_MONITOR && ic->ic_bss->ni_chw == IEEE80211_CHAN_WIDTH_40 &&
+            (ic->ic_bss->ni_htop0 & IEEE80211_HTOP0_SCO_MASK) == IEEE80211_HTOP0_SCO_SCB)
+            cd->channel.flags &= ~APPLE80211_C_FLAG_EXT_ABV;
         return kIOReturnSuccess;
     }
     return 6;
@@ -453,8 +457,7 @@ getCHANNEL(OSObject *object,
 IOReturn AirportItlwm::
 setCHANNEL(OSObject *object, struct apple80211_channel_data *data)
 {
-    XYLog("%s channel=%d\n", __FUNCTION__, data->channel.channel);
-    return kIOReturnError;
+    return airportTuneMonitor(fHalService, data);
 }
 
 IOReturn AirportItlwm::

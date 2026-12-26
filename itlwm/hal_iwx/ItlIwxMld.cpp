@@ -2740,6 +2740,187 @@ iwx_mld_log_links(struct iwx_softc *sc)
 
 // mac80211 sets up a separate listener MAC before configuring the HE filter.
 // A GO, an IBSS and an associated station are not monitor contexts.
+// An idle monitor is not an associated BSS. Validate its complete receive
+// channel independently, without changing the STA or AWDL channel maps.
+static bool
+iwx_monitor_channel(ieee80211com &ic, unsigned number, uint32_t band,
+    unsigned mhz, bool above, iwx_phy_ctxt &phy)
+{
+    const unsigned index = ieee80211_ieee2chanidx(&ic, number, band);
+    if (!index || !isset(ic.ic_chan_active, index))
+        return false;
+    auto *primary = &ic.ic_channels[index];
+    if (IEEE80211_IS_CHAN_6GHZ(primary) &&
+        (ic.ic_he_boot == 2 || (primary->ic_reg_flags & IEEE80211_CHAN_NO_HE)))
+        return false;
+    unsigned width, prohibited = 0;
+    switch (mhz) {
+    case 20:
+        width = IEEE80211_CHAN_WIDTH_20;
+        break;
+    case 40:
+        width = IEEE80211_CHAN_WIDTH_40;
+        prohibited = IEEE80211_CHAN_NO_40MHZ;
+        if (!(primary->ic_flags & (above ? IEEE80211_CHAN_HT40U : IEEE80211_CHAN_HT40D)))
+            return false;
+        break;
+    case 80:
+        width = IEEE80211_CHAN_WIDTH_80;
+        prohibited = IEEE80211_CHAN_NO_80MHZ;
+        break;
+    case 160:
+        width = IEEE80211_CHAN_WIDTH_160;
+        prohibited = IEEE80211_CHAN_NO_160MHZ;
+        break;
+    case 320:
+        if (!IEEE80211_IS_CHAN_6GHZ(primary) || !ic.ic_eht_cap_valid ||
+            !(ic.ic_eht_cap_elem.phy_cap_info[0] & IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ))
+            return false;
+        width = IEEE80211_CHAN_WIDTH_320;
+        prohibited = IEEE80211_CHAN_NO_320MHZ | IEEE80211_CHAN_NO_EHT;
+        break;
+    default:
+        return false;
+    }
+    if (IEEE80211_IS_CHAN_2GHZ(primary) && (mhz > 40 || (mhz == 40 &&
+        ieee80211_2ghz_ht20_only(&ic, primary))))
+        return false;
+
+    const unsigned count = mhz / 20;
+    const auto validBlock = [&](int first) {
+        if (first < 1 || (int)number < first || (int)number >= first + int(4 * count))
+            return false;
+        for (unsigned i = 0; i < count; i++) {
+            const unsigned n = first + i * 4;
+            const unsigned idx = ieee80211_ieee2chanidx(&ic, n, band);
+            if (!idx || !isset(ic.ic_chan_active, idx))
+                return false;
+            const auto &ch = ic.ic_channels[idx];
+            if ((ch.ic_reg_flags & prohibited) ||
+                ch.ic_freq != primary->ic_freq + (int(n) - int(number)) * 5)
+                return false;
+            if (IEEE80211_IS_CHAN_5GHZ(&ch) &&
+                ((mhz == 80 && !(ch.ic_flags & IEEE80211_CHAN_VHT80)) ||
+                 (mhz == 160 && !(ch.ic_flags & IEEE80211_CHAN_VHT160))))
+                return false;
+        }
+        return true;
+    };
+    int first = number;
+    if (mhz > 20 && IEEE80211_IS_CHAN_2GHZ(primary)) {
+        if (!above)
+            first -= 4;
+    } else if (mhz > 20) {
+        const unsigned base = IEEE80211_IS_CHAN_6GHZ(primary) ? 1 :
+            number >= 149 ? 149 : number >= 100 ? 100 : 36;
+        if (number < base || (number - base) % 4)
+            return false;
+        first = number - (number - base) % (4 * count);
+        if (mhz == 40 && above != (first == int(number)))
+            return false;
+        // The two 6 GHz 320 MHz grids overlap by 160 MHz.
+        if (mhz == 320 && !validBlock(first))
+            first = 33 + ((int(number) - 33) / 64) * 64;
+    }
+    if (!validBlock(first))
+        return false;
+    phy.channel = primary;
+    phy.mld_config_valid = 1;
+    phy.mld_width = width;
+    phy.mld_center_freq = primary->ic_freq + (first - int(number)) * 5 + (count - 1) * 10;
+    return true;
+}
+
+IOReturn ItlIwx::
+tuneRadioMonitor(unsigned number, uint32_t band, unsigned mhz, bool above)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        struct Request { unsigned number; uint32_t band; unsigned width; bool above; };
+        Request req = {number, band, mhz, above};
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *input, void *, void *) -> IOReturn {
+                const auto &r = *static_cast<Request *>(input);
+                return static_cast<ItlIwx *>(arg)->tuneRadioMonitor(r.number, r.band, r.width, r.above);
+            }, this, &req);
+    }
+    auto *sc = &com;
+    auto &ic = sc->sc_ic;
+    if (sc->sc_monitor_switching)
+        return kIOReturnBusy;
+    if (!sc->sc_monitor.active || ic.ic_opmode != IEEE80211_M_MONITOR ||
+        !(ic.ic_if.if_flags & IFF_RUNNING) ||
+        (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)))
+        return kIOReturnNotReady;
+    auto &phy = sc->sc_phyctxt[0];
+    const auto previous = phy;
+    auto next = phy;
+    if (!mhz && band == IEEE80211_CHAN_5GHZ && (number == 44 || number == 149) &&
+        iwx_monitor_channel(ic, number, band, 80, false, next)) {
+        mhz = 80;
+    } else {
+        if (!mhz)
+            mhz = 20;
+        if (!iwx_monitor_channel(ic, number, band, mhz, above, next))
+            return kIOReturnBadArgument;
+    }
+    if (next.channel == phy.channel && next.mld_width == phy.mld_width &&
+        next.mld_center_freq == phy.mld_center_freq)
+        return kIOReturnSuccess;
+
+    const int generation = sc->sc_generation;
+    const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
+    const auto bind = [&](bool active) {
+        iwx_mld_link_config_cmd link = {};
+        link.action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
+        link.phy_id = htole32(phy.id);
+        link.active = htole32(active);
+        link.modify_mask = htole32(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE |
+            (active ? IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO : 0));
+        link.cck_rates = htole32(IEEE80211_IS_CHAN_2GHZ(phy.channel) ? 0xf : 0);
+        link.ofdm_rates = htole32(0x15);
+        IEEE80211_ADDR_COPY(link.local_link_addr, ic.ic_myaddr);
+        return iwx_mld_send_link_cfg(sc, &link);
+    };
+    sc->sc_monitor_switching = true;
+    int error = bind(false);
+    if (!error && sc->sc_generation == generation) {
+        error = iwx_phy_ctxt_apply(sc, &phy, next, chains, chains, 0);
+        if (sc->sc_generation == generation) {
+            if (!error)
+                error = bind(true);
+            if (error && sc->sc_generation == generation) {
+                int restore = 0;
+                if (phy.channel != previous.channel || phy.mld_width != previous.mld_width ||
+                    phy.mld_center_freq != previous.mld_center_freq)
+                    restore = iwx_phy_ctxt_apply(sc, &phy, previous, chains, chains, 0);
+                if (!restore && sc->sc_generation == generation)
+                    restore = bind(true);
+                if (restore && sc->sc_generation == generation)
+                    iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            }
+        }
+    }
+    sc->sc_monitor_switching = false;
+    if (generation != sc->sc_generation)
+        return kIOReturnNotReady;
+    if (error)
+        return kIOReturnError;
+
+    ic.ic_bss->ni_chan = phy.channel;
+    ic.ic_bss->ni_chw = phy.mld_width;
+    ic.ic_bss->ni_htop0 = mhz == 40 ?
+        (above ? IEEE80211_HTOP0_SCO_SCA : IEEE80211_HTOP0_SCO_SCB) : 0;
+    sc->sc_monitor = {};
+    sc->sc_monitor.active = true;
+    sc->sc_monitor.channel = number;
+    sc->sc_monitor.band = IEEE80211_IS_CHAN_6GHZ(phy.channel) ? IWX_PHY_BAND_6 :
+        IEEE80211_IS_CHAN_2GHZ(phy.channel) ? IWX_PHY_BAND_24 : IWX_PHY_BAND_5;
+    sc->sc_monitor.width_mhz = mhz;
+    sc->sc_monitor.center_mhz = phy.mld_center_freq;
+    ic.ic_if.if_timer = 1;
+    return kIOReturnSuccess;
+}
+
 IOReturn ItlIwx::
 setRadioMonitor(bool enable)
 {
@@ -2809,6 +2990,9 @@ iwx_mld_start_monitor(iwx_softc *sc)
     phy.mld_width = IEEE80211_CHAN_WIDTH_20;
     phy.mld_center_freq = channel->ic_freq;
     phy.mld_config_valid = 1;
+    const unsigned number = ieee80211_chan2number(&ic, channel);
+    if ((number == 44 || number == 149) && IEEE80211_IS_CHAN_5GHZ(channel))
+        iwx_monitor_channel(ic, number, IEEE80211_CHAN_5GHZ, 80, false, phy);
     const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
     int err = iwx_phy_ctxt_cmd(sc, &phy, chains, chains, IWX_FW_CTXT_ACTION_ADD, 0);
     if (err || generation != sc->sc_generation)
@@ -2859,7 +3043,7 @@ iwx_mld_start_monitor(iwx_softc *sc)
         return queue < 0 ? -queue : ENXIO;
 
     sc->sc_monitor = {};
-    sc->sc_monitor.channel = ieee80211_chan2number(&ic, channel);
+    sc->sc_monitor.channel = number;
     sc->sc_monitor.band = IEEE80211_IS_CHAN_6GHZ(channel) ? IWX_PHY_BAND_6 :
         IEEE80211_IS_CHAN_2GHZ(channel) ? IWX_PHY_BAND_24 : IWX_PHY_BAND_5;
     if (mac.he_support && iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_HE_AIR_SNIFFER_CONFIG_CMD) == 1 &&
@@ -2876,6 +3060,10 @@ iwx_mld_start_monitor(iwx_softc *sc)
             return err ? err : ENXIO;
     }
     sc->sc_monitor.active = true;
+    sc->sc_monitor.width_mhz = phy.mld_width == IEEE80211_CHAN_WIDTH_80 ? 80 : 20;
+    sc->sc_monitor.center_mhz = phy.mld_center_freq;
+    ic.ic_bss->ni_chw = phy.mld_width;
+    ic.ic_if.if_timer = 1;
     return 0;
 }
 

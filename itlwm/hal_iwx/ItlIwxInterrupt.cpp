@@ -1269,9 +1269,24 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 if (!mon.active || !IWX_NOTIF_FITS(pkt, struct iwx_phy_air_sniffer_notif))
                     break;
                 const auto *event = reinterpret_cast<const iwx_phy_air_sniffer_notif *>(pkt->data);
-                if (event->status <= 1 && event->channel == mon.channel && event->band == mon.band)
-                    mon.record(le32toh(event->gp2), le32toh(event->frame_time),
-                        le32toh(event->rate), event->status == 1, event->flags);
+                if (event->status > 1 || event->channel != mon.channel || event->band != mon.band)
+                    break;
+                // Intel fw/api/rx.h. Trigger-based HE/EHT frames carry different SIG fields.
+                const uint32_t rate = le32toh(event->rate);
+                const auto mode = rate & IWX_RATE_MCS_MOD_TYPE_MSK;
+                const bool trigger = (rate & IWX_RATE_MCS_HE_TYPE_MSK) == IWX_RATE_MCS_HE_TYPE_TRIG;
+                bool ndp = false;
+                if (mode == IWX_RATE_MCS_HT_MSK) {
+                    ndp = !(le32toh(event->sigs[0]) & 0x03ffff00);
+                } else if (mode == IWX_RATE_MCS_VHT_MSK || (!trigger &&
+                    (mode == IWX_RATE_MCS_HE_MSK || mode == IWX_RATE_MCS_EHT_MSK))) {
+                    const unsigned index = mode == IWX_RATE_MCS_VHT_MSK ? 0 :
+                        mode == IWX_RATE_MCS_HE_MSK ? 2 : 4;
+                    const uint32_t sig = le32toh(event->sigs[index]);
+                    ndp = (sig & (1U << 31)) && !(sig & 0x7ff);
+                }
+                mon.record(le32toh(event->gp2), le32toh(event->frame_time),
+                    rate, event->status == 1, event->flags, ndp);
                 break;
             }
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_NO_DATA_NOTIF): {
@@ -1286,7 +1301,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     mon.record(le32toh(event->on_air_rise_time),
                         le32toh(event->fr_time) & IWX_RX_NO_DATA_FRAME_TIME_MSK,
                         le32toh(event->rate), type == IWX_RX_NO_DATA_INFO_TYPE_MU_UNMATCHED ||
-                        type == IWX_RX_NO_DATA_INFO_TYPE_HE_TB_UNMATCHED, 0);
+                        type == IWX_RX_NO_DATA_INFO_TYPE_HE_TB_UNMATCHED, 0,
+                        type == IWX_RX_NO_DATA_INFO_TYPE_NDP);
                     mon.awaiting_data = false;
                 }
                 break;

@@ -305,7 +305,7 @@ public:
     virtual IOReturn setSSID(apple80211_ssid_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setAUTH_TYPE(apple80211_authtype_data *) AIRPORT_SKYWALK_OVERRIDE;
     virtual IOReturn setCIPHER_KEY(apple80211_key *) override;
-    virtual IOReturn setCHANNEL(apple80211_channel_data *) override { return kIOReturnUnsupported; }
+    virtual IOReturn setCHANNEL(apple80211_channel_data *) override;
 #ifdef ITL_MACOS27
     IOReturn setPOWERSAVE(apple80211_powersave_data *) override;
 #else

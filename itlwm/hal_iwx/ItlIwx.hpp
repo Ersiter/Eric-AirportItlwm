@@ -142,6 +142,7 @@
 #include <HAL/ItlDriverInfo.hpp>
 #include <HAL/ItlDriverController.hpp>
 
+void iwx_schedule_recovery(struct iwx_softc *, const char *, int);
 namespace ItlLari { struct Tables; }
 
 class ItlIwx : public ItlHalService, ItlDriverInfo, ItlDriverController {
@@ -196,6 +197,7 @@ public:
     static void iwx_start_deferred(void *arg);
     static void iwx_drop_pending_tx(struct iwx_softc *);
     
+    IOReturn tuneRadioMonitor(unsigned, uint32_t, unsigned, bool) override;
     IOReturn setRadioMonitor(bool enable) override;
     int iwx_mld_start_monitor(iwx_softc *sc);
     virtual ItlDriverInfo *getDriverInfo() override;
