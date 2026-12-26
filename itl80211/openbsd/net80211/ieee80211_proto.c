@@ -555,6 +555,15 @@ ieee80211_sa_query_request(struct ieee80211com *ic, struct ieee80211_node *ni)
 }
 #endif	/* IEEE80211_STA_ONLY */
 
+int
+ieee80211_2ghz_ht20_only(const struct ieee80211com *ic, const struct ieee80211_channel *chan)
+{
+    return IEEE80211_IS_CHAN_2GHZ(chan) &&
+        ((chan->ic_reg_flags & IEEE80211_CHAN_NO_40MHZ) ||
+         (ic->ic_userflags & IEEE80211_F_NOHT40) ||
+         (ic->ic_xflags & IEEE80211_F_EXT_CCA20));
+}
+
 void
 ieee80211_ht_negotiate_chw(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
@@ -566,8 +575,9 @@ ieee80211_ht_negotiate_chw(struct ieee80211com *ic, struct ieee80211_node *ni)
     ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
     ni->ni_chan->ic_center_freq1 = ni->ni_chan->ic_freq;
 
-    if (((ic->ic_htcaps & IEEE80211_HTCAP_40INTOLERANT) || (ni->ni_htcaps & IEEE80211_HTCAP_40INTOLERANT) || (ic->ic_userflags & IEEE80211_F_NOHT40))
-        && IEEE80211_IS_CHAN_2GHZ(ni->ni_chan)) {
+    if (ieee80211_2ghz_ht20_only(ic, ni->ni_chan) ||
+        (IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) &&
+         ((ic->ic_htcaps | ni->ni_htcaps) & IEEE80211_HTCAP_40INTOLERANT))) {
         ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
     } else if ((ni->ni_htcaps & IEEE80211_HTCAP_CBW20_40) && IEEE80211_IS_CHAN_HT40(ni->ni_chan) && (ic->ic_htcaps & IEEE80211_HTCAP_CBW20_40)) {
         ht_param = ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK;
@@ -1022,7 +1032,8 @@ ieee80211_he_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
     while (width) {
         bool allowed = false;
         if (width == 1)
-            allowed = !(restrictions & IEEE80211_CHAN_NO_40MHZ) &&
+            allowed = !ieee80211_2ghz_ht20_only(ic, ni->ni_chan) &&
+                !(restrictions & IEEE80211_CHAN_NO_40MHZ) &&
                 (local_widths & (IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) ?
                  IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G :
                  IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G));
@@ -1161,7 +1172,8 @@ ieee80211_eht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
     while (width) {
         bool allowed = false;
         if (width == 1)
-            allowed = !(restrictions & IEEE80211_CHAN_NO_40MHZ) &&
+            allowed = !ieee80211_2ghz_ht20_only(ic, ni->ni_chan) &&
+                !(restrictions & IEEE80211_CHAN_NO_40MHZ) &&
                 (local_widths & (IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) ?
                  IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G :
                  IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G));

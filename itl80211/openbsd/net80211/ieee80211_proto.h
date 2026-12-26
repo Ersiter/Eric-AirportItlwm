@@ -207,6 +207,8 @@ extern int ieee80211_akm_allows_eht(uint32_t);
 extern	void ieee80211_sa_query_timeout(void *);
 extern	void ieee80211_sa_query_request(struct ieee80211com *,
 	    struct ieee80211_node *);
+extern int ieee80211_2ghz_ht20_only(const struct ieee80211com *,
+    const struct ieee80211_channel *);
 extern  void ieee80211_ht_negotiate_chw(struct ieee80211com *,
     struct ieee80211_node *);
 extern	void ieee80211_ht_negotiate(struct ieee80211com *,

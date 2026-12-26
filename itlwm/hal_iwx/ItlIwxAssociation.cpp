@@ -1252,8 +1252,24 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
         nstate != IEEE80211_S_AUTH)
         return 0;
 
-    if (nstate != IEEE80211_S_RUN)
+    if (nstate != IEEE80211_S_RUN) {
+        sc->sc_ext_cca_request = 0;
         ieee80211_beacon_miss_reset(ic);
+    }
+    if (nstate == IEEE80211_S_AUTH && ni) {
+        static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
+        if (!IEEE80211_ADDR_EQ(sc->sc_ext_cca_peer, zero) &&
+            IEEE80211_ADDR_EQ(ni->ni_bssid, sc->sc_ext_cca_peer))
+            ic->ic_xflags |= IEEE80211_F_EXT_CCA20;
+        else {
+            memset(sc->sc_ext_cca_peer, 0, sizeof(sc->sc_ext_cca_peer));
+            ic->ic_xflags &= ~IEEE80211_F_EXT_CCA20;
+        }
+    } else if (nstate == IEEE80211_S_INIT || (ic->ic_state == IEEE80211_S_RUN &&
+        nstate != IEEE80211_S_RUN && (ic->ic_xflags & IEEE80211_F_EXT_CCA20))) {
+        memset(sc->sc_ext_cca_peer, 0, sizeof(sc->sc_ext_cca_peer));
+        ic->ic_xflags &= ~IEEE80211_F_EXT_CCA20;
+    }
 
     if (ic->ic_state == IEEE80211_S_RUN) {
         if (nstate == IEEE80211_S_SCAN) {

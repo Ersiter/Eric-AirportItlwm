@@ -1299,12 +1299,15 @@ ieee80211_add_ht_ie(uint8_t *frm, struct ieee80211com *ic, struct ieee80211_node
 /*
  * Add an HT Capabilities element to a frame (see 7.3.2.57).
  */
-uint8_t *
-ieee80211_add_htcaps(uint8_t *frm, struct ieee80211com *ic)
+static uint8_t *
+ieee80211_put_htcaps(uint8_t *frm, struct ieee80211com *ic, const struct ieee80211_channel *chan)
 {
+    uint16_t caps = ic->ic_htcaps;
+    if (chan && ieee80211_2ghz_ht20_only(ic, chan))
+        caps &= ~(IEEE80211_HTCAP_CBW20_40 | IEEE80211_HTCAP_SGI40);
 	*frm++ = IEEE80211_ELEMID_HTCAPS;
     *frm++ = sizeof(struct ieee80211_ie_htcap) - 2;
-    LE_WRITE_2(frm, ic->ic_htcaps); frm += 2;
+    LE_WRITE_2(frm, caps); frm += 2;
     *frm++ = ic->ic_ampdu_params;
     memcpy(frm, ic->ic_sup_mcs, 10); frm += 10;
     LE_WRITE_2(frm, (ic->ic_max_rxrate & IEEE80211_MCS_RX_RATE_HIGH));
@@ -1317,6 +1320,12 @@ ieee80211_add_htcaps(uint8_t *frm, struct ieee80211com *ic)
     LE_WRITE_4(frm, ic->ic_txbfcaps); frm += 4;
     *frm++ = ic->ic_aselcaps;
     return frm;
+}
+
+uint8_t *
+ieee80211_add_htcaps(uint8_t *frm, struct ieee80211com *ic)
+{
+    return ieee80211_put_htcaps(frm, ic, NULL);
 }
 
 uint8_t *
@@ -1345,7 +1354,7 @@ ieee80211_add_hecaps(uint8_t *frm, struct ieee80211com *ic,
             ~(IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G |
               IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G |
               IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G);
-    else
+    if (!IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) || ieee80211_2ghz_ht20_only(ic, ni->ni_chan))
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
     if (ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_160MHZ)
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
@@ -1409,7 +1418,7 @@ ieee80211_add_ehtcaps(uint8_t *frm, struct ieee80211com *ic,
             ~(IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G |
               IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G |
               IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_80PLUS80_MHZ_IN_5G);
-    else
+    if (!IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) || ieee80211_2ghz_ht20_only(ic, ni->ni_chan))
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
     if (ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_160MHZ)
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
@@ -1701,7 +1710,7 @@ ieee80211_add_mld_assoc_req(uint8_t *frm, struct ieee80211com *ic,
         }
         if ((ic->ic_flags & IEEE80211_F_HTON) &&
             !IEEE80211_IS_CHAN_6GHZ(ni->ni_chan)) {
-            frm = ieee80211_add_htcaps(frm, ic);
+            frm = ieee80211_put_htcaps(frm, ic, ni->ni_chan);
             ieee80211_assoc_present_add(inner, &inner_count, IEEE80211_ELEMID_HTCAPS);
         }
         if ((ni->ni_flags & IEEE80211_NODE_QOS) &&
@@ -2212,7 +2221,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 		frm = ieee80211_add_wpa(frm, ic, ni);
 	}
 	if (addht)
-		frm = ieee80211_add_htcaps(frm, ic);
+		frm = ieee80211_put_htcaps(frm, ic, ni->ni_chan);
 	if (addwme)
 		frm = ieee80211_add_wme_info(frm, ic);
     

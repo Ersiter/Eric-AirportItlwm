@@ -100,6 +100,11 @@
 #define IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT 110
 #define IWX_EMLSR_MODE_NOTIF 0xf3
 #define IWX_EMLSR_TRANS_FAIL_NOTIF 0xf7
+#define IWX_MONITOR_NOTIF 0xf4
+struct iwx_datapath_monitor_notif {
+    uint32_t type;
+    uint8_t link_id, reserved[3];
+} __packed;
 #define IWX_BEACON_FILTER_IN_NOTIF 0xf8
 #define IWX_HE_AIR_SNIFFER_CONFIG_CMD 0x13
 #define IWX_PHY_AIR_SNIFFER_NOTIF 0xf9

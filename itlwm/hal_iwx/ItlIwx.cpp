@@ -3812,6 +3812,9 @@ iwx_stop(struct _ifnet *ifp)
     wowInD3 = false;
     sc->sc_sx_target = 0;
     sc->sc_wow_resume = nullptr;
+    sc->sc_ext_cca_request = 0;
+    memset(sc->sc_ext_cca_peer, 0, sizeof(sc->sc_ext_cca_peer));
+    ic->ic_xflags &= ~IEEE80211_F_EXT_CCA20;
     getMainCommandGate()->commandWakeup(&sc->sc_wow_events);
     if (sc->sc_monitor.active)
         sc->sc_pcitag->removeProperty("AirportItlwm-AirMonitor");

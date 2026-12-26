@@ -1140,6 +1140,7 @@ struct ieee80211_ess {
 #define IEEE80211_F_HEON    0x80000000  /* CONF: HE enabled */
 
 /* ic_xflags */
+#define IEEE80211_F_EXT_CCA20    0x00000004  /* current STA rejoined on 20 MHz */
 #define	IEEE80211_F_TX_MGMT_ONLY 0x00000001	/* leave data frames on ifq */
 #define	IEEE80211_F_SAE_PWE	 0x00000002	/* STATUS: SAE PWE set */
 

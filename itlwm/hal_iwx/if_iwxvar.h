@@ -1422,6 +1422,8 @@ struct iwx_softc {
     uint32_t sc_wow_assoc_gen;
     struct iwx_wow_resume *sc_wow_resume;
     uint8_t sc_mld_load_level;
+    uint8_t sc_ext_cca_request; // firmware link ID + 1, zero when idle
+    uint8_t sc_ext_cca_peer[IEEE80211_ADDR_LEN];
 };
 
 static inline uint32_t

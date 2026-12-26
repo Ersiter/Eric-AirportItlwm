@@ -1296,6 +1296,20 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 /* Empty command ACK; complete the synchronous HE setup below. */
                 break;
 
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MONITOR_NOTIF): {
+                if (iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_MONITOR_NOTIF) != 1 ||
+                    iwx_rx_packet_payload_len(pkt) != sizeof(iwx_datapath_monitor_notif))
+                    break;
+                const auto *report = reinterpret_cast<const iwx_datapath_monitor_notif *>(pkt->data);
+                if (!report->type && report->link_id < IWX_MLD_MAX_LINKS &&
+                    (sc->sc_mld_active_links & (1U << report->link_id)) &&
+                    sc->sc_ic.ic_state == IEEE80211_S_RUN && !sc->sc_ext_cca_request) {
+                    sc->sc_ext_cca_request = report->link_id + 1;
+                    iwx_add_task(sc, sc->sc_nswq, &sc->mld_link_task);
+                }
+                break;
+            }
+
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_BEACON_FILTER_IN_NOTIF):
                 iwx_mld_handle_beacon_filter_notif(sc, pkt);
                 break;

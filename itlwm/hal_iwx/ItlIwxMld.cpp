@@ -1427,6 +1427,31 @@ iwx_ttlm_apply(struct ieee80211com *ic, uint16_t ap_links)
 
 #endif
 
+// EXT_CCA indicates persistent interference on the extension channel. Follow
+// iwl_mld_handle_datapath_monitor_notif without changing the global channel map.
+static bool
+iwx_mld_ext_cca_rejoin(struct iwx_softc *sc)
+{
+    auto &ic = sc->sc_ic;
+    const unsigned request = sc->sc_ext_cca_request;
+    sc->sc_ext_cca_request = 0;
+    if (!request || ic.ic_state != IEEE80211_S_RUN || ic.ic_opmode != IEEE80211_M_STA ||
+        !ic.ic_bss || !ic.ic_bss->ni_port_valid || (sc->sc_flags & IWX_FLAG_SHUTDOWN) ||
+        (ic.ic_xflags & IEEE80211_F_EXT_CCA20))
+        return false;
+    const unsigned slot = request - 1;
+    if (!(sc->sc_mld_active_links & (1U << slot)))
+        return false;
+    const auto *ni = slot == 0 ? ic.ic_bss :
+        slot < ic.ic_mld_link_count && ic.ic_mld_links[slot].assoc_accepted ?
+            ic.ic_mld_links[slot].ni : nullptr;
+    if (!ni || !ni->ni_chan || !IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) ||
+        ni->ni_chw != IEEE80211_CHAN_WIDTH_40)
+        return false;
+    IEEE80211_ADDR_COPY(sc->sc_ext_cca_peer, ic.ic_bss->ni_bssid);
+    return true;
+}
+
 void ItlIwx::
 iwx_mld_active_link_task(void *arg)
 {
@@ -1441,6 +1466,12 @@ iwx_mld_active_link_task(void *arg)
                 iwx_mld_active_link_task(arg0);
                 return kIOReturnSuccess;
             }, arg);
+        return;
+    }
+    if (iwx_mld_ext_cca_rejoin(sc)) {
+        sc->sc_mld_link_update_pending = 0;
+        sc->sc_mld_disconnect_pending = 0;
+        that->iwx_newstate(&sc->sc_ic, IEEE80211_S_SCAN, 0);
         return;
     }
 #ifdef AIRPORT_WCL
