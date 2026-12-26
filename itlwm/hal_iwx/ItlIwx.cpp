@@ -3643,7 +3643,16 @@ iwx_init(struct _ifnet *ifp)
     ifp->if_flags |= IFF_RUNNING;
 
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
-        ic->ic_bss->ni_chan = ic->ic_ibss_chan;
+        ic->ic_bss->ni_chan = ic->ic_des_chan && ic->ic_des_chan != IEEE80211_CHAN_ANYC ?
+            ic->ic_des_chan : ic->ic_ibss_chan;
+        if (sc->sc_use_mld_api) {
+            err = iwx_mld_start_monitor(sc);
+            if (err) {
+                if (generation == sc->sc_generation)
+                    iwx_stop(ifp);
+                return err;
+            }
+        }
         ieee80211_new_state(ic, IEEE80211_S_RUN, -1);
         if (sc->sc_mcc_request_pending)
             iwx_add_task(sc, systq, &sc->mcc_task);
@@ -3742,6 +3751,9 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     sc->sc_ftm = {};
     sc->sc_generation++;
+    if (sc->sc_monitor.active)
+        sc->sc_pcitag->removeProperty("AirportItlwm-AirMonitor");
+    sc->sc_monitor = {};
     sc->sc_mld_mac_associated = 0;
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
     getMainCommandGate()->commandWakeup(&sc->sc_uc.uc_intr);

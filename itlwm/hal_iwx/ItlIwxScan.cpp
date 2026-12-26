@@ -464,6 +464,8 @@ iwx_awdl_scan_p2p_go_concurrent(struct iwx_softc *sc)
 int ItlIwx::
 iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 {
+    if (sc->sc_monitor.active)
+        return EBUSY;
 #ifdef AIRPORT_WCL
     if (sc->sc_ic.ic_wcl_scan_restart) {
         if (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) {

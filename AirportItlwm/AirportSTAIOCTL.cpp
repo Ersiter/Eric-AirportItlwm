@@ -981,7 +981,8 @@ getOP_MODE(OSObject *object,
                            struct apple80211_opmode_data *od)
 {
     od->version = APPLE80211_VERSION;
-    od->op_mode = APPLE80211_M_STA;
+    od->op_mode = fHalService->get80211Controller()->ic_opmode == IEEE80211_M_MONITOR ?
+        APPLE80211_M_MONITOR : APPLE80211_M_STA;
     return kIOReturnSuccess;
 }
 

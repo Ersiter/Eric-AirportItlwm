@@ -2608,9 +2608,152 @@ iwx_mld_log_links(struct iwx_softc *sc)
     }
 }
 
+// mac80211 sets up a separate listener MAC before configuring the HE filter.
+// A GO, an IBSS and an associated station are not monitor contexts.
+IOReturn ItlIwx::
+setRadioMonitor(bool enable)
+{
+    if (!getMainWorkLoop()->inGate())
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *value, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg)->setRadioMonitor(*static_cast<bool *>(value));
+            }, this, &enable);
+    auto *sc = &com;
+    auto &ic = sc->sc_ic;
+    auto *ifp = &ic.ic_if;
+    if (sc->sc_monitor_switching)
+        return kIOReturnBusy;
+    if ((ic.ic_opmode == IEEE80211_M_MONITOR) == enable)
+        return kIOReturnSuccess;
+    if (enable && (!sc->sc_use_mld_api ||
+        (iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_PHY_AIR_SNIFFER_NOTIF) != 1 &&
+         iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_RX_NO_DATA_NOTIF) != 3)))
+        return kIOReturnUnsupported;
+    if (enable && ((ifp->if_flags & (IFF_RUNNING | IFF_UP)) != (IFF_RUNNING | IFF_UP) ||
+        ic.ic_opmode != IEEE80211_M_STA ||
+        ic.ic_state >= IEEE80211_S_AUTH || sc->ns_nstate >= IEEE80211_S_AUTH ||
+        sc->sc_sap.active || sc->sc_sap.stack || sc->sc_ftm.active || sc->sc_ftm.commandPending() ||
+        ic.ic_wcl_join_requested || ic.ic_wcl_scan_requested || sc->sc_scan_active ||
+        iwx_awdl_listener_active(sc) || iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending ||
+        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_SHUTDOWN | IWX_FLAG_INIT_HW |
+                         IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING))))
+        return kIOReturnBusy;
+
+    sc->sc_monitor_switching = true;
+    const bool running = (ifp->if_flags & IFF_RUNNING) != 0;
+    if (running)
+        iwx_stop(ifp);
+    if (ifp->if_flags & IFF_RUNNING) {
+        sc->sc_monitor_switching = false;
+        return kIOReturnBusy;
+    }
+    ic.ic_opmode = enable ? IEEE80211_M_MONITOR : IEEE80211_M_STA;
+    int err = 0;
+    if (running && (ifp->if_flags & IFF_UP)) {
+        err = iwx_init(ifp);
+        if (err && enable && ic.ic_opmode == IEEE80211_M_MONITOR) {
+            ic.ic_opmode = IEEE80211_M_STA;
+            if (err != ENXIO && (ifp->if_flags & IFF_UP) && !(ifp->if_flags & IFF_RUNNING))
+                iwx_init(ifp);
+        }
+    } else if (enable) {
+        ic.ic_opmode = IEEE80211_M_STA;
+        err = ENETDOWN;
+    }
+    sc->sc_monitor_switching = false;
+    return err ? kIOReturnError : kIOReturnSuccess;
+}
+
+int ItlIwx::
+iwx_mld_start_monitor(iwx_softc *sc)
+{
+    auto &ic = sc->sc_ic;
+    auto *channel = ic.ic_bss->ni_chan;
+    if (!channel || channel == IEEE80211_CHAN_ANYC || !channel->ic_freq ||
+        !isset(ic.ic_chan_active, ieee80211_chan2ieee(&ic, channel)))
+        return EINVAL;
+    const int generation = sc->sc_generation;
+    auto &phy = sc->sc_phyctxt[0];
+    phy = {};
+    phy.channel = channel;
+    phy.mld_width = IEEE80211_CHAN_WIDTH_20;
+    phy.mld_center_freq = channel->ic_freq;
+    phy.mld_config_valid = 1;
+    const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
+    int err = iwx_phy_ctxt_cmd(sc, &phy, chains, chains, IWX_FW_CTXT_ACTION_ADD, 0);
+    if (err || generation != sc->sc_generation)
+        return err ? err : ENXIO;
+    sc->sc_mld_phy_active = 1;
+    iwx_mld_mac_config_cmd mac = {};
+    mac.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+    mac.mac_type = htole32(IWX_FW_MAC_TYPE_LISTENER);
+    mac.filter_flags = htole32(IWX_MLD_MAC_CFG_FILTER_PROMISC |
+        IWX_MLD_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT | IWX_MLD_MAC_CFG_FILTER_ACCEPT_GRP |
+        IWX_MLD_MAC_CFG_FILTER_ACCEPT_BEACON | IWX_MLD_MAC_CFG_FILTER_ACCEPT_PROBE_REQ);
+    IEEE80211_ADDR_COPY(mac.local_mld_addr, ic.ic_myaddr);
+    mac.he_support = htole16(sc->sc_nvm.sku_cap_11ax_enable && ic.ic_he_boot != 2);
+    mac.eht_support = htole32(mac.he_support && iwx_fw_supports_eht(sc));
+    err = iwx_mld_send_mac_cfg(sc, &mac);
+    if (err || generation != sc->sc_generation)
+        return err ? err : ENXIO;
+    sc->sc_flags |= IWX_FLAG_MAC_ACTIVE;
+
+    iwx_mld_link_config_cmd link = {};
+    link.action = htole32(IWX_FW_CTXT_ACTION_ADD);
+    link.phy_id = htole32(IWX_FW_CTXT_INVALID);
+    IEEE80211_ADDR_COPY(link.local_link_addr, ic.ic_myaddr);
+    err = iwx_mld_send_link_cfg(sc, &link);
+    if (err || generation != sc->sc_generation)
+        return err ? err : ENXIO;
+    sc->sc_mld_link_active = 1;
+    link.action = htole32(IWX_FW_CTXT_ACTION_MODIFY);
+    link.phy_id = htole32(phy.id);
+    link.active = htole32(1);
+    link.modify_mask = htole32(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE |
+        IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO);
+    link.cck_rates = htole32(IEEE80211_IS_CHAN_2GHZ(channel) ? 0xf : 0);
+    link.ofdm_rates = htole32(0x15);
+    err = iwx_mld_send_link_cfg(sc, &link);
+    if (err || generation != sc->sc_generation)
+        return err ? err : ENXIO;
+
+    iwx_mld_sta_cfg_cmd_v2 sta = {};
+    sta.sta_id = htole32(IWX_MONITOR_STA_ID);
+    sta.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
+    err = iwx_mld_send_sta_cfg(sc, &sta);
+    if (err || generation != sc->sc_generation)
+        return err ? err : ENXIO;
+    const int queue = iwx_tvqm_enable_txq(sc, IWX_MAX_TID_COUNT, 0,
+        IWX_DEFAULT_QUEUE_SIZE, IWX_MONITOR_STA_ID);
+    if (queue < 0 || generation != sc->sc_generation)
+        return queue < 0 ? -queue : ENXIO;
+
+    sc->sc_monitor = {};
+    sc->sc_monitor.channel = ieee80211_chan2number(&ic, channel);
+    sc->sc_monitor.band = IEEE80211_IS_CHAN_6GHZ(channel) ? IWX_PHY_BAND_6 :
+        IEEE80211_IS_CHAN_2GHZ(channel) ? IWX_PHY_BAND_24 : IWX_PHY_BAND_5;
+    if (mac.he_support && iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_HE_AIR_SNIFFER_CONFIG_CMD) == 1 &&
+        iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_PHY_AIR_SNIFFER_NOTIF) == 1) {
+        iwx_he_monitor_cmd filter = {};
+        if (ic.ic_flags & IEEE80211_F_DESBSSID) {
+            IEEE80211_ADDR_COPY(filter.bssid, ic.ic_des_bssid);
+            if (IEEE80211_ADDR_EQ(ic.ic_des_bssid, ic.ic_bss->ni_bssid))
+                filter.aid = htole16(IEEE80211_AID(ic.ic_bss->ni_associd));
+        }
+        err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_HE_AIR_SNIFFER_CONFIG_CMD),
+            0, sizeof(filter), &filter);
+        if (err || generation != sc->sc_generation)
+            return err ? err : ENXIO;
+    }
+    sc->sc_monitor.active = true;
+    return 0;
+}
+
 int ItlIwx::
 iwx_mld_run(struct iwx_softc *sc)
 {
+    if (sc->sc_monitor.active)
+        return 0;
 
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;

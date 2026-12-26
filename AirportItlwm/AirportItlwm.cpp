@@ -769,7 +769,7 @@ IOReturn AirportItlwm::setMulticastList(IOEthernetAddress* addr, UInt32 len)
 SInt32 AirportItlwm::monitorModeSetEnabled(
                                     IO80211Interface *interface, bool enabled, UInt32 dlt)
 {
-    return kIOReturnSuccess;
+    return fHalService ? fHalService->setRadioMonitor(enabled) : kIOReturnNotReady;
 }
 
 bool AirportItlwm::

@@ -960,7 +960,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
-    if (sc->sc_sap.stack && !sc->sc_sap.active)
+    if (ic->ic_opmode == IEEE80211_M_MONITOR || (sc->sc_sap.stack && !sc->sc_sap.active))
         return EBUSY;
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
     /*

@@ -194,6 +194,8 @@ public:
     static void iwx_start_deferred(void *arg);
     static void iwx_drop_pending_tx(struct iwx_softc *);
     
+    IOReturn setRadioMonitor(bool enable) override;
+    int iwx_mld_start_monitor(iwx_softc *sc);
     virtual ItlDriverInfo *getDriverInfo() override;
     
     virtual ItlDriverController *getDriverController() override;

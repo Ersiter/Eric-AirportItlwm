@@ -4106,8 +4106,9 @@ struct iwx_rx_no_data {
     uint32_t fr_time;
     uint32_t rate;
     uint32_t phy_info[2];
-    uint32_t rx_vec[2];
-} __packed; /* RX_NO_DATA_NTFY_API_S_VER_1 */
+    uint32_t rx_vec[4];
+} __packed; /* RX_NO_DATA_NTFY_API_S_VER_3, _VER_4 */
+static_assert(sizeof(iwx_rx_no_data) == 44, "RX no-data v3/v4 size");
 
 struct iwx_frame_release {
     uint8_t baid;

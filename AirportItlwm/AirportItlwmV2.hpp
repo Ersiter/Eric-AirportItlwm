@@ -140,8 +140,8 @@ public:
     virtual bool flowIdSupported() override {
         return false;
     }
-    virtual SInt32 monitorModeSetEnabled(bool, UInt) override {
-        return kIOReturnSuccess;
+    virtual SInt32 monitorModeSetEnabled(bool enabled, UInt) override {
+        return fHalService ? fHalService->setRadioMonitor(enabled) : kIOReturnNotReady;
     }
     virtual IOReturn requestQueueSizeAndTimeout(unsigned short *queue, unsigned short *timeout) override {
         XYLog("%s\n", __FUNCTION__);

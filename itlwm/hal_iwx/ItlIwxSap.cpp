@@ -1169,7 +1169,7 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
 IOReturn
 ItlIwx::startSoftAP(const ItlSapConfig &config)
 {
-    if (com.sc_sap.stack)
+    if (com.sc_sap.stack || com.sc_monitor_switching || com.sc_ic.ic_opmode == IEEE80211_M_MONITOR)
         return kIOReturnBusy;
     if (!config.receiveFrame || !config.linkChanged || !config.stationChanged ||
         !config.ssidLength || config.ssidLength > sizeof(config.ssid))

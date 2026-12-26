@@ -758,9 +758,17 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             continue;
         }
 
-        // Account for firmware-delivered frames even if the RX ring cannot
-        // allocate a replacement buffer or split this packet from the batch.
-        const unsigned awdl_flags = code == IWX_REPLY_RX_MPDU_CMD ?
+        if (sc->sc_monitor.active && sc->sc_monitor.awaiting_data &&
+            code == IWX_REPLY_RX_MPDU_CMD && IWX_NOTIF_FITS(pkt, struct iwx_rx_mpdu_desc)) {
+            const auto *desc = reinterpret_cast<const iwx_rx_mpdu_desc *>(pkt->data);
+            if (desc->v3.channel == sc->sc_monitor.channel &&
+                le32toh(desc->v3.gp2_on_air_rise) == sc->sc_monitor.last_gp2) {
+                ++sc->sc_monitor.with_data;
+                sc->sc_monitor.awaiting_data = false;
+            }
+        }
+        // Account for received frames even when allocation of a replacement fails.
+        const unsigned awdl_flags = code == IWX_REPLY_RX_MPDU_CMD && !sc->sc_monitor.active ?
             iwx_awdl_rx_mpdu(sc, pkt->data, iwx_rx_packet_payload_len(pkt)) : 0;
         if (code == IWX_REPLY_RX_MPDU_CMD && !joined && ++nmpdu == 1) {
             /* Take mbuf m0 off the RX ring. */
@@ -1273,8 +1281,41 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                              IWX_NVM_ACCESS_COMPLETE):
                 break;
 
-            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_NO_DATA_NOTIF):
-                break; /* happens in monitor mode; ignore for now */
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_HE_AIR_SNIFFER_CONFIG_CMD):
+                // Apply the filter in RX order, before the next PHY indication.
+                if (sc->sc_ic.ic_opmode == IEEE80211_M_MONITOR && qid == IWX_DQA_CMD_QUEUE &&
+                    idx < sc->txq[qid].ring_count &&
+                    (sc->txq[qid].data[idx].flags & IWX_TXDATA_FLAG_CMD_PENDING) &&
+                    sc->txq[qid].data[idx].host_cmd_id == code)
+                    sc->sc_monitor.active = true;
+                break;
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_PHY_AIR_SNIFFER_NOTIF): {
+                auto &mon = sc->sc_monitor;
+                if (!mon.active || !IWX_NOTIF_FITS(pkt, struct iwx_phy_air_sniffer_notif))
+                    break;
+                const auto *event = reinterpret_cast<const iwx_phy_air_sniffer_notif *>(pkt->data);
+                if (event->status <= 1 && event->channel == mon.channel && event->band == mon.band)
+                    mon.record(le32toh(event->gp2), le32toh(event->frame_time),
+                        le32toh(event->rate), event->status == 1, event->flags);
+                break;
+            }
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_NO_DATA_NOTIF): {
+                auto &mon = sc->sc_monitor;
+                if (!mon.active || !IWX_NOTIF_FITS(pkt, struct iwx_rx_no_data))
+                    break;
+                const auto *event = reinterpret_cast<const iwx_rx_no_data *>(pkt->data);
+                const uint32_t info = le32toh(event->info);
+                const uint32_t type = info & IWX_RX_NO_DATA_INFO_TYPE_MSK;
+                if (!(info & IWX_RX_NO_DATA_INFO_ERR_MSK) &&
+                    ((le32toh(event->rssi) & IWX_RX_NO_DATA_CHANNEL_MSK) >> IWX_RX_NO_DATA_CHANNEL_POS) == mon.channel) {
+                    mon.record(le32toh(event->on_air_rise_time),
+                        le32toh(event->fr_time) & IWX_RX_NO_DATA_FRAME_TIME_MSK,
+                        le32toh(event->rate), type == IWX_RX_NO_DATA_INFO_TYPE_MU_UNMATCHED ||
+                        type == IWX_RX_NO_DATA_INFO_TYPE_HE_TB_UNMATCHED, 0);
+                    mon.awaiting_data = false;
+                }
+                break;
+            }
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD):
                 break;
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_STA_HE_CTXT_CMD):

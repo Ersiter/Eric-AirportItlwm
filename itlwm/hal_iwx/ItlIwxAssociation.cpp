@@ -463,6 +463,8 @@ rm_mac_ctxt:
 int ItlIwx::
 iwx_deauth(struct iwx_softc *sc)
 {
+    if (sc->sc_monitor.active)
+        return 0;
     if (sc->sc_use_mld_api)
         return iwx_mld_deauth(sc);
     XYLog("%s\n", __FUNCTION__);
@@ -650,6 +652,8 @@ iwx_run(struct iwx_softc *sc)
 int ItlIwx::
 iwx_run_stop(struct iwx_softc *sc, bool peerDisconnected)
 {
+    if (sc->sc_monitor.active)
+        return 0;
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *bss = ic->ic_bss;
 
@@ -1234,6 +1238,9 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211_node *ni = ic->ic_bss;
+
+    if (sc->sc_monitor.active && nstate != IEEE80211_S_RUN && nstate != IEEE80211_S_INIT)
+        return EBUSY;
 
     /*
      * Prevent attemps to transition towards the same state, unless

@@ -890,6 +890,38 @@ struct iwx_awdl_ba_sample {
     iwx_awdl_airtime airtime;
 };
 
+// Count PPDUs, not the MPDUs of a received aggregate. The firmware reports
+// a PHY event before its data, including events with no following MPDU.
+struct iwx_air_monitor {
+    bool active;
+    uint8_t channel, band;
+    uint32_t last_gp2;
+    uint64_t ppdus, medium_us, he, eht, mu, trigger, unmatched, ru_valid, tb_valid, with_data;
+    bool awaiting_data;
+    uint32_t last_rate;
+
+    void record(uint32_t gp2, uint32_t duration, uint32_t rate, bool other, uint8_t flags)
+    {
+        if (!duration || (ppdus && gp2 == last_gp2))
+            return;
+        last_gp2 = gp2;
+        last_rate = rate;
+        ++ppdus;
+        medium_us += duration;
+        unmatched += other;
+        awaiting_data = !other;
+        ru_valid += (flags & 2) != 0;
+        tb_valid += (flags & 1) != 0;
+        const auto mode = rate & IWX_RATE_MCS_MOD_TYPE_MSK;
+        if (mode == IWX_RATE_MCS_HE_MSK || mode == IWX_RATE_MCS_EHT_MSK) {
+            he += mode == IWX_RATE_MCS_HE_MSK;
+            eht += mode == IWX_RATE_MCS_EHT_MSK;
+            mu += (rate & IWX_RATE_MCS_HE_TYPE_MSK) == IWX_RATE_MCS_HE_TYPE_MU;
+            trigger += (rate & IWX_RATE_MCS_HE_TYPE_MSK) == IWX_RATE_MCS_HE_TYPE_TRIG;
+        }
+    }
+};
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -1383,6 +1415,8 @@ struct iwx_softc {
     bool sc_noise_capable;
     bool sc_noise_requested;
     bool sc_scan_noise;
+    bool sc_monitor_switching;
+    iwx_air_monitor sc_monitor;
 };
 
 static inline uint32_t

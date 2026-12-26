@@ -124,6 +124,9 @@ public:
     virtual bool initWithController(IOEthernetController *controller, IOWorkLoop *workloop, IOCommandGate *commandGate);
     // Passive hardware timestamps are independent of FTM initiation. Null stops observation.
     virtual void observeTiming(const uint8_t *) {}
+    virtual IOReturn setRadioMonitor(bool enable) {
+        return enable ? kIOReturnUnsupported : kIOReturnSuccess;
+    }
     const ItlRxTiming::SyncClock &awdlRxClock() const { return lastSyncClock; }
     void clearAwdlRxClock() { lastSyncClock = {}; }
     

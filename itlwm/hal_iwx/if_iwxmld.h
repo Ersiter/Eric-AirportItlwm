@@ -101,6 +101,25 @@
 #define IWX_EMLSR_MODE_NOTIF 0xf3
 #define IWX_EMLSR_TRANS_FAIL_NOTIF 0xf7
 #define IWX_BEACON_FILTER_IN_NOTIF 0xf8
+#define IWX_HE_AIR_SNIFFER_CONFIG_CMD 0x13
+#define IWX_PHY_AIR_SNIFFER_NOTIF 0xf9
+struct iwx_he_monitor_cmd {
+    uint8_t bssid[6];
+    uint16_t reserved;
+    uint16_t aid;
+    uint8_t reserved2[6];
+} __packed;
+static_assert(sizeof(iwx_he_monitor_cmd) == 16 && offsetof(iwx_he_monitor_cmd, aid) == 8,
+    "HE_AIR_SNIFFER_CONFIG_CMD_API_S_VER_1");
+
+struct iwx_phy_air_sniffer_notif {
+    uint8_t status, flags, reserved[2];
+    uint8_t rssi_a, rssi_b, channel, band;
+    uint32_t gp2, frame_time, rate, bytecount;
+    uint32_t legacy_sig, sigs[13], reserved2;
+} __packed;
+static_assert(sizeof(iwx_phy_air_sniffer_notif) == 84 &&
+    offsetof(iwx_phy_air_sniffer_notif, frame_time) == 12, "RX_PHY_AIR_SNIFFER_NTFY_API_S_VER_1");
 
 struct iwx_beacon_filter_notif {
     uint32_t average_energy;
