@@ -1045,19 +1045,7 @@ iwx_mld_handle_stats_oper_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
         IWX_STATION_COUNT * sizeof(uint32_t))
         return;
 
-    for (int phy = 0; phy < IWX_STATS_MAX_PHY_OPERATIONAL; phy++) {
-        const uint8_t *entry = data + phy_offset + phy * phy_size;
-        uint32_t by_us = le32toh(*(const uint32_t *)(entry + 4));
-        uint32_t not_by_us = le32toh(*(const uint32_t *)(entry + 8));
-
-        if (not_by_us == IWX_STATS_UNKNOWN_CHANNEL_LOAD || not_by_us > 100 ||
-            sc->sc_mld_emlsr_active)
-            continue;
-        sc->sc_mld_phy_load_by_us[phy] = by_us;
-        /* Weight the old value by one half, as iwlmld does. */
-        sc->sc_mld_phy_load[phy] = (not_by_us >> 1) +
-            (sc->sc_mld_phy_load[phy] >> 1);
-    }
+    iwx_update_phy_load(sc, data + phy_offset, phy_size);
 }
 
 /*

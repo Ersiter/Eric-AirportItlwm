@@ -43,13 +43,13 @@ Measured on a BE200 with a TP-Link Archer BE550 Pro and this project’s [Fix31 
 
 | Generation | Cards | PCI device IDs (`8086:xxxx`) | HAL / firmware |
 | --- | --- | --- | --- |
-| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · c107 / 92 / 86 |
-| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107 |
-| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC · FM / WH c107 · GF 100 · SC2 WH c107 |
-| Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 68 |
-| Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx, API 68 |
+| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · c110 |
+| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · FM c107 · GF / HR 100 · WH c110 |
+| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC · FM / WH c110 · GF 100 · SC2 WH c110 |
+| Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 89 |
+| Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx SO · GF / GF4 / HR 89 · JF 77 |
 | Wi-Fi 6 / 6E | AX201 (HR2), AX211 (GF), AX411 (GF4) | `2729` `7E40` | iwx MA-B0 · API 89 (β) |
-| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 68 |
+| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 77 |
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | see [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | see [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
@@ -89,8 +89,6 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | `itlwm_log=1` | Verbose logs. Debug already includes them. |
 | `itlwm_he=0` | Disable HE and EHT on WCL targets. |
 | `-itlwpa2transition` | Prefer WPA2 on eligible transition networks. |
-| `itlbzcore=92` | Test BZ firmware 92 on BE201. |
-| `itlwm_gl_api=86` | Limit GL firmware to API 86. |
 | `itlrangingrssi=-60` | Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable. |
 
 </details>

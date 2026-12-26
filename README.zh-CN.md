@@ -43,13 +43,13 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 
 | 代际 | 型号 | PCI 设备 ID（`8086:xxxx`） | 驱动层 / 固件 |
 | --- | --- | --- | --- |
-| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · c107 / 92 / 86 |
-| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107 |
-| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC · FM / WH c107 · GF 100 · SC2 WH c107 |
-| Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 68 |
-| Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx, API 68 |
+| Wi-Fi 7 | BE200, BE202, Killer BE1750 x/w | `272B` | iwx GL · c110 |
+| Wi-Fi 7 | BE201, Killer BE1750 i/s | `A840` `7740` `4D40` | iwx BZ · FM c107 · GF / HR 100 · WH c110 |
+| Wi-Fi 7 | BE211, BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | iwx SC · FM / WH c110 · GF 100 · SC2 WH c110 |
+| Wi-Fi 6E | AX210, Killer AX1675x/w | `2725` | iwx Ty · API 89 |
+| Wi-Fi 6E | AX211, AX411 | `7A70` `7AF0` `51F0` `51F1` `54F0` `7F70` | iwx SO · GF / GF4 / HR 89 · JF 77 |
 | Wi-Fi 6 / 6E | AX201 (HR2), AX211 (GF), AX411 (GF4) | `2729` `7E40` | iwx MA-B0 · API 89 (β) |
-| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 68 |
+| Wi-Fi 6 | AX200, AX201, AX1650 | `2723` `02F0` `06F0` `34F0` `3DF0` `4DF0` `43F0` `A0F0` | iwx, API 77 |
 | Wi-Fi 5 | 9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwm |
 | Wi-Fi 4 | 6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135 | 见 [Info.plist](AirportItlwm/WCL/Info.plist) | iwn |
 
@@ -89,8 +89,6 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | `itlwm_log=1` | 详细日志，Debug 已开启。 |
 | `itlwm_he=0` | 在 WCL 系统上关闭 HE 和 EHT。 |
 | `-itlwpa2transition` | 在兼容的过渡网络上优先选择 WPA2。 |
-| `itlbzcore=92` | BE201 测试 BZ 92 固件。 |
-| `itlwm_gl_api=86` | GL 固件限制到 API 86。 |
 | `itlrangingrssi=-60` | 启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。 |
 
 </details>

@@ -145,7 +145,7 @@ const struct iwl_cfg_trans_params iwl_ax200_trans_cfg = {
 
 const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
-    .fwname = "iwlwifi-so-a0-gf-a0-68.ucode",
+    .fwname = "iwlwifi-so-a0-gf-a0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -154,7 +154,7 @@ const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0 = {
 const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0_long = {
     .trans = { .low_latency_xtal = 1, .xtal_latency = 12000 },
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
-    .fwname = "iwlwifi-so-a0-gf-a0-68.ucode",
+    .fwname = "iwlwifi-so-a0-gf-a0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -162,7 +162,7 @@ const struct iwl_cfg iwlax211_2ax_cfg_so_gf_a0_long = {
 
 const struct iwl_cfg iwlax210_2ax_cfg_ty_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX210 160MHz",
-    .fwname = "iwlwifi-ty-a0-gf-a0-68.ucode",
+    .fwname = "iwlwifi-ty-a0-gf-a0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -170,7 +170,7 @@ const struct iwl_cfg iwlax210_2ax_cfg_ty_gf_a0 = {
 
 const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
-    .fwname = "iwlwifi-so-a0-gf4-a0-68.ucode",
+    .fwname = "iwlwifi-so-a0-gf4-a0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -179,7 +179,7 @@ const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0 = {
 const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0_long = {
     .trans = { .low_latency_xtal = 1, .xtal_latency = 12000 },
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
-    .fwname = "iwlwifi-so-a0-gf4-a0-68.ucode",
+    .fwname = "iwlwifi-so-a0-gf4-a0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -187,7 +187,6 @@ const struct iwl_cfg iwlax411_2ax_cfg_so_gf4_a0_long = {
 
 const struct iwl_cfg iwlax411_2ax_cfg_sosnj_gf4_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX411 160MHz",
-    .fwname = "iwlwifi-SoSnj-a0-gf4-a0-63.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -195,21 +194,18 @@ const struct iwl_cfg iwlax411_2ax_cfg_sosnj_gf4_a0 = {
 
 const struct iwl_cfg iwlax211_cfg_snj_gf_a0 = {
     .name = "Intel(R) Wi-Fi 6 AX211 160MHz",
-    .fwname = "iwlwifi-SoSnj-a0-gf-a0-63.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_snj_hr_b0 = {
-    .fwname = "iwlwifi-SoSnj-a0-hr-b0-63.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_snj_a0_jf_b0 = {
-    .fwname = "iwlwifi-SoSnj-a0-jf-b0-63.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
@@ -236,20 +232,19 @@ const struct iwl_cfg iwl_cfg_ma_b0_gf4_a0 = {
 };
 
 const struct iwl_cfg iwl_cfg_snj_a0_mr_a0 = {
-    .fwname = "iwlwifi-SoSnj-a0-mr-a0-63.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .uhb_supported = 1,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_so_a0_hr_a0 = {
-    .fwname = "iwlwifi-so-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-so-a0-hr-b0-89.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .num_rbds = IWL_NUM_RBDS_AX210_HE,
 };
 
 const struct iwl_cfg iwl_cfg_quz_a0_hr_b0 = {
-    .fwname = "iwlwifi-QuZ-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
      * This device doesn't support receiving BlockAck with a large bitmap
@@ -375,7 +370,7 @@ const char iwl_ax411_killer_1690i_name[] =
     "Killer(R) Wi-Fi 6E AX1690i 160MHz Wireless Network Adapter (411NGW)";
 
 const struct iwl_cfg iwl_ax200_cfg_cc = {
-    .fwname = "iwlwifi-cc-a0-68.ucode",
+    .fwname = "iwlwifi-cc-a0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -389,7 +384,6 @@ const struct iwl_cfg iwl_ax200_cfg_cc = {
 };
 
 const struct iwl_cfg iwl_qnj_b0_hr_b0_cfg = {
-    .fwname = "iwlwifi-QuQnj-b0-hr-b0-48.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -404,14 +398,14 @@ const struct iwl_cfg iwl_qnj_b0_hr_b0_cfg = {
 
 const struct iwl_cfg iwlax210_2ax_cfg_so_jf_b0 = {
     .name = "Intel(R) Wireless-AC 9560 160MHz",
-    .fwname = "iwlwifi-so-a0-jf-b0-68.ucode",
+    .fwname = "iwlwifi-so-a0-jf-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_AX210,
     .num_rbds = IWL_NUM_RBDS_NON_HE,
 };
 
 const struct iwl_cfg iwl_ax201_cfg_qu_hr = {
     .name = "Intel(R) Wi-Fi 6 AX201 160MHz",
-    .fwname = "iwlwifi-Qu-b0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -426,7 +420,7 @@ const struct iwl_cfg iwl_ax201_cfg_qu_hr = {
 
 const struct iwl_cfg killer1650s_2ax_cfg_qu_b0_hr_b0 = {
     .name = "Killer(R) Wi-Fi 6 AX1650s 160MHz Wireless Network Adapter (201NGW)",
-    .fwname = "iwlwifi-Qu-b0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
      * This device doesn't support receiving BlockAck with a large bitmap
@@ -439,7 +433,7 @@ const struct iwl_cfg killer1650s_2ax_cfg_qu_b0_hr_b0 = {
 
 const struct iwl_cfg killer1650i_2ax_cfg_qu_b0_hr_b0 = {
     .name = "Killer(R) Wi-Fi 6 AX1650i 160MHz Wireless Network Adapter (201D2W)",
-    .fwname = "iwlwifi-Qu-b0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
      * This device doesn't support receiving BlockAck with a large bitmap
@@ -452,7 +446,7 @@ const struct iwl_cfg killer1650i_2ax_cfg_qu_b0_hr_b0 = {
 
 const struct iwl_cfg killer1650s_2ax_cfg_qu_c0_hr_b0 = {
     .name = "Killer(R) Wi-Fi 6 AX1650s 160MHz Wireless Network Adapter (201NGW)",
-    .fwname = "iwlwifi-Qu-c0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
      * This device doesn't support receiving BlockAck with a large bitmap
@@ -465,7 +459,7 @@ const struct iwl_cfg killer1650s_2ax_cfg_qu_c0_hr_b0 = {
 
 const struct iwl_cfg killer1650i_2ax_cfg_qu_c0_hr_b0 = {
     .name = "Killer(R) Wi-Fi 6 AX1650i 160MHz Wireless Network Adapter (201D2W)",
-    .fwname = "iwlwifi-Qu-c0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
      * This device doesn't support receiving BlockAck with a large bitmap
@@ -478,7 +472,7 @@ const struct iwl_cfg killer1650i_2ax_cfg_qu_c0_hr_b0 = {
 
 const struct iwl_cfg iwl_ax201_cfg_quz_hr = {
     .name = "Intel(R) Wi-Fi 6 AX201 160MHz",
-    .fwname = "iwlwifi-QuZ-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -493,7 +487,7 @@ const struct iwl_cfg iwl_ax201_cfg_quz_hr = {
 
 const struct iwl_cfg iwl_ax1650s_cfg_quz_hr = {
     .name = "Killer(R) Wi-Fi 6 AX1650s 160MHz Wireless Network Adapter (201D2W)",
-    .fwname = "iwlwifi-QuZ-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
          * This device doesn't support receiving BlockAck with a large bitmap
@@ -506,7 +500,7 @@ const struct iwl_cfg iwl_ax1650s_cfg_quz_hr = {
 
 const struct iwl_cfg iwl_ax1650i_cfg_quz_hr = {
     .name = "Killer(R) Wi-Fi 6 AX1650i 160MHz Wireless Network Adapter (201NGW)",
-    .fwname = "iwlwifi-QuZ-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     /*
          * This device doesn't support receiving BlockAck with a large bitmap
@@ -523,7 +517,7 @@ const struct iwl_cfg iwl_ax1650i_cfg_quz_hr = {
 * 9560 nevertheless.
 */
 const struct iwl_cfg iwl9560_qu_b0_jf_b0_cfg = {
-    .fwname = "iwlwifi-Qu-b0-jf-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-jf-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -531,7 +525,7 @@ const struct iwl_cfg iwl9560_qu_b0_jf_b0_cfg = {
 };
 
 const struct iwl_cfg iwl9560_qu_c0_jf_b0_cfg = {
-    .fwname = "iwlwifi-Qu-c0-jf-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-jf-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -539,7 +533,7 @@ const struct iwl_cfg iwl9560_qu_c0_jf_b0_cfg = {
 };
 
 const struct iwl_cfg iwl9560_quz_a0_jf_b0_cfg = {
-    .fwname = "iwlwifi-QuZ-a0-jf-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-jf-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -553,7 +547,6 @@ const struct iwl_cfg iwl9560_quz_a0_jf_b0_cfg = {
 };
 
 const struct iwl_cfg iwl9560_qnj_b0_jf_b0_cfg = {
-    .fwname = "iwlwifi-QuQnj-b0-jf-b0-48.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -567,7 +560,7 @@ const struct iwl_cfg iwl9560_qnj_b0_jf_b0_cfg = {
 };
 
 const struct iwl_cfg iwl_qu_b0_hr1_b0 = {
-    .fwname = "iwlwifi-Qu-b0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 1,
     .uhb_supported = 0,
@@ -581,7 +574,7 @@ const struct iwl_cfg iwl_qu_b0_hr1_b0 = {
 };
 
 const struct iwl_cfg iwl_qu_b0_hr_b0 = {
-    .fwname = "iwlwifi-Qu-b0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-b0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .uhb_supported = 0,
     /*
@@ -594,7 +587,7 @@ const struct iwl_cfg iwl_qu_b0_hr_b0 = {
 };
 
 const struct iwl_cfg iwl_qu_c0_hr_b0 = {
-    .fwname = "iwlwifi-Qu-c0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .uhb_supported = 0,
     /*
@@ -607,7 +600,7 @@ const struct iwl_cfg iwl_qu_c0_hr_b0 = {
 };
 
 const struct iwl_cfg iwl_qu_c0_hr1_b0 = {
-    .fwname = "iwlwifi-Qu-c0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 1,
     .uhb_supported = 0,
@@ -621,7 +614,7 @@ const struct iwl_cfg iwl_qu_c0_hr1_b0 = {
 };
 
 const struct iwl_cfg iwl_quz_a0_hr1_b0 = {
-    .fwname = "iwlwifi-QuZ-a0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-QuZ-a0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 1,
     .uhb_supported = 0,
@@ -636,7 +629,7 @@ const struct iwl_cfg iwl_quz_a0_hr1_b0 = {
 
 const struct iwl_cfg iwl_ax201_cfg_qu_c0_hr_b0 = {
     .name = "Intel(R) Wi-Fi 6 AX201 160MHz",
-    .fwname = "iwlwifi-Qu-c0-hr-b0-68.ucode",
+    .fwname = "iwlwifi-Qu-c0-hr-b0-77.ucode",
     .device_family = IWX_DEVICE_FAMILY_22000,
     .tx_with_siso_diversity = 0,
     .uhb_supported = 0,
@@ -1213,13 +1206,6 @@ iwx_pci_transport(IOPCIDevice *device)
     return static_cast<const iwl_cfg_trans_params *>(params);
 }
 
-// MA uses the AX210 transport, but its B-step firmware assigns queues through MLD.
-bool iwx_requires_mld(const struct iwx_softc *sc)
-{
-    return sc->sc_cfg_params->device_family >= IWX_DEVICE_FAMILY_BZ ||
-        sc->sc_cfg_params == &iwl_ma_trans_cfg;
-}
-
 int ItlIwx::
 iwx_match(IOPCIDevice *device)
 {
@@ -1299,21 +1285,8 @@ iwx_preinit(struct iwx_softc *sc)
             return ENXIO;
         if (err && attempt < kPreinitMaxAttempts && err != EPERM && err != ENOTSUP) {
             if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
-                const unsigned fallback = IwxBE::fallbackApi(sc->sc_be);
-                if (attempt == kPreinitMaxAttempts - 1 && fallback && !sc->sc_be.pinned) {
-                    XYLogE("%s: BE API %u failed after FLR (err=%d); falling back to API %u\n",
-                           DEVNAME(sc), sc->sc_fw_api, err, fallback);
-                    sc->sc_be.max_api = fallback;
-                    sc->sc_iml_len = 0;
-                    iwx_fw_info_free(&sc->sc_fw);
-                    if (sc->sc_be.family == IwxBE::BZ) {
-                        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", (uint32_t)fallback, 32);
-                        sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", fallback == 93 ? "fallback-93" : "fallback-92");
-                    }
-                } else {
-                    XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
-                           DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
-                }
+                XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                       DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
                 sc->sc_flr_pending = 1;
             } else {
                 XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), retrying\n",
@@ -1543,8 +1516,8 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     }
 #endif
     if (sc->sc_be.family == IwxBE::None) {
-        sc->sc_eht_supported = !iwx_is_ma(sc);
-        sc->sc_uhb_320_supported = !iwx_is_ma(sc);
+        sc->sc_eht_supported = false;
+        sc->sc_uhb_320_supported = false;
         sc->sc_pcitag->setProperty("AirportItlwm-EHTSupported", sc->sc_eht_supported, 32);
         sc->sc_pcitag->setProperty("AirportItlwm-UHB320Supported", sc->sc_uhb_320_supported, 32);
     }
@@ -1575,6 +1548,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
              dev_info->cores ==
              IWL_SUBDEVICE_CORES(subsystem_device))) {
             sc->sc_cfg = dev_info->cfg;
+            // QnJ and SnJ match PCI entries but have no published image.
+            if (!sc->sc_cfg->fwname)
+                continue;
             if (dev_info->name)
                 XYLog("Found device: %s fw: %s index: %d:%zu\n", dev_info->name, dev_info->cfg->fwname, i, ARRAY_SIZE(iwl_dev_info_table));
             else if (dev_info->cfg->name)
@@ -1625,48 +1601,13 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
               sc->sc_hw_rev, sc->sc_hw_rf_id);
         return false;
     }
-    sc->sc_fwname = sc->sc_cfg->fwname;
-    if (iwx_is_ma(sc))
-        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareName", sc->sc_fwname);
-    if (sc->sc_be.family == IwxBE::GL) {
-        int gl_api = 0;
-        PE_parse_boot_argn("itlwm_gl_api", &gl_api, sizeof(gl_api));
-        if (gl_api != 0 && gl_api != 86 && gl_api != 92) {
-            XYLogE("Invalid itlwm_gl_api=%d; use 0 (auto), 86 or 92\n", gl_api);
-            return false;
-        }
-        sc->sc_be.max_api = gl_api ? gl_api : 107;
-        sc->sc_be.pinned = gl_api != 0;
-    } else if (sc->sc_be.family == IwxBE::BZ) {
-        int bz_core = 0;
-        const bool forced = PE_parse_boot_argn("itlbzcore", &bz_core, sizeof(bz_core)) != 0;
-        unsigned core = 107;
-        const char *source = "auto";
-        if (forced && bz_core == 92) {
-            core = 92;
-            source = "boot-arg";
-            XYLogE("BZ core firmware pinned to c92 by -itlbzcore=92 (shipped ABI)\n");
-        } else if (forced && bz_core >= 102 && bz_core <= 109) {
-            core = (unsigned)bz_core;
-            source = "boot-arg";
-            XYLogE("BZ core firmware pinned to c%u by -itlbzcore\n", core);
-        } else {
-            if (forced)
-                XYLogE("Invalid itlbzcore=%d (valid 102..109, or 92); using automatic default c107\n",
-                    bz_core);
-            XYLogE("BZ core firmware defaults to c107; -itlbzcore=92 restores the shipped 92 ABI\n");
-        }
-        sc->sc_be.max_api = core;
-        sc->sc_be.pinned = forced && (bz_core == 92 || (bz_core >= 102 && bz_core <= 109));
-        sc->sc_pcitag->setProperty("AirportItlwm-BZCore", core, 32);
-        sc->sc_pcitag->setProperty("AirportItlwm-BZCoreSource", source);
-    } else if (sc->sc_be.family == IwxBE::SC) {
-        // The radio-specific candidate list limits GF to API 100.
-        sc->sc_be.max_api = 107;
-        sc->sc_pcitag->setProperty("AirportItlwm-FWCore", 107, 32);
-        sc->sc_pcitag->setProperty("AirportItlwm-FWCoreSource", "auto");
-        XYLogE("SC core firmware API limit 107 (automatic RF selection)\n");
+    if (!sc->sc_cfg->fwname) {
+        sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "unsupported-radio");
+        XYLogE("No Intel firmware for PCI %04x/%04x, rev=0x%x, rfid=0x%x\n",
+               device, subsystem_device, sc->sc_hw_rev, sc->sc_hw_rf_id);
+        return false;
     }
+    sc->sc_fwname = sc->sc_cfg->fwname;
     XYLogE("Found PCI dev %04x/%04x, rev=0x%x, rfid=0x%x fw: %s\n",
           device, subsystem_device,
           sc->sc_hw_rev, sc->sc_hw_rf_id, sc->sc_fwname);

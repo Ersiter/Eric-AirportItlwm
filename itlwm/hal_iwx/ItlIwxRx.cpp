@@ -238,27 +238,6 @@ iwx_rx_rx_phy_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
     memcpy(&sc->sc_last_phy_info, phy_info, sizeof(sc->sc_last_phy_info));
 }
 
-/*
- * Retrieve the average noise (in dBm) among receivers.
- */
-int ItlIwx::
-iwx_get_noise(const uint8_t *beacon_silence_rssi)
-{
-    int i, total, nbant, noise;
-
-    total = nbant = noise = 0;
-    for (i = 0; i < 3; i++) {
-        noise = beacon_silence_rssi[i * sizeof(uint32_t)];
-        if (noise) {
-            total += noise;
-            nbant++;
-        }
-    }
-
-    /* There should be at least one antenna but check anyway. */
-    return nbant ? (total / nbant) - 107 : 0;
-}
-
 int ItlIwx::
 iwx_ccmp_decap(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni,
     struct ieee80211_rxinfo *rxi, struct ieee80211com *selectedIC)

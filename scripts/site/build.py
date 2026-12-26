@@ -99,7 +99,7 @@ def attr(s):
 
 BOOT_CODES = ('-itlawdl', '-itlawdlcoex', '-itlrangingrssi')
 TEST_CODES = ('itlwm_cc=XX', 'itlwm_log=1', 'itlwm_he=0', '-itlwpa2transition',
-              'itlbzcore=92', 'itlwm_gl_api=86', 'itlrangingrssi=-60')
+              'itlrangingrssi=-60')
 BUILD_COMMANDS = """git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py
@@ -116,13 +116,13 @@ def hardware_rows(t, md_):
     def code_list(ids):
         return ' '.join('<code>%s</code>' % i for i in ids.split())
     cards_rows = [
-        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx GL · c107 / 92 / 86'),
-        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107'),
-        ('Wi-Fi 7', 'BE211, BE213', code_list('6E70 D240 D340 E340 E440 9327'), 'iwx SC · FM / WH c107 · GF 100 · SC2 WH c107'),
-        ('Wi-Fi 6E', 'AX210, Killer AX1675x/w', code_list('2725'), 'iwx Ty · API 68'),
-        ('Wi-Fi 6E', 'AX211, AX411', code_list('7A70 7AF0 51F0 51F1 54F0 7F70'), 'iwx, API 68'),
+        ('Wi-Fi 7', 'BE200, BE202, Killer BE1750 x/w', code_list('272B'), 'iwx GL · c110'),
+        ('Wi-Fi 7', 'BE201, Killer BE1750 i/s', code_list('A840 7740 4D40'), 'iwx BZ · FM c107 · GF / HR 100 · WH c110'),
+        ('Wi-Fi 7', 'BE211, BE213', code_list('6E70 D240 D340 E340 E440 9327'), 'iwx SC · FM / WH c110 · GF 100 · SC2 WH c110'),
+        ('Wi-Fi 6E', 'AX210, Killer AX1675x/w', code_list('2725'), 'iwx Ty · API 89'),
+        ('Wi-Fi 6E', 'AX211, AX411', code_list('7A70 7AF0 51F0 51F1 54F0 7F70'), 'iwx SO · GF / GF4 / HR 89 · JF 77'),
         ('Wi-Fi 6 / 6E', 'AX201 (HR2), AX211 (GF), AX411 (GF4)', code_list('2729 7E40'), 'iwx MA-B0 · API 89 (β)'),
-        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 68'),
+        ('Wi-Fi 6', 'AX200, AX201, AX1650', code_list('2723 02F0 06F0 34F0 3DF0 4DF0 43F0 A0F0'), 'iwx, API 77'),
         ('Wi-Fi 5', '9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160', md_(t['see_plist']), 'iwm'),
         ('Wi-Fi 4', '6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135', md_(t['see_plist']), 'iwn'),
     ]

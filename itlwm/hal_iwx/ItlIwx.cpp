@@ -170,8 +170,9 @@ bool ItlIwx::attach(IOPCIDevice *device)
     if (!com.sc_cfg_params)
         return false;
 #ifdef AIRPORT_VTD
-    // Only the command queue is resident at boot. Legacy TVQM uses 256-entry rings.
-    if (!prepareDma(device, 36, iwx_requires_mld(&com) ? 64 : 32, true))
+    // Reserve the larger queue arena before reading the AX210/BE command table.
+    const bool largeQueues = com.sc_cfg_params->device_family >= IWX_DEVICE_FAMILY_AX210;
+    if (!prepareDma(device, 36, largeQueues ? 64 : 32, true))
         return false;
     pci.pa_dmat = dmaArena;
 #endif
@@ -496,10 +497,6 @@ getBSSNoise(const struct ieee80211_channel *channel)
     }
     if (!channel || channel == IEEE80211_CHAN_ANYC)
         return 0;
-    if (!com.sc_use_mld_api && ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
-        channel == ic.ic_bss->ni_chan && com.sc_noise < 0 && com.sc_noise > -127)
-        return com.sc_noise;
-
     const unsigned index = ieee80211_chan2ieee(&ic, channel);
     if (index > IEEE80211_CHAN_MAX)
         return 0;
@@ -2499,21 +2496,8 @@ iwx_clear_statistics(struct iwx_softc *sc)
     struct iwx_statistics_cmd scmd = {
         .flags = htole32(IWX_STATISTICS_FLG_CLEAR)
     };
-    struct iwx_host_cmd cmd = {
-        .data = { &scmd },
-        .resp_pkt_len = sizeof(struct iwx_notif_statistics),
-        .flags = IWX_CMD_WANT_RESP,
-        .len = { sizeof(scmd) },
-        .id = IWX_STATISTICS_CMD,
-    };
-    int err;
-
-    err = iwx_send_cmd(sc, &cmd);
-    if (err)
-        return err;
-
-    iwx_free_resp(sc, &cmd);
-    return 0;
+    // v15 reports operational statistics asynchronously, with an empty command reply.
+    return iwx_send_cmd_pdu(sc, IWX_STATISTICS_CMD, 0, sizeof(scmd), &scmd);
 }
 
 int ItlIwx::

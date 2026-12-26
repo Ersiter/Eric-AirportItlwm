@@ -2,6 +2,24 @@
 
 #include "ItlIwxInternal.hpp"
 
+void ItlIwx::
+iwx_update_phy_load(struct iwx_softc *sc, const uint8_t *data, size_t phy_size)
+{
+    for (int phy = 0; phy < IWX_STATS_MAX_PHY_OPERATIONAL; phy++) {
+        const uint8_t *entry = data + phy * phy_size;
+        uint32_t by_us = le32toh(*(const uint32_t *)(entry + 4));
+        uint32_t not_by_us = le32toh(*(const uint32_t *)(entry + 8));
+
+        if (by_us > 100 || not_by_us > 100 ||
+            sc->sc_mld_emlsr_active)
+            continue;
+        sc->sc_mld_phy_load_by_us[phy] = by_us;
+        /* Weight the old value by one half, as iwlmld does. */
+        sc->sc_mld_phy_load[phy] = (not_by_us >> 1) +
+            (sc->sc_mld_phy_load[phy] >> 1);
+    }
+}
+
 // Average power, not dB (iwlwifi iwl_average_neg_dbm). Q24 relative to
 // the strongest sample keeps 22 contributions in a 32-bit accumulator.
 static int iwx_survey_noise(const iwx_channel_survey &survey)
@@ -948,19 +966,13 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             }
 
             case IWX_STATISTICS_NOTIFICATION: {
-                struct iwx_notif_statistics *stats;
-                struct iwx_notif_statistics_v11 *stats_v11;
-                if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_NEW_RX_STATS)) {
-                    if (iwx_rx_packet_payload_len(pkt) < offsetof(struct iwx_notif_statistics, rx.general.beacon_silence_rssi_c) + sizeof(uint32_t))
-                        break;
-                    SYNC_RESP_STRUCT(stats, pkt, struct iwx_notif_statistics *);
-                    sc->sc_noise = iwx_get_noise((uint8_t *)&stats->rx.general.beacon_silence_rssi_a);
-                } else {
-                    if (iwx_rx_packet_payload_len(pkt) < offsetof(struct iwx_notif_statistics_v11, rx.general.beacon_silence_rssi_c) + sizeof(uint32_t))
-                        break;
-                    SYNC_RESP_STRUCT(stats_v11, pkt, struct iwx_notif_statistics_v11 *);
-                    sc->sc_noise = iwx_get_noise((uint8_t *)&stats_v11->rx.general.beacon_silence_rssi_a);
-                }
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_stats_oper_v15))
+                    break;
+                const iwx_stats_oper_v15 *stats;
+                SYNC_RESP_STRUCT(stats, pkt, const iwx_stats_oper_v15 *);
+                if ((stats->type & 0x7f) == 0 && stats->version == 15 &&
+                    le16toh(stats->size) == sizeof(*stats))
+                    iwx_update_phy_load(sc, stats->per_phy[0], sizeof(stats->per_phy[0]));
                 break;
             }
 

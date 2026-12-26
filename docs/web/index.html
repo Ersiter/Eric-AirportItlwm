@@ -85,13 +85,13 @@
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>Supported cards</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>Generation</th><th>Cards</th><th>PCI device IDs (<code>8086:xxxx</code>)</th><th>HAL / firmware</th></tr></thead><tbody>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx GL · c107 / 92 / 86</td></tr>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107</td></tr>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE211, BE213</td><td><code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code></td><td>iwx SC · FM / WH c107 · GF 100 · SC2 WH c107</td></tr>
-<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX210, Killer AX1675x/w</td><td><code>2725</code></td><td>iwx Ty · API 68</td></tr>
-<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX211, AX411</td><td><code>7A70</code> <code>7AF0</code> <code>51F0</code> <code>51F1</code> <code>54F0</code> <code>7F70</code></td><td>iwx, API 68</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx GL · c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx BZ · FM c107 · GF / HR 100 · WH c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE211, BE213</td><td><code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code></td><td>iwx SC · FM / WH c110 · GF 100 · SC2 WH c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX210, Killer AX1675x/w</td><td><code>2725</code></td><td>iwx Ty · API 89</td></tr>
+<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX211, AX411</td><td><code>7A70</code> <code>7AF0</code> <code>51F0</code> <code>51F1</code> <code>54F0</code> <code>7F70</code></td><td>iwx SO · GF / GF4 / HR 89 · JF 77</td></tr>
 <tr><td><span class="nw">Wi-Fi 6 / 6E</span></td><td>AX201 (HR2), AX211 (GF), AX411 (GF4)</td><td><code>2729</code> <code>7E40</code></td><td>iwx MA-B0 · API 89 (β)</td></tr>
-<tr><td><span class="nw">Wi-Fi 6</span></td><td>AX200, AX201, AX1650</td><td><code>2723</code> <code>02F0</code> <code>06F0</code> <code>34F0</code> <code>3DF0</code> <code>4DF0</code> <code>43F0</code> <code>A0F0</code></td><td>iwx, API 68</td></tr>
+<tr><td><span class="nw">Wi-Fi 6</span></td><td>AX200, AX201, AX1650</td><td><code>2723</code> <code>02F0</code> <code>06F0</code> <code>34F0</code> <code>3DF0</code> <code>4DF0</code> <code>43F0</code> <code>A0F0</code></td><td>iwx, API 77</td></tr>
 <tr><td><span class="nw">Wi-Fi 5</span></td><td>9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160</td><td>see <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwm</td></tr>
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>see <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p>Check the <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">PCI IDs</a>. BE201 startup and SC / SC2 hardware are still under test. The radio also determines the firmware. QnJ (2720) and SnJ (2726) have PCI entries but no matching firmware in this build. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> · Firmware, MLO and AWDL</a></p></div></section>
@@ -114,8 +114,6 @@
 <tr><td><code>itlwm_log=1</code></td><td>Verbose logs. Debug already includes them.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Disable HE and EHT on WCL targets.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Prefer WPA2 on eligible transition networks.</td></tr>
-<tr><td><code>itlbzcore=92</code></td><td>Test BZ firmware 92 on BE201.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>Limit GL firmware to API 86.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>Enable <span class="nw">RSSI-simulated</span> ranging with a custom threshold in dBm (<code>-90</code> to <code>-30</code>), or <code>0</code> to disable.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>

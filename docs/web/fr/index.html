@@ -84,13 +84,13 @@
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>Cartes prises en charge</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>Génération</th><th>Cartes</th><th>ID de périphérique PCI (<code>8086:xxxx</code>)</th><th>HAL / micrologiciel</th></tr></thead><tbody>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx GL · c107 / 92 / 86</td></tr>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx BZ · FM c107 / c106 / 92 · GF 92 · HR 100 / 93 · WH c107</td></tr>
-<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE211, BE213</td><td><code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code></td><td>iwx SC · FM / WH c107 · GF 100 · SC2 WH c107</td></tr>
-<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX210, Killer AX1675x/w</td><td><code>2725</code></td><td>iwx Ty · API 68</td></tr>
-<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX211, AX411</td><td><code>7A70</code> <code>7AF0</code> <code>51F0</code> <code>51F1</code> <code>54F0</code> <code>7F70</code></td><td>iwx, API 68</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE200, BE202, Killer BE1750 x/w</td><td><code>272B</code></td><td>iwx GL · c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE201, Killer BE1750 i/s</td><td><code>A840</code> <code>7740</code> <code>4D40</code></td><td>iwx BZ · FM c107 · GF / HR 100 · WH c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 7</span></td><td>BE211, BE213</td><td><code>6E70</code> <code>D240</code> <code>D340</code> <code>E340</code> <code>E440</code> <code>9327</code></td><td>iwx SC · FM / WH c110 · GF 100 · SC2 WH c110</td></tr>
+<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX210, Killer AX1675x/w</td><td><code>2725</code></td><td>iwx Ty · API 89</td></tr>
+<tr><td><span class="nw">Wi-Fi 6E</span></td><td>AX211, AX411</td><td><code>7A70</code> <code>7AF0</code> <code>51F0</code> <code>51F1</code> <code>54F0</code> <code>7F70</code></td><td>iwx SO · GF / GF4 / HR 89 · JF 77</td></tr>
 <tr><td><span class="nw">Wi-Fi 6 / 6E</span></td><td>AX201 (HR2), AX211 (GF), AX411 (GF4)</td><td><code>2729</code> <code>7E40</code></td><td>iwx MA-B0 · API 89 (β)</td></tr>
-<tr><td><span class="nw">Wi-Fi 6</span></td><td>AX200, AX201, AX1650</td><td><code>2723</code> <code>02F0</code> <code>06F0</code> <code>34F0</code> <code>3DF0</code> <code>4DF0</code> <code>43F0</code> <code>A0F0</code></td><td>iwx, API 68</td></tr>
+<tr><td><span class="nw">Wi-Fi 6</span></td><td>AX200, AX201, AX1650</td><td><code>2723</code> <code>02F0</code> <code>06F0</code> <code>34F0</code> <code>3DF0</code> <code>4DF0</code> <code>43F0</code> <code>A0F0</code></td><td>iwx, API 77</td></tr>
 <tr><td><span class="nw">Wi-Fi 5</span></td><td>9260, 9461, 9462, 9560, 8265, 8260, 7265, 7260, 3168, 3165, 3160</td><td>voir <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwm</td></tr>
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>voir <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p>Vérifiez <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">l’identifiant PCI</a>. Le démarrage de la BE201 et les cartes SC / SC2 restent à valider. Le module radio détermine aussi le micrologiciel. Cette version répertorie QnJ (2720) et SnJ (2726) dans les entrées PCI sans inclure leur micrologiciel. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> · Micrologiciels, MLO et AWDL</a></p></div></section>
@@ -113,8 +113,6 @@
 <tr><td><code>itlwm_log=1</code></td><td>Journaux détaillés, déjà actifs en Debug.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Désactiver HE et EHT avec WCL.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Préférer WPA2 sur les réseaux mixtes compatibles.</td></tr>
-<tr><td><code>itlbzcore=92</code></td><td>Tester le micrologiciel BZ 92 sur BE201.</td></tr>
-<tr><td><code>itlwm_gl_api=86</code></td><td>Limiter GL à l’API 86.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>Activer la simulation RSSI avec un seuil personnalisé en dBm (<code>-90</code> à <code>-30</code>), ou <code>0</code> pour désactiver.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuité</h2>

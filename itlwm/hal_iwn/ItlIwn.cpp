@@ -869,7 +869,8 @@ iwn5000_attach(struct iwn_softc *sc, pci_product_id_t pid)
         break;
     case IWN_HW_REV_TYPE_1000:
         sc->limits = &iwn1000_sensitivity_limits;
-        sc->fwname = "iwn-1000";
+        sc->fwname = (pid == PCI_PRODUCT_INTEL_WL_100_1 ||
+                      pid == PCI_PRODUCT_INTEL_WL_100_2) ? "iwn-100" : "iwn-1000";
         break;
     case IWN_HW_REV_TYPE_6000:
         sc->limits = &iwn6000_sensitivity_limits;
@@ -7729,6 +7730,9 @@ iwn_read_firmware_tlv(struct iwn_softc *sc, struct iwn_fw_info *fw,
                 sc->reset_noise_gain = letoh32(*ptr);
                 sc->noise_gain = letoh32(*ptr) + 1;
             }
+            break;
+        case IWN_FW_TLV_PAN:
+            sc->tlv_feature_flags |= IWN_UCODE_TLV_FLAGS_PAN;
             break;
         case IWN_FW_TLV_FLAGS:
             if (len < sizeof(uint32_t))

@@ -117,7 +117,6 @@ struct iwx_beacon_filter_notif {
 #define IWX_STATS_NTFY_TYPE_ID_OPER (1U << 0)
 #define IWX_STATS_NTFY_TYPE_ID_OPER_PART1 (1U << 1)
 #define IWX_STATS_MAX_PHY_OPERATIONAL 3
-#define IWX_STATS_UNKNOWN_CHANNEL_LOAD 0xffffffffU
 #define IWX_FW_MAX_LINKS 4
 
 /* Why EMLSR was left; the reason decides how long it is kept off. */
@@ -135,6 +134,19 @@ enum {
 #define IWX_STATS_PER_PHY_SIZE_V1 88
 #define IWX_STATS_PER_PHY_SIZE_V2 104
 #define IWX_STATS_PER_PHY_SIZE_V3 112
+
+struct iwx_stats_oper_v15 {
+    uint8_t type;
+    uint8_t version;
+    uint16_t size;
+    uint32_t flags;
+    uint32_t per_mac[IWX_MAC_INDEX_AUX][7];
+    uint8_t per_phy[IWX_STATS_MAX_PHY_OPERATIONAL][IWX_STATS_PER_PHY_SIZE_V1];
+    uint32_t per_sta[IWX_STATION_COUNT];
+    uint64_t rx_time, tx_time, on_time_rf, on_time_scan;
+} __packed;
+static_assert(offsetof(iwx_stats_oper_v15, per_phy) == 120 && sizeof(iwx_stats_oper_v15) == 480,
+    "STATISTICS_OPERATIONAL_NTFY_API_S_VER_15");
 
 struct iwx_system_statistics_cmd {
 	uint32_t cfg_mask;

@@ -606,7 +606,7 @@ iwx_read_firmware(struct iwx_softc *sc)
     /* Clear only when a new load actually starts, not on DONE/INPROGRESS reentry. */
     if (sc->sc_be.family == IwxBE::BZ)
         sc->sc_pcitag->removeProperty("AirportItlwm-BZCoreLoaded");
-    if (sc->sc_be.family == IwxBE::SC)
+    else
         sc->sc_pcitag->removeProperty("AirportItlwm-FWCoreLoaded");
 
     unsigned mac = CSR_HW_REV_TYPE(sc->sc_hw_rev);
@@ -678,56 +678,24 @@ iwx_read_firmware(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-EHTSupported", sc->sc_eht_supported, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-UHB320Supported", sc->sc_uhb_320_supported, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-FirmwarePrefix", sc->sc_be.prefix);
-    sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPILimit", sc->sc_be.max_api, 32);
-    int err = ENOENT;
+    if (!IwxBE::selectImage(sc->sc_be)) {
+        sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "unsupported-radio");
+        return ENOTSUP;
+    }
+    sc->sc_fwname = sc->sc_be.firmware;
     sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "pending");
-    for (unsigned index = 0; IwxBE::candidate(sc->sc_be, index); ++index) {
-        sc->sc_fwname = sc->sc_be.firmware;
-        XYLogE("BE firmware candidate %s PNVM %s\n", sc->sc_fwname,
-            sc->sc_be.pnvm[0] ? sc->sc_be.pnvm : "embedded");
-        const bool havePnvm = sc->sc_be.pnvm[0] == '\0' ||
-            getFWDescByName(sc->sc_be.pnvm) != NULL;
-        if (getFWDescByName(sc->sc_fwname) == NULL || !havePnvm) {
-            XYLog("BE candidate resource pair unavailable\n");
-            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "missing-resource");
-            continue;
-        }
-        err = iwx_read_firmware_file(sc);
-        if (err == ENOMEM || err == EBUSY)
-            return err;
-        if (!err && sc->sc_fw_api != sc->sc_be.selected_api) {
-            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "api-mismatch");
-            iwx_fw_info_free(&sc->sc_fw);
-            err = ENOTSUP;
-        }
-        if (!err) {
-            sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
-            if (sc->sc_be.family == IwxBE::BZ)
-                sc->sc_pcitag->setProperty("AirportItlwm-BZCoreLoaded", sc->sc_fw_api, 32);
-            else if (sc->sc_be.family == IwxBE::SC)
-                sc->sc_pcitag->setProperty("AirportItlwm-FWCoreLoaded", sc->sc_fw_api, 32);
-            if (sc->sc_fw_api >= 102)
-                sc->sc_pcitag->setProperty("AirportItlwm-CoreFeatureSet", "sta-mld-awdl-sap");
-            sc->sc_pcitag->setProperty("AirportItlwm-PNVMName",
-                sc->sc_be.pnvm[0] ? sc->sc_be.pnvm : "embedded");
-            sc->sc_pcitag->setProperty("AirportItlwm-FirmwareCandidateIndex", index, 32);
-            sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "loaded");
-            return 0;
-        }
-    }
+    const int err = iwx_read_firmware_file(sc);
     if (err) {
-        uint32_t api_limit = sc->sc_be.max_api ? sc->sc_be.max_api : 92;
-        if (err == ENOENT) {
-            XYLogE("BE firmware: no usable %s image and calibration (api limit %u)\n",
-                sc->sc_be.prefix, api_limit);
-            if (sc->sc_be.family == IwxBE::BZ)
-                err = ENOTSUP;
-        } else {
-            XYLogE("BE firmware: %s load/parse/ABI failed: err=%d (api limit %u)\n",
-                sc->sc_be.prefix, err, api_limit);
-        }
+        sc->sc_pcitag->setProperty("AirportItlwmLibFwState",
+            err == ENOENT ? "missing-resource" : "load-error");
+        return err;
     }
-    return err;
+    const bool isBZ = sc->sc_be.family == IwxBE::BZ;
+    sc->sc_pcitag->setProperty(isBZ ? "AirportItlwm-BZCoreLoaded" : "AirportItlwm-FWCoreLoaded",
+        sc->sc_fw_api, 32);
+    sc->sc_pcitag->setProperty(isBZ ? "AirportItlwm-BZCoreSource" : "AirportItlwm-FWCoreSource", "radio");
+    sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "loaded");
+    return 0;
 }
 
 int ItlIwx::
@@ -763,6 +731,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
     sc->n_cmd_versions = 0;
     sc->sc_fw_api = 0;
+    sc->sc_use_mld_api = false;
     sc->sc_iml_len = 0;
     memcpy(sc->sc_fw_mcc, "ZZ", sizeof(sc->sc_fw_mcc));
     sc->sc_fw_mcc_int = htole16(0x5a5a);
@@ -1151,17 +1120,22 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     }
 
 parse_out:
-    if (!err && sc->sc_be.family != IwxBE::None && !sc->sc_be.pnvm[0] && !haveEmbeddedPnvm)
+    if (!err && sc->sc_be.family != IwxBE::None && !haveEmbeddedPnvm)
         err = ENOENT;
-    if (!err && iwx_requires_mld(sc) &&
-        (!iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) ||
-         !IwxBE::compatible([this, sc](uint8_t group, uint8_t cmd) {
-             return iwx_lookup_cmd_ver(sc, group, cmd);
-         }))) {
-        sc->sc_pcitag->setProperty("AirportItlwmLibFwState", "abi-reject");
-        err = ENOTSUP;
+    if (!err) {
+        const auto version = [this, sc](uint8_t group, uint8_t cmd) {
+            return iwx_lookup_cmd_ver(sc, group, cmd);
+        };
+        // API 77 also advertises MLD, but still implements ADD_STA and has no LINK_CONFIG.
+        const bool legacy = version(IWX_LONG_GROUP, IWX_ADD_STA) == 12 &&
+            version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 15 &&
+            version(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) == IWX_FW_CMD_VER_UNKNOWN;
+        sc->sc_use_mld_api = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT) &&
+            IwxBE::compatible(version);
+        if (!sc->sc_use_mld_api && (!legacy || sc->sc_be.family != IwxBE::None))
+            err = ENOTSUP;
     }
-    // Reject an incomplete candidate before it becomes the cached boot image.
+    // Reject incomplete images before caching them.
     if (!err && (!fw->fw_sects[IWX_UCODE_TYPE_REGULAR].fw_count ||
         (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 && !sc->sc_iml_len)))
         err = EINVAL;
@@ -1178,6 +1152,9 @@ out:
         const auto scan = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
         sc->sc_noise_capable = (scan == 17 || scan == 18) &&
             iwx_lookup_notif_ver(sc, IWX_SCAN_GROUP, IWX_CHANNEL_SURVEY_NOTIF) == 1;
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareName", sc->sc_fwname);
+        sc->sc_pcitag->setProperty("AirportItlwm-FirmwareAPI", sc->sc_fw_api, 32);
+        sc->sc_pcitag->setProperty("AirportItlwm-StationAPI", sc->sc_use_mld_api ? "MLD" : "ADD_STA");
         fw->fw_status = IWX_FW_STATUS_DONE;
     }
     if (!err && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
@@ -1338,7 +1315,7 @@ iwx_read_pnvm(struct iwx_softc *sc, bool reduced)
         sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", "none");
         return 0;
     }
-    bool embedded = err && sc->sc_be.family != IwxBE::None && !sc->sc_be.pnvm[0];
+    bool embedded = err && sc->sc_be.family != IwxBE::None;
     if (!err) {
         data = (uint8_t *)fw->pnvm_rawdata;
         len = fw->pnvm_rawsize;
@@ -1351,16 +1328,12 @@ iwx_read_pnvm(struct iwx_softc *sc, bool reduced)
         data = header->data;
         len = fw->fw_rawsize - sizeof(*header);
     } else {
-        if (sc->sc_be.family != IwxBE::None) {
-            strlcpy(pnvm_name, sc->sc_be.pnvm, sizeof(pnvm_name));
-        } else {
-            strlcpy(fwname_copy, sc->sc_fwname, sizeof(fwname_copy));
-            find = strrchr(fwname_copy, '-');
-            if (!find || find == fwname_copy)
-                return EINVAL;
-            fwname_copy[find - fwname_copy] = '\0';
-            snprintf(pnvm_name, sizeof(pnvm_name), "%s.pnvm", fwname_copy);
-        }
+        strlcpy(fwname_copy, sc->sc_fwname, sizeof(fwname_copy));
+        find = strrchr(fwname_copy, '-');
+        if (!find || find == fwname_copy)
+            return EINVAL;
+        fwname_copy[find - fwname_copy] = '\0';
+        snprintf(pnvm_name, sizeof(pnvm_name), "%s.pnvm", fwname_copy);
         sc->sc_pcitag->setProperty("AirportItlwm-PNVMName", pnvm_name);
         err = loadFirmwareImage(pnvm_name, fw->pnvm_rawdata, fw->pnvm_rawsize);
         if (err)
@@ -1893,8 +1866,6 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     if (sc->sc_tx_with_siso_diversity)
         init_cfg.init_flags |= htole32(IWX_INIT_PHY);
 
-    sc->sc_use_mld_api = iwx_requires_mld(sc) &&
-        iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MLD_API_SUPPORT);
     sc->first_data_qid = IWX_INVALID_QUEUE;
     sc->sc_ic.ic_tx_qos_without_ba = sc->sc_use_mld_api;
     sc->sc_ic.ic_awdl_standalone_roc = 1;
@@ -1912,11 +1883,6 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
 #ifdef AIRPORT_VTD
     sc->sc_ic.ic_authorize_sta = sc->sc_use_mld_api ? iwx_mld_authorize_sta : NULL;
 #endif
-    if (iwx_requires_mld(sc) && !sc->sc_use_mld_api) {
-        XYLogE("Device firmware does not advertise the required MLD API\n");
-        return ENOTSUP;
-    }
-
     if (sc->sc_use_mld_api) {
         struct ieee80211com *ic = &sc->sc_ic;
         // Firmware command versions are available only after the ALIVE load.

@@ -8,17 +8,17 @@ On a BE200, a Mac can join a router on channel 149, discover an iPhone on channe
 
 ## Device bring-up
 
-The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX device selection code](../itlwm/hal_iwx/ItlIwxDevice.cpp) uses the MAC, radio and hardware revision to choose the firmware. The [firmware loader](../itlwm/hal_iwx/ItlIwxFirmware.cpp) checks the image and runtime sections before starting the device. When platform NVM (PNVM) is required, the driver pairs it with the selected image. For example, BZ FM c107 and c106 use the c10x PNVM, while BZ FM 92 uses a different payload.
+The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX device selection code](../itlwm/hal_iwx/ItlIwxDevice.cpp) uses the MAC, radio and hardware revision to choose the firmware. The [firmware loader](../itlwm/hal_iwx/ItlIwxFirmware.cpp) checks the image and runtime sections before starting the device. For OEM SKUs, the loader first looks for a signed platform NVM (PNVM) table. Intel BE images carry their own calibration data. AX210-family GF radios use the matching external PNVM file.
 
 | Family | PCI IDs | Bundled candidates |
 |---|---|---|
-| GL · BE200 / BE202 | `272B` | GL FM c107, 92, 86 |
-| BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107, c106, 92. BZ GF 92. BZ HR 100 or 93. BZ WH c107 |
-| SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c107. SC GF 100 |
+| GL · BE200 / BE202 | `272B` | GL FM c110 |
+| BZ · BE201 | `A840` `7740` `4D40` | BZ FM c107. BZ GF and HR 100. BZ WH c110 |
+| SC / SC2 · BE211 / BE213 | `6E70` `D240` `D340` `E340` `E440` `9327` | SC FM, SC WH and SC2 WH c110. SC GF 100 |
 
-The [firmware selector](../itlwm/hal_iwx/iwx_be_config.h) also recognizes BZ c103 and c102. The [bundled files](../itlwm/firmware) determine which candidates can actually load. The PCI ID identifies the platform. The radio type and stepping determine the image. BZ HR 100, BZ WH c107 and the listed SC / SC2 images carry their own PNVM calibration data. BZ HR 93 uses a separate PNVM file. SC GF support is limited to SC A0. BE201 and SC / SC2 remain experimental.
+The [firmware selector](../itlwm/hal_iwx/iwx_be_config.h) chooses one [image](../itlwm/firmware) per MAC and radio stepping. The loader checks station, link, key, queue and scan command layouts before starting the radio. The API 77 images expose ADD_STA and the v15 scan command. API 89 on Ty, SO and MA uses MLD commands and v17 scans. SC GF support is limited to SC A0. BE201 and SC / SC2 remain experimental.
 
-**BE201 case study.** A report from a `7740` system stopped while waiting for the firmware’s ALIVE notification. Replaying the hardware IDs selected BZ FM c107 and the c10x PNVM and exposed the image loader (IML) section. A replay can verify image selection and parsing. The remaining test is a cold boot on BE201 followed by a successful scan and association. For a disabled Wi-Fi switch, compare `AirportItlwm-StartupStage`, `AirportItlwm-BZCoreSource`, IML size and ALIVE before investigating the macOS network list.
+**BE201 case study.** A report from a `7740` system stopped while waiting for the firmware’s ALIVE notification. The earlier hardware replay selected BZ FM c107 with external calibration. The current build uses the embedded PNVM section in that image. A replay can verify image selection and parsing. The remaining test is a cold boot on BE201 followed by a successful scan and association. For a disabled Wi-Fi switch, compare `AirportItlwm-StartupStage`, `AirportItlwm-BZCoreSource`, IML size and ALIVE before investigating the macOS network list.
 
 ## Multi-link operation
 
@@ -78,7 +78,7 @@ A width change on the private MLD IBSS retires its peer queues, aggregation sess
 
 **Measuring reception.** In Debug builds the MLD `AWDLBaSample` history includes CRC-good unicast data descriptors addressed to awdl0 (`rxData`), counts with the A-MPDU flag (`rxAmpdu`) and an in-range reorder ID (`rxBaid`), and the last receive rate word (`rxRate`). These counts precede host delivery. The original `rate`, `bw`, and `mcs` describe local transmission. Compare the receive samples with `primary_rxba0` and the peer's channel sequence during the same upload.
 
-**Why a large file can stall.** A queue filled while the phone is present can outlive its visit. BE200 firmware API 92 lacks the per-station transmit pause command. The host checks [peer availability before sending](../include/HAL/ItlAWDLCoexGate.hpp) and limits outstanding peer data in the IWX ring. When the ring is busy, transmit completions let the host resume draining queued data. Compare pending frames, acknowledgements and receives in `AWDLTxSample*` across several peer visits. A high PHY rate alone says little about file transfer speed.
+**Why a large file can stall.** A queue filled while the phone is present can outlive its visit. Earlier BE200 firmware API 92 lacked the per-station transmit pause command. The host checks [peer availability before sending](../include/HAL/ItlAWDLCoexGate.hpp) and limits outstanding peer data in the IWX ring. When the ring is busy, transmit completions let the host resume draining queued data. Compare pending frames, acknowledgements and receives in `AWDLTxSample*` across several peer visits. A high PHY rate alone says little about file transfer speed.
 
 **A channel 36 trace.** In a Tahoe 25G229 capture, the phone-to-Mac transfer finished while Wi-Fi was on 36 and AWDL on 44. The infrastructure link went down before the reverse transfer began. Both transfers succeeded, but only the first measured coexistence. The capture did not identify the cause of the disconnect.
 
@@ -86,7 +86,7 @@ A width change on the private MLD IBSS retires its peer queues, aggregation sess
 
 macOS Auto Unlock with Apple Watch requests peer ranging through `IO80211RangingManager` (`RANGING_CAPS`, `RANGING_ENABLE`, `RANGING_AUTHENTICATE`, `RANGING_START`, Event `0x54` and Event `0x55`).
 
-- **Hardware FTM (default when supported).** Firmware images declaring Intel `FTM_CALIBRATED` (such as IWM 9260, AX200/AX201/AX210/AX211 and SC/SC2) take the hardware FTM path automatically when no RSSI simulation boot argument is set. After posting per-peer Event `0x55` records, the driver posts the terminating NULL Event `0x55` expected by `IO80211RangingManager::rangingResult` to finalize the burst and emit Event `0x53`.
+- **Hardware FTM (default when supported).** Firmware images declaring Intel `FTM_CALIBRATED` (including supported IWM 9260, API 77, Ty 89 and SC/SC2 c110 images) take the hardware FTM path automatically when no RSSI simulation boot argument is set. After posting per-peer Event `0x55` records, the driver posts the terminating NULL Event `0x55` expected by `IO80211RangingManager::rangingResult` to finalize the burst and emit Event `0x53`.
 - **Non-FTM cards (default).** BE200 GL/BZ firmware and older adapters without `FTM_CALIBRATED` return `kIOReturnUnsupported` by default and never submit unimplemented LOCATION commands (`0x0800`/`0x0802`) to firmware.
 - **Opt-in RSSI-simulated FTM (`-itlrangingrssi` / `itlrangingrssi=<dBm>`).** Off by default. When enabled alongside `-itlawdl` and working Bluetooth, the interface answers native ranging requests asynchronously without touching firmware FTM commands (following the proximity mapping in [WTLWireless `9558b3b`](https://github.com/watchthelight-labs/WTLWireless/blob/9558b3b/src/native/WTLWirelessNativeReq.cpp)). After a 500 ms settle delay (up to 1.5 s max wait), it checks each requested peer’s latest AWDL Action frame within 5 s against the RSSI threshold (default `-60 dBm`; custom values clamped to `-90..-30 dBm`; `itlrangingrssi=0` forces off). Fresh peers meeting the threshold report 300/500/800/1200 mm; stale, absent or weak peers fail closed with zero valid RTT samples. Check `AirportItlwm-RangingMode` and `AWDLRangingSignal` in IORegistry. Real-hardware Apple Watch unlock remains experimental and pending on-device verification.
 
@@ -129,9 +129,7 @@ Check [Golden Gate dependencies](../AirportItlwm/WCL/GoldenGate.md) for 27. Sono
 
 Run `scripts/build.sh` for the current Tahoe Debug target. The wrapper embeds the UTC commit date and source revision. The [build workflow](../.github/workflows/main.yml) lists the ABI flags for older point releases.
 
-GL c107 uses [Intel’s firmware image](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/refs/heads/main/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode) with embedded PNVM. It adds channel survey notifications for passive noise measurements. The driver keeps GL 92 and 86 with their respective calibration files. The existing `itlwm_gl_api=92` or `itlwm_gl_api=86` limit excludes c107.
-
-GL API 86 resources came from [zxystd’s Ventura test package](https://github.com/OpenIntelWireless/itlwm/files/15457871/Ventura.zip). The original BZ API 92 resources came from linux-firmware at `a21b7f3e500b`. The [Intel firmware license](../iwlwifi-firmware-license) applies to the bundled images.
+The bundled microcode and external calibration files match the [Intel directory in linux-firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/6569e83cfaab540272bc7ae4a28957a00e9f8d1a/intel/iwlwifi/). The [Intel firmware license](../iwlwifi-firmware-license) applies to the bundled images. Each supported hardware prefix has a single version. The previous GL and BZ version overrides no longer select older firmware.
 
 - [laobamac/itlwm](https://github.com/laobamac/itlwm) for native Tahoe Apple
   wireless interface and source baseline.

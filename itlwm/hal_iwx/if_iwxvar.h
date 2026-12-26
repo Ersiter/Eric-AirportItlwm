@@ -1320,7 +1320,6 @@ struct iwx_softc {
 	/* phy contexts.  we only use the first one */
 	struct iwx_phy_ctxt sc_phyctxt[IWX_NUM_PHY_CTX];
 
-	int sc_noise;
 
     int sc_pm_support;
 	int sc_ltr_enabled;

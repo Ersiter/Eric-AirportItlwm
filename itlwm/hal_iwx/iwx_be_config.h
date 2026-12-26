@@ -67,12 +67,8 @@ inline bool supports320(uint32_t rfid, uint32_t sku, bool integrated, unsigned l
 
 struct Selection {
     Family family;
-    unsigned max_api;
-    unsigned selected_api;
-    bool pinned;
     char prefix[40];
     char firmware[64];
-    char pnvm[64];
 };
 
 inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32_t rfid)
@@ -120,100 +116,27 @@ inline bool makePrefix(Selection &selection, unsigned mac, unsigned step, uint32
     return length > 0 && (unsigned)length < sizeof(selection.prefix);
 }
 
-inline unsigned apiAt(const Selection &selection, unsigned index)
+inline bool selectImage(Selection &selection)
 {
-    unsigned limit = selection.max_api;
-    if (selection.family == GL) {
-        const unsigned gl[] = {107, 92, 86};
-        for (unsigned api : gl) {
-            if ((!limit || api <= limit) && index-- == 0)
-                return api;
-        }
-        return 0;
+    static const struct { const char *prefix; const char *revision; } images[] = {
+        {"iwlwifi-bz-b0-fm-c0", "c107"},
+        {"iwlwifi-bz-b0-gf-a0", "100"},
+        {"iwlwifi-bz-b0-hr-b0", "100"},
+        {"iwlwifi-bz-b0-wh-b0", "c110"},
+        {"iwlwifi-gl-c0-fm-c0", "c110"},
+        {"iwlwifi-sc-a0-fm-c0", "c110"},
+        {"iwlwifi-sc-a0-gf-a0", "100"},
+        {"iwlwifi-sc-a0-wh-b0", "c110"},
+        {"iwlwifi-sc2-a0-wh-b0", "c110"},
+    };
+    for (const auto &image : images) {
+        if (strcmp(selection.prefix, image.prefix))
+            continue;
+        const int n = snprintf(selection.firmware, sizeof(selection.firmware),
+            "%s-%s.ucode", selection.prefix, image.revision);
+        return n > 0 && (unsigned)n < sizeof(selection.firmware);
     }
-    if (strcmp(selection.prefix, "iwlwifi-bz-b0-hr-b0") == 0) {
-        const unsigned hr[] = {100, 93};
-        for (unsigned api : hr) {
-            if ((!limit || api <= limit) && index-- == 0)
-                return api;
-        }
-        return 0;
-    }
-    if (strcmp(selection.prefix, "iwlwifi-sc-a0-gf-a0") == 0)
-        return !index && (!limit || limit >= 100) ? 100 : 0;
-    if (strcmp(selection.prefix, "iwlwifi-bz-b0-wh-b0") == 0)
-        return !index && (!limit || limit >= 107) ? 107 : 0;
-    if (selection.family == SC) {
-        /* The remaining SC/SC2 radios use core firmware. */
-        if (!limit)
-            limit = 107;
-        if (limit < 102)
-            return 0;
-        const unsigned cores[] = {107, 106, 103, 102};
-        for (unsigned api : cores) {
-            if (api > limit)
-                continue;
-            if (index-- == 0)
-                return api;
-        }
-        return 0;
-    }
-    if (!limit)
-        limit = 92;
-    if (selection.family == BZ && limit >= 102) {
-        const unsigned cores[] = {107, 106, 103, 102};
-        for (unsigned api : cores) {
-            if (api > limit)
-                continue;
-            if (index-- == 0)
-                return api;
-        }
-        /* 92 stays the unconditional fallback for every gated core build. */
-        return index == 0 ? 92 : 0;
-    }
-    return !index && limit >= 92 ? 92 : 0;
-}
-
-inline unsigned fallbackApi(const Selection &selection)
-{
-    if (selection.family == GL && selection.selected_api == 107)
-        return 92;
-    if (selection.family != BZ)
-        return 0;
-    if (selection.selected_api == 100)
-        return 93;
-    if (selection.selected_api >= 102 && strcmp(selection.prefix, "iwlwifi-bz-b0-fm-c0") == 0)
-        return 92;
-    return 0;
-}
-
-inline bool candidate(Selection &selection, unsigned index)
-{
-    unsigned api = apiAt(selection, index);
-    if (!api)
-        return false;
-    selection.selected_api = api;
-    const char *prefix = selection.prefix;
-    if (api >= 102)
-        snprintf(selection.firmware, sizeof(selection.firmware), "%s-c%u.ucode", prefix, api);
-    else
-        snprintf(selection.firmware, sizeof(selection.firmware), "%s-%u.ucode", prefix, api);
-    if (selection.family == SC || (selection.family == GL && api == 107) ||
-        api == 100 || strcmp(prefix, "iwlwifi-bz-b0-wh-b0") == 0) {
-        // These images carry PNVM in TLV 74. No independent file is published.
-        selection.pnvm[0] = '\0';
-        return true;
-    }
-    // GL86 retains its shipped calibration; GL92 uses the independently pinned resource.
-    if (api == 92 && strcmp(prefix, "iwlwifi-gl-c0-fm-c0") == 0)
-        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-92.pnvm", prefix);
-    else if (api >= 100)
-        // The core images were published with a different PNVM payload than
-        // the shipped 92 one; keep 92 byte-identical and use a separate file.
-        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s-c10x.pnvm", prefix);
-    else
-        snprintf(selection.pnvm, sizeof(selection.pnvm), "%s.pnvm", prefix);
-    return true;
+    return false;
 }
 
 // Validate the wire layouts we send, independently of the firmware release.

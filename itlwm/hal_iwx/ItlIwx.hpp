@@ -417,7 +417,7 @@ public:
     int    iwx_rxmq_get_signal_strength(struct iwx_softc *, struct iwx_rx_mpdu_desc *);
     void    iwx_rx_rx_phy_cmd(struct iwx_softc *, struct iwx_rx_packet *,
             struct iwx_rx_data *);
-    int    iwx_get_noise(const uint8_t *);
+    void iwx_update_phy_load(struct iwx_softc *, const uint8_t *, size_t);
     int    iwx_rx_hwdecrypt(struct iwx_softc *, mbuf_t, uint32_t,
             struct ieee80211_rxinfo *, struct ieee80211com * = nullptr);
     int    iwx_ccmp_decap(struct iwx_softc *, mbuf_t,
