@@ -357,7 +357,12 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         // MLD reports failed aggregate frames separately as single TX responses.
         if (mld && infrastructure && !awdl)
             iwx_mld_m4_complete_reclaimed(&sc->sc_ic, ring, next, true);
-        iwx_ampdu_txq_advance(sc, ring, next);
+        const bool primary = mld && qid == sc->sc_awdl_peer_qid &&
+            ba_res->sta_id == IWX_AWDL_PEER_STA_ID && ba_tfd->tid == 0;
+        const bool measure = primary && le16toh(ba_res->tfd_cnt) == 1 && txed > 1 &&
+            txed == done && le32toh(ba_res->flags) == IWX_BA_RESP_TX_AGG &&
+            le32toh(ba_res->wireless_time) != 0;
+        iwx_ampdu_txq_advance(sc, ring, next, measure ? ba_res : nullptr);
         if (awdl && ring->queued < queued) {
             iwx_awdl_notify_tx_reclaim(sc, ring);
             reclaimedAwdl = true;
@@ -371,7 +376,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 // Firmware TX_AMPDU_SETUP_IN_HW delivers aggregated ACKs via BA_NOTIF
                 // instead of single-MPDU TX responses; keep rate_ready and data activity in sync.
                 const uint32_t reclaimed = static_cast<uint32_t>(queued - ring->queued);
-                if (qid == sc->sc_awdl_peer_qid && sta == IWX_AWDL_PEER_STA_ID && tid == 0) {
+                if (primary) {
                     primaryBa = true;
                     auto &sample = sc->sc_awdl_ba_sample;
                     sample.peak = MAX(sample.peak, uint32_t(queued));
@@ -442,21 +447,36 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
 }
 
 void ItlIwx::
-iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx)
+iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
+                       const struct iwx_compressed_ba_notif *ba)
 {
     if (!itlTxCompletionValid(ring->tail, ring->queued, idx, ring->ring_count))
         return;
     int queued = ring->queued;
     struct iwx_tx_data *txd;
 
+    auto &air = sc->sc_awdl_ba_sample.airtime;
+    uint32_t bytes = 0;
     while (ring->tail != idx) {
         txd = &ring->data[ring->tail];
         if (txd->m != NULL) {
+            if (ba && (txd->awdl_generation != sc->sc_generation ||
+                       txd->awdl_channel != sc->sc_listener_chan ||
+                       txd->awdl_queued_us < air.start_us || txd->awdl_queued_us >= air.end_us))
+                ba = nullptr;
+            if (ba) {
+                const auto *cmd = iwx_tx_cmd_slot(ring, ring->tail);
+                bytes += le16toh(reinterpret_cast<const iwx_tx_cmd_gen3 *>(cmd->data)->len);
+            }
             iwx_txd_done(sc, txd);
             iwx_clear_tx_desc(sc, ring, ring->tail);
             ring->queued--;
         }
         ring->tail = (ring->tail + 1) % ring->ring_count;
+    }
+    if (ba && queued - ring->queued == le16toh(ba->txed) && bytes) {
+        air.bytes += bytes;
+        air.medium_us += le32toh(ba->wireless_time);
     }
     if (ring->queued != queued) {
         if (!ring->queued)

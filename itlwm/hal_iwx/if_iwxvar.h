@@ -860,6 +860,26 @@ enum iwx_awdl_roc_kind : uint8_t {
 	IWX_AWDL_ROC_AUX_TE,
 };
 
+// One continuous visit to the primary AWDL peer. BA wireless_time includes
+// medium overhead that the PHY bitrate alone cannot account for.
+struct iwx_awdl_airtime {
+    uint64_t start_us, end_us;
+    uint64_t bytes, medium_us;
+
+    uint32_t budgetRate(uint64_t now, uint64_t end, uint32_t phyKbps)
+    {
+        if (now >= end_us || end <= start_us) {
+            start_us = now;
+            bytes = medium_us = 0;
+        }
+        end_us = end;
+        if (!medium_us || !phyKbps)
+            return phyKbps;
+        const uint64_t observed = bytes * 8000 / medium_us;
+        return observed && observed < phyKbps ? (uint32_t)observed : phyKbps;
+    }
+};
+
 struct iwx_awdl_ba_sample {
     uint64_t published_us, handed, rate_us;
     int16_t qid;
@@ -867,6 +887,7 @@ struct iwx_awdl_ba_sample {
     uint32_t depth, last_done, window_holds;
     uint32_t reports, sent, acked, retries, rate, peak, empty;
     uint32_t rx_data, rx_ampdu, rx_baid, rx_rate;
+    iwx_awdl_airtime airtime;
 };
 
 struct iwx_softc {

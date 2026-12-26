@@ -437,7 +437,8 @@ public:
     void iwx_tx_bounce_free(struct iwx_tx_data *data);
 #endif
     void iwx_clear_oactive(struct iwx_softc *sc, struct iwx_tx_ring *ring);
-    void iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx);
+    void iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
+                               const struct iwx_compressed_ba_notif *ba = nullptr);
     void iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_rx_data *data);
     void    iwx_rx_tx_cmd(struct iwx_softc *, struct iwx_rx_packet *,
             struct iwx_rx_data *);

@@ -842,9 +842,9 @@ iwx_awdl_publish_tx_stats(struct iwx_softc *sc, uint64_t now)
     if (!sc->sc_pcitag || !s.handed || now / 1000000 == s.published_us / 1000000)
         return;
     char state[320];
-    snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x window_holds=%u kbps=%u",
+    snprintf(state, sizeof(state), "handed=%llu qid=%d depth=%u busy=0x%x err=0x%x window_holds=%u kbps=%u air_bytes=%llu air_us=%llu",
         s.handed, s.qid, s.depth, sc->sc_ic.ic_awdl_tx_busy, sc->sc_ic.ic_awdl_tx_err,
-        s.window_holds, sc->sc_awdl_tx_rate_kbps);
+        s.window_holds, sc->sc_awdl_tx_rate_kbps, s.airtime.bytes, s.airtime.medium_us);
     sc->sc_pcitag->setProperty("AWDLGoTxState", state);
     snprintf(state, sizeof(state), "fw=%u host=%u notready=%u", sc->sc_awdl_amsdu_gate_fw,
         sc->sc_awdl_amsdu_gate_host, sc->sc_awdl_amsdu_gate_notready);
@@ -2657,6 +2657,7 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_tlc_amsdu_enabled = 0;
         sc->sc_awdl_tlc_rate = 0;
         sc->sc_awdl_tx_rate_kbps = 0;
+        sc->sc_awdl_ba_sample.airtime = {};
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
         if (sc->sc_pcitag) {
             char state[96];
@@ -3115,10 +3116,8 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     if (((sc->sc_use_mld_api && sc->sc_listener_go && qid == sc->sc_aux_roc_qid) ||
          qid == sc->sc_awdl_ch6_qid) && ring->queued)
         return EAGAIN;
-    // Cap MLD AWDL peer data queues at ForbiddenItlwm's awdlPeerTxCap default. FW92 lacks
-    // STA_DISABLE_TX_CMD, so leaving a 1024-slot Gen3 ring uncapped spills hundreds of
-    // frames into peer-away slots. Returning ENOBUFS arms awdl_tx_backpressure so
-    // BA_NOTIF / TX_RESP immediately wakes drainData() to keep the BA window full.
+    // The descriptor bound survives rate changes. BA/TX completion wakes
+    // drainData when a full queue or a short peer visit applies backpressure.
     if (sc->sc_use_mld_api) {
         bool peerDataQ = qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid;
         if (!peerDataQ) {
@@ -3131,11 +3130,15 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         }
         if (peerDataQ && ring->queued >= static_cast<int>(MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark)))
             return ENOBUFS;
-        if (qid == sc->sc_awdl_peer_qid && ic->ic_awdl_tx_window_end_us &&
-            iwx_awdl_window_full(ring, iwx_uptime_us(), ic->ic_awdl_tx_window_end_us,
-                sc->sc_awdl_tx_rate_kbps, len)) {
-            ++sc->sc_awdl_ba_sample.window_holds;
-            return ENOBUFS;
+        if (qid == sc->sc_awdl_peer_qid && ic->ic_awdl_tx_window_end_us) {
+            auto &sample = sc->sc_awdl_ba_sample;
+            const uint64_t now = iwx_uptime_us();
+            const uint64_t end = ic->ic_awdl_tx_window_end_us;
+            const uint32_t rate = sample.airtime.budgetRate(now, end, sc->sc_awdl_tx_rate_kbps);
+            if (iwx_awdl_window_full(ring, now, end, rate, len)) {
+                ++sample.window_holds;
+                return ENOBUFS;
+            }
         }
     }
     if (ring->queued >= ring->hi_mark)

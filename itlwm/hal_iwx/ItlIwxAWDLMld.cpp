@@ -1575,6 +1575,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_awdl_tlc_amsdu_enabled = 0;
     sc->sc_awdl_tlc_rate = 0;
     sc->sc_awdl_tx_rate_kbps = 0;
+    sc->sc_awdl_ba_sample.airtime = {};
     sc->sc_awdl_peer_rate_ready = false;
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;
@@ -1595,6 +1596,7 @@ iwx_awdl_listener_rates(struct iwx_softc *sc, uint8_t chan)
     sc->sc_ic.ic_awdl_listener_width = width;
     if (chan && sc->sc_awdl_peer_rate_chan == chan && sc->sc_awdl_peer_rate_width == width)
         return;
+    sc->sc_awdl_ba_sample.airtime = {};
     sc->sc_awdl_peer_rate_ready = sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_tlc_configured = 0;
     for (auto &peer : sc->sc_awdl_secondary) {
