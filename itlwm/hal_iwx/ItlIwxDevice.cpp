@@ -1807,8 +1807,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     sc->sc_awdl_peer_mgmt_qid = -1;
     sc->sc_awdl_listener_data_qid = -1;
     sc->sc_awdl_mcast_qid = -1;
-    sc->sc_awdl_peer_tx_seq = 0;
-    sc->sc_awdl_peer_llw_tx_seq = 0;
+    sc->sc_awdl_sequences = {};
     task_set(&sc->mcc_task, iwx_mcc_task, sc, "iwx_mcc_task");
     task_set(&sc->newstate_task, iwx_newstate_task, sc, "iwx_newstate_task");
     task_set(&sc->sc_setkey_task, iwx_setkey_task, sc, "iwx_setkey_task");

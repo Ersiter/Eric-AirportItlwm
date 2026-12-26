@@ -63,16 +63,46 @@ iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool 
     return true;
 }
 
+bool iwx_awdl_mld_queues_busy(const struct iwx_softc *sc)
+{
+    const auto pending = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
+    if (pending(sc->sc_awdl_peer_qid) || pending(sc->sc_awdl_peer_llw_qid) ||
+        pending(sc->sc_awdl_peer_mgmt_qid) || pending(sc->sc_awdl_listener_data_qid) ||
+        pending(sc->sc_awdl_mcast_qid) || pending(sc->sc_aux_roc_qid))
+        return true;
+    for (const auto &peer : sc->sc_awdl_secondary)
+        if (peer.added && (pending(peer.data_qid) || pending(peer.llw_qid) || pending(peer.mgmt_qid)))
+            return true;
+    return false;
+}
+
 static bool
 iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
 {
     iwx_phy_ctxt desired;
     bool owned;
     const auto &live = sc->sc_listener_phy;
-    return iwx_awdl_mld_go_phy(sc, chan, desired, owned) &&
+    const bool same = iwx_awdl_mld_go_phy(sc, chan, desired, owned) &&
         owned == sc->sc_listener_phy_owned && live.channel == desired.channel &&
-        live.id == desired.id && live.color == desired.color &&
-        live.mld_width == desired.mld_width && live.mld_center_freq == desired.mld_center_freq;
+        live.id == desired.id && live.color == desired.color;
+    if (!same || !owned || !iwx_awdl_listener_is_up(sc) ||
+        live.mld_width != IEEE80211_CHAN_WIDTH_20 || live.mld_center_freq != live.channel->ic_freq ||
+        desired.mld_width != IEEE80211_CHAN_WIDTH_80) {
+        sc->sc_awdl_widen_since_us = 0;
+        return same && live.mld_width == desired.mld_width && live.mld_center_freq == desired.mld_center_freq;
+    }
+
+    // ForbiddenItlwm AWDLListenerWidth: opening a wider channel is optional.
+    // Keep admitting windows on the valid 20 MHz PHY while waiting, including
+    // the HELLO/Ask exchange that triggered station suspension in the first place.
+    constexpr uint64_t settleUs = 3000000, quietUs = 2000000;
+    const uint64_t now = iwx_uptime_us();
+    if (!sc->sc_awdl_widen_since_us)
+        sc->sc_awdl_widen_since_us = now;
+    const uint64_t last = MAX(sc->sc_listener_last_data_us, sc->sc_awdl_last_uc_rx_us);
+    return now - sc->sc_awdl_widen_since_us < settleUs || (last && now - last < quietUs) ||
+        sc->sc_ic.ic_awdl_rx_uc_data != sc->sc_awdl_last_uc_rx ||
+        sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending || iwx_awdl_mld_queues_busy(sc);
 }
 
 bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
@@ -1520,6 +1550,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_ic.ic_awdl_tx_qos = 0;
     sc->sc_ic.ic_awdl_llw_qos = 0;
     sc->sc_listener_chan = 0;
+    sc->sc_awdl_widen_since_us = 0;
     sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
@@ -1550,7 +1581,6 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_awdl_peer_rate_ready = false;
     sc->sc_awdl_peer_llw_rate_ready = false;
     sc->sc_awdl_peer_rate_chan = 0;
-    sc->sc_awdl_peer_tx_seq = sc->sc_awdl_peer_llw_tx_seq = 0;
     sc->sc_awdl_peer_error = sc->sc_awdl_peer_llw_error = 0;
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = sc->sc_awdl_ba_reply_pending = 0;

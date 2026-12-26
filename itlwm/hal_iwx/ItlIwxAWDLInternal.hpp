@@ -87,6 +87,7 @@ uint32_t iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t leg
 bool iwx_awdl_dedicated_transfer(const ieee80211com &ic, uint64_t nowUs);
 uint8_t iwx_awdl_discovery_target(const struct iwx_softc *sc);
 bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_mld_queues_busy(const struct iwx_softc *);
 bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan);
 void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan, uint8_t &width, uint16_t &center);
 void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center);

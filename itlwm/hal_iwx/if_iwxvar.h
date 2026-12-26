@@ -751,6 +751,18 @@ struct iwx_legacy_peer {
     uint32_t caps_revision;
 };
 
+// MLD firmware stations are transient. Keep TID 0 and 6 with the peer
+// across listener reconfiguration, up to the interface's eight peer schedules.
+struct iwx_awdl_sequences {
+    struct Entry {
+        uint8_t addr[IEEE80211_ADDR_LEN];
+        uint16_t next[2];
+    } entries[8];
+    unsigned cursor;
+    uint32_t addr_gen;
+    int generation;
+};
+
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
@@ -759,7 +771,6 @@ struct iwx_awdl_secondary_peer {
     uint8_t tlc_configured;
     uint8_t rate_ready;
     uint8_t llw_rate_ready;
-    uint16_t tx_seq, llw_tx_seq;
     uint64_t retry_us;
     uint64_t last_use_us;
 };
@@ -1214,6 +1225,7 @@ struct iwx_softc {
 	uint64_t sc_awdl_discovery_request_us, sc_awdl_discovery_start_us;
 	uint16_t sc_awdl_discovery_duration_tu, sc_awdl_discovery_start_delay_tu;
 	ItlAWDL::ShareState sc_awdl_share;
+	uint64_t sc_awdl_widen_since_us;
 	uint8_t sc_awdl_rewidth_chan;
 	uint8_t sc_listener_candidate;
 	uint8_t sc_awdl_rebuild_chan;
@@ -1281,8 +1293,7 @@ struct iwx_softc {
 	uint8_t sc_awdl_peer_rate_chan;
 	uint8_t sc_awdl_peer_rate_width;
 	uint64_t sc_awdl_peer_rate_retry_us;
-	uint16_t sc_awdl_peer_tx_seq;
-	uint16_t sc_awdl_peer_llw_tx_seq;
+	struct iwx_awdl_sequences sc_awdl_sequences;
     /* One bit per (TID, peer), with the primary peer first in each TID. */
     struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWX_MAX_TID_COUNT * (1 + nitems(sc_awdl_secondary))];
     uint32_t sc_awdl_ba_pending;

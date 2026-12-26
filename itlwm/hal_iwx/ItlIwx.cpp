@@ -3845,6 +3845,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ic.ic_awdl_legacy_protection = false;
     sc->sc_ic.ic_awdl_shared_phy = false;
     sc->sc_awdl_share = {};
+    sc->sc_awdl_widen_since_us = 0;
     sc->sc_awdl_rewidth_chan = 0;
     sc->sc_awdl_rebuild_chan = 0;
     sc->sc_awdl_rebuild_addr_gen = 0;
@@ -3881,8 +3882,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_peer_rate_chan = 0;
     sc->sc_awdl_peer_rate_width = 0;
     sc->sc_awdl_peer_rate_retry_us = 0;
-    sc->sc_awdl_peer_tx_seq = 0;
-    sc->sc_awdl_peer_llw_tx_seq = 0;
+    sc->sc_awdl_sequences = {};
     sc->sc_awdl_peer_qid = -1;
     sc->sc_awdl_peer_llw_qid = -1;
     sc->sc_awdl_peer_mgmt_qid = -1;
