@@ -438,9 +438,9 @@ struct iwx_rx_data {
 
 struct iwx_rx_ring {
 	struct iwx_dma_info	free_desc_dma;
-	struct iwx_dma_info	stat_dma;
 	struct iwx_dma_info	used_desc_dma;
 	void			*desc;
+	bus_addr_t		stat_addr;
 	void	        *stat;
 	struct iwx_rx_data	*data;
 	int			count;
@@ -1029,6 +1029,7 @@ struct iwx_softc {
 
 	/* TX/RX rings. */
 	struct iwx_tx_ring txq[IWX_MAX_TVQM_QUEUES];
+	struct iwx_dma_info sc_rx_status_dma;
 	struct iwx_rx_ring rxq;
     struct iwx_rx_ring sc_rx_extra[IWX_MAX_RX_QUEUES - 1];
     IOInterruptEventSource *sc_rx_irqs[IWX_MAX_RX_QUEUES];

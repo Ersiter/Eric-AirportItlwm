@@ -276,7 +276,7 @@ iwx_ctxt_info_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     rx_cfg = &ctxt_info->rbd_cfg;
     rx_cfg->free_rbd_addr = htole64(sc->rxq.free_desc_dma.paddr);
     rx_cfg->used_rbd_addr = htole64(sc->rxq.used_desc_dma.paddr);
-    rx_cfg->status_wr_ptr = htole64(sc->rxq.stat_dma.paddr);
+    rx_cfg->status_wr_ptr = htole64(sc->rxq.stat_addr);
 
     /* initialize TX command queue */
     ctxt_info->hcmd_cfg.cmd_queue_addr =
@@ -387,7 +387,7 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     ctxt_info_gen3->prph_scratch_size =
         htole32(sizeof(*prph_scratch));
     ctxt_info_gen3->cr_head_idx_arr_base_addr =
-        htole64(sc->rxq.stat_dma.paddr);
+        htole64(sc->rxq.stat_addr);
     ctxt_info_gen3->tr_tail_idx_arr_base_addr =
         htole64((uint8_t *)sc->prph_info_dma.paddr + PAGE_SIZE / 2);
     ctxt_info_gen3->cr_tail_idx_arr_base_addr =

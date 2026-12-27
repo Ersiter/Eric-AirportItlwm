@@ -51,11 +51,11 @@ iwx_configure_rss(struct iwx_softc *sc)
     for (uint8_t qid = 1; qid < queues; ++qid) {
         const auto &ring = sc->sc_rx_extra[qid - 1];
         if (ring.count != sc->rxq.count || !ring.free_desc_dma.vaddr ||
-            !ring.used_desc_dma.vaddr || !ring.stat_dma.vaddr)
+            !ring.used_desc_dma.vaddr || !ring.stat)
             return EINVAL;
         auto &entry = rfh.data[qid - 1];
         entry.q_num = qid;
-        entry.urbd_stts_wrptr = htole64(ring.stat_dma.paddr);
+        entry.urbd_stts_wrptr = htole64(ring.stat_addr);
         entry.fr_bd_cb = htole64(ring.free_desc_dma.paddr);
         entry.ur_bd_cb = htole64(ring.used_desc_dma.paddr);
     }

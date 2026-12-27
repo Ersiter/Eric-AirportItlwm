@@ -342,7 +342,7 @@ public:
     void   iwx_rx_queue_notif(struct iwx_softc *, struct iwx_rx_packet *, unsigned, struct mbuf_list *);
     int    iwx_configure_rss(struct iwx_softc *);
     void   iwx_publish_rx_credits(struct iwx_softc *, unsigned);
-    int    iwx_alloc_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
+    int    iwx_alloc_rx_ring(struct iwx_softc *, unsigned);
     void    iwx_disable_rx_dma(struct iwx_softc *);
     void    iwx_reset_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
     void    iwx_free_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);

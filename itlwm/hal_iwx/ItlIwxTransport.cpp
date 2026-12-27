@@ -327,11 +327,11 @@ iwx_alloc_rx_rings(iwx_softc *sc)
     const bool native = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ||
         (sc->sc_rx_vectors > 1 && count);
     sc->rxq.count = native ? count : IWX_RX_MQ_RING_COUNT;
-    int err = iwx_alloc_rx_ring(sc, &sc->rxq);
+    int err = iwx_alloc_rx_ring(sc, 0);
     if (err && err != EINVAL && native && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
         count > IWX_RX_MQ_RING_COUNT) {
         sc->rxq.count = IWX_RX_MQ_RING_COUNT;
-        err = iwx_alloc_rx_ring(sc, &sc->rxq);
+        err = iwx_alloc_rx_ring(sc, 0);
     }
     return err;
 }
@@ -385,7 +385,7 @@ iwx_prepare_rss(iwx_softc *sc)
     while (sc->sc_rx_queues < sc->sc_rx_vectors) {
         auto &ring = sc->sc_rx_extra[sc->sc_rx_queues - 1];
         ring.count = sc->rxq.count;
-        if (iwx_alloc_rx_ring(sc, &ring)) {
+        if (iwx_alloc_rx_ring(sc, sc->sc_rx_queues)) {
             XYLogE("%s: RX DMA exhausted after %u queues\n", DEVNAME(sc), sc->sc_rx_queues);
             break;
         }
@@ -414,13 +414,15 @@ iwx_prepare_rss(iwx_softc *sc)
 }
 
 int ItlIwx::
-iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
+iwx_alloc_rx_ring(struct iwx_softc *sc, unsigned qid)
 {
+    auto *ring = &iwx_rxq(sc, qid);
+    auto &status = sc->sc_rx_status_dma;
+    const bus_size_t stride = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+        sizeof(uint16_t) : sizeof(iwx_rb_status);
     bus_size_t size;
     int err;
     ring->rb_size = IWX_RBUF_SIZE;
-    int rb_stts_size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(uint16_t) : sizeof(iwx_rb_status);
-    const int rb_stts_align = 16;
 
     if (ring->count < 16 || ring->count > 8192 ||
         (ring->count & (ring->count - 1)) != 0 ||
@@ -437,15 +439,17 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     }
     ring->desc = ring->free_desc_dma.vaddr;
 
-    /* Allocate RX status area (16-byte aligned). */
-    err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->stat_dma,
-                               rb_stts_size, rb_stts_align);
-    if (err) {
-        XYLog("%s: could not allocate RX status DMA memory\n",
-              DEVNAME(sc));
-        goto fail;
+    // Hardware indexes one contiguous array from the boot context. Reserve
+    // the bound vectors now, before firmware capabilities enable extra rings.
+    if (!qid) {
+        err = iwx_dma_contig_alloc(sc->sc_dmat, &status, sc->sc_rx_vectors * stride, 16);
+        if (err) {
+            XYLog("%s: could not allocate RX status DMA memory\n", DEVNAME(sc));
+            goto fail;
+        }
     }
-    ring->stat = ring->stat_dma.vaddr;
+    ring->stat = static_cast<uint8_t *>(status.vaddr) + qid * stride;
+    ring->stat_addr = status.paddr + qid * stride;
 
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
         size = ring->count * sizeof(struct iwx_rx_completion_desc_bz);
@@ -515,7 +519,6 @@ iwx_reset_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     ring->cur = ring->write = ring->published = 0;
     ring->discard_fragments = false;
     ring->poll_pending = false;
-    memset(ring->stat, 0, ring->stat_dma.size);
     memset(ring->used_desc_dma.vaddr, 0, ring->used_desc_dma.size);
     memset(ring->desc, 0, ring->free_desc_dma.size);
 }
@@ -523,6 +526,7 @@ iwx_reset_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
 void ItlIwx::
 iwx_reset_rx_rings(iwx_softc *sc)
 {
+    memset(sc->sc_rx_status_dma.vaddr, 0, sc->sc_rx_status_dma.size);
     for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
         iwx_reset_rx_ring(sc, &iwx_rxq(sc, q));
 }
@@ -540,11 +544,12 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     int i;
 
     iwx_dma_contig_free(&ring->free_desc_dma);
-    iwx_dma_contig_free(&ring->stat_dma);
     iwx_dma_contig_free(&ring->used_desc_dma);
 
     if (ring != &sc->rxq)
         ring->data = nullptr;
+    else
+        iwx_dma_contig_free(&sc->sc_rx_status_dma);
     for (i = 0; ring->data && i < ring->count; i++) {
         struct iwx_rx_data *data = &ring->data[i];
 
@@ -563,6 +568,7 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     }
     ring->desc = NULL;
     ring->stat = NULL;
+    ring->stat_addr = 0;
     ring->count = 0;
     ring->cur = 0;
     ring->write = 0;
