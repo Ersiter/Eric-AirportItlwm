@@ -97,8 +97,7 @@ private:
     ether_addr fMac;
     uint8_t fSsid[32];
     uint32_t fSsidLength;
-    uint32_t fChannel;
-    uint32_t fBandwidth;
+    apple80211_channel fChannel;
     uint32_t fAuthUpper;
     uint32_t fBeaconInterval;
     uint32_t fMaxPeers;

@@ -129,6 +129,19 @@ namespace {
 
 constexpr uint32_t kSapRole = APPLE80211_VIF_SOFT_AP;
 
+apple80211_channel
+channelSnapshot(uint32_t number, uint32_t bandwidth, uint32_t requestedFlags = 0)
+{
+    // Channel zero requests automatic selection, possibly within a specific band.
+    const uint32_t band = number ?
+        (number <= 14 ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ) :
+        requestedFlags & (APPLE80211_C_FLAG_2GHZ | APPLE80211_C_FLAG_5GHZ);
+    const uint32_t width = bandwidth >= 160 ? APPLE80211_C_FLAG_160MHZ :
+        bandwidth >= 80 ? APPLE80211_C_FLAG_80MHZ :
+        bandwidth >= 40 ? APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
+    return {APPLE80211_VERSION, number, band | width};
+}
+
 bool
 stationVisible(const struct ieee80211_node *ni)
 {
@@ -182,8 +195,7 @@ AirportItlwmSapInterface::init(IO80211Controller *controller, ether_addr *mac,
     memcpy(&fMac, mac, sizeof(fMac));
     memset(fSsid, 0, sizeof(fSsid));
     fSsidLength = 0;
-    fChannel = 0;
-    fBandwidth = 20;
+    fChannel = channelSnapshot(0, 20);
     fAuthUpper = 0;
     fBeaconInterval = 100;
     fMaxPeers = 8;
@@ -369,14 +381,7 @@ AirportItlwmSapInterface::resumeAfterPowerOff()
         APPLE80211_AUTHTYPE_WPA3_SAE :
         fSecurity == ItlSapSecurityMode::Wpa3Transition ?
         APPLE80211_AUTHTYPE_WPA2_PSK | APPLE80211_AUTHTYPE_WPA3_SAE : 0;
-    network.nd_channel.version = APPLE80211_VERSION;
-    network.nd_channel.channel = fChannel;
-    network.nd_channel.flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
-        APPLE80211_C_FLAG_5GHZ;
-    network.nd_channel.flags |= fBandwidth >= 160 ?
-        APPLE80211_C_FLAG_160MHZ : fBandwidth >= 80 ?
-        APPLE80211_C_FLAG_80MHZ : fBandwidth >= 40 ?
-        APPLE80211_C_FLAG_40MHZ : APPLE80211_C_FLAG_20MHZ;
+    network.nd_channel = fChannel;
     network.nd_ssid_len = fSsidLength;
     memcpy(network.nd_ssid, fSsid, fSsidLength);
     network.nd_key.version = APPLE80211_VERSION;
@@ -645,14 +650,7 @@ AirportItlwmSapInterface::getCHANNEL(apple80211_channel_data *data)
         return kIOReturnBadArgument;
     memset(data, 0, sizeof(*data));
     data->version = APPLE80211_VERSION;
-    data->channel.version = APPLE80211_VERSION;
-    data->channel.channel = fChannel;
-    data->channel.flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
-        APPLE80211_C_FLAG_5GHZ;
-    data->channel.flags |= fBandwidth >= 160 ? APPLE80211_C_FLAG_160MHZ :
-        fBandwidth >= 80 ? APPLE80211_C_FLAG_80MHZ :
-        fBandwidth >= 40 ? APPLE80211_C_FLAG_40MHZ :
-        APPLE80211_C_FLAG_20MHZ;
+    data->channel = fChannel;
     return kIOReturnSuccess;
 }
 
@@ -805,14 +803,9 @@ AirportItlwmSapInterface::getSOFTAP_PARAMS(apple80211_softap_params *data)
     const uint32_t version = data->version;
     memset(data, 0, sizeof(*data));
     data->version = version ?: APPLE80211_VERSION;
-    data->channel = fChannel;
-    data->flags = fChannel <= 14 ? APPLE80211_C_FLAG_2GHZ :
-        APPLE80211_C_FLAG_5GHZ;
-    data->flags |= fBandwidth >= 160 ? APPLE80211_C_FLAG_160MHZ :
-        fBandwidth >= 80 ? APPLE80211_C_FLAG_80MHZ :
-        fBandwidth >= 40 ? APPLE80211_C_FLAG_40MHZ :
-        APPLE80211_C_FLAG_20MHZ;
-    data->bandwidth = fBandwidth;
+    data->channel = fChannel.channel;
+    data->flags = fChannel.flags;
+    data->bandwidth = ItlSapBandwidth(fChannel.flags);
     data->beaconInterval = (uint16_t)fBeaconInterval;
     data->hidden = fHidden;
     data->maxStations = fMaxPeers;
@@ -826,7 +819,7 @@ AirportItlwmSapInterface::getSOFTAP_STATS(apple80211_softap_stats *data)
         return kIOReturnBadArgument;
     memset(data, 0, sizeof(*data));
     data->version = APPLE80211_VERSION;
-    data->channel = fChannel;
+    data->channel = fChannel.channel;
     data->flags = fActive ? 1 : 0;
     if (!fStack)
         return kIOReturnSuccess;
@@ -923,12 +916,12 @@ void
 AirportItlwmSapInterface::refreshChannel()
 {
     const auto *bss = fStack->ic_bss;
-    fChannel = ieee80211_chan2number(fStack, bss->ni_chan);
-    fBandwidth = bss->ni_chw == IEEE80211_CHAN_WIDTH_160 ? 160 :
+    const uint32_t bandwidth = bss->ni_chw == IEEE80211_CHAN_WIDTH_160 ? 160 :
         bss->ni_chw == IEEE80211_CHAN_WIDTH_80 ? 80 :
         bss->ni_chw == IEEE80211_CHAN_WIDTH_40 ? 40 : 20;
-    setProperty("SoftAPChannel", fChannel, 32);
-    setProperty("SoftAPBandwidth", fBandwidth, 32);
+    fChannel = channelSnapshot(ieee80211_chan2number(fStack, bss->ni_chan), bandwidth);
+    setProperty("SoftAPChannel", fChannel.channel, 32);
+    setProperty("SoftAPBandwidth", bandwidth, 32);
 }
 
 IOReturn
@@ -936,15 +929,17 @@ AirportItlwmSapInterface::setCHANNEL(apple80211_channel_data *data)
 {
     if (!data || !ItlSapValidRequest(data->channel))
         return kIOReturnBadArgument;
-    if (!fActive) {
-        fChannel = data->channel.channel;
-        fBandwidth = ItlSapBandwidth(data->channel.flags);
-        return kIOReturnSuccess;
-    }
-    IOReturn result = fController->configureSoftAP(ItlSapSetChannel, data);
-    if (result == kIOReturnSuccess)
-        refreshChannel();
-    return result;
+    return withGate([&]() -> IOReturn {
+        if (!fActive) {
+            fChannel = channelSnapshot(data->channel.channel,
+                ItlSapBandwidth(data->channel.flags), data->channel.flags);
+            return kIOReturnSuccess;
+        }
+        IOReturn result = fController->configureSoftAP(ItlSapSetChannel, data);
+        if (result == kIOReturnSuccess)
+            refreshChannel();
+        return result;
+    });
 }
 
 IOReturn
@@ -1076,16 +1071,18 @@ AirportItlwmSapInterface::setSOFTAP_TRIGGER_CSA(
         (uint8_t)data->channel.channel,
         (uint8_t)MIN(MAX(data->count, 1U), 255U),
     };
-    if (fActive) {
-        const auto result = fController->configureSoftAP(ItlSapSetCsa, &update);
-        if (result == kIOReturnSuccess)
-            refreshChannel();
-        return result;
-    }
-    apple80211_channel_data channel = {};
-    channel.version = APPLE80211_VERSION;
-    channel.channel = data->channel;
-    return setCHANNEL(&channel);
+    return withGate([&]() -> IOReturn {
+        if (fActive) {
+            const auto result = fController->configureSoftAP(ItlSapSetCsa, &update);
+            if (result == kIOReturnSuccess)
+                refreshChannel();
+            return result;
+        }
+        apple80211_channel_data channel = {};
+        channel.version = APPLE80211_VERSION;
+        channel.channel = data->channel;
+        return setCHANNEL(&channel);
+    });
 }
 
 IOReturn
