@@ -7,7 +7,7 @@ struct iwx_rx_worker {
     struct {
         mbuf_t packet;
         unsigned page;
-    } entries[64];
+    } entries[IWX_RX_POLL_BUDGET];
     unsigned count, slots, fragments, first_fragment, dropped;
     unsigned hw, cursor, write, last_id;
     bool discard;
@@ -45,6 +45,7 @@ iwx_stop_rx_workers()
         ring.poll_pending = false;
         ++ring.service_cookie;
     }
+    iwx_stop_refill(&com);
 }
 
 int ItlIwx::
@@ -80,6 +81,9 @@ iwx_start_rx_workers()
         iwx_rxq(&com, q).worker = worker;
         worker->kick->enable();
     }
+#ifdef AIRPORT_VTD
+    iwx_start_refill();
+#endif
     return 0;
 }
 

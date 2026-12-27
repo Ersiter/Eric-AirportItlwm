@@ -34,6 +34,8 @@ public:
     bool allocate(uint32_t size, uint32_t alignment, ItlDmaBuffer &buffer);
     void deallocate(ItlDmaBuffer &buffer);
     void destroy();
+    bool supportsDirectRx() const { return directRxBits != 0; }
+    bool fitsDirectRx(uint64_t address, uint32_t size) const;
 
 private:
     enum : uint32_t {
@@ -57,6 +59,7 @@ private:
                     uint32_t requestedBlockCount, bool enforce4GiBBoundary);
     Block blocks[MaxBlockCount];
     uint32_t blockCount;
+    uint8_t directRxBits;
     IOSimpleLock *lock;
     IOPCIDevice *device;
     IOService *owner;

@@ -90,10 +90,22 @@ iwx_publish_rx_diagnostics(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-RxBufferSize", sc->rxq.rb_size, 32);
     uint64_t completed[IWX_MAX_RX_QUEUES];
     uint64_t batches[IWX_MAX_RX_QUEUES];
+    uint64_t direct = 0, copied = 0, hits = 0, misses = 0;
     for (unsigned q = 0; q < sc->sc_rx_queues; ++q) {
-        completed[q] = iwx_rxq(sc, q).completed;
-        batches[q] = iwx_rxq(sc, q).batches;
+        const auto &ring = iwx_rxq(sc, q);
+        completed[q] = ring.completed;
+        batches[q] = ring.batches;
+        direct += __atomic_load_n(&ring.direct_packets, __ATOMIC_RELAXED);
+        copied += __atomic_load_n(&ring.join_copy_bytes, __ATOMIC_RELAXED);
+        hits += __atomic_load_n(&ring.refill_hits, __ATOMIC_RELAXED);
+        misses += __atomic_load_n(&ring.refill_misses, __ATOMIC_RELAXED);
     }
+    sc->sc_pcitag->setProperty("AirportItlwm-RxDirectPackets", direct, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxJoinCopyBytes", copied, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxRefillHits", hits, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxRefillMisses", misses, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxRefillFailures",
+        __atomic_load_n(&sc->rxq.refill_failures, __ATOMIC_RELAXED), 64);
     sc->sc_pcitag->setProperty("AirportItlwm-RxWorkerBatches", batches,
         (unsigned)(sc->sc_rx_queues * sizeof(*batches)));
     sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCompletions", completed,

@@ -258,7 +258,8 @@ iwx_update_rx_desc(struct iwx_softc *sc, struct iwx_rx_ring *ring,
     const uint16_t id = data_idx + unsigned(pooled);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
         auto *bd = static_cast<iwx_rx_transfer_desc *>(ring->desc);
-        bd[slot].addr = htole64(address);
+        const auto native = ring->data[data_idx].native_address;
+        bd[slot].addr = htole64(native ? native : address);
         bd[slot].rbid = htole16(id);
     } else {
         static_cast<uint64_t *>(ring->desc)[slot] =
@@ -271,7 +272,9 @@ iwx_rx_addbuf(struct iwx_softc *sc, int size, int idx)
 {
     struct iwx_rx_ring *ring = &sc->rxq;
     struct iwx_rx_data *data = &ring->data[idx];
-    mbuf_t m = getController()->allocatePacket(size);
+    mbuf_t m = iwx_take_rx_buffer(*ring, size);
+    if (!m)
+        m = getController()->allocatePacket(size);
     if (m == NULL) {
         XYLog("could not allocate RX mbuf\n");
         return ENOMEM;

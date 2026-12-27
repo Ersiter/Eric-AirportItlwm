@@ -363,6 +363,16 @@ iwx_prepare_rss(iwx_softc *sc)
     if (sc->sc_rx_rss_failed) {
         while (sc->sc_rx_queues > 1)
             iwx_free_rx_ring(sc, &iwx_rxq(sc, --sc->sc_rx_queues));
+        // DMA has stopped. Never reuse a 2 KiB posted mbuf as a full page.
+        if (sc->rxq.rb_size == IWX_RBUF_HALF) {
+            for (int i = 0; i < sc->rxq.count; ++i) {
+                auto &data = sc->rxq.data[i];
+                if (data.m)
+                    mbuf_freem(data.m);
+                data.m = nullptr;
+                data.native_address = 0;
+            }
+        }
         sc->sc_rx_split = false;
         sc->rxq.rb_size = IWX_RBUF_SIZE;
         return iwx_fill_rx_pool(sc);

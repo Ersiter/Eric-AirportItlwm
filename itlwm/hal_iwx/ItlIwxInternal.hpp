@@ -161,6 +161,7 @@ iwx_ba_task_queue(struct iwx_softc *sc)
 const iwl_cfg_trans_params *iwx_pci_transport(IOPCIDevice *device);
 bool iwx_is_ma(const struct iwx_softc *sc);
 bool iwx_valid_mcc(const char *mcc);
+mbuf_t iwx_take_rx_buffer(iwx_rx_ring &, size_t, uint64_t *dma = nullptr);
 void iwx_setkey_queue_reset(struct iwx_softc *sc);
 void iwx_scan_state_reset(struct iwx_softc *sc);
 void iwx_publish_tx_state(struct iwx_softc *sc);

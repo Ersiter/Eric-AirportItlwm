@@ -423,11 +423,14 @@ iwx_tx_cmd_slot(const struct iwx_tx_ring *ring, int idx)
 
 #define IWX_MAX_RX_QUEUES 16
 #define IWX_RX_MQ_RING_COUNT	512
-/* Hardware and host use a full DMA page, including with split RB. */
+// The arena maps whole pages. Split RB descriptors can address either half.
 #define IWX_RBUF_SIZE		4096
 #define IWX_RBUF_HALF           (IWX_RBUF_SIZE / 2)
 
+#define IWX_RX_POLL_BUDGET 64
+
 struct iwx_rx_data {
+    uint64_t native_address;
     bool posted;
 	mbuf_t m;
 	bus_dmamap_t	map;
@@ -446,7 +449,10 @@ struct iwx_rx_ring {
 	bool			discard_fragments;
     bool poll_pending;
     struct iwx_rx_worker *worker;
+    struct iwx_rx_refill *refill;
     uint64_t batches;
+    uint64_t direct_packets, join_copy_bytes;
+    uint64_t refill_hits, refill_misses, refill_failures;
     int published;
     unsigned rb_size;
     uint64_t service_cookie;

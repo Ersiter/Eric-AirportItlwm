@@ -1684,6 +1684,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
         mbuf_freem(m0);
 }
 
+#include "ItlIwxRxRefill.inc"
+
 // AX210 and BZ deliver one packet per group. Keep a partial group on the
 // ring until its last completion arrives, including across a wrap.
 struct iwx_rx_group {
@@ -1745,9 +1747,13 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled, b
     for (unsigned i = 0; i < group.count; i++) {
         const unsigned idx = group.ids[i] - int(pooled);
         const bool paired = ring.rb_size == IWX_RBUF_HALF;
+        auto &slot = ring.data[idx];
         const auto &data = ring.data[paired ? idx / 2 : idx];
-        const void *src = bus_dmamap_rx_data(data.map, IWX_RBUF_SIZE);
-        if (src && paired && (idx & 1))
+        const bool native = slot.native_address != 0;
+        if (native)
+            OSSynchronizeIO();
+        const void *src = native ? mbuf_data(slot.m) : bus_dmamap_rx_data(data.map, IWX_RBUF_SIZE);
+        if (src && !native && paired && (idx & 1))
             src = static_cast<const uint8_t *>(src) + IWX_RBUF_HALF;
         if (!src) {
             if (paired || !bus_dmamap_read(data.map, data.m, IWX_RBUF_SIZE)) {
@@ -1764,16 +1770,31 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled, b
             if (length < sizeof(pkt->len_n_flags) + sizeof(pkt->hdr) ||
                 howmany(length, ring.rb_size) != group.count)
                 return nullptr;
+            // The arena half remains reserved as the replacement when the
+            // supplier runs dry. A detached mbuf never aliases a posted RB.
+            if (native && group.count == 1) {
+                m = slot.m;
+                slot.native_address = 0;
+                slot.m = iwx_take_rx_buffer(ring, ring.rb_size, &slot.native_address);
+                mbuf_setlen(m, length);
+                mbuf_pkthdr_setlen(m, length);
+                __atomic_fetch_add(&ring.direct_packets, 1, __ATOMIC_RELAXED);
+                return m;
+            }
+            m = iwx_take_rx_buffer(ring, length);
             unsigned chunks = 1;
-            if (mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &m))
+            if (!m && mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &m))
                 return nullptr;
             mbuf_setlen(m, length);
             mbuf_pkthdr_setlen(m, length);
+            if (paired && group.count == 1)
+                slot.m = iwx_take_rx_buffer(ring, ring.rb_size, &slot.native_address);
         }
         const size_t offset = i * ring.rb_size;
         memcpy(static_cast<uint8_t *>(mbuf_data(m)) + offset, src,
             MIN(length - offset, size_t(ring.rb_size)));
     }
+    __atomic_fetch_add(&ring.join_copy_bytes, length, __ATOMIC_RELAXED);
     return m;
 }
 

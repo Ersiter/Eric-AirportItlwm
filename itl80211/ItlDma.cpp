@@ -75,6 +75,12 @@ itlDmaCandidateFits(uint64_t address, uint32_t size, bool noCross4GiB)
     return !noCross4GiB || (address >> 32) == ((address + size) >> 32);
 }
 
+bool ItlDmaArena::fitsDirectRx(uint64_t address, uint32_t size) const
+{
+    return directRxBits && address && itlDmaCandidateFits(address, size, enforce4GiBBoundary) &&
+        (directRxBits == 64 || !((address + size - 1) >> directRxBits));
+}
+
 ItlDmaArena *ItlDmaArena::create(IOPCIDevice *device, IOService *owner, uint8_t bits,
                                  uint32_t blockCount, bool enforce4GiBBoundary)
 {
@@ -95,6 +101,7 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
         !requestedBlockCount || requestedBlockCount > MaxBlockCount)
         return false;
     blockCount = requestedBlockCount;
+    directRxBits = 0;
     this->enforce4GiBBoundary = enforce4GiBBoundary;
     device = pci;
     device->retain();
@@ -153,6 +160,9 @@ bool ItlDmaArena::initialize(IOPCIDevice *pci, IOService *controller, uint8_t bi
             // No reachable IOMMU: IODMACommand with a null mapper returns physical segments.
             mode = "direct";
             reason = "no-iommu";
+            // Only the automatic, mapper-free path may post native mbufs.
+            // Explicit overrides and the AMD heuristic do not grant this.
+            directRxBits = bits;
         } else if (!forceVtd && itlDmaCpuIsAMD()) {
             /*
              * AMD hosts may expose a non-zero or opaque iommu-parent while
