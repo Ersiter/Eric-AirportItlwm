@@ -2917,8 +2917,19 @@ bool AirportItlwmAWDLInterface::
 baTxReady(const uint8_t *peer, uint8_t channel) const
 {
     const uint64_t now = hostUs();
-    return fAWRunning && channel == fTxChan && now >= fTxSlotUs && now < fTxEndUs &&
-        dataTxTime(peer, channel, now, fTxEndUs, true) == now;
+    if (!fAWRunning || channel != fTxChan || now < fTxSlotUs ||
+        now >= fTxEndUs || fTxEndUs - now < 2 * 1024)
+        return false;
+    // A peer can initiate BA before its first channel sequence after a rebind.
+    // Only bootstrap control traffic. A known schedule still owns its away slots.
+    if (!findPeerSchedule(peer, now)) {
+        const auto observed = observedPeerChannel(now, peer);
+        if (observed)
+            return observed == channel;
+        return fTxPeerUs && now >= fTxPeerUs && now - fTxPeerUs <= kPeerReplaceUs &&
+            IEEE80211_ADDR_EQ(&fTxPeer, peer);
+    }
+    return dataTxTime(peer, channel, now, fTxEndUs, true) == now;
 }
 
 const AirportItlwmAWDLInterface::PeerSchedule *AirportItlwmAWDLInterface::
@@ -4546,9 +4557,9 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         if (c <= 13) return 81;
         if (ic && ic->ic_awdl_listener_chan == c &&
             ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_80 &&
-            (c == 44 || c == 149 || (ic->ic_awdl_iwx && ItlAWDL::nonSocialFiveGHz(c))))
+            ItlAWDL::data5GHz(c) && c != 165)
             return 128;
-        if (ic && ic->ic_awdl_iwx && ic->ic_awdl_listener_chan == c &&
+        if (ic && ic->ic_awdl_listener_chan == c &&
             ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_40 && ItlAWDL::data5GHz(c) && c != 165) {
             const unsigned first = c < 149 ? 36 : 149;
             return (c < 149 ? 116 : 126) + (((c - first) / 4) & 1);
