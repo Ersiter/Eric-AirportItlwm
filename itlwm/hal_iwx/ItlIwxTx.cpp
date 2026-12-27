@@ -1978,7 +1978,8 @@ iwx_watchdog(struct _ifnet *ifp)
                 return kIOReturnSuccess;
             }, sc);
 #ifdef AIRPORT_WCL
-    // Keep the request pending until the home channel returns a valid sample.
+    // WCL retains ic_wcl_join_requested after association. Check the
+    // authorized RUN state and actual scan activity for a home survey.
     if (__atomic_load_n(&sc->sc_noise_requested, __ATOMIC_RELAXED))
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
@@ -1992,7 +1993,7 @@ iwx_watchdog(struct _ifnet *ifp)
                     (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL |
                         IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING)) ||
                     (ic.ic_flags & IEEE80211_F_BGSCAN) || ic.ic_wcl_scan_requested ||
-                    ic.ic_wcl_join_requested || ic.ic_wcl_scan_restart ||
+                    ic.ic_wcl_scan_restart ||
                     sc->sc_sap.active || sc->sc_ftm.active || sc->sc_ftm.commandPending() ||
                     iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending || iwx_awdl_transfer_active(sc, now))
                     return kIOReturnSuccess;
