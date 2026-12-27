@@ -29,6 +29,10 @@ Choose the row by system version before choosing the adapter. A range ends at th
 
 ## Hardware paths · 硬件路径
 
+Use the [firmware interface reference](firmware/README.md) to match an image to its command versions, capabilities and resource limits. The [explorer](https://ersiter.github.io/Eric-AirportItlwm/firmware/) links command IDs to driver locations.
+
+先用[固件接口参考](firmware/README.md)核对镜像的命令版本、能力位和资源上限，再从[检索页](https://ersiter.github.io/Eric-AirportItlwm/firmware/)按编号查找驱动中的调用位置。
+
 These are registration conditions. Record the adapter, firmware, system build, loaded commit and observed result separately for hardware acceptance.
 
 下表列出注册条件。实测记录另列网卡、固件、系统 Build、实际加载的提交及操作结果。

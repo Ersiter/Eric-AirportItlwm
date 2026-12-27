@@ -8,6 +8,8 @@ On a BE200, a Mac can join a router on channel 149, discover an iPhone on channe
 
 ## Device bring-up
 
+See the [firmware interface reference](firmware/README.md#gl-c110-example) for a GL c110 example. Compare the [raw command and notification versions](https://ersiter.github.io/Eric-AirportItlwm/firmware/#view=tlv48&hal=IWX&q=gl-c0-fm-c0-c110) with the exact image selected for the radio.
+
 The [PCI match](../AirportItlwm/WCL/Info.plist) narrows the search to a family. The [IWX device selection code](../itlwm/hal_iwx/ItlIwxDevice.cpp) uses the MAC, radio and hardware revision to choose the firmware. The [firmware loader](../itlwm/hal_iwx/ItlIwxFirmware.cpp) checks the image and runtime sections before starting the device. For OEM SKUs, the loader first looks for a signed platform NVM (PNVM) table. Intel BE images carry their own calibration data. AX210-family GF radios use the matching external PNVM file.
 
 | Family | PCI IDs | Bundled candidates |
