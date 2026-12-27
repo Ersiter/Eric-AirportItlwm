@@ -564,34 +564,65 @@ ieee80211_2ghz_ht20_only(const struct ieee80211com *ic, const struct ieee80211_c
          (ic->ic_xflags & IEEE80211_F_EXT_CCA20));
 }
 
+/*
+ * Check an HT40 definition: the control channel must allow HT40 towards the
+ * secondary channel, and the secondary channel must be one we support.
+ */
+static int
+ieee80211_ht40_chandef_usable(struct ieee80211com *ic,
+    struct ieee80211_channel *c, int center)
+{
+    int ctrl = c->ic_freq;
+    int sec;
+    u_int chan;
+
+    if (center == ctrl + 10) {
+        if (!IEEE80211_IS_CHAN_HT40U(c))
+            return 0;
+        sec = ctrl + 20;
+    } else if (center == ctrl - 10) {
+        if (!IEEE80211_IS_CHAN_HT40D(c))
+            return 0;
+        sec = ctrl - 20;
+    } else
+        return 0;
+
+    chan = ieee80211_mhz2ieee(sec, c->ic_flags);
+    if (chan == 0 || chan > IEEE80211_CHAN_MAX ||
+        !isset(ic->ic_chan_active, chan) ||
+        (ic->ic_channels[chan].ic_reg_flags & IEEE80211_CHAN_NO_40MHZ) ||
+        ic->ic_channels[chan].ic_flags == 0 ||
+        ic->ic_channels[chan].ic_freq != sec)
+        return 0;
+    return 1;
+}
+
 void
 ieee80211_ht_negotiate_chw(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    int ht_param;
-
     if (!ni || !ni->ni_chan)
         return;
-    
-    ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
-    ni->ni_chan->ic_center_freq1 = ni->ni_chan->ic_freq;
 
-    if (ieee80211_2ghz_ht20_only(ic, ni->ni_chan) ||
-        (IEEE80211_IS_CHAN_2GHZ(ni->ni_chan) &&
-         ((ic->ic_htcaps | ni->ni_htcaps) & IEEE80211_HTCAP_40INTOLERANT))) {
-        ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
-    } else if ((ni->ni_htcaps & IEEE80211_HTCAP_CBW20_40) && IEEE80211_IS_CHAN_HT40(ni->ni_chan) && (ic->ic_htcaps & IEEE80211_HTCAP_CBW20_40)) {
-        ht_param = ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK;
-        if ((ht_param == IEEE80211_HTOP0_SCO_SCA) ||
-            (ht_param == IEEE80211_HTOP0_SCO_SCB))
-            ni->ni_chw = IEEE80211_CHAN_WIDTH_40;
-    }
-    
-    if (ni->ni_chw == IEEE80211_CHAN_WIDTH_40) {
-        if ((ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK) == IEEE80211_HTOP0_SCO_SCA)
-            ni->ni_chan->ic_center_freq1 = ni->ni_chan->ic_freq + 10;
-        else
-            ni->ni_chan->ic_center_freq1 = ni->ni_chan->ic_freq - 10;
-    }
+    struct ieee80211_channel *c = ni->ni_chan;
+    ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
+    ni->ni_flags &= ~IEEE80211_NODE_HT_SGI40;
+    c->ic_center_freq1 = c->ic_freq;
+    if (!(ic->ic_htcaps & ni->ni_htcaps & IEEE80211_HTCAP_CBW20_40) ||
+        ieee80211_2ghz_ht20_only(ic, c) || (IEEE80211_IS_CHAN_2GHZ(c) &&
+        ((ic->ic_htcaps | ni->ni_htcaps) & IEEE80211_HTCAP_40INTOLERANT)))
+        return;
+
+    const int sco = ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK;
+    if (sco != IEEE80211_HTOP0_SCO_SCA && sco != IEEE80211_HTOP0_SCO_SCB)
+        return;
+    const int center = c->ic_freq + (sco == IEEE80211_HTOP0_SCO_SCA ? 10 : -10);
+    if (!ieee80211_ht40_chandef_usable(ic, c, center))
+        return;
+
+    ni->ni_chw = IEEE80211_CHAN_WIDTH_40;
+    c->ic_center_freq1 = center;
+    if (ieee80211_node_supports_ht_sgi40(ni))
+        ni->ni_flags |= IEEE80211_NODE_HT_SGI40;
 }
 
 void
@@ -668,9 +699,6 @@ ieee80211_ht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
     
     ieee80211_ht_negotiate_chw(ic, ni);
     
-    if (ni->ni_chw == IEEE80211_CHAN_WIDTH_40 && ieee80211_node_supports_ht_sgi40(ni))
-        ni->ni_flags |= IEEE80211_NODE_HT_SGI40;
-    
     XYLog("%s chan_width=%s\n", __FUNCTION__, ieee80211_chan_width_name[ni->ni_chw]);
 }
 
@@ -710,37 +738,6 @@ ieee80211_vht_chandef_usable(struct ieee80211com *ic,
             (ic->ic_channels[chan].ic_flags & perm) == 0)
             return 0;
     }
-    return 1;
-}
-
-/*
- * Check an HT40 definition: the control channel must allow HT40 towards the
- * secondary channel, and the secondary channel must be one we support.
- */
-static int
-ieee80211_ht40_chandef_usable(struct ieee80211com *ic,
-    struct ieee80211_channel *c, int center)
-{
-    int ctrl = c->ic_freq;
-    int sec;
-    u_int chan;
-
-    if (center == ctrl + 10) {
-        if (!IEEE80211_IS_CHAN_HT40U(c))
-            return 0;
-        sec = ctrl + 20;
-    } else if (center == ctrl - 10) {
-        if (!IEEE80211_IS_CHAN_HT40D(c))
-            return 0;
-        sec = ctrl - 20;
-    } else
-        return 0;
-
-    chan = ieee80211_mhz2ieee(sec, c->ic_flags);
-    if (chan == 0 || chan > IEEE80211_CHAN_MAX ||
-        ic->ic_channels[chan].ic_flags == 0 ||
-        ic->ic_channels[chan].ic_freq != sec)
-        return 0;
     return 1;
 }
 
@@ -905,15 +902,6 @@ ieee80211_vht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
         XYLog("%s unusable 80MHz center=%d ctrl=%d, using HT width\n",
               __FUNCTION__, ni->ni_chan->ic_center_freq1, ni->ni_chan->ic_freq);
         ieee80211_ht_negotiate_chw(ic, ni);
-        if (ni->ni_chw == IEEE80211_CHAN_WIDTH_40 &&
-            !ieee80211_ht40_chandef_usable(ic, ni->ni_chan,
-            ni->ni_chan->ic_center_freq1)) {
-            XYLog("%s unusable 40MHz center=%d ctrl=%d, using 20MHz\n",
-                  __FUNCTION__, ni->ni_chan->ic_center_freq1,
-                  ni->ni_chan->ic_freq);
-            ni->ni_chw = IEEE80211_CHAN_WIDTH_20;
-            ni->ni_chan->ic_center_freq1 = ni->ni_chan->ic_freq;
-        }
     }
 
     ni->ni_flags |= IEEE80211_NODE_VHT;

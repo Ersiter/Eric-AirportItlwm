@@ -2969,29 +2969,27 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
         /*
          * Check if 40MHz channel mode has changed since last beacon.
          */
-        if (htop && !(ic->ic_bss->ni_flags & IEEE80211_NODE_VHT) &&
-            !(ic->ic_bss->ni_flags & IEEE80211_NODE_HE) &&
-            (ic->ic_bss->ni_flags & IEEE80211_NODE_HT) &&
-            (ic->ic_htcaps & IEEE80211_HTCAP_CBW20_40)) {
-            uint8_t chw_last, chw, sco_last, sco;
-            chw_last = (ic->ic_bss->ni_htop0 & IEEE80211_HTOP0_CHW);
-            chw = (ni->ni_htop0 & IEEE80211_HTOP0_CHW);
-            sco_last =
-            ((ic->ic_bss->ni_htop0 & IEEE80211_HTOP0_SCO_MASK)
-             >> IEEE80211_HTOP0_SCO_SHIFT);
-            sco = ((ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK) >>
-                   IEEE80211_HTOP0_SCO_SHIFT);
-            ic->ic_bss->ni_htop0 = ni->ni_htop0;
-            if (chw_last != chw || sco_last != sco) {
-                XYLog("[%s] channel mode change: was %d, now %d, sco was: %d, now: %d\n",
-                      ether_sprintf((u_int8_t *)wh->i_addr2),
-                      chw_last, chw, sco_last, sco);
+        struct ieee80211_node *bss = ic->ic_bss;
+        /* Secondary offset 2 is reserved. Ignore malformed updates. */
+        if (htop && ni->ni_chan == bss->ni_chan && ni->ni_primary_chan == chan &&
+            (ni->ni_htop0 & IEEE80211_HTOP0_SCO_MASK) != 2) {
+            const uint8_t changed = bss->ni_htop0 ^ ni->ni_htop0;
+            bss->ni_htop0 = ni->ni_htop0;
+            /* HT Operation also defines the 2.4 GHz channel for HE stations. */
+            if ((changed & (IEEE80211_HTOP0_CHW | IEEE80211_HTOP0_SCO_MASK)) &&
+                (bss->ni_flags & IEEE80211_NODE_HT) &&
+                !(bss->ni_flags & (IEEE80211_NODE_VHT | IEEE80211_NODE_EHT)) &&
+                (!(bss->ni_flags & IEEE80211_NODE_HE) || IEEE80211_IS_CHAN_2GHZ(bss->ni_chan)) &&
+                (ic->ic_htcaps & IEEE80211_HTCAP_CBW20_40)) {
+                ieee80211_ht_negotiate_chw(ic, bss);
+                XYLog("HT channel %u width=%u MHz center=%u MHz\n", chan,
+                      bss->ni_chw == IEEE80211_CHAN_WIDTH_40 ? 40U : 20U,
+                      bss->ni_chan->ic_center_freq1);
                 if (ic->ic_update_chw != NULL)
                     ic->ic_update_chw(ic);
             }
-        } else if (htop)
-            ic->ic_bss->ni_htop0 = ni->ni_htop0;
-        
+        }
+
         /*
          * Check if AP short slot time setting has changed
          * since last beacon and give the driver a chance to

@@ -1641,12 +1641,20 @@ iwx_chan_ctxt_task(void *arg)
         return;
     }
 
-    err = that->iwx_phy_ctxt_update(sc, in->in_phyctxt,
-                                    in->in_phyctxt->channel, chains, chains, 0);
+    auto next = *in->in_phyctxt;
+    if (next.mld_config_valid) {
+        next.mld_width = in->in_ni.ni_chw;
+        next.mld_center_freq = in->in_ni.ni_chan->ic_center_freq1;
+    }
+    err = that->iwx_phy_ctxt_apply(sc, in->in_phyctxt, next, chains, chains, 0);
     if (err) {
         XYLogE("%s: failed to update PHY (error %d)\n",
               __FUNCTION__, err);
         //        refcnt_rele_wake(&sc->task_refs);
+        splx(s);
+        return;
+    }
+    if (that->iwx_bt_station(sc, &in->in_ni)) {
         splx(s);
         return;
     }

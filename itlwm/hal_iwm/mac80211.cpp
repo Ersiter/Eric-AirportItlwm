@@ -7332,6 +7332,10 @@ iwm_chan_ctxt_task(void *arg)
         return;
     }
 
+    if (that->iwm_bt_station(sc, &in->in_ni)) {
+        splx(s);
+        return;
+    }
     rs_drv_rate_update(sc, &in->in_ni, IEEE80211_IS_CHAN_2GHZ(in->in_ni.ni_chan) ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ, true);
     iwl_mvm_send_lq_cmd(sc, &sc->lq_sta.rs_drv.lq);
     
