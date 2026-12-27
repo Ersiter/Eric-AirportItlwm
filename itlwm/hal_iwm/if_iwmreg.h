@@ -1123,6 +1123,8 @@ struct iwm_ucode_header {
 
 #define IWM_UCODE_TLV_UMAC_DEBUG_ADDRS    54
 #define IWM_UCODE_TLV_LMAC_DEBUG_ADDRS    55
+#define IWM_UCODE_TLV_SEC_TABLE_ADDR       66
+#define IWM_UCODE_TLV_D3_KEK_KCK_ADDR      67
 #define IWM_UCODE_TLV_HW_TYPE        58
 
 #define IWM_UCODE_TLV_DEBUG_BASE        0x1000005

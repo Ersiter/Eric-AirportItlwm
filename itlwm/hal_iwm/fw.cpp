@@ -127,15 +127,21 @@ uint8_t ItlIwm::
 iwm_lookup_cmd_ver(struct iwm_softc *sc, uint8_t grp, uint8_t cmd)
 {
    const struct iwm_fw_cmd_version *entry;
+   uint8_t short_ver = IWM_FW_CMD_VER_UNKNOWN;
    int i;
 
    for (i = 0; i < sc->n_cmd_versions; i++) {
        entry = &sc->cmd_versions[i];
-       if (entry->group == grp && entry->cmd == cmd)
+       if (entry->cmd != cmd || entry->cmd_ver == IWM_FW_CMD_VER_UNKNOWN)
+           continue;
+       if (entry->group == grp)
            return entry->cmd_ver;
+       // Older MVM images list short commands under group zero.
+       if (grp == IWM_LONG_GROUP && !entry->group)
+           short_ver = entry->cmd_ver;
    }
 
-   return IWM_FW_CMD_VER_UNKNOWN;
+   return short_ver;
 }
 
 int ItlIwm::
@@ -259,6 +265,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
 
     sc->sc_capaflags = 0;
     sc->sc_capa_n_scan_channels = IWM_DEFAULT_SCAN_CHANNELS;
+    sc->sc_capa_max_probe_len = IWM_SCAN_OFFLOAD_PROBE_REQ_SIZE;
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
     sc->n_cmd_versions = 0;
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
@@ -309,7 +316,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 }
                 sc->sc_capa_max_probe_len
                 = le32toh(*(uint32_t *)tlv_data);
-                if (sc->sc_capa_max_probe_len >
+                if (!sc->sc_capa_max_probe_len || sc->sc_capa_max_probe_len >
                     IWM_SCAN_OFFLOAD_PROBE_REQ_SIZE) {
                     err = EINVAL;
                     goto parse_out;
@@ -395,7 +402,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 
             case IWM_UCODE_TLV_API_CHANGES_SET: {
                 struct iwm_ucode_api *api;
-                int idx, i;
+                uint32_t idx, i;
                 if (tlv_len != sizeof(*api)) {
                     err = EINVAL;
                     goto parse_out;
@@ -403,11 +410,10 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 api = (struct iwm_ucode_api *)tlv_data;
                 idx = le32toh(api->api_index);
                 if (idx >= howmany(IWM_NUM_UCODE_TLV_API, 32)) {
-                    err = EINVAL;
-                    goto parse_out;
+                    break;
                 }
                 for (i = 0; i < 32; i++) {
-                    if ((le32toh(api->api_flags) & (1 << i)) == 0)
+                    if ((le32toh(api->api_flags) & (1U << i)) == 0)
                         continue;
                     setbit(sc->sc_ucode_api, i + (32 * idx));
                 }
@@ -416,7 +422,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 
             case IWM_UCODE_TLV_ENABLED_CAPABILITIES: {
                 struct iwm_ucode_capa *capa;
-                int idx, i;
+                uint32_t idx, i;
                 if (tlv_len != sizeof(*capa)) {
                     err = EINVAL;
                     goto parse_out;
@@ -424,10 +430,10 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 capa = (struct iwm_ucode_capa *)tlv_data;
                 idx = le32toh(capa->api_index);
                 if (idx >= howmany(IWM_NUM_UCODE_TLV_CAPA, 32)) {
-                    goto parse_out;
+                    break;
                 }
                 for (i = 0; i < 32; i++) {
-                    if ((le32toh(capa->api_capa) & (1 << i)) == 0)
+                    if ((le32toh(capa->api_capa) & (1U << i)) == 0)
                         continue;
                     setbit(sc->sc_enabled_capa, i + (32 * idx));
                 }
@@ -435,11 +441,8 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
             }
                 
             case IWM_UCODE_TLV_CMD_VERSIONS:
-                if (tlv_len % sizeof(struct iwm_fw_cmd_version)) {
-                    tlv_len /= sizeof(struct iwm_fw_cmd_version);
-                    tlv_len *= sizeof(struct iwm_fw_cmd_version);
-                }
-                if (sc->n_cmd_versions != 0) {
+                if (tlv_len % sizeof(struct iwm_fw_cmd_version) ||
+                    sc->n_cmd_versions != 0) {
                     err = EINVAL;
                     goto parse_out;
                 }
@@ -501,7 +504,8 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                 }
                 sc->sc_capa_n_scan_channels =
                 le32toh(*(uint32_t *)tlv_data);
-                if (sc->sc_capa_n_scan_channels > IWM_MAX_SCAN_CHANNELS) {
+                if (sc->sc_capa_n_scan_channels <= 0 ||
+                    sc->sc_capa_n_scan_channels > IWM_MAX_SCAN_CHANNELS) {
                     err = ERANGE;
                     goto parse_out;
                 }
@@ -518,6 +522,14 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                                    le32toh(((uint32_t *)tlv_data)[2]));
                 break;
                 
+            case IWM_UCODE_TLV_SEC_TABLE_ADDR:
+            case IWM_UCODE_TLV_D3_KEK_KCK_ADDR:
+                /* Address and length excluded from firmware memory dumps. */
+                if (tlv_len != 2 * sizeof(uint32_t)) {
+                    err = EINVAL;
+                    goto parse_out;
+                }
+                break;
             case IWM_UCODE_TLV_FW_DBG_DEST:
             case IWM_UCODE_TLV_FW_DBG_CONF:
             case IWM_UCODE_TLV_UMAC_DEBUG_ADDRS:
@@ -554,7 +566,7 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
                     err = EINVAL;
                     goto parse_out;
                 }
-                XYLog("TLV_FW_FSEQ_VERSION: %s\n",
+                XYLog("TLV_FW_FSEQ_VERSION: %.32s\n",
                          fseq_ver->version);
             }
                 break;
@@ -579,7 +591,9 @@ iwm_read_firmware(struct iwm_softc *sc, enum iwm_ucode_type ucode_type)
         data += roundup(tlv_len, 4);
     }
     
-    _KASSERT(err == 0);
+    if (!fw->fw_sects[IWM_UCODE_TYPE_REGULAR].fw_count ||
+        !fw->fw_sects[IWM_UCODE_TYPE_INIT].fw_count)
+        err = EINVAL;
     
 parse_out:
     if (err) {

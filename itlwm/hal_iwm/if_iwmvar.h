@@ -722,7 +722,7 @@ struct iwm_softc {
 	char sc_fwver[32];
 
 	int sc_capaflags;
-	int sc_capa_max_probe_len;
+	uint32_t sc_capa_max_probe_len;
 	int sc_capa_n_scan_channels;
 	uint8_t sc_ucode_api[howmany(IWM_NUM_UCODE_TLV_API, NBBY)];
     uint8_t sc_enabled_capa[howmany(IWM_NUM_UCODE_TLV_CAPA, NBBY)];

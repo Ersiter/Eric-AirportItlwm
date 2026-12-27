@@ -6229,6 +6229,10 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
         frm = ieee80211_add_htcaps(frm, ic);
 
     /* Set length of probe request. */
+    if (frm - (uint8_t *)wh > sc->max_probe_len) {
+        ::free(buf);
+        return EMSGSIZE;
+    }
     tx->len = htole16(frm - (uint8_t *)wh);
 
     /*
@@ -7677,12 +7681,12 @@ iwn_read_firmware_tlv(struct iwn_softc *sc, struct iwn_fw_info *fw,
     end = (const uint8_t *)(fw->data + fw->size);
 
     /* Parse type-length-value fields. */
-    while (ptr + sizeof (*tlv) <= end) {
+    while ((size_t)(end - ptr) >= sizeof (*tlv)) {
         tlv = (const struct iwn_fw_tlv *)ptr;
         len = letoh32(tlv->len);
 
         ptr += sizeof (*tlv);
-        if (ptr + len > end) {
+        if (len > (size_t)(end - ptr)) {
             XYLog("%s: firmware too short: %zu bytes\n",
                 sc->sc_dev.dv_xname, fw->size);
             return EINVAL;
@@ -7721,18 +7725,29 @@ iwn_read_firmware_tlv(struct iwn_softc *sc, struct iwn_fw_info *fw,
             }
             sc->sc_flags |= IWN_FLAG_ENH_SENS;
             break;
-        case IWN_FW_TLV_PHY_CALIB:
+        case IWN_FW_TLV_PBREQ_MAXLEN: {
+            if (len != sizeof(uint32_t))
+                return EINVAL;
+            const uint32_t limit = LE_READ_4(ptr);
+            if (!limit)
+                return EINVAL;
+            sc->max_probe_len = limit < IWN_SCAN_MAXSZ ? limit : IWN_SCAN_MAXSZ;
+            break;
+        }
+        case IWN_FW_TLV_PHY_CALIB: {
             if (len != sizeof(uint32_t)) {
                 XYLogE("%s: TLV type %d has invalid size %u\n",
                     sc->sc_dev.dv_xname, letoh16(tlv->type),
                     len);
                 goto next;
             }
-            if (letoh32(*ptr) <= IWN5000_PHY_CALIB_MAX) {
-                sc->reset_noise_gain = letoh32(*ptr);
-                sc->noise_gain = letoh32(*ptr) + 1;
+            const uint32_t gain = LE_READ_4(ptr);
+            if (gain <= IWN5000_PHY_CALIB_MAX) {
+                sc->reset_noise_gain = gain;
+                sc->noise_gain = gain + 1;
             }
             break;
+        }
         case IWN_FW_TLV_PAN:
             sc->tlv_feature_flags |= IWN_UCODE_TLV_FLAGS_PAN;
             break;
@@ -7750,7 +7765,9 @@ iwn_read_firmware_tlv(struct iwn_softc *sc, struct iwn_fw_info *fw,
             break;
         }
  next:        /* TLV fields are 32-bit aligned. */
-        ptr += (len + 3) & ~3;
+        if (roundup((size_t)len, 4) > (size_t)(end - ptr))
+            break;
+        ptr += roundup((size_t)len, 4);
     }
     return 0;
 }
@@ -7769,6 +7786,8 @@ iwn_read_firmware(struct iwn_softc *sc)
      */
     sc->reset_noise_gain = IWN5000_PHY_CALIB_RESET_NOISE_GAIN;
     sc->noise_gain = IWN5000_PHY_CALIB_NOISE_GAIN;
+    sc->max_probe_len = IWN_SCAN_MAXSZ;
+    sc->sc_flags &= ~IWN_FLAG_ENH_SENS;
     sc->tlv_feature_flags = 0;
 
     memset(fw, 0, sizeof (*fw));

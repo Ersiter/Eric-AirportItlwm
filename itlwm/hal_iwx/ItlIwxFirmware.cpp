@@ -26,15 +26,21 @@ uint8_t ItlIwx::
 iwx_lookup_notif_ver(struct iwx_softc *sc, uint8_t grp, uint8_t cmd)
 {
     const struct iwx_fw_cmd_version *entry;
+    uint8_t version = IWX_FW_CMD_VER_UNKNOWN;
     int i;
 
     for (i = 0; i < sc->n_cmd_versions; i++) {
         entry = &sc->cmd_versions[i];
-        if (entry->group == grp && entry->cmd == cmd)
-            return entry->notif_ver;
+        if (entry->group != grp || entry->cmd != cmd ||
+            entry->notif_ver == IWX_FW_CMD_VER_UNKNOWN)
+            continue;
+        // A command-only row can precede a separate notification (0e:17).
+        version = entry->notif_ver;
+        if (version)
+            break;
     }
 
-    return IWX_FW_CMD_VER_UNKNOWN;
+    return version;
 }
 
 uint32_t ItlIwx::
@@ -733,6 +739,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
 
     sc->sc_capaflags = 0;
     sc->sc_capa_n_scan_channels = IWX_DEFAULT_SCAN_CHANNELS;
+    sc->sc_capa_max_probe_len = IWX_SCAN_OFFLOAD_PROBE_REQ_SIZE;
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
     sc->n_cmd_versions = 0;
@@ -796,7 +803,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 }
                 sc->sc_capa_max_probe_len
                 = le32toh(*(uint32_t *)tlv_data);
-                if (sc->sc_capa_max_probe_len >
+                if (!sc->sc_capa_max_probe_len || sc->sc_capa_max_probe_len >
                     IWX_SCAN_OFFLOAD_PROBE_REQ_SIZE) {
                     err = EINVAL;
                     goto parse_out;
@@ -882,7 +889,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
 
             case IWX_UCODE_TLV_API_CHANGES_SET: {
                 struct iwx_ucode_api *api;
-                int idx, i;
+                uint32_t idx, i;
                 if (tlv_len != sizeof(*api)) {
                     err = EINVAL;
                     goto parse_out;
@@ -893,7 +900,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                     break;
                 }
                 for (i = 0; i < 32; i++) {
-                    if ((le32toh(api->api_flags) & (1 << i)) == 0)
+                    if ((le32toh(api->api_flags) & (1U << i)) == 0)
                         continue;
                     setbit(sc->sc_ucode_api, i + (32 * idx));
                 }
@@ -902,7 +909,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
 
             case IWX_UCODE_TLV_ENABLED_CAPABILITIES: {
                 struct iwx_ucode_capa *capa;
-                int idx, i;
+                uint32_t idx, i;
                 if (tlv_len != sizeof(*capa)) {
                     err = EINVAL;
                     goto parse_out;
@@ -913,7 +920,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                     break;
                 }
                 for (i = 0; i < 32; i++) {
-                    if ((le32toh(capa->api_capa) & (1 << i)) == 0)
+                    if ((le32toh(capa->api_capa) & (1U << i)) == 0)
                         continue;
                     setbit(sc->sc_enabled_capa, i + (32 * idx));
                 }
@@ -947,7 +954,8 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 }
                 sc->sc_capa_n_scan_channels =
                 le32toh(*(uint32_t *)tlv_data);
-                if (sc->sc_capa_n_scan_channels > IWX_MAX_SCAN_CHANNELS) {
+                if (sc->sc_capa_n_scan_channels <= 0 ||
+                    sc->sc_capa_n_scan_channels > IWX_MAX_SCAN_CHANNELS) {
                     err = ERANGE;
                     goto parse_out;
                 }
@@ -1054,11 +1062,8 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 break;
 
             case IWX_UCODE_TLV_CMD_VERSIONS:
-                if (tlv_len % sizeof(struct iwx_fw_cmd_version)) {
-                    tlv_len /= sizeof(struct iwx_fw_cmd_version);
-                    tlv_len *= sizeof(struct iwx_fw_cmd_version);
-                }
-                if (sc->n_cmd_versions != 0) {
+                if (tlv_len % sizeof(struct iwx_fw_cmd_version) ||
+                    sc->n_cmd_versions != 0) {
                     err = EINVAL;
                     goto parse_out;
                 }
@@ -1083,7 +1088,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                     err = EINVAL;
                     goto parse_out;
                 }
-                XYLog("TLV_FW_FSEQ_VERSION: %s\n", seq_ver->version);
+                XYLog("TLV_FW_FSEQ_VERSION: %.32s\n", seq_ver->version);
             }
                 break;
 

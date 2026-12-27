@@ -352,6 +352,7 @@ struct iwn_softc {
 
     uint8_t            reset_noise_gain;
     uint8_t            noise_gain;
+    uint16_t           max_probe_len;
 
     uint32_t        tlv_feature_flags;
 

@@ -272,7 +272,7 @@ iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq)
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_frame *wh = (struct ieee80211_frame *)preq->buf;
     struct ieee80211_rateset *rs;
-    size_t remain = sizeof(preq->buf);
+    size_t remain = sc->sc_capa_max_probe_len;
     uint8_t *frm, *pos;
     
     memset(preq, 0, sizeof(*preq));
@@ -341,14 +341,13 @@ iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq)
         frm = ieee80211_add_rates(frm, rs);
         if (rs->rs_nrates > IEEE80211_RATE_SIZE)
             frm = ieee80211_add_xrates(frm, rs);
-        preq->band_data[1].len = htole16(frm - pos);
-        remain -= frm - pos;
         if (ic->ic_flags & IEEE80211_F_VHTON) {
-            if (remain < sizeof(struct ieee80211_ie_vhtcap))
+            if (remain < (size_t)(frm - pos) + sizeof(struct ieee80211_ie_vhtcap))
                 return ENOBUFS;
             frm = ieee80211_add_vhtcaps(frm, ic);
-            remain -= frm - pos;
         }
+        preq->band_data[1].len = htole16(frm - pos);
+        remain -= frm - pos;
     }
     
     /* Send 11n IEs on both 2GHz and 5GHz bands. */
