@@ -3583,6 +3583,12 @@ iwx_init_hw(struct iwx_softc *sc)
     err = iwx_prepare_rss(sc);
     if (err)
         return err;
+    if (sc->sc_rx_queues > 1) {
+        sc->sc_pcitag->removeProperty("AirportItlwm-RssError");
+        sc->sc_pcitag->removeProperty("AirportItlwm-RxProbeMask");
+        sc->sc_pcitag->removeProperty("AirportItlwm-RxProbePendingDMA");
+        sc->sc_pcitag->setProperty("AirportItlwm-RxSharedCauses", sc->sc_rx_shared_mask, 32);
+    }
     err = iwx_start_rx_workers();
     if (err) {
         sc->sc_rx_rss_failed = true;
@@ -3907,8 +3913,11 @@ iwx_init(struct _ifnet *ifp)
         sc->sc_flags &= ~IWX_FLAG_INIT_HW;
         if (!err && (sc->sc_flags & IWX_FLAG_HW_ERR))
             err = EIO;
-        if (!err)
+        if (!err) {
+            // Keep Q0 for this recovery. A later cold start can probe RSS again.
+            sc->sc_rx_rss_failed = false;
             break;
+        }
         generation = ++sc->sc_generation;
         // If FLR already ran on this attempt, prefer a clean sw_reset on the next pass.
         if (sc->sc_pcie_flr_count != flrBefore)
