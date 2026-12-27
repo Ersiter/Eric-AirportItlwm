@@ -1405,6 +1405,7 @@ iwx_stop_device(struct iwx_softc *sc)
         sc->sc_pcitag->removeProperty("AirportItlwm-TimingSample");
     }
     iwx_disable_interrupts(sc);
+    iwx_stop_rx_workers();
     if (sc->sc_uc.uc_ok && sc->sc_fw_api > 77 && !wowlanEntered() &&
         iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_FW_RESET_HANDSHAKE) &&
         (!(sc->sc_flags & IWX_FLAG_HW_ERR) ||

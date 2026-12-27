@@ -786,6 +786,11 @@ public:
     size_t iwx_rx_buf_used(struct iwx_softc *, const uint8_t *);
     void    iwx_rx_pkt(struct iwx_softc *, struct iwx_rx_data *,
             struct mbuf_list *, mbuf_t joined, unsigned rxq);
+    int     iwx_start_rx_workers();
+    void    iwx_stop_rx_workers();
+    void    iwx_collect_rx(unsigned);
+    void    iwx_service_rss(unsigned);
+    void    iwx_rx_fault(unsigned, int, int, int);
     void    iwx_notif_intr(struct iwx_softc *, unsigned rxq);
     static int    iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count);

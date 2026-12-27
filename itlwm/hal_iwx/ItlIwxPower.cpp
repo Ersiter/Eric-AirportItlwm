@@ -910,6 +910,10 @@ enterD3Wowlan()
     }
     if (!error && !current())
         error = ENXIO;
+    // Keep the retained rings only if every RSS handoff has finished.
+    for (unsigned q = 1; !error && q < com.sc_rx_queues; ++q)
+        if (iwx_rxq(&com, q).poll_pending)
+            error = EBUSY;
     if (!error) {
         iwx_disable_interrupts(&com);
         com.sc_flags &= ~IWX_FLAG_USE_ICT;

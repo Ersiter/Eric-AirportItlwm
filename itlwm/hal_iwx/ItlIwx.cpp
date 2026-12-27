@@ -89,8 +89,13 @@ iwx_publish_rx_diagnostics(struct iwx_softc *sc)
         (uint64_t)sc->rxq.count * sc->rxq.rb_size, 64);
     sc->sc_pcitag->setProperty("AirportItlwm-RxBufferSize", sc->rxq.rb_size, 32);
     uint64_t completed[IWX_MAX_RX_QUEUES];
-    for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
+    uint64_t batches[IWX_MAX_RX_QUEUES];
+    for (unsigned q = 0; q < sc->sc_rx_queues; ++q) {
         completed[q] = iwx_rxq(sc, q).completed;
+        batches[q] = iwx_rxq(sc, q).batches;
+    }
+    sc->sc_pcitag->setProperty("AirportItlwm-RxWorkerBatches", batches,
+        (unsigned)(sc->sc_rx_queues * sizeof(*batches)));
     sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCompletions", completed,
         (unsigned)(sc->sc_rx_queues * sizeof(*completed)));
     sc->sc_pcitag->setProperty("AirportItlwm-RxCompleted", sc->sc_rx_completed, 64);
@@ -233,6 +238,7 @@ detach(IOPCIDevice *device)
             iwx_drop_pending_tx(&that->com);
             pci->setBusMasterEnable(false);
             that->iwx_disable_irq_sources();
+            that->iwx_stop_rx_workers();
             for (unsigned int i = 0; i < nitems(that->com.txq); i++)
                 that->iwx_reset_tx_ring(&that->com, &that->com.txq[i]);
             return kIOReturnSuccess;
@@ -3571,6 +3577,12 @@ iwx_init_hw(struct iwx_softc *sc)
     err = iwx_prepare_rss(sc);
     if (err)
         return err;
+    err = iwx_start_rx_workers();
+    if (err) {
+        sc->sc_rx_rss_failed = true;
+        sc->sc_pcitag->setProperty("AirportItlwm-RssError", err, 32);
+        return err;
+    }
     sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCount", sc->sc_rx_queues, 32);
 #ifdef AIRPORT_WCL
     iwx_publish_rx_diagnostics(sc);

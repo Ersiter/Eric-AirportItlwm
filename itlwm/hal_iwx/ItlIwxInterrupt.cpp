@@ -1693,12 +1693,12 @@ struct iwx_rx_group {
 };
 
 static int
-iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, bool pooled, bool legacy, bool multi, iwx_rx_group &group)
+iwx_rx_group_read(const iwx_rx_ring &ring, unsigned cursor, bool discard, unsigned hw, bool bz, bool pooled, bool legacy, bool multi, iwx_rx_group &group)
 {
     const void *used = ring.used_desc_dma.vaddr;
     group.count = 0;
     do {
-        const unsigned slot = (ring.cur + group.count) & (ring.count - 1);
+        const unsigned slot = (cursor + group.count) & (ring.count - 1);
         if (slot == hw)
             return EAGAIN;
         uint16_t id;
@@ -1717,20 +1717,28 @@ iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, bool pooled, bo
         group.ids[group.count] = id;
         if (id >= ring.count || (pooled && !id))
             return ERANGE;
-        if (multi && !ring.data[id - 1].posted)
-            return EINVAL;
         for (unsigned i = 0; i < group.count; i++)
             if (group.ids[i] == id)
                 return EINVAL;
         group.count++;
-    } while (group.more && group.count < howmany(IWX_FH_RSCSR_FRAME_SIZE_MSK, ring.rb_size) && !ring.discard_fragments);
+    } while (group.more && group.count < howmany(IWX_FH_RSCSR_FRAME_SIZE_MSK, ring.rb_size) && !discard);
+    // Wait for the terminator before taking any ID. A failed claim is
+    // fatal: reset owns the preceding claims, never repost a partial chain.
+    if (multi) {
+        for (unsigned i = 0; i < group.count; ++i) {
+            if (!__atomic_exchange_n(&ring.data[group.ids[i] - 1].posted, false, __ATOMIC_ACQUIRE)) {
+                group.count = i;
+                return EINVAL;
+            }
+        }
+    }
     return 0;
 }
 
 // The packet parser and the AWDL/MPDU consumers require contiguous bytes.
 // Paired mappings stay in the pool even for a one-RB packet.
 static mbuf_t
-iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
+iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled, bool packed = false)
 {
     mbuf_t m = nullptr;
     size_t length = 0;
@@ -1751,7 +1759,8 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
         }
         if (!i) {
             const auto *pkt = static_cast<const iwx_rx_packet *>(src);
-            length = sizeof(pkt->len_n_flags) + iwx_rx_packet_len(pkt);
+            // A pre-AX210 RB may contain multiple aligned notifications.
+            length = packed ? ring.rb_size : sizeof(pkt->len_n_flags) + iwx_rx_packet_len(pkt);
             if (length < sizeof(pkt->len_n_flags) + sizeof(pkt->hdr) ||
                 howmany(length, ring.rb_size) != group.count)
                 return nullptr;
@@ -1784,7 +1793,7 @@ iwx_publish_rx_credits(iwx_softc *sc, unsigned rxq)
                 iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
                 return;
             }
-            ring.data[id - 1].posted = true;
+            __atomic_store_n(&ring.data[id - 1].posted, true, __ATOMIC_RELEASE);
             ring.published = (ring.published + 1) & (ring.count - 1);
         }
     }
@@ -1800,44 +1809,54 @@ iwx_publish_rx_credits(iwx_softc *sc, unsigned rxq)
 }
 
 void ItlIwx::
+iwx_rx_fault(unsigned rxq, int slot, int id, int error)
+{
+    auto *sc = &com;
+    XYLogE("Invalid RX completion: q=%u slot=%d rbid=%d error=%d\n", rxq, slot, id, error);
+    sc->sc_rx_last_completion = slot;
+    sc->sc_rx_last_rbid = id;
+    ++sc->sc_rx_bad_rbid;
+#ifdef AIRPORT_WCL
+    iwx_record_diagnostic(sc, "rx-invalid-rbid", __FUNCTION__,
+        __LINE__, error, slot, -1, -1, nullptr, id);
+    iwx_publish_rx_diagnostics(sc);
+#endif
+    sc->sc_flags |= IWX_FLAG_HW_ERR;
+    iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+}
+
+#include "ItlIwxRxWorker.inc"
+
+void ItlIwx::
 iwx_notif_intr(struct iwx_softc *sc, unsigned rxq)
 {
     if (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))
         return;
+    if (rxq) {
+        iwx_service_rss(rxq);
+        return;
+    }
     struct mbuf_list ml = MBUF_LIST_INITIALIZER();
     const int generation = sc->sc_generation;
     auto &ring = iwx_rxq(sc, rxq);
     const uint64_t cookie = ++ring.service_cookie;
-    unsigned processed = 0, packets = 0;
+    unsigned processed = 0;
     const bool bz = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
     const bool multi = sc->sc_rx_queues > 1;
     const bool pooled = bz || multi;
     const bool legacy = sc->sc_device_family < IWX_DEVICE_FAMILY_AX210;
-    const uint16_t closed = legacy ?
-        le16toh(static_cast<volatile iwx_rb_status *>(ring.stat)->closed_rb_num) :
-        le16toh(*static_cast<volatile uint16_t *>(ring.stat));
-    const unsigned hw = closed & (ring.count - 1);
-    __sync_synchronize();
+    const unsigned hw = iwx_rx_closed(ring, legacy);
     while (ring.cur != hw) {
         iwx_rx_group group;
         if (pooled || !legacy) {
-            const int error = iwx_rx_group_read(ring, hw, bz, pooled, legacy, multi, group);
+            const int error = iwx_rx_group_read(ring, ring.cur, ring.discard_fragments,
+                hw, bz, pooled, legacy, multi, group);
             if (error == EAGAIN)
                 break;
             if (error) {
                 const int slot = (ring.cur + group.count) & (ring.count - 1);
                 const int id = group.ids[group.count];
-                XYLogE("Invalid RX completion: q=%u slot=%d rbid=%d error=%d\n", rxq, slot, id, error);
-                sc->sc_rx_last_completion = slot;
-                sc->sc_rx_last_rbid = id;
-                ++sc->sc_rx_bad_rbid;
-#ifdef AIRPORT_WCL
-                iwx_record_diagnostic(sc, "rx-invalid-rbid", __FUNCTION__,
-                    __LINE__, error, slot, -1, -1, nullptr, id);
-                iwx_publish_rx_diagnostics(sc);
-#endif
-                sc->sc_flags |= IWX_FLAG_HW_ERR;
-                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                iwx_rx_fault(rxq, slot, id, error);
                 ml_purge(&ml);
                 return;
             }
@@ -1846,9 +1865,6 @@ iwx_notif_intr(struct iwx_softc *sc, unsigned rxq)
             group.count = 1;
             group.more = false;
         }
-        if (sc->sc_rx_queues > 1)
-            for (unsigned i = 0; i < group.count; ++i)
-                ring.data[group.ids[i] - 1].posted = false;
         const unsigned fragments = group.count - 1 + group.more;
         if (fragments && !sc->sc_rx_frag_count) {
             sc->sc_rx_frag_first_rbid = group.ids[0];
@@ -1899,22 +1915,13 @@ iwx_notif_intr(struct iwx_softc *sc, unsigned rxq)
 #endif
         }
         // Replenish the queue that consumed the global buffer ID.
-        ++packets;
         processed += group.count;
-        // Bound each RSS action like a NAPI poll. Finish an entire MPDU
-        // before yielding to Q0 and other event sources on this workloop.
-        const bool yield = rxq && packets >= 64 && ring.cur != hw;
-        if (yield || (pooled && processed >= 32)) {
+        if (pooled && processed >= 32) {
             iwx_publish_rx_credits(sc, rxq);
             if_input(&sc->sc_ic.ic_if, &ml);
             if (generation != sc->sc_generation || cookie != ring.service_cookie ||
                 (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)))
                 return;
-            if (yield) {
-                ring.poll_pending = true;
-                static_cast<IOFilterInterruptEventSource *>(sc->sc_rx_irqs[rxq])->signalInterrupt();
-                return;
-            }
             processed = 0;
         }
     }
@@ -2140,9 +2147,9 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
     }
     if (vector < sc->sc_rx_queues && (sc->sc_fh_mask & cause) &&
         ((inta_fh & cause) || iwx_rxq(sc, vector).poll_pending)) {
-        iwx_rxq(sc, vector).poll_pending = false;
         that->iwx_notif_intr(sc, vector);
-        if (generation != sc->sc_generation)
+        // RSS owns the masked vector until the whole poll has drained.
+        if (generation != sc->sc_generation || (vector && iwx_rxq(sc, vector).poll_pending))
             return 1;
     }
 

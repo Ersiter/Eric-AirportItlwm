@@ -445,6 +445,8 @@ struct iwx_rx_ring {
 	int			write;
 	bool			discard_fragments;
     bool poll_pending;
+    struct iwx_rx_worker *worker;
+    uint64_t batches;
     int published;
     unsigned rb_size;
     uint64_t service_cookie;
