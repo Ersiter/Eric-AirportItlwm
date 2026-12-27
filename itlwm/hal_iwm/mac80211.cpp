@@ -2050,6 +2050,10 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     tx->dram_lsb_ptr = htole32(data->scratch_paddr);
     tx->dram_msb_ptr = iwm_get_dma_hi_addr(data->scratch_paddr);
     
+    const bool is2GHz = rocChan ? rocChan == 6 : sap ? sc->sc_sap.channel <= 14 :
+        IEEE80211_IS_CHAN_2GHZ(ni->ni_chan);
+    flags |= iwm_coex_tx_prio(sc, wh, ac, is2GHz) << IWM_TX_CMD_FLG_BT_PRIO_POS;
+
     /* Copy 802.11 header in TX command. */
     memcpy(((uint8_t *)tx) + sizeof(*tx), wh, hdrlen);
     
@@ -2081,7 +2085,6 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         tx->sec_ctl = 0;
     }
     
-    flags |= (iwm_coex_tx_prio(sc, wh, ac) << IWM_TX_CMD_FLG_BT_PRIO_POS);
     if (!hasqos)
         flags |= IWM_TX_CMD_FLG_SEQ_CTL;
     

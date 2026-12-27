@@ -134,7 +134,7 @@ public:
     
     //coex
     uint16_t iwm_coex_agg_time_limit(struct iwm_softc *, struct ieee80211_node *);
-    uint8_t iwm_coex_tx_prio(struct iwm_softc *, struct ieee80211_frame *, uint8_t);
+    uint8_t iwm_coex_tx_prio(struct iwm_softc *, struct ieee80211_frame *, uint8_t, bool);
     static bool iwm_coex_is_ant_avail(struct iwm_softc *, u8);
     static bool iwm_coex_is_mimo_allowed(struct iwm_softc *, struct ieee80211_node *);
     static bool iwm_coex_is_tpc_allowed(struct iwm_softc *, bool);

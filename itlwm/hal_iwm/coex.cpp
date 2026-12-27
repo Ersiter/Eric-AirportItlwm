@@ -34,19 +34,13 @@ iwm_coex_agg_time_limit(struct iwm_softc *sc, struct ieee80211_node *ni)
 }
 
 uint8_t ItlIwm::
-iwm_coex_tx_prio(struct iwm_softc *sc, struct ieee80211_frame *wh, uint8_t ac)
+iwm_coex_tx_prio(struct iwm_softc *sc, struct ieee80211_frame *wh, uint8_t ac, bool is2GHz)
 {
-    uint8_t type, subtype;
-    struct ieee80211com *ic = &sc->sc_ic;
-    struct ieee80211_node *ni = ic->ic_bss;
-    bool mplut_enabled = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT);
-    
-    if (!ni || !ni->ni_chan)
-        return 0;
-    
-    if (!IEEE80211_IS_CHAN_2GHZ(ni->ni_chan))
+    if (!is2GHz)
         return 0;
 
+    uint8_t type, subtype;
+    bool mplut_enabled = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT);
     type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
     subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
     
