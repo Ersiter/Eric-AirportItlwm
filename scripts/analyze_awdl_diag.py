@@ -15,7 +15,7 @@ import zipfile
 KEY_PROPS = [
     "AirportItlwm-Commit", "AirportItlwm-FirmwareMCC", "AWDLBaRequestParams",
     "AirportItlwm-FirmwareAPI", "AirportItlwm-DsmSource", "AirportItlwm-LariRequest",
-    "AirportItlwm-LariError", "AWDLListener",
+    "AirportItlwm-DsmQuery", "AirportItlwm-LariProfile", "AirportItlwm-LariError", "AWDLListener",
     "AWDLRxChan6", "AWDLRxChan44", "AWDLRxChan149", "AWDLRxChanOther",
     "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
     "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",
@@ -130,6 +130,12 @@ def summarize_zip(path, show_timeline=False, window=None):
                 print(f"  {k:28s}: {int(bv):8d} -> {int(av):8d} (d={int(av)-int(bv):+d})")
             else:
                 print(f"  {k:28s}: {av[:120]}")
+        if a.get("AirportItlwm-StationAPI") == '"MLD"':
+            profile = a.get("AirportItlwm-ChanProfile", "")
+            channels = re.findall(r"\b(44|149):raw=(0x[0-9a-fA-F]+)", profile)
+            if channels:
+                print("  MLD channel permissions     : " + " ".join(
+                    f"{ch}={raw} IBSS={int(bool(int(raw, 16) & 2))}" for ch, raw in channels))
         if show_timeline:
             timeline = z.read('timeline.txt') if 'timeline.txt' in names else b''
             samples = tx_samples(b, a, timeline)

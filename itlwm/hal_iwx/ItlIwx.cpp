@@ -3441,10 +3441,9 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     cmd.edt_bitmap = htole32(raw ? v[EnergyThreshold] : v[EnergyThreshold] & 0x7ffff0);
     cmd.oem_320mhz_allow_bitmap = htole32(tables.wbem);
     cmd.oem_11be_allow_bitmap = htole32(v[Enable11be]);
-    // On BE hosts without a WLAN DSM an empty command leaves both AWDL
-    // data channels passive. Restore the pre-DSM request before GET_CURRENT.
-    // Firmware still supplies all channel permissions in the MCC response.
-    const bool awdlProfile = ver >= 12 && sc->sc_device_family == IWX_DEVICE_FAMILY_BZ &&
+    // v15 consumes the platform's DSM source and supported-function bitmap.
+    // The older standalone bitmap request has no backing DSM on these devices.
+    const bool awdlProfile = ver >= 12 && ver < 15 && sc->sc_device_family == IWX_DEVICE_FAMILY_BZ &&
         sc->sc_use_mld_api && itlAWDLStandingFlag() && tables.source == ItlLari::None;
     if (awdlProfile) {
         cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
@@ -3457,8 +3456,19 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
         cmd.oem_unii9_enable = htole32(v[Unii9]);
         cmd.oem_uhb_allow_extension_bitmap = htole32(v[Regulatory]);
         cmd.wcpe_bitmap = htole32(tables.puncturing);
-        cmd.oem_supported_dsm_bitmap = htole32(v[Query]);
     }
+    if (ver == 15) {
+        // Preserve OEM query bits outside the LARI functions we read. A failed
+        // read must not turn into an explicit zero override for that function.
+        const uint32_t fields = ((1U << Count) - 1) & ~((1U << 5) | (1U << 11));
+        cmd.oem_supported_dsm_bitmap = htole32(v[Query] & (tables.valid | ~fields));
+    }
+    char profile[192];
+    snprintf(profile, sizeof(profile),
+        "v%u bytes=%u source=%u rev=%u query=0x%x valid=0x%x supported=0x%x active=0x%x reg=0x%x",
+        ver, size, header.table_source, header.table_revision, v[Query], tables.valid,
+        le32toh(cmd.oem_supported_dsm_bitmap), le32toh(cmd.chan_state_active_bitmap), v[Regulatory]);
+    sc->sc_pcitag->setProperty("AirportItlwm-LariProfile", profile);
     // Send the extension before CONFIG_CHANGE triggers the new profile.
     if (tables.has(Regulatory) && iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
         IWX_LARI_CONFIG_EXTENSION) == 1) {

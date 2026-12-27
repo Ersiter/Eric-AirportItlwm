@@ -358,10 +358,12 @@ static bool wifiPackage(IOACPIPlatformDevice *device, const char *method, uint32
     return found;
 }
 
-static void acpiDsm(IOACPIPlatformDevice *device, Tables &out)
+static void acpiDsm(IOACPIPlatformDevice *device, Tables &out, IOPCIDevice *pci)
 {
-    if (!device || device->validateObject("_DSM") != kIOReturnSuccess)
+    if (!device) {
+        pci->setProperty("AirportItlwm-DsmQuery", "no ACPI device");
         return;
+    }
     const uint8_t guid[] = {0xbf, 0x02, 0x12, 0xf2, 0x78, 0x8f, 0xc6, 0x4d,
                             0xa5, 0xb3, 0x1f, 0x73, 0x8e, 0x28, 0x5a, 0xde};
     OSObject *args[] = {OSData::withBytes(guid, sizeof(guid)), OSNumber::withNumber(0ULL, 32),
@@ -374,11 +376,33 @@ static void acpiDsm(IOACPIPlatformDevice *device, Tables &out)
             if (!args[2])
                 break;
             OSObject *result = nullptr;
-            const auto err = device->evaluateObject("_DSM", &result, args, 4);
+            auto err = device->evaluateObject("_DSM", &result, args, 4);
+            // Try the buffer convention only when the package query failed.
+            // A returned zero mask is an explicit answer.
+            if (i == Query && (err != kIOReturnSuccess || !result)) {
+                if (result)
+                    result->release();
+                result = nullptr;
+                args[3]->release();
+                const uint8_t empty = 0;
+                args[3] = OSData::withBytes(&empty, sizeof(empty));
+                if (args[3])
+                    err = device->evaluateObject("_DSM", &result, args, 4);
+            }
             args[2]->release();
             args[2] = nullptr;
-            if (err != kIOReturnSuccess || !result)
+            if (err != kIOReturnSuccess || !result) {
+                if (result)
+                    result->release();
+                if (i == Query) {
+                    if (err != kIOReturnSuccess)
+                        pci->setProperty("AirportItlwm-DsmQuery", uint32_t(err), 32);
+                    else
+                        pci->setProperty("AirportItlwm-DsmQuery", "no result");
+                    break;
+                }
                 continue;
+            }
             uint32_t value = 0;
             const unsigned width = i == DisableSrd || i == Indonesia5G2 ? 1 : 4;
             bool valid = false;
@@ -392,6 +416,9 @@ static void acpiDsm(IOACPIPlatformDevice *device, Tables &out)
                     memcpy(&value, data->getBytesNoCopy(), len < width ? len : width);
             }
             result->release();
+            if (i == Query)
+                pci->setProperty("AirportItlwm-DsmQuery", !valid ? "invalid" : !value ? "unsupported" :
+                    OSDynamicCast(OSData, args[3]) ? "buffer" : "package");
             if (valid) {
                 out.dsm[i] = value;
                 out.valid |= 1U << i;
@@ -665,6 +692,16 @@ Tables read(IOPCIDevice *device, bool antennas)
     Tables out = {};
     auto *entry = device->copyProperty("acpi-device");
     auto *acpi = entry ? static_cast<IOACPIPlatformDevice *>(entry->metaCast("IOACPIPlatformDevice")) : nullptr;
+    if (!acpi) {
+        if (entry)
+            entry->release();
+        auto *property = device->copyProperty("acpi-path");
+        auto *path = OSDynamicCast(OSString, property);
+        entry = path ? IORegistryEntry::fromPath(path->getCStringNoCopy()) : nullptr;
+        if (property)
+            property->release();
+        acpi = entry ? static_cast<IOACPIPlatformDevice *>(entry->metaCast("IOACPIPlatformDevice")) : nullptr;
+    }
     auto *options = IORegistryEntry::fromPath("IODeviceTree:/options");
     // GLUI takes precedence over GLAI. On x86 unknown or unlocked tables
     // cannot provide GeneralCfg/WBEM. Do not probe writability by writing EFI.
@@ -681,12 +718,13 @@ Tables read(IOPCIDevice *device, bool antennas)
     uint32_t functions[32] = {};
     if (locked && wifiTable("GeneralCfg", 4, functions, sizeof(functions)) && functions[Query]) {
         out.source = Uefi;
+        device->setProperty("AirportItlwm-DsmQuery", "UEFI");
         out.valid = functions[Query] | 1U;
         for (unsigned i = 0; i < Count; ++i)
             if (out.valid & (1U << i))
                 out.dsm[i] = functions[i];
     } else {
-        acpiDsm(acpi, out);
+        acpiDsm(acpi, out, device);
     }
     if (locked && wifiTable("WBEM", 0, &out.wbem, sizeof(out.wbem)))
         out.wbemSource = Uefi;
