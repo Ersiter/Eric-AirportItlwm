@@ -1208,9 +1208,11 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~0);
     IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD, ~0);
 
-    // Each bound event source acknowledges only its own non-auto-clear causes.
-    for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
-        IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q), q | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+    // Only Q0 shares a vector with non-RX causes. Dedicated RSS vectors
+    // use hardware auto-clear, as in iwl_pcie_map_rx_causes().
+    IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(0), IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+    for (unsigned q = 1; q < sc->sc_rx_queues; ++q)
+        IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q), q);
     IWX_CLRBITS(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, (1U << sc->sc_rx_queues) - 1);
 
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_D2S_CH0_NUM),

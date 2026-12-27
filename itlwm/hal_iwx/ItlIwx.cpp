@@ -3773,6 +3773,14 @@ iwx_init_hw(struct iwx_softc *sc)
     }
 
     err = iwx_configure_rss(sc);
+    if (!err && sc->sc_rx_queues > 1 && generation == sc->sc_generation) {
+        // A successful RSS command only proves Q0 works. Require an echo
+        // through every data ring before allowing association and DHCP.
+        err = iwx_sync_rx_queues(sc, nullptr);
+        if (generation == sc->sc_generation)
+            sc->sc_pcitag->setProperty("AirportItlwm-RxProbeMask",
+                static_cast<uint32_t>(sc->sc_rx_sync[IWX_MAX_BAID].done), 32);
+    }
     if (generation != sc->sc_generation)
         return ENXIO;
     if (err) {

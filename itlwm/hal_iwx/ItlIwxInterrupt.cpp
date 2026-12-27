@@ -2145,20 +2145,26 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         if (vector == sc->sc_rx_vectors)
             return 0;
     }
-    // W1C causes are shared between vectors. Only Q0 owns non-RX causes.
     const uint32_t cause = 1U << vector;
-    const uint32_t owned = vector ? cause : (cause | (~0U << IWX_MAX_RX_QUEUES));
+    if (vector) {
+        // The MSI-X message itself identifies this queue. Its FH bit may
+        // already be clear, including on the worker's software completion.
+        if (vector >= sc->sc_rx_queues || !(sc->sc_fh_mask & cause))
+            return 0;
+        that->iwx_notif_intr(sc, vector);
+        if (generation == sc->sc_generation && !iwx_rxq(sc, vector).poll_pending &&
+            (sc->sc_fh_mask & cause))
+            IWX_WRITE(sc, IWX_CSR_MSIX_AUTOMASK_ST_AD, cause);
+        return 1;
+    }
     uint32_t inta_fh = IWX_READ(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD);
     if (inta_fh == 0xffffffffU || (inta_fh & 0xfffffff0U) == 0xa5a5a5a0U)
         return 0;
-    inta_fh &= owned;
+    inta_fh &= 1U | (~0U << IWX_MAX_RX_QUEUES);
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD, inta_fh);
-    uint32_t inta_hw = 0;
-    if (!vector) {
-        inta_hw = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
-        IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, inta_hw);
-        inta_hw &= sc->sc_hw_mask;
-    }
+    uint32_t inta_hw = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
+    IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, inta_hw);
+    inta_hw &= sc->sc_hw_mask;
     inta_fh &= sc->sc_fh_mask;
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
         (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_TOP_FATAL_ERR)) {
@@ -2166,11 +2172,9 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         return 1;
     }
-    if (vector < sc->sc_rx_queues && (sc->sc_fh_mask & cause) &&
-        ((inta_fh & cause) || iwx_rxq(sc, vector).poll_pending)) {
-        that->iwx_notif_intr(sc, vector);
-        // RSS owns the masked vector until the whole poll has drained.
-        if (generation != sc->sc_generation || (vector && iwx_rxq(sc, vector).poll_pending))
+    if ((inta_fh & cause) && sc->sc_rx_queues) {
+        that->iwx_notif_intr(sc, 0);
+        if (generation != sc->sc_generation)
             return 1;
     }
 

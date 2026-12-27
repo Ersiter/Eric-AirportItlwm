@@ -205,8 +205,8 @@ iwx_service_rss(unsigned q)
         if_input(&sc->sc_ic.ic_if, &ml);
         if (!current())
             return;
-        // W1C may have acknowledged more completions in this action. Check
-        // the status again, but never spin on an incomplete split packet.
+        // New completions may arrive while the vector is masked. Check the
+        // status again, but never spin on an incomplete split packet.
         if ((w->cursor == w->hw || w->count < nitems(w->entries)) &&
             iwx_rx_closed(ring, sc->sc_device_family < IWX_DEVICE_FAMILY_AX210) == w->hw) {
             ring.poll_pending = false;
