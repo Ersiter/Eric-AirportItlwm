@@ -409,6 +409,8 @@ public:
     static void    iwx_rx_ba_session_expired(void *);
     static void    iwx_reorder_timer_expired(void *);
     static void    iwx_update_chw(struct ieee80211com *);
+    int     iwx_rx_ba_config(struct iwx_softc *, uint32_t, uint32_t, uint8_t,
+                             uint16_t, uint16_t, bool, uint32_t &, uint32_t * = nullptr);
     int     iwx_sta_rx_agg(struct iwx_softc *, struct ieee80211_node *, uint8_t,
                            uint16_t, uint16_t, int, int);
     static int    iwx_ampdu_tx_start(struct ieee80211com *, struct ieee80211_node *,
@@ -606,7 +608,8 @@ public:
     int    iwx_awdl_rx_window_open(struct iwx_softc *, uint32_t, uint8_t, uint8_t,
                                    uint16_t, uint16_t, uint8_t);
     int    iwx_awdl_rx_window_close(struct iwx_softc *, uint8_t, int);
-    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
+    int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int,
+                          uint8_t = 0, uint32_t * = nullptr);
     void iwx_awdl_ba_reply(struct iwx_softc *);
     static bool iwx_awdl_service_ba(struct ieee80211com *);
     void iwx_legacy_tx_ba_step(struct iwx_softc *, struct iwx_legacy_peer &);

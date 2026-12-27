@@ -226,6 +226,9 @@ struct iwx_mld_rx_baid_cfg_cmd {
             uint16_t win_size;
         } __packed alloc;
         struct {
+            uint32_t baid;
+        } __packed remove_v1;
+        struct {
             uint32_t sta_id_mask;
             uint32_t tid;
             uint32_t reserved;
@@ -237,7 +240,7 @@ struct iwx_mld_rx_baid_cfg_cmd {
         } __packed modify;
     };
 } __packed;
-static_assert(sizeof(iwx_mld_rx_baid_cfg_cmd) == 16, "MLD BAID v2 command ABI");
+static_assert(sizeof(iwx_mld_rx_baid_cfg_cmd) == 16, "RX BAID v1/v2 command ABI");
 
 #define IWX_MLD_MAC_CONFIG_CMD 0x08
 #define IWX_MLD_LINK_CONFIG_CMD 0x09

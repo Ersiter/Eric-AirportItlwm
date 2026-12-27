@@ -104,7 +104,6 @@ int ItlIwx::
 iwx_legacy_ba_peer_remove(struct iwx_softc *sc, struct iwx_legacy_peer &p)
 {
     struct iwx_rm_sta_cmd rm = {};
-    /* REMOVE_STA releases the peer's queue and receive sessions. */
     const int generation = sc->sc_generation;
     const int qid = p.qid;
     p.legacy_tx_ba = LegacyTxBa::Idle;
@@ -119,15 +118,18 @@ iwx_legacy_ba_peer_remove(struct iwx_softc *sc, struct iwx_legacy_peer &p)
             return err ? err : EIO;
         }
     }
+    // BAID removal needs the station mask while the peer still exists.
+    for (const auto &ba : sc->sc_rxba_data) {
+        if (ba.baid == IWX_RX_REORDER_DATA_INVALID_BAID || ba.sta_mask != (1U << p.station))
+            continue;
+        const int err = iwx_awdl_ba_apply(sc, p.station, ba.tid, 0, 0, 0);
+        if (err)
+            return err;
+    }
     rm.sta_id = p.station;
     const int err = iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(rm), &rm);
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (!err) {
-        const int sync = iwx_awdl_rx_window_close(sc, p.station, -1);
-        if (sync)
-            return sync;
-    }
     if (!err && qid >= 0) {
         iwx_free_tx_ring(sc, &sc->txq[qid]);
         p.qid = -1;
@@ -153,8 +155,9 @@ iwx_legacy_ba_publish(struct iwx_softc *sc, struct iwx_legacy_peer &p)
 #ifdef AIRPORT_WCL
     char line[160];
     snprintf(line, sizeof(line),
-        "stage=%u addsta=0x%x ba=0x%x sessions=%u refused=%u removed=%u open=0x%x quarantine=%d",
+        "stage=%u addsta=0x%x ba=0x%x api=%s sessions=%u refused=%u removed=%u open=0x%x quarantine=%d",
         p.legacy_ba_stage, p.legacy_ba_addsta_status, p.legacy_ba_ba_status,
+        iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BAID_ML_SUPPORT) ? "BAID" : "ADD_STA",
         p.legacy_ba_sessions, p.legacy_ba_refused, p.legacy_ba_removed,
         p.legacy_ba_tids, p.legacy_ba_quarantine);
     OSString *text = OSString::withCString(line);
@@ -532,22 +535,8 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
         }
         if (p.legacy_ba_peer_added && (p.legacy_ba_tids & (1U << tid))) {
             /* A new request for a TID with a session replaces it. */
-            struct iwx_add_sta_cmd rmcmd;
-            uint32_t rmstatus = IWX_ADD_STA_SUCCESS;
-
-            memset(&rmcmd, 0, sizeof(rmcmd));
-            rmcmd.sta_id = p.station;
-            rmcmd.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(IWX_LISTENER_MAC_ID, 0));
-            rmcmd.add_modify = IWX_STA_MODE_MODIFY;
-            rmcmd.remove_immediate_ba_tid = tid;
-            rmcmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
             p.legacy_ba_stage = 5;
-            err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(rmcmd), &rmcmd, &rmstatus);
-            if (generation != sc->sc_generation)
-                return;
-            if (err || (rmstatus & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
-                goto failed;
-            err = iwx_awdl_rx_window_close(sc, p.station, tid);
+            err = iwx_awdl_ba_apply(sc, p.station, tid, 0, 0, 0);
             if (generation != sc->sc_generation)
                 return;
             if (err)
@@ -564,37 +553,23 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
             goto done;
         }
         {
-            struct iwx_add_sta_cmd cmd;
-            uint32_t status = IWX_ADD_STA_SUCCESS;
+            uint32_t status = UINT32_MAX;
             const uint16_t window = r.awdl_ba_winsize > 64 ? 64 : r.awdl_ba_winsize;
-
-            memset(&cmd, 0, sizeof(cmd));
-            cmd.sta_id = p.station;
-            cmd.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(IWX_LISTENER_MAC_ID, 0));
-            cmd.add_modify = IWX_STA_MODE_MODIFY;
-            cmd.add_immediate_ba_tid = tid;
-            cmd.add_immediate_ba_ssn = htole16(r.awdl_ba_ssn);
-            cmd.rx_ba_window = htole16(window ? window : 1);
-            cmd.modify_mask = IWX_STA_MODIFY_ADD_BA_TID;
+            const uint8_t dialog = r.awdl_ba_reply_pending ?
+                r.awdl_ba_reply[sizeof(struct ieee80211_frame) + 2] : 0;
             p.legacy_ba_stage = 3;
-            err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd, &status);
+            err = iwx_awdl_ba_apply(sc, p.station, tid, r.awdl_ba_ssn,
+                window ? window : 1, 1, dialog, &status);
             if (generation != sc->sc_generation)
                 return;
             p.legacy_ba_ba_status = status;
-            if (!err && (status & IWX_ADD_STA_STATUS_MASK) == IWX_ADD_STA_IMMEDIATE_BA_FAILURE) {
+            if (err == ENOSPC) {
                 // Firmware has no room for another receive session: decline only this TID
                 // so the peer station, existing sessions and TX BA remain usable.
                 p.legacy_ba_refused++;
                 r.awdl_ba_pending = 0;
-                err = ENOSPC;
                 goto answer;
             }
-            if (err || (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS ||
-                !(status & IWX_ADD_STA_BAID_VALID_MASK))
-                goto failed;
-            const uint32_t baid = (status & IWX_ADD_STA_BAID_MASK) >> IWX_ADD_STA_BAID_SHIFT;
-            err = iwx_awdl_rx_window_open(sc, baid, p.station, tid,
-                r.awdl_ba_ssn, window ? window : 1, 0);
             if (err)
                 goto failed;
         }

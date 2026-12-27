@@ -86,6 +86,78 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
 }
 
 int ItlIwx::
+iwx_rx_ba_config(struct iwx_softc *sc, uint32_t mask, uint32_t mac, uint8_t tid,
+                 uint16_t ssn, uint16_t winsize, bool start, uint32_t &baid, uint32_t *reply)
+{
+    if (!mask)
+        return ENXIO;
+    const int generation = sc->sc_generation;
+    uint32_t status = UINT32_MAX;
+    int err;
+    // The BAID interface predates MLD station configuration on AX firmware.
+    const bool separate = iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BAID_ML_SUPPORT);
+    if (separate) {
+        const uint8_t version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_MLD_RX_BAID_CONFIG_CMD);
+        if (version != 2 && (version != 1 || sc->sc_use_mld_api))
+            return ENOTSUP;
+        struct iwx_mld_rx_baid_cfg_cmd cmd = {};
+        cmd.action = htole32(start ? IWX_MLD_RX_BAID_ADD : IWX_MLD_RX_BAID_REMOVE);
+        if (start) {
+            cmd.alloc.sta_id_mask = htole32(mask);
+            cmd.alloc.tid = tid;
+            cmd.alloc.ssn = htole16(ssn);
+            cmd.alloc.win_size = htole16(winsize);
+        } else if (version == 1) {
+            cmd.remove_v1.baid = htole32(baid);
+        } else {
+            cmd.remove.sta_id_mask = htole32(mask);
+            cmd.remove.tid = htole32(tid);
+        }
+        err = iwx_send_cmd_pdu_status(sc,
+            IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
+            sizeof(cmd), &cmd, &status);
+    } else {
+        if (sc->sc_use_mld_api || (mask & (mask - 1)))
+            return ENOTSUP;
+        struct iwx_add_sta_cmd cmd = {};
+        cmd.sta_id = __builtin_ctz(mask);
+        cmd.mac_id_n_color = htole32(mac);
+        cmd.add_modify = IWX_STA_MODE_MODIFY;
+        if (start) {
+            cmd.modify_mask = IWX_STA_MODIFY_ADD_BA_TID;
+            cmd.add_immediate_ba_tid = tid;
+            cmd.add_immediate_ba_ssn = htole16(ssn);
+            cmd.rx_ba_window = htole16(winsize);
+        } else {
+            cmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
+            cmd.remove_immediate_ba_tid = tid;
+        }
+        err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd, &status);
+    }
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err)
+        return err;
+    if (reply)
+        *reply = status;
+    if (!separate) {
+        if (start && (status & IWX_ADD_STA_STATUS_MASK) == IWX_ADD_STA_IMMEDIATE_BA_FAILURE)
+            return ENOSPC;
+        if ((status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS ||
+            (start && !(status & IWX_ADD_STA_BAID_VALID_MASK)))
+            return EIO;
+        status = (status & IWX_ADD_STA_BAID_MASK) >> IWX_ADD_STA_BAID_SHIFT;
+    }
+    if (start) {
+        if (status >= nitems(sc->sc_rxba_data))
+            return EIO;
+        baid = status;
+    }
+    return 0;
+}
+
+int ItlIwx::
 iwx_awdl_rx_window_open(iwx_softc *sc, uint32_t baid, uint8_t sta, uint8_t tid,
                         uint16_t ssn, uint16_t winsize, uint8_t dialog)
 {
@@ -112,10 +184,10 @@ iwx_awdl_rx_window_open(iwx_softc *sc, uint32_t baid, uint8_t sta, uint8_t tid,
 int ItlIwx::
 iwx_awdl_rx_window_close(iwx_softc *sc, uint8_t sta, int tid)
 {
-    // REMOVE_STA retires all TIDs. DELBA retires only the named session.
+    // The command can sleep. Recheck ownership before releasing a window.
     for (auto &ba : sc->sc_rxba_data) {
         if (ba.baid == IWX_RX_REORDER_DATA_INVALID_BAID || ba.sta_mask != (1U << sta) ||
-            (tid >= 0 && ba.tid != tid))
+            ba.tid != tid)
             continue;
         const int err = iwx_sync_rx_queues(sc, &ba);
         if (err)
@@ -123,6 +195,7 @@ iwx_awdl_rx_window_close(iwx_softc *sc, uint8_t sta, int tid)
         iwx_clear_reorder_buffer(sc, &ba);
         if (sc->sc_rx_ba_sessions > 0)
             --sc->sc_rx_ba_sessions;
+        break;
     }
     return 0;
 }

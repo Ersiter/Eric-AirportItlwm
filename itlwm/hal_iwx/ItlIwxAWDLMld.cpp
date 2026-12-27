@@ -116,7 +116,7 @@ bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 
 int ItlIwx::
 iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, uint16_t winsize,
-    int start, uint8_t dialog)
+    int start, uint8_t dialog, uint32_t *reply)
 {
     struct iwx_rxba_data *rxba = NULL;
     const uint32_t mask = 1U << sta;
@@ -133,25 +133,13 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
         return EINVAL;
     if (!start && !rxba)
         return 0;
-    if (iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) != 2)
-        return ENOTSUP;
-
-    auto removeSession = [&]() {
-        struct iwx_mld_rx_baid_cfg_cmd cmd = {};
-        cmd.action = htole32(IWX_MLD_RX_BAID_REMOVE);
-        cmd.remove.sta_id_mask = htole32(mask);
-        cmd.remove.tid = htole32(tid);
-        return iwx_send_cmd_pdu(sc,
-            IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
-            0, sizeof(cmd), &cmd);
-    };
+    const uint32_t mac = IWX_FW_CMD_ID_AND_COLOR(IWX_LISTENER_MAC_ID, 0);
+    uint32_t baid = rxba ? rxba->baid : UINT32_MAX;
 
     if (rxba) {
         if (start && rxba->awdl_dialog == dialog)
             return rxba->reorder_buf.buf_size == winsize ? 0 : EINVAL;
-        int err = removeSession();
-        if (generation != sc->sc_generation)
-            return ENXIO;
+        int err = iwx_rx_ba_config(sc, mask, mac, tid, 0, 0, false, baid);
         if (err)
             return err;
         err = iwx_awdl_rx_window_close(sc, sta, tid);
@@ -159,31 +147,17 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
             return err;
         if (!start)
             return 0;
-    } else if (!start) {
-        return 0;
     }
 
     if (sc->sc_rx_ba_sessions >= IWX_MAX_RX_BA_SESSIONS)
         return ENOSPC;
 
-    struct iwx_mld_rx_baid_cfg_cmd cmd = {};
-    cmd.action = htole32(IWX_MLD_RX_BAID_ADD);
-    cmd.alloc.sta_id_mask = htole32(mask);
-    cmd.alloc.tid = tid;
-    cmd.alloc.ssn = htole16(ssn);
-    cmd.alloc.win_size = htole16(winsize);
-
-    uint32_t baid = UINT32_MAX;
-    int err = iwx_send_cmd_pdu_status(sc,
-        IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
-        sizeof(cmd), &cmd, &baid);
-    if (generation != sc->sc_generation)
-        return ENXIO;
+    int err = iwx_rx_ba_config(sc, mask, mac, tid, ssn, winsize, true, baid, reply);
     if (err)
         return err;
     err = iwx_awdl_rx_window_open(sc, baid, sta, tid, ssn, winsize, dialog);
     if (err) {
-        const int rollback = removeSession();
+        const int rollback = iwx_rx_ba_config(sc, mask, mac, tid, 0, 0, false, baid);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (rollback)

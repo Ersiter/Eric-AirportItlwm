@@ -1419,23 +1419,23 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
 {
     XYLog("%s start=%d tid=%d ssn=%d winsize=%d\n", __FUNCTION__, start, tid, ssn, winsize);
     struct ieee80211com *ic = &sc->sc_ic;
-    struct iwx_add_sta_cmd cmd;
     struct iwx_node *in = (struct iwx_node *)ni;
     int err, s, generation = sc->sc_generation;
-    uint32_t status;
     uint32_t sta_mask = sc->sc_use_mld_api ? sc->sc_mld_active_sta_mask :
         (1U << IWX_STATION_ID);
     struct iwx_rxba_data *rxba = NULL;
-    uint8_t baid = 0;
+    uint32_t baid = UINT32_MAX;
 
     s = splnet();
 
-    if (sc->sc_use_mld_api && !start) {
+    if (!start) {
         // DELBA and RUN teardown can both request removal of the same TID.
+        const uint32_t owned = sc->sc_use_mld_api ? sc->sc_mld_sta_mask : sta_mask;
         for (auto &entry : sc->sc_rxba_data) {
             if (entry.baid != IWX_RX_REORDER_DATA_INVALID_BAID && entry.tid == tid &&
-                (entry.sta_mask & sc->sc_mld_sta_mask)) {
+                (entry.sta_mask & owned)) {
                 rxba = &entry;
+                baid = entry.baid;
                 sta_mask = entry.sta_mask;
                 break;
             }
@@ -1456,88 +1456,25 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
         return ENOSPC;
     }
 
-    memset(&cmd, 0, sizeof(cmd));
-
-    cmd.sta_id = IWX_STATION_ID;
-    cmd.mac_id_n_color
-    = htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color));
-    cmd.add_modify = IWX_STA_MODE_MODIFY;
-
-    if (start) {
-        cmd.add_immediate_ba_tid = (uint8_t)tid;
-        cmd.add_immediate_ba_ssn = htole16(ssn);
-        cmd.rx_ba_window = htole16(winsize);
-    } else {
-        cmd.remove_immediate_ba_tid = (uint8_t)tid;
-    }
-    cmd.modify_mask = start ? IWX_STA_MODIFY_ADD_BA_TID :
-    IWX_STA_MODIFY_REMOVE_BA_TID;
-
-    status = IWX_ADD_STA_SUCCESS;
-    if (sc->sc_use_mld_api) {
-        if (iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) != 2) {
-            splx(s);
-            return ENOTSUP;
-        }
-        struct iwx_mld_rx_baid_cfg_cmd ba_cmd = {};
-        ba_cmd.action = htole32(start ? IWX_MLD_RX_BAID_ADD :
-            IWX_MLD_RX_BAID_REMOVE);
-        if (!sta_mask) {
-            splx(s);
-            return ENXIO;
-        }
-        if (start) {
-            ba_cmd.alloc.sta_id_mask = htole32(sta_mask);
-            ba_cmd.alloc.tid = tid;
-            ba_cmd.alloc.ssn = htole16(ssn);
-            ba_cmd.alloc.win_size = htole16(winsize);
-        } else {
-            ba_cmd.remove.sta_id_mask = htole32(sta_mask);
-            ba_cmd.remove.tid = htole32(tid);
-        }
-        uint32_t new_baid = UINT32_MAX;
-        err = iwx_send_cmd_pdu_status(sc,
-            IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
-            sizeof(ba_cmd), &ba_cmd, &new_baid);
-        if (!err && start) {
-            if (new_baid >= nitems(sc->sc_rxba_data))
-                err = ERANGE;
-            else
-                status |= IWX_ADD_STA_BAID_VALID_MASK | (new_baid << IWX_ADD_STA_BAID_SHIFT);
-        }
-    } else {
-        err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd, &status);
-    }
-
+    const uint32_t mac = IWX_FW_CMD_ID_AND_COLOR(in->in_id, in->in_color);
+    err = iwx_rx_ba_config(sc, sta_mask, mac, tid, ssn, winsize, start, baid);
     if (generation != sc->sc_generation) {
         splx(s);
         return ENXIO;
     }
-    if (err || (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS) {
+    if (err) {
         if (start)
             ieee80211_addba_req_refuse(ic, ni, tid);
         splx(s);
-        return err ? err : EIO;
+        return err;
     }
 
     /* Deaggregation is done in hardware. */
     if (start) {
-        if (!(status & IWX_ADD_STA_BAID_VALID_MASK)) {
-            ieee80211_addba_req_refuse(ic, ni, tid);
-            splx(s);
-            return EIO;
-        }
-        baid = (status & IWX_ADD_STA_BAID_MASK) >>
-        IWX_ADD_STA_BAID_SHIFT;
-        if (baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
-            baid >= nitems(sc->sc_rxba_data)) {
-            ieee80211_addba_req_refuse(ic, ni, tid);
-            splx(s);
-            return EIO;
-        }
         rxba = &sc->sc_rxba_data[baid];
         if (rxba->baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
             ieee80211_addba_req_refuse(ic, ni, tid);
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             splx(s);
             return EIO;
         }
@@ -1551,8 +1488,14 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
                     rxba);
         err = iwx_setup_rx_windows(sc, rxba, ssn, winsize);
         if (err) {
+            const int rollback = iwx_rx_ba_config(sc, sta_mask, mac, tid, 0, 0, false, baid);
+            if (generation != sc->sc_generation) {
+                splx(s);
+                return ENXIO;
+            }
             ieee80211_addba_req_refuse(ic, ni, tid);
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            if (rollback)
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             splx(s);
             return err;
         }
@@ -1565,23 +1508,12 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
             ba->ba_timeout_val = 0;
         }
     } else {
-        if (!sc->sc_use_mld_api) {
-            for (auto &entry : sc->sc_rxba_data) {
-                if (entry.baid != IWX_RX_REORDER_DATA_INVALID_BAID &&
-                    entry.tid == tid && entry.sta_mask == sta_mask) {
-                    rxba = &entry;
-                    break;
-                }
-            }
+        err = iwx_sync_rx_queues(sc, rxba);
+        if (err) {
+            splx(s);
+            return err;
         }
-        if (rxba) {
-            err = iwx_sync_rx_queues(sc, rxba);
-            if (err) {
-                splx(s);
-                return err;
-            }
-            iwx_clear_reorder_buffer(sc, rxba);
-        }
+        iwx_clear_reorder_buffer(sc, rxba);
     }
 
     if (start) {
