@@ -983,7 +983,6 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
     struct ieee80211_node *ni;
     struct ieee80211_rateset *rs;
     uint32_t rate_n_flags;
-    int i;
     char pretty_rate[100];
     uint32_t format;
 
@@ -1076,23 +1075,15 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         ni->ni_txmcs = rate_n_flags & IWX_RATE_MCS_CODE_MSK;
     } else if (format == IWX_RATE_MCS_HT_MSK) {
         ni->ni_txmcs = IWX_RATE_HT_MCS_INDEX(rate_n_flags);
-    } else {
-        uint8_t plcp = (rate_n_flags & IWX_RATE_LEGACY_RATE_MSK_V1);
-        uint8_t rval = 0;
-        for (i = IWX_RATE_1M_INDEX; i < nitems(iwx_rates); i++) {
-            if (iwx_rates[i].plcp == plcp) {
-                rval = iwx_rates[i].rate;
+    } else if ((format == IWX_RATE_MCS_CCK_MSK ||
+                format == IWX_RATE_MCS_LEGACY_OFDM_MSK) && ni->ni_he_txrate_kbps) {
+        // v2/v3 encode a modulation-local index. The negotiated table uses
+        // half-Mbps values, not the PLCP codes from v1.
+        const uint32_t rval = ni->ni_he_txrate_kbps / 500;
+        for (int i = 0; i < rs->rs_nrates; ++i) {
+            if ((rs->rs_rates[i] & IEEE80211_RATE_VAL) == rval) {
+                ni->ni_txrate = i;
                 break;
-            }
-        }
-        if (rval) {
-            uint8_t rv;
-            for (i = 0; i < rs->rs_nrates; i++) {
-                rv = rs->rs_rates[i] & IEEE80211_RATE_VAL;
-                if (rv == rval) {
-                    ni->ni_txrate = i;
-                    break;
-                }
             }
         }
     }

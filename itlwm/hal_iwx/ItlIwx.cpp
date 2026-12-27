@@ -541,8 +541,8 @@ int ItlIwx::
 getTxNSS()
 {
     const auto *ni = ieee80211_mld_active_node(&com.sc_ic);
-    if (ni && (ni->ni_flags & IEEE80211_NODE_HE) && ni->ni_he_tx_nss)
-        return ni->ni_he_tx_nss;
+    if (ni && (ni->ni_he_tx_nss || ni->ni_he_txrate_kbps))
+        return ni->ni_he_tx_nss ? ni->ni_he_tx_nss : 1;
     return ni && iwx_mimo_enabled(&com) && ni->ni_rx_nss > 1 ? 2 : 1;
 }
 

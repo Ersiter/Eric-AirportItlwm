@@ -644,6 +644,8 @@ getMCS_VHT(struct apple80211_mcs_vht_data *data)
     if (ni == NULL || ic->ic_curmode < IEEE80211_MODE_11AC) {
         return kIOReturnError;
     }
+    if (ni->ni_he_txrate_kbps && !ni->ni_he_tx_nss)
+        return kIOReturnNotReady;
     memset(data, 0, sizeof(struct apple80211_mcs_vht_data));
     data->version = APPLE80211_VERSION;
     data->guard_interval = (ieee80211_node_supports_vht_sgi80(ni) || ieee80211_node_supports_vht_sgi160(ni)) ? APPLE80211_GI_SHORT : APPLE80211_GI_LONG;
@@ -733,7 +735,7 @@ getRATE(struct apple80211_rate_data *rd)
         rd->version = APPLE80211_VERSION;
         rd->num_radios = 1;
         sgi = ieee80211_node_supports_sgi(ni);
-        if (ni->ni_flags & IEEE80211_NODE_HE) {
+        if (ni->ni_he_txrate_kbps || (ni->ni_flags & IEEE80211_NODE_HE)) {
             rd->rate[0] = ni->ni_he_txrate_kbps / 1000;
         } else if (ic->ic_curmode == IEEE80211_MODE_11AC) {
             if (sgi)
@@ -1073,6 +1075,8 @@ getMCS(struct apple80211_mcs_data* md)
     struct ieee80211_node *ni = ieee80211_mld_active_node(ic);
     if (ic->ic_state != IEEE80211_S_RUN ||  ni == NULL || !md)
         return 6;
+    if (ni->ni_he_txrate_kbps && !ni->ni_he_tx_nss)
+        return kIOReturnNotReady;
     md->version = APPLE80211_VERSION;
     md->index = ni->ni_txmcs;
     return kIOReturnSuccess;
