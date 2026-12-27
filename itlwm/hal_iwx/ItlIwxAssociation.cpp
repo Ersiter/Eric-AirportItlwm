@@ -341,8 +341,12 @@ iwx_auth(struct iwx_softc *sc)
 {
     sc->sc_noise_next_us = 0;
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
-    memset(rx_in->dup_data.last_seq, 0xff, sizeof(rx_in->dup_data.last_seq));
-    memset(rx_in->dup_data.last_sub_frame, 0, sizeof(rx_in->dup_data.last_sub_frame));
+    for (auto &dup : rx_in->dup_data) {
+        memset(dup.last_seq, 0xff, sizeof(dup.last_seq));
+        memset(dup.last_sub_frame, 0, sizeof(dup.last_sub_frame));
+    }
+    for (auto &queue : rx_in->rss)
+        memset(queue.seq, 0xff, sizeof(queue.seq));
     if (sc->sc_use_mld_api)
         return iwx_mld_auth(sc);
     XYLog("%s\n", __FUNCTION__);
@@ -780,8 +784,11 @@ iwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
     int err = iwx_set_key_hw(ic, ni, k);
     if (ni->ni_assoc_gen != assoc_gen)
         return ECANCELED;
-    if (err == 0)
+    if (err == 0) {
+        if (k == &ni->ni_pairwise_key)
+            iwx_rx_seed_rsc(ni);
         return 0;
+    }
 
     /*
      * net80211 raises TXMGMTPROT/RXMGMTPROT and records ic_igtk_kid from the
@@ -943,6 +950,8 @@ iwx_setkey_task(void *arg)
                     IEEE80211_REASON_AUTH_LEAVE);
                 ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
             } else {
+                if (entry.k == &entry.ni->ni_pairwise_key)
+                    iwx_rx_seed_rsc(entry.ni);
                 ieee80211_deferred_key_done(ic, entry.ni);
             }
         } else if (entry.ni == ic->ic_bss &&

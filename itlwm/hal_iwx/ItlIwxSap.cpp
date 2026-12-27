@@ -1704,7 +1704,10 @@ ItlIwx::iwx_sap_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
         return ieee80211_set_key(ic, ni, key);
     if (key->k_len != ieee80211_cipher_keylen(IEEE80211_CIPHER_CCMP))
         return EINVAL;
-    return that->iwx_sap_install_key(sc, ItlSapCcmpKey(ni, key), false);
+    const int error = that->iwx_sap_install_key(sc, ItlSapCcmpKey(ni, key), false);
+    if (!error && ni && key == &ni->ni_pairwise_key)
+        iwx_rx_seed_rsc(ni);
+    return error;
 }
 
 void

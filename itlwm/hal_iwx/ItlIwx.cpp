@@ -2,6 +2,7 @@
 
 #include "ItlIwxInternal.hpp"
 #include <HAL/ItlLari.hpp>
+#include "ItlIwxRss.inc"
 #include <IOKit/network/IONetworkMedium.h>
 
 static bool iwx_resolved_mcc(const char *mcc);
@@ -86,6 +87,11 @@ iwx_publish_rx_diagnostics(struct iwx_softc *sc)
     sc->sc_pcitag->setProperty("AirportItlwm-RxRingCount", sc->rxq.count, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-RxBufferBytes",
         (uint64_t)sc->rxq.count * IWX_RBUF_SIZE, 64);
+    uint64_t completed[IWX_MAX_RX_QUEUES];
+    for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
+        completed[q] = iwx_rxq(sc, q).completed;
+    sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCompletions", completed,
+        (unsigned)(sc->sc_rx_queues * sizeof(*completed)));
     sc->sc_pcitag->setProperty("AirportItlwm-RxCompleted", sc->sc_rx_completed, 64);
     sc->sc_pcitag->setProperty("AirportItlwm-RxRefilled", sc->sc_rx_refilled, 64);
     sc->sc_pcitag->setProperty("AirportItlwm-RxLastCompletion",
@@ -220,11 +226,12 @@ detach(IOPCIDevice *device)
             that->com.sc_flags |= IWX_FLAG_SHUTDOWN;
             that->com.sc_generation++;
             that->getMainCommandGate()->commandWakeup(&that->com.sc_wow_events);
+            for (auto &sync : that->com.sc_rx_sync)
+                if (sync.cookie)
+                    that->getMainCommandGate()->commandWakeup(&sync.done);
             iwx_drop_pending_tx(&that->com);
             pci->setBusMasterEnable(false);
-            auto intr = that->com.ih;
-            if (intr && intr->intr)
-                intr->intr->disable();
+            that->iwx_disable_irq_sources();
             for (unsigned int i = 0; i < nitems(that->com.txq); i++)
                 that->iwx_reset_tx_ring(&that->com, &that->com.txq[i]);
             return kIOReturnSuccess;
@@ -236,8 +243,13 @@ detach(IOPCIDevice *device)
     sc->sc_generation++;
 #ifndef AIRPORT_VTD
     wakeupOn(&sc->sc_wow_events);
+    for (auto &sync : sc->sc_rx_sync)
+        if (sync.cookie)
+            wakeupOn(&sync.done);
     iwx_drop_pending_tx(sc);
+    device->setBusMasterEnable(false);
 #endif
+    releaseAll();
     sc->sc_mld_mac_associated = 0;
     task_del(systq, &sc->mcc_task);
     iwx_setkey_queue_reset(sc);
@@ -253,7 +265,6 @@ detach(IOPCIDevice *device)
     timeout_del(&sc->sc_mld_tpt_timer);
     timeout_free(&sc->sc_mld_tpt_timer);
 #ifdef AIRPORT_VTD
-    releaseAll();
     if (sc->sc_taskq_inited) {
         sc->sc_taskq_inited = false;
         taskq_destroy(systq);
@@ -264,7 +275,9 @@ detach(IOPCIDevice *device)
 
     for (int txq_i = 0; txq_i < nitems(sc->txq); txq_i++)
         iwx_free_tx_ring(sc, &sc->txq[txq_i]);
-    iwx_free_rx_ring(sc, &sc->rxq);
+    for (auto &ba : sc->sc_rxba_data)
+        iwx_clear_reorder_buffer(sc, &ba);
+    iwx_free_rx_rings(sc);
     iwx_dma_contig_free(&sc->ict_dma);
     iwx_dma_contig_free(&com.ctxt_info_dma);
 #ifdef AIRPORT_VTD
@@ -285,28 +298,12 @@ detach(IOPCIDevice *device)
         com.sc_nswq = NULL;
     }
 #endif
-    releaseAll();
 }
 
 void ItlIwx::
 releaseAll()
 {
-    pci_intr_handle *intrHandler = com.ih;
-
-    if (intrHandler) {
-        if (intrHandler->intr && intrHandler->workloop) {
-//            intrHandler->intr->disable();
-            intrHandler->workloop->removeEventSource(intrHandler->intr);
-            intrHandler->intr->release();
-        }
-        intrHandler->intr = NULL;
-        intrHandler->workloop = NULL;
-        intrHandler->arg = NULL;
-        intrHandler->dev = NULL;
-        intrHandler->func = NULL;
-        intrHandler->release();
-        com.ih = NULL;
-    }
+    iwx_release_irq_sources();
     pci.pa_tag = NULL;
     pci.workloop = NULL;
 }
@@ -1514,10 +1511,13 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
         getmicrouptime(&rxba->last_rx);
         timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired,
                     rxba);
-        timeout_set(&rxba->reorder_buf.reorder_timer,
-                    iwx_reorder_timer_expired, &rxba->reorder_buf);
-        iwx_init_reorder_buffer(&rxba->reorder_buf, ssn,
-                                winsize);
+        err = iwx_setup_rx_windows(sc, rxba, ssn, winsize);
+        if (err) {
+            ieee80211_addba_req_refuse(ic, ni, tid);
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            splx(s);
+            return err;
+        }
         if (timeout_val != 0) {
             struct ieee80211_rx_ba *ba;
             timeout_add_usec(&rxba->session_timer,
@@ -1526,19 +1526,23 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
             ba = &ni->ni_rx_ba[tid];
             ba->ba_timeout_val = 0;
         }
-    } else if (sc->sc_use_mld_api) {
-        iwx_clear_reorder_buffer(sc, rxba);
     } else {
-        int i;
-        for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
-            rxba = &sc->sc_rxba_data[i];
-            if (rxba->baid ==
-                IWX_RX_REORDER_DATA_INVALID_BAID)
-                continue;
-            if (rxba->tid != tid || rxba->sta_mask != sta_mask)
-                continue;
+        if (!sc->sc_use_mld_api) {
+            for (auto &entry : sc->sc_rxba_data) {
+                if (entry.baid != IWX_RX_REORDER_DATA_INVALID_BAID &&
+                    entry.tid == tid && entry.sta_mask == sta_mask) {
+                    rxba = &entry;
+                    break;
+                }
+            }
+        }
+        if (rxba) {
+            err = iwx_sync_rx_queues(sc, rxba);
+            if (err) {
+                splx(s);
+                return err;
+            }
             iwx_clear_reorder_buffer(sc, rxba);
-            break;
         }
     }
 
@@ -3563,6 +3567,11 @@ iwx_init_hw(struct iwx_softc *sc)
         return err;
     }
 
+    iwx_prepare_rss(sc);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCount", sc->sc_rx_queues, 32);
+#ifdef AIRPORT_WCL
+    iwx_publish_rx_diagnostics(sc);
+#endif
     err = iwx_start_hw(sc);
     if (err) {
         XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
@@ -3736,8 +3745,19 @@ iwx_init_hw(struct iwx_softc *sc)
         }
     }
 
-    // Q0 is already in the boot context. GL c110 asserts on RFH_QUEUE_CONFIG
-    // with split RB enabled and no additional RX queues.
+    err = iwx_configure_rss(sc);
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err) {
+        // The init loop stops DMA and resets the device before retrying Q0.
+        sc->sc_rx_rss_failed = true;
+        sc->sc_pcitag->setProperty("AirportItlwm-RssError", err, 32);
+        goto err;
+    }
+
+    sc->sc_pcitag->setProperty("AirportItlwm-RssActive", sc->sc_rx_queues > 1);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxSplit", sc->sc_rx_split);
+
     err = iwx_config_umac_scan(sc);
     if (err) {
         XYLogE("%s: could not configure scan (error %d)\n",
@@ -3978,6 +3998,9 @@ iwx_stop(struct _ifnet *ifp)
     memset(sc->sc_ext_cca_peer, 0, sizeof(sc->sc_ext_cca_peer));
     ic->ic_xflags &= ~IEEE80211_F_EXT_CCA20;
     getMainCommandGate()->commandWakeup(&sc->sc_wow_events);
+    for (auto &sync : sc->sc_rx_sync)
+        if (sync.cookie)
+            getMainCommandGate()->commandWakeup(&sync.done);
     if (sc->sc_monitor.active)
         sc->sc_pcitag->removeProperty("AirportItlwm-AirMonitor");
     sc->sc_monitor = {};

@@ -154,9 +154,9 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
             return ENXIO;
         if (err)
             return err;
-        iwx_clear_reorder_buffer(sc, rxba);
-        if (sc->sc_rx_ba_sessions > 0)
-            sc->sc_rx_ba_sessions--;
+        err = iwx_awdl_rx_window_close(sc, sta, tid);
+        if (err)
+            return err;
         if (!start)
             return 0;
     } else if (!start) {
@@ -181,25 +181,15 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
         return ENXIO;
     if (err)
         return err;
-    if (baid >= nitems(sc->sc_rxba_data))
-        return EIO;
-    if (sc->sc_rxba_data[baid].baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
-        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
-        return EIO;
+    err = iwx_awdl_rx_window_open(sc, baid, sta, tid, ssn, winsize, dialog);
+    if (err) {
+        const int rollback = removeSession();
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (rollback)
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return err;
     }
-
-    rxba = &sc->sc_rxba_data[baid];
-    rxba->sta_mask = mask;
-    rxba->tid = tid;
-    rxba->baid = baid;
-    rxba->start_sn = ssn;
-    rxba->awdl_dialog = dialog;
-    rxba->timeout = 0;
-    getmicrouptime(&rxba->last_rx);
-    timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired, rxba);
-    timeout_set(&rxba->reorder_buf.reorder_timer, iwx_reorder_timer_expired, &rxba->reorder_buf);
-    iwx_init_reorder_buffer(&rxba->reorder_buf, ssn, winsize);
-    sc->sc_rx_ba_sessions++;
     return 0;
 }
 

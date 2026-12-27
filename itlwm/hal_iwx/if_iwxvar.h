@@ -421,11 +421,13 @@ iwx_tx_cmd_slot(const struct iwx_tx_ring *ring, int idx)
 	return &ring->cmd[idx];
 }
 
+#define IWX_MAX_RX_QUEUES 16
 #define IWX_RX_MQ_RING_COUNT	512
-/* Linux driver optionally uses 8k buffer */
+/* Hardware and host use a full DMA page, including with split RB. */
 #define IWX_RBUF_SIZE		4096
 
 struct iwx_rx_data {
+    bool posted;
 	mbuf_t m;
 	bus_dmamap_t	map;
 };
@@ -441,6 +443,10 @@ struct iwx_rx_ring {
 	int			cur;
 	int			write;
 	bool			discard_fragments;
+    bool poll_pending;
+    int published;
+    uint64_t service_cookie;
+    uint64_t completed;
 };
 
 #define IWX_FLAG_USE_ICT	0x01	/* using Interrupt Cause Table */
@@ -570,7 +576,8 @@ struct iwl_cfg {
  * @head_sn: reorder window head sn
  * @num_stored: number of mpdus stored in the buffer
  * @buf_size: the reorder buffer size as set by the last addba request
- * @queue: queue of this reorder buffer
+ * @session: BAID shared by the hardware queues
+ * @slots: MPDU entries owned by this queue
  * @last_amsdu: track last ASMDU SN for duplication detection
  * @last_sub_index: track ASMDU sub frame index for duplication detection
  * @reorder_timer: timer for frames are in the reorder buffer. For AMSDU
@@ -590,6 +597,9 @@ struct iwx_reorder_buffer {
     uint16_t buf_size;
     uint16_t last_amsdu;
     uint8_t last_sub_index;
+    uint16_t slot_mask;
+    struct iwx_rxba_data *session;
+    struct iwx_reorder_buf_entry *slots;
     CTimeout *reorder_timer;
     int removed;
     int valid;
@@ -621,12 +631,12 @@ struct iwx_reorder_buf_entry {
  * @tid: tid of the session
  * @baid: baid of the session
  * @timeout: the timeout set in the addba request
- * @entries_per_queue: # of buffers per queue
+ * @queue_count: number of initialized windows, including Q0
  * @last_rx: last rx timestamp, updated only if timeout passed from last update
  * @session_timer: timer to check if BA session expired, runs at 2 * timeout
  * @sc: softc pointer, needed for timer context
  * @reorder_buf: reorder buffer
- * @reorder_buf_data: buffered frames, one entry per sequence number
+ * @rss: additional windows, each with its own timer and allocated slots
  */
 struct iwx_rxba_data {
     uint32_t sta_mask;
@@ -634,20 +644,26 @@ struct iwx_rxba_data {
     uint8_t baid;
     uint16_t start_sn;
     uint16_t timeout;
-    uint16_t entries_per_queue;
+    uint16_t queue_count;
+    uint32_t epoch;
     uint8_t awdl_dialog;
     struct timeval last_rx;
     CTimeout *session_timer;
     struct iwx_softc *sc;
     struct iwx_reorder_buffer reorder_buf;
     struct iwx_reorder_buf_entry entries[IEEE80211_RX_BA_MAX_WINSZ];
+    struct iwx_reorder_buffer rss[IWX_MAX_RX_QUEUES - 1];
 };
 
-static inline struct iwx_rxba_data *
-iwx_rxba_data_from_reorder_buf(struct iwx_reorder_buffer *buf)
+struct iwx_rxq_sync_state {
+    uint32_t cookie, epoch;
+    int generation, done;
+};
+
+static inline struct iwx_reorder_buffer *
+iwx_rx_window(struct iwx_rxba_data *rxba, unsigned queue)
 {
-    return (struct iwx_rxba_data *)((uint8_t *)buf -
-            offsetof(struct iwx_rxba_data, reorder_buf));
+    return queue ? &rxba->rss[queue - 1] : &rxba->reorder_buf;
 }
 
 /**
@@ -949,7 +965,6 @@ struct iwx_softc {
 	struct iwx_sap_state sc_sap;
 	int (*sc_newstate)(struct ieee80211com *, enum ieee80211_state, int);
 	int sc_newstate_pending;
-    pci_intr_handle_t ih;
 
 	struct task		init_task; /* NB: not reference-counted */
 	struct task		mcc_task;
@@ -1005,6 +1020,13 @@ struct iwx_softc {
 	/* TX/RX rings. */
 	struct iwx_tx_ring txq[IWX_MAX_TVQM_QUEUES];
 	struct iwx_rx_ring rxq;
+    struct iwx_rx_ring sc_rx_extra[IWX_MAX_RX_QUEUES - 1];
+    IOInterruptEventSource *sc_rx_irqs[IWX_MAX_RX_QUEUES];
+    unsigned sc_rx_vectors;
+    unsigned sc_rx_queues;
+    uint8_t sc_rss_key[40];
+    bool sc_rx_split;
+    bool sc_rx_rss_failed;
 	ItlQueueMask<IWX_MAX_TVQM_QUEUES> qfullmsk;
     int first_data_qid;
 
@@ -1154,7 +1176,6 @@ struct iwx_softc {
 	uint32_t sc_hw_mask;
 
 	int sc_generation;
-    uint64_t sc_rx_service_cookie;
 	/* Which gate refused the last command; 0 means it was handed to the ring. */
 	uint8_t sc_cmd_error_stage;
 	uint8_t sc_driver_ready;
@@ -1220,6 +1241,9 @@ struct iwx_softc {
     int sc_ampdu_ref;
 #define IWX_MAX_BAID    32
     struct iwx_rxba_data sc_rxba_data[IWX_MAX_BAID];
+    uint32_t sc_rx_sync_cookie;
+    // One slot per BAID plus the empty fence before D3.
+    struct iwx_rxq_sync_state sc_rx_sync[IWX_MAX_BAID + 1];
 
 	uint32_t sc_time_event_uid;
 	bool sc_awdl_v14_scan_active;	/* One-channel passive scan with its own UID. */
@@ -1497,6 +1521,11 @@ inline bool iwx_awdl_roc_canceling(const struct iwx_softc *sc)
     return sc->sc_awdl_roc_state == IWX_AWDL_ROC_CANCELING;
 }
 
+inline iwx_rx_ring &iwx_rxq(iwx_softc *sc, unsigned queue)
+{
+    return queue ? sc->sc_rx_extra[queue - 1] : sc->rxq;
+}
+
 inline bool iwx_awdl_roc_start_rejected(const struct iwx_softc *sc)
 {
     return sc->sc_awdl_roc_state == IWX_AWDL_ROC_START_REJECTED;
@@ -1594,8 +1623,32 @@ struct iwx_node {
     uint8_t in_amsdu_tids;
     int in_amsdu_generation;
 
-    struct iwx_rxq_dup_data dup_data;
+    struct iwx_rxq_dup_data dup_data[IWX_MAX_RX_QUEUES];
+    struct ieee80211_rxq_state rss[IWX_MAX_RX_QUEUES - 1];
+    uint32_t rx_key_epoch;
 };
+
+static inline uint64_t
+iwx_rx_max_rsc(const struct ieee80211_node *ni, unsigned tid)
+{
+    const auto *in = reinterpret_cast<const iwx_node *>(ni);
+    uint64_t pn = ni->ni_pairwise_key.k_rsc[tid];
+    for (const auto &queue : in->rss)
+        if (queue.rsc[tid] > pn)
+            pn = queue.rsc[tid];
+    return pn;
+}
+
+static inline void
+iwx_rx_seed_rsc(struct ieee80211_node *ni)
+{
+    auto *in = reinterpret_cast<iwx_node *>(ni);
+    ++in->rx_key_epoch;
+    for (auto &queue : in->rss) {
+        memcpy(queue.rsc, ni->ni_pairwise_key.k_rsc, sizeof(queue.rsc));
+        memset(queue.seq, 0xff, sizeof(queue.seq));
+    }
+}
 /* The P2P Device MAC (AWDL) and, before the MLD API, its PHY context and station. */
 #define IWX_P2P_MAC_ID   1
 #define IWX_P2P_PHY_IDX  1

@@ -20,29 +20,111 @@ iwx_init_reorder_buffer(struct iwx_reorder_buffer *reorder_buf,
     reorder_buf->consec_oldsn_prev_drop = 0;
 }
 
+int ItlIwx::
+iwx_setup_rx_windows(struct iwx_softc *sc, struct iwx_rxba_data *rxba,
+                     uint16_t ssn, uint16_t winsize)
+{
+    if (!winsize || winsize > IEEE80211_RX_BA_MAX_WINSZ) {
+        iwx_clear_reorder_buffer(sc, rxba);
+        return EINVAL;
+    }
+
+    // The slot count must divide the 12-bit SN space. At winsize 63, for
+    // example, using SN % winsize would alias SN 4095 and 0 across wrap.
+    uint16_t slots = 1;
+    while (slots < winsize)
+        slots <<= 1;
+
+    // Keep the timer contexts stable when a callback tears down its own BAID.
+    for (unsigned q = 0; q < sc->sc_rx_queues; q++) {
+        auto *buf = iwx_rx_window(rxba, q);
+        buf->session = rxba;
+        buf->slot_mask = slots - 1;
+        buf->slots = rxba->entries;
+        if (q) {
+            buf->slots = static_cast<iwx_reorder_buf_entry *>(
+                malloc(sizeof(*buf->slots) * slots, 0, M_NOWAIT | M_ZERO));
+            if (!buf->slots) {
+                iwx_clear_reorder_buffer(sc, rxba);
+                return ENOMEM;
+            }
+            for (unsigned i = 0; i < slots; i++)
+                ml_init(&buf->slots[i].frames);
+        }
+        timeout_set(&buf->reorder_timer, iwx_reorder_timer_expired, buf);
+        iwx_init_reorder_buffer(buf, ssn, winsize);
+        rxba->queue_count = q + 1;
+    }
+    return 0;
+}
+
 void ItlIwx::
 iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
 {
-    int i;
-    struct iwx_reorder_buffer *reorder_buf = &rxba->reorder_buf;
-    struct iwx_reorder_buf_entry *entry;
-
-    for (i = 0; i < reorder_buf->buf_size; i++) {
-        entry = &rxba->entries[i];
-        ml_purge(&entry->frames);
-        timerclear(&entry->reorder_time);
+    ++rxba->epoch;
+    // Q0's timer also exists between device attach and the first ADDBA.
+    for (unsigned q = 0; !q || q < rxba->queue_count; q++) {
+        auto *buf = iwx_rx_window(rxba, q);
+        buf->removed = 1;
+        timeout_del(&buf->reorder_timer);
+        timeout_free(&buf->reorder_timer);
+        for (unsigned i = 0; buf->slots && i <= buf->slot_mask; i++)
+            ml_purge(&buf->slots[i].frames);
+        if (q)
+            ::free(buf->slots);
+        buf->slots = nullptr;
+        buf->buf_size = 0;
+        buf->num_stored = 0;
     }
-
-    reorder_buf->removed = 1;
-    timeout_del(&reorder_buf->reorder_timer);
-    timeout_free(&reorder_buf->reorder_timer);
+    rxba->queue_count = 0;
     timerclear(&rxba->last_rx);
     timeout_del(&rxba->session_timer);
     timeout_free(&rxba->session_timer);
     rxba->baid = IWX_RX_REORDER_DATA_INVALID_BAID;
     rxba->sta_mask = 0;
     rxba->start_sn = 0;
-    reorder_buf->buf_size = 0;
+}
+
+int ItlIwx::
+iwx_awdl_rx_window_open(iwx_softc *sc, uint32_t baid, uint8_t sta, uint8_t tid,
+                        uint16_t ssn, uint16_t winsize, uint8_t dialog)
+{
+    if (baid >= nitems(sc->sc_rxba_data) ||
+        sc->sc_rxba_data[baid].baid != IWX_RX_REORDER_DATA_INVALID_BAID) {
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return EIO;
+    }
+    auto *rxba = &sc->sc_rxba_data[baid];
+    rxba->sta_mask = 1U << sta;
+    rxba->tid = tid;
+    rxba->baid = baid;
+    rxba->start_sn = ssn;
+    rxba->awdl_dialog = dialog;
+    rxba->timeout = 0;
+    getmicrouptime(&rxba->last_rx);
+    timeout_set(&rxba->session_timer, iwx_rx_ba_session_expired, rxba);
+    const int err = iwx_setup_rx_windows(sc, rxba, ssn, winsize);
+    if (!err)
+        ++sc->sc_rx_ba_sessions;
+    return err;
+}
+
+int ItlIwx::
+iwx_awdl_rx_window_close(iwx_softc *sc, uint8_t sta, int tid)
+{
+    // REMOVE_STA retires all TIDs. DELBA retires only the named session.
+    for (auto &ba : sc->sc_rxba_data) {
+        if (ba.baid == IWX_RX_REORDER_DATA_INVALID_BAID || ba.sta_mask != (1U << sta) ||
+            (tid >= 0 && ba.tid != tid))
+            continue;
+        const int err = iwx_sync_rx_queues(sc, &ba);
+        if (err)
+            return err;
+        iwx_clear_reorder_buffer(sc, &ba);
+        if (sc->sc_rx_ba_sessions > 0)
+            --sc->sc_rx_ba_sessions;
+    }
+    return 0;
 }
 
 #define RX_REORDER_BUF_TIMEOUT_MQ_USEC (100000ULL)
@@ -102,8 +184,8 @@ iwx_reorder_timer_expired(void *arg)
     XYLog("%s\n", __FUNCTION__);
     struct mbuf_list ml = MBUF_LIST_INITIALIZER();
     struct iwx_reorder_buffer *buf = (struct iwx_reorder_buffer *)arg;
-    struct iwx_rxba_data *rxba = iwx_rxba_data_from_reorder_buf(buf);
-    struct iwx_reorder_buf_entry *entries = &rxba->entries[0];
+    struct iwx_rxba_data *rxba = buf->session;
+    struct iwx_reorder_buf_entry *entries = buf->slots;
     struct iwx_softc *sc = rxba->sc;
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     struct ieee80211com *ic = &sc->sc_ic;
@@ -122,7 +204,7 @@ iwx_reorder_timer_expired(void *arg)
     USEC_TO_TIMEVAL(iwx_rx_reorder_timeout_us(sc, rxba), &timeout);
 
     for (i = 0; i < buf->buf_size ; i++) {
-        index = (buf->head_sn + i) % buf->buf_size;
+        index = (buf->head_sn + i) & buf->slot_mask;
 
         if (ml_empty(&entries[index].frames)) {
             /*
@@ -169,18 +251,16 @@ iwx_update_rx_desc(struct iwx_softc *sc, struct iwx_rx_ring *ring,
 {
     struct iwx_rx_data *data = &ring->data[data_idx];
 
+    const bool pooled = sc->sc_rx_queues > 1 || sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
+    const uint16_t id = data_idx + unsigned(pooled);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
-        struct iwx_rx_transfer_desc *bd = (struct iwx_rx_transfer_desc *)ring->desc;
-
+        auto *bd = static_cast<iwx_rx_transfer_desc *>(ring->desc);
         bd[slot].addr = htole64(data->map->dm_segs[0].location);
-        bd[slot].rbid = htole16(sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-            data_idx + 1 : data_idx & 0x0fff);
-    } else
-        ((uint64_t *)ring->desc)[slot] =
-        htole64(data->map->dm_segs[0].location | (data_idx & 0x0fff));
-    //    bus_dmamap_sync(sc->sc_dmat, ring->free_desc_dma.map,
-    //        idx * sizeof(uint64_t), sizeof(uint64_t),
-    //        BUS_DMASYNC_PREWRITE);
+        bd[slot].rbid = htole16(id);
+    } else {
+        static_cast<uint64_t *>(ring->desc)[slot] =
+            htole64(data->map->dm_segs[0].location | id);
+    }
 }
 
 int ItlIwx::
@@ -193,18 +273,14 @@ iwx_rx_addbuf(struct iwx_softc *sc, int size, int idx)
         XYLog("could not allocate RX mbuf\n");
         return ENOMEM;
     }
-    data->map->dm_nsegs = bus_dmamap_packet(data->map, m, &data->map->dm_segs[0], 1, true);
-    if (data->map->dm_nsegs == 0) {
+    IOPhysicalSegment segment;
+    if (bus_dmamap_packet(data->map, m, &segment, 1, true) != 1) {
         mbuf_freem(m);
         return ENOMEM;
     }
+    data->map->dm_segs[0] = segment;
+    data->map->dm_nsegs = 1;
     data->m = m;
-    //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, size, BUS_DMASYNC_PREREAD);
-
-    // AX210 and BZ repost the returned buffer ID in the next free slot.
-    if (sc->sc_device_family < IWX_DEVICE_FAMILY_AX210)
-        iwx_update_rx_desc(sc, ring, idx, idx);
-
     return 0;
 }
 
@@ -257,6 +333,8 @@ iwx_ccmp_decap(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni,
        ieee80211_ccmp_get_pn(&pn, &prsc, m, k) :
        ieee80211_gcmp_get_pn(&pn, &prsc, m, k)) != 0)
        return 1;
+    if (rxi->rxi_rxq)
+        prsc = &rxi->rxi_rxq->rsc[rxi->rxi_tid];
     if (rxi->rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN) {
         if (pn < *prsc) {
             ic->ic_stats.is_ccmp_replays++;
@@ -319,6 +397,7 @@ iwx_rx_hwdecrypt(struct iwx_softc *sc, mbuf_t m, uint32_t rx_pkt_status,
 
     ni = ieee80211_find_rxnode(ic, wh);
     struct ieee80211_node *security_ni = ieee80211_mld_primary_node(ic, ni);
+    rxi->rxi_key_epoch = reinterpret_cast<iwx_node *>(security_ni)->rx_key_epoch;
     if (type == IEEE80211_FC0_TYPE_MGT &&
         subtype == IEEE80211_FC0_SUBTYPE_BEACON &&
         (security_ni->ni_flags & IEEE80211_NODE_BEACON_PROT)) {
@@ -466,6 +545,22 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
         }
     }
     ni = ieee80211_find_rxnode(ic, wh);
+    if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA &&
+        !IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+        auto *owner = reinterpret_cast<iwx_node *>(ieee80211_mld_primary_node(ic, ni));
+        const unsigned tid = ieee80211_has_qos(wh) ? ieee80211_get_qos(wh) & IEEE80211_QOS_TID : 0;
+        // A PTK may have been replaced while this MPDU was waiting for NSSN.
+        if (((rxi->rxi_flags & IEEE80211_RXI_HWDEC) && rxi->rxi_key_epoch != owner->rx_key_epoch) ||
+            (rxi->rxi_queue && tid >= IWX_MAX_TID_COUNT)) {
+            mbuf_freem(m);
+            ieee80211_release_node(ic, ni);
+            return;
+        }
+        if (rxi->rxi_queue) {
+            rxi->rxi_tid = tid;
+            rxi->rxi_rxq = &owner->rss[rxi->rxi_queue - 1];
+        }
+    }
     if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
         (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
         iwx_ccmp_decap(sc, m, ni, rxi, ic) != 0) {
@@ -564,7 +659,7 @@ iwx_detect_duplicate(struct iwx_softc *sc, mbuf_t m,
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
-    struct iwx_rxq_dup_data *dup_data = &in->dup_data;
+    struct iwx_rxq_dup_data *dup_data = &in->dup_data[rxi->rxi_queue];
     uint8_t tid = IWX_MAX_TID_COUNT, subframe_idx;
     struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
     uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
@@ -579,15 +674,17 @@ iwx_detect_duplicate(struct iwx_softc *sc, mbuf_t m,
 
     if (hasqos) {
         tid = (ieee80211_get_qos(wh) & IEEE80211_QOS_TID);
-        if (tid > IWX_MAX_TID_COUNT)
-            tid = IWX_MAX_TID_COUNT;
+        if (tid >= IWX_MAX_TID_COUNT)
+            return 1;
     }
 
     /* If this wasn't a part of an A-MSDU the sub-frame index will be 0 */
     subframe_idx = desc->amsdu_info &
         IWX_RX_MPDU_AMSDU_SUBFRAME_IDX_MASK;
 
-    seq = letoh16(*(u_int16_t *)wh->i_seq) >> IEEE80211_SEQ_SEQ_SHIFT;
+    if (subframe_idx && !(desc->mac_flags2 & IWX_RX_MPDU_MFLG2_AMSDU))
+        return 1;
+    seq = letoh16(*(u_int16_t *)wh->i_seq);
     if ((wh->i_fc[1] & IEEE80211_FC1_RETRY) &&
         dup_data->last_seq[tid] == seq &&
         dup_data->last_sub_frame[tid] >= subframe_idx) {
@@ -603,7 +700,7 @@ iwx_detect_duplicate(struct iwx_softc *sc, mbuf_t m,
     if (dup_data->last_seq[tid] == seq &&
         subframe_idx > dup_data->last_sub_frame[tid] &&
         (desc->mac_flags2 & IWX_RX_MPDU_MFLG2_AMSDU)) {
-        rxi->rxi_flags |= IEEE80211_RXI_SAME_SEQ;
+        rxi->rxi_flags |= IEEE80211_RXI_SAME_SEQ | IEEE80211_RXI_HWDEC_SAME_PN;
     }
 
     dup_data->last_seq[tid] = seq;
@@ -629,7 +726,10 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
     struct iwx_rxba_data *rxba, struct iwx_reorder_buffer *reorder_buf,
     uint16_t nssn, struct mbuf_list *ml)
 {
-    struct iwx_reorder_buf_entry *entries = &rxba->entries[0];
+    if (reorder_buf->removed || !reorder_buf->buf_size)
+        return;
+    const uint32_t epoch = rxba->epoch;
+    struct iwx_reorder_buf_entry *entries = reorder_buf->slots;
     uint16_t ssn = reorder_buf->head_sn;
     const int generation = sc->sc_generation;
     const uint8_t baid = rxba->baid;
@@ -638,12 +738,13 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
     if (iwx_is_sn_less(nssn, ssn, reorder_buf->buf_size))
         goto set_timer;
 
-    while (iwx_is_sn_less(ssn, nssn, reorder_buf->buf_size)) {
-        int index = ssn % reorder_buf->buf_size;
+    // A quiet RSS queue can advance by more than one window between releases.
+    while (reorder_buf->num_stored && SEQ_LT(ssn, nssn)) {
+        int index = ssn & reorder_buf->slot_mask;
         mbuf_t m;
         int chanidx, is_shortpre;
         uint32_t rx_pkt_status, rate_n_flags, device_timestamp;
-        struct ieee80211_rxinfo *rxi;
+        struct ieee80211_rxinfo rxi;
 
         /* This data is the same for all A-MSDU subframes. */
         chanidx = entries[index].chanidx;
@@ -651,7 +752,7 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
         is_shortpre = entries[index].is_shortpre;
         rate_n_flags = entries[index].rate_n_flags;
         device_timestamp = entries[index].device_timestamp;
-        rxi = &entries[index].rxi;
+        rxi = entries[index].rxi;
 
         /*
          * Empty the list. Will have more than one frame for A-MSDU.
@@ -660,9 +761,9 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
          */
         while ((m = ml_dequeue(&entries[index].frames)) != NULL) {
             iwx_rx_frame(sc, m, chanidx, rx_pkt_status, is_shortpre,
-                rate_n_flags, device_timestamp, rxi, ml);
+                rate_n_flags, device_timestamp, &rxi, ml);
             if (generation != sc->sc_generation || rxba->baid != baid ||
-                reorder_buf->removed)
+                rxba->epoch != epoch || reorder_buf->removed)
                 return;
             reorder_buf->num_stored--;
 
@@ -671,8 +772,8 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
              * all A-MSDU subframes following the first subframe.
              * Otherwise they would be discarded as replays.
              */
-            rxi->rxi_flags |= IEEE80211_RXI_SAME_SEQ;
-            rxi->rxi_flags |= IEEE80211_RXI_HWDEC_SAME_PN;
+            rxi.rxi_flags |= IEEE80211_RXI_SAME_SEQ;
+            rxi.rxi_flags |= IEEE80211_RXI_HWDEC_SAME_PN;
         }
 
         ssn = (ssn + 1) & 0xfff;
@@ -803,17 +904,25 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     }
 
     rxba = &sc->sc_rxba_data[baid];
-    if (rxba->reorder_buf.buf_size == 0 || tid != rxba->tid ||
+    if (rxi->rxi_queue >= rxba->queue_count || tid != rxba->tid ||
         rxba->sta_mask == 0)
         return 0;
     const uint32_t awdlStations = (1U << IWX_AWDL_PEER_STA_ID) |
         (((1U << nitems(sc->sc_awdl_secondary)) - 1) << IWX_AWDL_SECONDARY_STA_ID);
-    const bool awdlBa = (rxba->sta_mask & awdlStations) != 0;
-    if (sc->sc_use_mld_api && awdlBa) {
-        const uint8_t sta = iwx_awdl_peer_station(sc, wh->i_addr2);
-        if (sta == 0xff || rxba->sta_mask != (1U << sta) ||
-            !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_awdl_addr))
+    const bool awdlBa = sc->sc_use_mld_api ? (rxba->sta_mask & awdlStations) != 0 :
+        rxba->sta_mask != (1U << IWX_STATION_ID);
+    if (awdlBa) {
+        if (!IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_awdl_addr))
             return 0;
+        if (sc->sc_use_mld_api) {
+            const uint8_t sta = iwx_awdl_peer_station(sc, wh->i_addr2);
+            if (sta == 0xff || rxba->sta_mask != (1U << sta))
+                return 0;
+        } else {
+            const auto *peer = iwx_legacy_peer_find(sc, wh->i_addr2);
+            if (!peer || !peer->legacy_ba_peer_added || rxba->sta_mask != (1U << peer->station))
+                return 0;
+        }
     }
 
     if (rxba->timeout != 0)
@@ -826,8 +935,8 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
     sn = (reorder_data & IWX_RX_MPDU_REORDER_SN_MASK) >>
         IWX_RX_MPDU_REORDER_SN_SHIFT;
 
-    buffer = &rxba->reorder_buf;
-    entries = &rxba->entries[0];
+    buffer = iwx_rx_window(rxba, rxi->rxi_queue);
+    entries = buffer->slots;
 
     if (!buffer->valid) {
         if (reorder_data & IWX_RX_MPDU_REORDER_BA_OLD_SN)
@@ -842,6 +951,18 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
         goto drop;
     }
 
+    if ((le32toh(desc->status) & IWX_RX_MPDU_RES_STATUS_DUPLICATE) ||
+        (rxba->queue_count > 1 && (reorder_data & IWX_RX_MPDU_REORDER_BA_OLD_SN)))
+        goto drop;
+
+    // Other traffic on the same TID can advance NSSN while this queue is idle.
+    if (rxba->queue_count > 1 && !buffer->num_stored && SEQ_LT(sn, nssn)) {
+        if (!is_amsdu || last_subframe)
+            buffer->head_sn = nssn;
+        ieee80211_release_node(ic, ni);
+        return 0;
+    }
+
     /*
      * If there was a significant jump in the nssn - adjust.
      * If the SN is smaller than the NSSN it might need to first go into
@@ -854,7 +975,10 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
         !SEQ_LT(sn, buffer->head_sn + buffer->buf_size)) {
         uint16_t min_sn = SEQ_LT(sn, nssn) ? sn : nssn;
         ic->ic_stats.is_ht_rx_frame_above_ba_winend++;
+        const uint32_t epoch = rxba->epoch;
         iwx_release_frames(sc, ni, rxba, buffer, min_sn, ml);
+        if (rxba->epoch != epoch)
+            goto drop;
     }
 
     if (!awdlBa &&
@@ -896,7 +1020,7 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
         return 0;
     }
 
-    index = sn % buffer->buf_size;
+    index = sn & buffer->slot_mask;
 
     /*
      * Check if we already stored this frame
@@ -917,6 +1041,7 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
         }
     } else {
         /* This data is the same for all A-MSDU subframes. */
+        entries[index].rx_pkt_status = le32toh(desc->status);
         entries[index].chanidx = chanidx;
         entries[index].is_shortpre = is_shortpre;
         entries[index].rate_n_flags = rate_n_flags;
@@ -947,8 +1072,12 @@ iwx_rx_reorder(struct iwx_softc *sc, mbuf_t m, int chanidx,
      */
     if (!is_amsdu || last_subframe)
         iwx_release_frames(sc, ni, rxba, buffer, nssn, ml);
-    else if (!timeout_pending(&buffer->reorder_timer))
-        timeout_add_usec(&buffer->reorder_timer, iwx_rx_reorder_timeout_us(sc, rxba));
+    else {
+        if (rxba->queue_count > 1 && buffer->num_stored == 1)
+            buffer->head_sn = nssn;
+        if (!timeout_pending(&buffer->reorder_timer))
+            timeout_add_usec(&buffer->reorder_timer, iwx_rx_reorder_timeout_us(sc, rxba));
+    }
 
     ieee80211_release_node(ic, ni);
     return 1;
@@ -1161,7 +1290,7 @@ iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len)
 
 void ItlIwx::
 iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
-               size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml)
+               size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml, unsigned rxq)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_rxinfo rxi;
@@ -1315,6 +1444,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     }
 
     memset(&rxi, 0, sizeof(rxi));
+    rxi.rxi_queue = rxq;
 
     /*
      * Hardware de-aggregates A-MSDUs and copies the same MAC header
@@ -1334,7 +1464,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         uint8_t subframe_idx = (desc->amsdu_info &
                                 IWX_RX_MPDU_AMSDU_SUBFRAME_IDX_MASK);
         rxi.rxi_subframe = subframe_idx;
-        if (subframe_idx > 0)
+        if (subframe_idx > 0 && (sapFrame || awdlUc || awdlGroup))
             rxi.rxi_flags |= IEEE80211_RXI_HWDEC_SAME_PN;
         if (ieee80211_has_qos(wh) && ieee80211_has_addr4(wh) &&
             mbuf_len(m) >= sizeof(struct ieee80211_qosframe_addr4)) {

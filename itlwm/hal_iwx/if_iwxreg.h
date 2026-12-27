@@ -536,7 +536,6 @@ static_assert(sizeof(struct iwx_prph_scratch) == 1660,
 static_assert(sizeof(struct iwx_context_info_gen3) == 104,
               "BZ context-info ABI");
 
-#define IWX_MQ_RX_TABLE_SIZE    512
 
 /* cb size is the exponent */
 #define IWX_RX_QUEUE_CB_SIZE(x)    ((sizeof(x) <= 4) ? (_fls(x) - 1) : (flsl(x) - 1))
@@ -1193,8 +1192,6 @@ enum iwx_fw_ini_allocation_id {
  * Causes for the FH register interrupts
  */
 enum iwx_msix_fh_int_causes {
-    IWX_MSIX_FH_INT_CAUSES_Q0        = (1 << 0),
-    IWX_MSIX_FH_INT_CAUSES_Q1        = (1 << 1),
     IWX_MSIX_FH_INT_CAUSES_D2S_CH0_NUM    = (1 << 16),
     IWX_MSIX_FH_INT_CAUSES_D2S_CH1_NUM    = (1 << 17),
     IWX_MSIX_FH_INT_CAUSES_S2D        = (1 << 19),
@@ -1208,8 +1205,8 @@ enum iwx_msix_hw_int_causes {
     IWX_MSIX_HW_INT_CAUSES_REG_ALIVE    = (1 << 0),
     IWX_MSIX_HW_INT_CAUSES_REG_WAKEUP    = (1 << 1),
     IWX_MSIX_HW_INT_CAUSES_REG_IPC        = (1 << 1),
-    IWX_MSIX_HW_INT_CAUSES_REG_IML        = (1 << 2),
     IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE = (1 << 2),
+    IWX_MSIX_HW_INT_CAUSES_REG_TOP_FATAL_ERR = (1 << 3),
     IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2    = (1 << 5),
     IWX_MSIX_HW_INT_CAUSES_REG_CT_KILL    = (1 << 6),
     IWX_MSIX_HW_INT_CAUSES_REG_RF_KILL    = (1 << 7),
@@ -1231,7 +1228,8 @@ enum iwx_msix_ivar_for_cause {
     IWX_MSIX_IVAR_CAUSE_FH_ERR        = 0x5,
     IWX_MSIX_IVAR_CAUSE_REG_ALIVE        = 0x10,
     IWX_MSIX_IVAR_CAUSE_REG_WAKEUP        = 0x11,
-    IWX_MSIX_IVAR_CAUSE_REG_IML        = 0x12,
+    IWX_MSIX_IVAR_CAUSE_REG_RESET_DONE = 0x12,
+    IWX_MSIX_IVAR_CAUSE_REG_TOP_FATAL_ERR = 0x13,
     IWX_MSIX_IVAR_CAUSE_REG_SW_ERR_V2 = 0x15,
     IWX_MSIX_IVAR_CAUSE_REG_CT_KILL        = 0x16,
     IWX_MSIX_IVAR_CAUSE_REG_RF_KILL        = 0x17,
@@ -2010,6 +2008,10 @@ struct iwx_tx_queue_cfg_rsp {
 
 #define IWX_REPLY_RX_PHY_CMD    0xc0
 #define IWX_REPLY_RX_MPDU_CMD    0xc1
+#define IWX_RSS_CONFIG_CMD      0xb3
+#define IWX_TRIGGER_RX_QUEUES_NOTIF_CMD 0x02
+#define IWX_RX_QUEUES_NOTIFICATION 0xff
+#define IWX_RFH_QUEUE_CONFIG_CMD 0x0d
 #define IWX_BAR_FRAME_RELEASE   0xc2
 #define IWX_FRAME_RELEASE       0xc3
 #define IWX_BA_NOTIF        0xc5
@@ -3842,6 +3844,7 @@ struct iwx_rx_mpdu_res_start {
 #define IWX_RX_MPDU_RES_STATUS_KEY_ID_CMP_BIT        (1 << 14)
 #define IWX_RX_MPDU_RES_STATUS_ROBUST_MNG_FRAME        (1 << 15)
 #define IWX_RX_MPDU_RES_STATUS_HASH_INDEX_MSK        (0x3F0000)
+#define IWX_RX_MPDU_RES_STATUS_DUPLICATE         (1U << 22)
 #define IWX_RX_MPDU_RES_STATUS_STA_ID_MSK        (0x1f000000)
 #define IWX_RX_MPDU_RES_STATUS_RRF_KILL            (1 << 29)
 #define IWX_RX_MPDU_RES_STATUS_FILTERING_MSK        (0xc00000)

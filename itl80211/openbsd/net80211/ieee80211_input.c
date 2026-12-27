@@ -527,6 +527,8 @@ ieee80211_input_hwdecrypt(struct ieee80211com *ic, struct ieee80211_node *ni,
                mbuf_freem(m);
                return NULL;
            }
+           if (rxi->rxi_rxq)
+               prsc = &rxi->rxi_rxq->rsc[rxi->rxi_tid];
            if (rxi->rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN) {
                if (pn < *prsc) {
                    ic->ic_stats.is_ccmp_replays++;
@@ -976,7 +978,9 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
         ic->ic_state != IEEE80211_S_SCAN) {
         nrxseq = letoh16(*(u_int16_t *)wh->i_seq) >>
         IEEE80211_SEQ_SEQ_SHIFT;
-        if (hasqos)
+        if (rxi->rxi_rxq)
+            orxseq = &rxi->rxi_rxq->seq[hasqos ? rxi->rxi_tid : 8];
+        else if (hasqos)
             orxseq = &ni->ni_qos_rxseqs[tid];
         else
             orxseq = &ni->ni_rxseq;

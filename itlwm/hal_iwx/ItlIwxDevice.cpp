@@ -1360,6 +1360,27 @@ intrFilter(OSObject *object, IOFilterInterruptEventSource *src)
     return true;
 }
 
+void ItlIwx::
+iwx_disable_irq_sources()
+{
+    for (unsigned v = 0; v < com.sc_rx_vectors; ++v) {
+        auto *source = v ? com.sc_rx_irqs[v] : com.sc_ih;
+        source->disable();
+    }
+}
+
+void ItlIwx::
+iwx_release_irq_sources()
+{
+    iwx_disable_irq_sources();
+    while (com.sc_rx_vectors) {
+        const unsigned v = --com.sc_rx_vectors;
+        auto &source = v ? com.sc_rx_irqs[v] : com.sc_ih;
+        pci.workloop->removeEventSource(source);
+        OSSafeReleaseNULL(source);
+    }
+}
+
 bool ItlIwx::
 iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
 {
@@ -1404,66 +1425,48 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         XYLogE("%s: can't map mem space\n", DEVNAME(sc));
         return false;
     }
-#ifdef AIRPORT_WCL
-    if (IwxBE::pciFamily(pa->pa_tag->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None) {
-        sc->sc_msix = 1;
-        XYLog("msix intr mode\n");
-    } else
-#endif
-    if (pci_intr_map_msi(pa, &sc->ih)) {
-        XYLogE("%s: can't map interrupt\n", DEVNAME(sc));
-        return false;
-    }
 
-    if (!sc->sc_msix) {
-        /* Hardware bug workaround. */
-        reg = pci_conf_read(sc->sc_pct, sc->sc_pcitag,
-            PCI_COMMAND_STATUS_REG);
-        if (reg & PCI_COMMAND_INTERRUPT_DISABLE)
-            reg &= ~PCI_COMMAND_INTERRUPT_DISABLE;
-        pci_conf_write(sc->sc_pct, sc->sc_pcitag,
-            PCI_COMMAND_STATUS_REG, reg);
-    }
-
-    int msiIntrIndex = -1;
-    for (int index = 0; ; index++)
-    {
-        int interruptType;
-        int ret = pa->pa_tag->getInterruptType(index, &interruptType);
-        if (ret != kIOReturnSuccess)
+    // Provider indexes may include legacy sources. IVAR uses the ordinal
+    // within the MSI-X table, so only bind a consecutive prefix of that table.
+    for (int index = 0; sc->sc_rx_vectors < IWX_MAX_RX_QUEUES; ++index) {
+        int type;
+        if (pa->pa_tag->getInterruptType(index, &type) != kIOReturnSuccess)
             break;
-        if (interruptType &
 #ifdef AIRPORT_WCL
-            (sc->sc_msix ? kIOInterruptTypePCIMessagedX : kIOInterruptTypePCIMessaged)
+        // IOPCIFamily also sets kIOInterruptTypePCIMessaged for MSI-X.
+        const bool msix = (type & kIOInterruptTypePCIMessagedX) != 0;
 #else
-            kIOInterruptTypePCIMessaged
+        const bool msix = false;
 #endif
-            )
-        {
-            msiIntrIndex = index;
+        if (!msix && !(type & kIOInterruptTypePCIMessaged))
+            continue;
+        if (sc->sc_rx_vectors && !msix)
+            break;
+        sc->sc_msix = msix;
+        auto *source = IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            [](OSObject *owner, IOInterruptEventSource *sender, int count) {
+                if (static_cast<ItlIwx *>(owner)->com.sc_msix)
+                    ItlIwx::iwx_intr_msix(owner, sender, count);
+                else
+                    ItlIwx::iwx_intr(owner, sender, count);
+            }, &ItlIwx::intrFilter, pa->pa_tag, index);
+        if (!source || pa->workloop->addEventSource(source) != kIOReturnSuccess) {
+            OSSafeReleaseNULL(source);
+            XYLogE("%s: cannot register interrupt index %d (%u vectors bound)\n",
+                   DEVNAME(sc), index, (unsigned)sc->sc_rx_vectors);
             break;
         }
+        const unsigned v = sc->sc_rx_vectors++;
+        if (v)
+            sc->sc_rx_irqs[v] = source;
+        else
+            sc->sc_ih = source;
+        if (!msix)
+            break;
     }
-    if (msiIntrIndex == -1) {
-        XYLogE("%s: can't find MSI interrupt controller\n", DEVNAME(sc));
+    if (!sc->sc_rx_vectors)
         return false;
-    }
-
-    if (sc->sc_msix)
-        sc->sc_ih =
-        IOFilterInterruptEventSource::filterInterruptEventSource(this,
-                                                                 (IOInterruptEventSource::Action)&ItlIwx::iwx_intr_msix,
-                                                                 &ItlIwx::intrFilter
-                                                                 ,pa->pa_tag, msiIntrIndex);
-    else
-        sc->sc_ih = IOFilterInterruptEventSource::filterInterruptEventSource(this,
-                                                                             (IOInterruptEventSource::Action)&ItlIwx::iwx_intr, &ItlIwx::intrFilter
-                                                                             ,pa->pa_tag, msiIntrIndex);
-    if (sc->sc_ih == NULL || pa->workloop->addEventSource(sc->sc_ih) != kIOReturnSuccess) {
-        XYLogE("%s: can't establish interrupt\n", DEVNAME(sc));
-        return false;
-    }
-    sc->sc_ih->enable();
+    sc->sc_pcitag->setProperty("AirportItlwm-InterruptVectors", sc->sc_rx_vectors, 32);
 
     /* Clear pending interrupts. */
     IWX_WRITE(sc, IWX_CSR_INT_MASK, 0);
@@ -1473,7 +1476,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     sc->sc_hw_rev = IWX_READ(sc, IWX_CSR_HW_REV);
 #ifdef AIRPORT_WCL
     if (sc->sc_msix)
-        XYLogE("BE200 raw HW_REV=0x%x HW_RF_ID=0x%x\n",
+        XYLogE("IWX MSI-X raw HW_REV=0x%x HW_RF_ID=0x%x\n",
               sc->sc_hw_rev, IWX_READ(sc, IWX_CSR_HW_RF_ID));
 #endif
     /*
@@ -1660,9 +1663,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         goto fail4;
     sc->txq[IWX_DQA_CMD_QUEUE].qid = IWX_DQA_CMD_QUEUE;
 
-    err = iwx_alloc_rx_ring(sc, &sc->rxq);
+    err = iwx_alloc_rx_rings(sc);
     if (err) {
-        XYLog("%s: could not allocate RX ring\n", DEVNAME(sc));
+        XYLog("%s: could not allocate RX rings\n", DEVNAME(sc));
         goto fail4;
     }
 
@@ -1828,11 +1831,11 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     ic->ic_ampdu_tx_start = iwx_ampdu_tx_start;
     ic->ic_ampdu_tx_stop = iwx_ampdu_tx_stop;
     ic->ic_update_chw = iwx_update_chw;
-    /*
-     * We cannot read the MAC address without loading the
-     * firmware from disk. Postpone until mountroot is done.
-     */
-    //    config_mountroot(self, iwx_attach_hook);
+    // The ALIVE event can arrive as soon as firmware loading starts.
+    for (unsigned v = 0; v < sc->sc_rx_vectors; ++v) {
+        auto *source = v ? sc->sc_rx_irqs[v] : sc->sc_ih;
+        source->enable();
+    }
     err = iwx_preinit(sc);
     if (err) {
         goto fail5;
@@ -1840,13 +1843,15 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     return true;
 
 fail5:
+    iwx_disable_irq_sources();
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
         iwx_clear_reorder_buffer(sc, rxba);
     }
 fail4:
+    iwx_release_irq_sources();
     iwx_free_tx_ring(sc, &sc->txq[IWX_DQA_CMD_QUEUE]);
-    iwx_free_rx_ring(sc, &sc->rxq);
+    iwx_free_rx_rings(sc);
 fail3:    if (sc->ict_dma.vaddr != NULL)
     iwx_dma_contig_free(&sc->ict_dma);
 

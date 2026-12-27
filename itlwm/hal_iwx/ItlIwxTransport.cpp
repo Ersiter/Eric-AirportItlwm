@@ -314,26 +314,66 @@ iwx_dma_contig_free(struct iwx_dma_info *dma)
 }
 
 int ItlIwx::
+iwx_alloc_rx_rings(iwx_softc *sc)
+{
+    // Boot with Q0. Firmware capabilities are available only after preinit.
+    sc->sc_rx_queues = 1;
+    sc->sc_rx_split = false;
+    sc->sc_rx_rss_failed = false;
+    memset(sc->sc_rx_sync, 0, sizeof(sc->sc_rx_sync));
+    arc4random_buf(sc->sc_rss_key, sizeof(sc->sc_rss_key));
+    const unsigned count = sc->sc_cfg->num_rbds;
+    const bool native = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ||
+        (sc->sc_rx_vectors > 1 && count);
+    sc->rxq.count = native ? count : IWX_RX_MQ_RING_COUNT;
+    int err = iwx_alloc_rx_ring(sc, &sc->rxq);
+    if (err && err != EINVAL && native && sc->sc_device_family < IWX_DEVICE_FAMILY_BZ &&
+        count > IWX_RX_MQ_RING_COUNT) {
+        sc->rxq.count = IWX_RX_MQ_RING_COUNT;
+        err = iwx_alloc_rx_ring(sc, &sc->rxq);
+    }
+    return err;
+}
+
+void ItlIwx::
+iwx_prepare_rss(iwx_softc *sc)
+{
+    // Only called with DMA stopped. Every queue has its own descriptor
+    // rings, but an RB posted on Q0 may complete on any RSS queue.
+    if (sc->sc_rx_rss_failed) {
+        while (sc->sc_rx_queues > 1)
+            iwx_free_rx_ring(sc, &iwx_rxq(sc, --sc->sc_rx_queues));
+        sc->sc_rx_split = false;
+        return;
+    }
+    if (!sc->sc_msix || sc->sc_rx_queues > 1 ||
+        !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MULTI_QUEUE_RX_SUPPORT))
+        return;
+    while (sc->sc_rx_queues < sc->sc_rx_vectors) {
+        auto &ring = sc->sc_rx_extra[sc->sc_rx_queues - 1];
+        ring.count = sc->rxq.count;
+        if (iwx_alloc_rx_ring(sc, &ring)) {
+            XYLogE("%s: RX DMA exhausted after %u queues\n", DEVNAME(sc), sc->sc_rx_queues);
+            break;
+        }
+        ++sc->sc_rx_queues;
+    }
+    sc->sc_rx_split = sc->sc_rx_queues > 1 && sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
+        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_RFH_QUEUE_CONFIG_CMD) == 3;
+}
+
+int ItlIwx::
 iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
 {
     bus_size_t size;
     int i, err;
     int rb_stts_size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(uint16_t) : sizeof(iwx_rb_status);
-    int rb_stts_align = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? 0 : 16;
+    const int rb_stts_align = 16;
 
-    ring->count = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-        sc->sc_cfg->num_rbds : IWX_RX_MQ_RING_COUNT;
     if (ring->count < 16 || ring->count > 8192 ||
-        (ring->count & (ring->count - 1)) != 0)
+        (ring->count & (ring->count - 1)) != 0 ||
+        (sc->sc_device_family < IWX_DEVICE_FAMILY_BZ && ring->count > 4096))
         return EINVAL;
-    ring->cur = 0;
-    ring->write = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-        ring->count - 1 : 0;
-    ring->discard_fragments = false;
-    ring->data = (struct iwx_rx_data *)malloc(
-        ring->count * sizeof(*ring->data), 0, M_WAITOK | M_ZERO);
-    if (!ring->data)
-        return ENOMEM;
 
     /* Allocate RX descriptors (256-byte aligned). */
     size = ring->count * (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(struct iwx_rx_transfer_desc) : sizeof(uint64_t));
@@ -367,10 +407,19 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
         goto fail;
     }
 
+    if (ring != &sc->rxq) {
+        ring->data = sc->rxq.data;
+        return 0;
+    }
+    ring->data = (struct iwx_rx_data *)malloc(
+        ring->count * sizeof(*ring->data), 0, M_WAITOK | M_ZERO);
+    if (!ring->data) {
+        err = ENOMEM;
+        goto fail;
+    }
+
     for (i = 0; i < ring->count; i++) {
         struct iwx_rx_data *data = &ring->data[i];
-
-        memset(data, 0, sizeof(*data));
         err = bus_dmamap_create(sc->sc_dmat, IWX_RBUF_SIZE, 1,
                                 IWX_RBUF_SIZE, 0, BUS_DMA_NOWAIT,
                                 &data->map);
@@ -384,17 +433,10 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
         if (err)
             goto fail;
     }
-#ifdef AIRPORT_WCL
-    iwx_publish_rx_diagnostics(sc);
-#endif
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
-        const int posted = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ? ring->count - 1 : ring->count;
-        for (i = 0; i < posted; i++)
-            iwx_update_rx_desc(sc, ring, i, i);
-    }
     return 0;
 
-fail:    iwx_free_rx_ring(sc, ring);
+fail:
+    iwx_free_rx_ring(sc, ring);
     return err;
 }
 
@@ -430,19 +472,27 @@ iwx_disable_rx_dma(struct iwx_softc *sc)
 void ItlIwx::
 iwx_reset_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
 {
-    ring->cur = 0;
-    ring->write = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
-        ring->count - 1 : 0;
+    ++ring->service_cookie;
+    ring->cur = ring->write = ring->published = 0;
     ring->discard_fragments = false;
-    //    bus_dmamap_sync(sc->sc_dmat, ring->stat_dma.map, 0,
-    //        ring->stat_dma.size, BUS_DMASYNC_PREWRITE);
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
-        memset(ring->stat, 0, sizeof(uint16_t));
-    else
-        memset(ring->stat, 0, sizeof(struct iwx_rb_status));
-    //    bus_dmamap_sync(sc->sc_dmat, ring->stat_dma.map, 0,
-    //        ring->stat_dma.size, BUS_DMASYNC_POSTWRITE);
+    ring->poll_pending = false;
+    memset(ring->stat, 0, ring->stat_dma.size);
+    memset(ring->used_desc_dma.vaddr, 0, ring->used_desc_dma.size);
+    memset(ring->desc, 0, ring->free_desc_dma.size);
+}
 
+void ItlIwx::
+iwx_reset_rx_rings(iwx_softc *sc)
+{
+    for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
+        iwx_reset_rx_ring(sc, &iwx_rxq(sc, q));
+}
+
+void ItlIwx::
+iwx_free_rx_rings(iwx_softc *sc)
+{
+    while (sc->sc_rx_queues)
+        iwx_free_rx_ring(sc, &iwx_rxq(sc, --sc->sc_rx_queues));
 }
 
 void ItlIwx::
@@ -454,13 +504,12 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     iwx_dma_contig_free(&ring->stat_dma);
     iwx_dma_contig_free(&ring->used_desc_dma);
 
+    if (ring != &sc->rxq)
+        ring->data = nullptr;
     for (i = 0; ring->data && i < ring->count; i++) {
         struct iwx_rx_data *data = &ring->data[i];
 
         if (data->m != NULL) {
-            //            bus_dmamap_sync(sc->sc_dmat, data->map, 0,
-            //                data->map->dm_mapsize, BUS_DMASYNC_POSTREAD);
-            //            bus_dmamap_unload(sc->sc_dmat, data->map);
             mbuf_freem(data->m);
             data->m = NULL;
         }
@@ -479,6 +528,7 @@ iwx_free_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
     ring->cur = 0;
     ring->write = 0;
     ring->discard_fragments = false;
+    ring->poll_pending = false;
 }
 
 void ItlIwx::
@@ -677,8 +727,7 @@ iwx_enable_rfkill_int(struct iwx_softc *sc)
         sc->sc_intmask = IWX_CSR_INT_BIT_RF_KILL;
         IWX_WRITE(sc, IWX_CSR_INT_MASK, sc->sc_intmask);
     } else {
-        IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD,
-                  sc->sc_fh_init_mask);
+        IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~0U);
         IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD,
                   ~IWX_MSIX_HW_INT_CAUSES_REG_RF_KILL);
         sc->sc_fh_mask = 0;
@@ -781,10 +830,8 @@ iwx_disable_interrupts(struct iwx_softc *sc)
     } else {
         sc->sc_fh_mask = 0;
         sc->sc_hw_mask = 0;
-        IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD,
-                  sc->sc_fh_init_mask);
-        IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD,
-                  sc->sc_hw_init_mask);
+        IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~0U);
+        IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD, ~0U);
     }
 
     splx(s);
@@ -1124,18 +1171,11 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~0);
     IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD, ~0);
 
-    /* Map fallback-queue (command/mgmt) to a single vector */
-    IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(0),
-                vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
-    /* Map RSS queue (data) to the same vector */
-    IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(1),
-                vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+    // Each bound event source acknowledges only its own non-auto-clear causes.
+    for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
+        IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q), q | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+    IWX_CLRBITS(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, (1U << sc->sc_rx_queues) - 1);
 
-    /* Enable the RX queues cause interrupts */
-    IWX_CLRBITS(sc, IWX_CSR_MSIX_FH_INT_MASK_AD,
-                IWX_MSIX_FH_INT_CAUSES_Q0 | IWX_MSIX_FH_INT_CAUSES_Q1);
-
-    /* Map non-RX causes to the same vector */
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_D2S_CH0_NUM),
                 vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_D2S_CH1_NUM),
@@ -1148,8 +1188,11 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
                 vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_WAKEUP),
                 vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
-    IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_IML),
+    IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_RESET_DONE),
                 vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+        IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_TOP_FATAL_ERR),
+                    vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_CT_KILL),
                 vector | IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_REG_RF_KILL),
@@ -1181,7 +1224,7 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
     IWX_CLRBITS(sc, IWX_CSR_MSIX_HW_INT_MASK_AD,
                 IWX_MSIX_HW_INT_CAUSES_REG_ALIVE |
                 IWX_MSIX_HW_INT_CAUSES_REG_WAKEUP |
-                IWX_MSIX_HW_INT_CAUSES_REG_IML |
+                IWX_MSIX_HW_INT_CAUSES_REG_RESET_DONE |
                 IWX_MSIX_HW_INT_CAUSES_REG_CT_KILL |
                 IWX_MSIX_HW_INT_CAUSES_REG_RF_KILL |
                 IWX_MSIX_HW_INT_CAUSES_REG_PERIODIC |
@@ -1191,7 +1234,7 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
                 IWX_MSIX_HW_INT_CAUSES_REG_HAP);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
         IWX_CLRBITS(sc, IWX_CSR_MSIX_HW_INT_MASK_AD,
-                    IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2);
+                    IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2 | IWX_MSIX_HW_INT_CAUSES_REG_TOP_FATAL_ERR);
     else
         IWX_CLRBITS(sc, IWX_CSR_MSIX_HW_INT_MASK_AD,
                     IWX_MSIX_HW_INT_CAUSES_REG_SW_ERR);
@@ -1348,8 +1391,9 @@ iwx_stop_device(struct iwx_softc *sc)
     sc->sc_flags &= ~IWX_FLAG_USE_ICT;
 
     iwx_disable_rx_dma(sc);
+    sc->sc_pcitag->setProperty("AirportItlwm-RssActive", false);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxSplit", false);
 #ifndef AIRPORT_VTD
-    iwx_reset_rx_ring(sc, &sc->rxq);
     for (qid = 0; qid < nitems(sc->txq); qid++)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
@@ -1379,10 +1423,10 @@ iwx_stop_device(struct iwx_softc *sc)
         IWX_CLRBITS(sc, IWX_CSR_GP_CNTRL, IWX_CSR_GP_CNTRL_REG_FLAG_MAC_INIT);
 #ifdef AIRPORT_VTD
     sc->sc_pcitag->setBusMasterEnable(false);
-    iwx_reset_rx_ring(sc, &sc->rxq);
     for (qid = 0; qid < nitems(sc->txq); qid++)
         iwx_reset_tx_ring(sc, &sc->txq[qid]);
 #endif
+    iwx_reset_rx_rings(sc);
     sc->first_data_qid = IWX_INVALID_QUEUE;
     for (auto &tid : sc->sc_tid_data)
         tid.qid = IWX_INVALID_QUEUE;
@@ -1494,17 +1538,17 @@ iwx_nic_rx_init(struct iwx_softc *sc)
 {
     IWX_WRITE_1(sc, IWX_CSR_INT_COALESCING, IWX_HOST_INT_TIMEOUT_DEF);
 
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
-        iwx_reset_rx_ring(sc, &sc->rxq);
-        for (int i = 0; i < sc->rxq.count - 1; i++)
-            iwx_update_rx_desc(sc, &sc->rxq, i, i);
+    iwx_reset_rx_rings(sc);
+    auto &ring = sc->rxq;
+    const bool pooled = sc->sc_rx_queues > 1 || sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
+    ring.write = pooled ? ring.count - 1 : 0;
+    ring.published = ring.write & ~7;
+    for (int i = 0; i < ring.count; ++i) {
+        ring.data[i].posted = i < ring.published;
+        if (!pooled || i < ring.write)
+            iwx_update_rx_desc(sc, &ring, i, i);
     }
-
-    /*
-     * We don't configure the RFH; the firmware will do that.
-     * BZ descriptors are submitted at ALIVE without resetting DMA state.
-     * Older families populate their descriptors at ALIVE.
-     */
+    __sync_synchronize();
     return 0;
 }
 

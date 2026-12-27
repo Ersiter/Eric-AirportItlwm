@@ -69,7 +69,8 @@ probe(IOService *provider, SInt32 *score)
     if (!device)
         return NULL;
     OSSafeReleaseNULL(fHalService);
-    if (ItlIwx::iwx_match(device)) {
+    const bool iwxMatch = ItlIwx::iwx_match(device);
+    if (iwxMatch) {
         isMatch = true;
         ItlIwx *iwx = new ItlIwx;
         if (iwx)
@@ -90,32 +91,35 @@ probe(IOService *provider, SInt32 *score)
             iwn->init();
         fHalService = iwn;
     }
-    if (isMatch) {
+    if (isMatch && fHalService) {
         XYLog("%s Found\n", __FUNCTION__);
 #ifdef AIRPORT_WCL
-        if (IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) != IwxBE::None) {
-            IOReturn ret = device->configureInterrupts(kIOInterruptTypePCIMessagedX, 1, 1, 0);
+        if (iwxMatch) {
+            // IOPCIFamily may grant fewer vectors, or reuse an existing allocation.
+            IOReturn ret = device->configureInterrupts(kIOInterruptTypePCIMessagedX,
+                                                       1, IWX_MAX_RX_QUEUES, 0);
+            if (ret != kIOReturnSuccess &&
+                IwxBE::pciFamily(device->configRead16(kIOPCIConfigDeviceID)) == IwxBE::None)
+                ret = device->configureInterrupts(kIOInterruptTypePCIMessaged, 1, 1, 0);
             if (ret != kIOReturnSuccess) {
-                XYLogE("BE MSI-X allocation failed: 0x%x\n", ret);
-                fHalService->release();
-                fHalService = NULL;
+                XYLogE("IWX interrupt allocation failed: 0x%x\n", ret);
+                dropHAL();
                 return NULL;
             }
         } else
 #endif
         {
-        device->findPCICapability(PCI_CAP_ID_MSIX, &msixCap);
-        if (msixCap)
-            pciMsiXClearAndSet(device, msixCap, PCI_MSIX_FLAGS_ENABLE, 0);
-        device->findPCICapability(PCI_CAP_ID_MSI, &msiCap);
-        if (msiCap)
-            pciMsiSetEnable(device, msiCap, 1);
-        if (!msiCap && !msixCap) {
-            XYLog("%s No MSI cap\n", __FUNCTION__);
-            fHalService->release();
-            fHalService = NULL;
-            return NULL;
-        }
+            device->findPCICapability(PCI_CAP_ID_MSIX, &msixCap);
+            if (msixCap)
+                pciMsiXClearAndSet(device, msixCap, PCI_MSIX_FLAGS_ENABLE, 0);
+            device->findPCICapability(PCI_CAP_ID_MSI, &msiCap);
+            if (msiCap)
+                pciMsiSetEnable(device, msiCap, 1);
+            if (!msiCap && !msixCap) {
+                XYLog("%s No MSI cap\n", __FUNCTION__);
+                dropHAL();
+                return NULL;
+            }
         }
         this->pciNub = device;
         return this;

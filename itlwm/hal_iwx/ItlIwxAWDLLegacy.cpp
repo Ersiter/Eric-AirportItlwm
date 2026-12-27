@@ -123,6 +123,11 @@ iwx_legacy_ba_peer_remove(struct iwx_softc *sc, struct iwx_legacy_peer &p)
     const int err = iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(rm), &rm);
     if (generation != sc->sc_generation)
         return ENXIO;
+    if (!err) {
+        const int sync = iwx_awdl_rx_window_close(sc, p.station, -1);
+        if (sync)
+            return sync;
+    }
     if (!err && qid >= 0) {
         iwx_free_tx_ring(sc, &sc->txq[qid]);
         p.qid = -1;
@@ -512,32 +517,7 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
             err = ENOTSUP;
             goto answer;
         }
-        if (!start) {
-            if (p.legacy_ba_peer_added && (p.legacy_ba_tids & (1U << tid))) {
-                struct iwx_add_sta_cmd cmd;
-                uint32_t status = IWX_ADD_STA_SUCCESS;
-
-                memset(&cmd, 0, sizeof(cmd));
-                cmd.sta_id = p.station;
-                cmd.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(IWX_LISTENER_MAC_ID, 0));
-                cmd.add_modify = IWX_STA_MODE_MODIFY;
-                cmd.remove_immediate_ba_tid = tid;
-                cmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
-                p.legacy_ba_stage = 5;
-                err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(cmd), &cmd, &status);
-                if (generation != sc->sc_generation)
-                    return;
-                if (err || (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
-                    goto failed;
-                p.legacy_ba_tids &= ~(1U << tid);
-                p.legacy_ba_removed++;
-                if (!p.legacy_ba_tids && p.probe.until)
-                    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
-            }
-            r.awdl_ba_pending = 0;
-            goto done;
-        }
-        if (!p.legacy_ba_peer_added) {
+        if (start && !p.legacy_ba_peer_added) {
             p.legacy_ba_stage = 2;
             err = iwx_legacy_ba_peer_add(sc, p, peer);
             if (generation != sc->sc_generation)
@@ -550,7 +530,7 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
             p.legacy_ba_tids = 0;
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         }
-        if (p.legacy_ba_tids & (1U << tid)) {
+        if (p.legacy_ba_peer_added && (p.legacy_ba_tids & (1U << tid))) {
             /* A new request for a TID with a session replaces it. */
             struct iwx_add_sta_cmd rmcmd;
             uint32_t rmstatus = IWX_ADD_STA_SUCCESS;
@@ -561,12 +541,27 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
             rmcmd.add_modify = IWX_STA_MODE_MODIFY;
             rmcmd.remove_immediate_ba_tid = tid;
             rmcmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
+            p.legacy_ba_stage = 5;
             err = iwx_send_cmd_pdu_status(sc, IWX_ADD_STA, sizeof(rmcmd), &rmcmd, &rmstatus);
             if (generation != sc->sc_generation)
                 return;
             if (err || (rmstatus & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS)
                 goto failed;
+            err = iwx_awdl_rx_window_close(sc, p.station, tid);
+            if (generation != sc->sc_generation)
+                return;
+            if (err)
+                goto failed;
             p.legacy_ba_tids &= ~(1U << tid);
+            if (!start) {
+                p.legacy_ba_removed++;
+                if (!p.legacy_ba_tids && p.probe.until)
+                    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+            }
+        }
+        if (!start) {
+            r.awdl_ba_pending = 0;
+            goto done;
         }
         {
             struct iwx_add_sta_cmd cmd;
@@ -596,6 +591,11 @@ iwx_legacy_ba_step(struct iwx_softc *sc, struct iwx_legacy_peer &p, struct iwx_l
             }
             if (err || (status & IWX_ADD_STA_STATUS_MASK) != IWX_ADD_STA_SUCCESS ||
                 !(status & IWX_ADD_STA_BAID_VALID_MASK))
+                goto failed;
+            const uint32_t baid = (status & IWX_ADD_STA_BAID_MASK) >> IWX_ADD_STA_BAID_SHIFT;
+            err = iwx_awdl_rx_window_open(sc, baid, p.station, tid,
+                r.awdl_ba_ssn, window ? window : 1, 0);
+            if (err)
                 goto failed;
         }
         p.legacy_ba_tids |= 1U << tid;

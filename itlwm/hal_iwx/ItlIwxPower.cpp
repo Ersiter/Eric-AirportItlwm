@@ -283,12 +283,13 @@ struct iwx_wow_resume {
     uint8_t info[sizeof(iwx_wowlan_info_notification_v6) + 24 * sizeof(iwx_wow_mlo_key)];
     size_t length;
     iwx_wowlan_all_rsc_tsc_v5 rsc;
+    uint32_t rscQueues;
     uint32_t endFlags;
     bool expectPacket;
 };
 
 void ItlIwx::
-iwx_handle_wowlan_info(struct iwx_rx_packet *packet, int event)
+iwx_handle_wowlan_info(struct iwx_rx_packet *packet, int event, unsigned rxq)
 {
     auto *sc = &com;
     auto *state = sc->sc_wow_resume;
@@ -302,7 +303,27 @@ iwx_handle_wowlan_info(struct iwx_rx_packet *packet, int event)
         memcpy(state->info, packet->data, len);
     } else if (event == IwxWowRsc && len == sizeof(state->rsc) &&
         iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF) == 1) {
-        memcpy(&state->rsc, packet->data, len);
+        // Each RSS queue can report a different high-water mark. Never let
+        // a later notification lower a counter or change its key mapping.
+        const auto &report = *reinterpret_cast<const iwx_wowlan_all_rsc_tsc_v5 *>(packet->data);
+        auto &rsc = state->rsc;
+        if (!state->rscQueues) {
+            rsc = report;
+        } else if (rsc.sta_id != report.sta_id ||
+            memcmp(rsc.mcast_key_id_map, report.mcast_key_id_map, sizeof(rsc.mcast_key_id_map))) {
+            sc->sc_wow_events |= IwxWowInvalid;
+        } else {
+            for (unsigned t = 0; t < IwxWowMaxTid; ++t) {
+                rsc.unicast[t] = htole64(MAX(le64toh(rsc.unicast[t]), le64toh(report.unicast[t])));
+                for (unsigned slot = 0; slot < nitems(rsc.multicast); ++slot)
+                    rsc.multicast[slot][t] = htole64(MAX(le64toh(rsc.multicast[slot][t]),
+                        le64toh(report.multicast[slot][t])));
+            }
+        }
+        state->rscQueues |= 1U << rxq;
+        if (state->rscQueues != (1U << sc->sc_rx_queues) - 1 &&
+            !(sc->sc_wow_events & IwxWowInvalid))
+            return;
     } else if (event == IwxWowPacket && len >= 8) {
         const uint32_t length = LE_READ_4(packet->data);
         const unsigned sta = sc->sc_use_mld_api && sc->sc_mld_active_sta_mask ?
@@ -522,7 +543,8 @@ iwx_apply_wowlan_state(ItlIwx *that, iwx_wow_resume &state)
     auto &pair = bss->ni_pairwise_key;
     if (pair.k_cipher) {
         for (unsigned tid = 0; tid < IwxWowMaxTid; tid++)
-            pair.k_rsc[tid] = MAX(pair.k_rsc[tid], le64toh(rsc->unicast[tid]));
+            pair.k_rsc[tid] = MAX(iwx_rx_max_rsc(bss, tid), le64toh(rsc->unicast[tid]));
+        iwx_rx_seed_rsc(bss);
         for (unsigned kid = 0; kid < 4; kid++) {
             const auto slot = rsc->mcast_key_id_map[kid];
             if (!keys[kid].k_cipher || slot == 0xff)
@@ -665,6 +687,8 @@ enterD3Wowlan()
             ic->ic_bss == bss && bss->ni_assoc_gen == association && bss->ni_port_valid &&
             (!com.sc_use_mld_api || com.sc_mld_active_sta_mask == staMask);
     };
+    if (iwx_sync_rx_queues(&com, nullptr) || !current())
+        return kIOReturnError;
     const int qid = iwx_tvqm_alloc_txq(&com, 0, bss->ni_qos_txseqs[0]);
     if (qid < 0 || !current())
         return kIOReturnError;
@@ -745,8 +769,7 @@ enterD3Wowlan()
         memset(rsc.mcast_key_id_map, 0xff, sizeof(rsc.mcast_key_id_map));
         rsc.sta_id = htole32(staId);
         for (unsigned tid = 0; tid < 8; tid++)
-            rsc.unicast[tid] = htole64(
-                ic->ic_bss->ni_pairwise_key.k_rsc[tid]);
+            rsc.unicast[tid] = htole64(iwx_rx_max_rsc(bss, tid));
         unsigned mcastSlot = 0;
         for (unsigned kid = 0; kid < 4; kid++) {
             const auto *key = &keys[kid];

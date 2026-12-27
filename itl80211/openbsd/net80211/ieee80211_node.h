@@ -275,13 +275,23 @@ enum {
 	RNSA_SUPP_PTKDONE		/* got message 3 and authenticated AP */
 };
 
+/* A hardware RSS queue independently orders unicast data for each user priority. */
+struct ieee80211_rxq_state {
+    uint64_t rsc[8];
+    uint16_t seq[9]; /* non-QoS data uses the last slot */
+};
+
 struct ieee80211_rxinfo {
 	u_int32_t		rxi_flags;
 	u_int32_t		rxi_tstamp;
 	int             rxi_rssi;
     uint8_t         rxi_chan;
     uint8_t         rxi_subframe;
+    uint8_t         rxi_queue;
+    uint8_t         rxi_tid;
     uint32_t        rxi_band;
+    uint32_t        rxi_key_epoch;
+    struct ieee80211_rxq_state *rxi_rxq;
 };
 #define IEEE80211_RXI_HWDEC		0x00000001
 #define IEEE80211_RXI_AMPDU_DONE	0x00000002

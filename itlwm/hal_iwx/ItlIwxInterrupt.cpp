@@ -662,7 +662,7 @@ iwx_awdl_aux_end_note(struct iwx_softc *sc)
 }
 
 void ItlIwx::
-iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml, mbuf_t joined)
+iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml, mbuf_t joined, unsigned rxq)
 {
     struct _ifnet *ifp = IC2IFP(&sc->sc_ic);
     struct iwx_rx_packet *pkt;
@@ -671,7 +671,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
     const size_t minsz = sizeof(pkt->len_n_flags) + sizeof(pkt->hdr);
     int qid, idx, code, handled;
     const int generation = sc->sc_generation;
-    const uint64_t cookie = sc->sc_rx_service_cookie;
+    const uint64_t cookie = iwx_rxq(sc, rxq).service_cookie;
 
     const size_t capacity = joined ? mbuf_len(joined) : IWX_RBUF_SIZE;
     if (!joined) {
@@ -697,6 +697,11 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
         DPRINTFN(3, ("%s gid=%d cmd=%d code=0x%02x qid=%d idx=%d packet_len=%d payload_len=%d\n", __FUNCTION__, pkt->hdr.group_id, pkt->hdr.cmd, code, qid, idx, iwx_rx_packet_len(pkt), iwx_rx_packet_payload_len(pkt)));
 
         if (!iwx_rx_pkt_valid(pkt))
+            break;
+        if (rxq && (code != IWX_REPLY_RX_MPDU_CMD &&
+            code != IWX_FRAME_RELEASE && code != IWX_BAR_FRAME_RELEASE &&
+            code != IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF) &&
+            code != IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_QUEUES_NOTIFICATION)))
             break;
 #ifdef AIRPORT_WCL
         if (!(qid & 0x80) && qid == IWX_DQA_CMD_QUEUE &&
@@ -812,7 +817,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     if (offset > 0)
                         mbuf_adj(m0, offset);
                     iwx_rx_mpdu_mq(sc, m0, pkt->data,
-                        iwx_rx_packet_payload_len(pkt), awdl_flags, ml);
+                        iwx_rx_packet_payload_len(pkt), awdl_flags, ml, rxq);
                     m0 = NULL; /* stack owns m0 now; abort loop */
                 } else {
                     /*
@@ -829,7 +834,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     }
                     mbuf_adj(m, offset);
                     iwx_rx_mpdu_mq(sc, m, pkt->data,
-                        iwx_rx_packet_payload_len(pkt), awdl_flags, ml);
+                        iwx_rx_packet_payload_len(pkt), awdl_flags, ml, rxq);
                 }
                 break;
             }
@@ -997,8 +1002,11 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     IWX_WOWLAN_INFO_NOTIFICATION):
                 iwx_handle_wowlan_info(pkt, IwxWowInfo);
                 break;
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_QUEUES_NOTIFICATION):
+                iwx_rx_queue_notif(sc, pkt, rxq, ml);
+                break;
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RSC_NOTIF):
-                iwx_handle_wowlan_info(pkt, IwxWowRsc);
+                iwx_handle_wowlan_info(pkt, IwxWowRsc, rxq);
                 break;
             case IWX_WIDE_ID(IWX_PROT_OFFLOAD_GROUP, IWX_D3_END_NOTIFICATION):
                 iwx_handle_wowlan_info(pkt, IwxWowEnd);
@@ -1048,6 +1056,9 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD):
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD):
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD):
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_TRIGGER_RX_QUEUES_NOTIF_CMD):
+            case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RFH_QUEUE_CONFIG_CMD):
+            case IWX_RSS_CONFIG_CMD:
             case IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD):
             case IWX_SCD_QUEUE_CFG:
                 copy_command_response();
@@ -1565,13 +1576,13 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     break;
                 }
                 struct iwx_rxba_data *rxba = &sc->sc_rxba_data[baid];
-                if (rxba->baid != baid || rxba->reorder_buf.removed ||
+                if (rxba->baid != baid || rxq >= rxba->queue_count || rxba->reorder_buf.removed ||
                     rxba->reorder_buf.buf_size == 0) {
                     DPRINTFN(1, ("%s: inactive FRAME_RELEASE baid=%u\n", __FUNCTION__, baid));
                     break;
                 }
                 iwx_release_frames(sc, sc->sc_ic.ic_bss, rxba,
-                    &rxba->reorder_buf, nssn, ml);
+                    iwx_rx_window(rxba, rxq), nssn, ml);
                 break;
             }
             case IWX_WIDE_ID(IWX_LEGACY_GROUP, IWX_BAR_FRAME_RELEASE): {
@@ -1598,7 +1609,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
 
                 baid_data = &sc->sc_rxba_data[baid];
 
-                if (baid_data->baid != baid) {
+                if (baid_data->baid != baid || rxq >= baid_data->queue_count) {
                     DPRINTFN(1, ("Got valid BAID %d but not allocated, invalid BAR release!\n",
                      baid));
                     break;
@@ -1612,7 +1623,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     break;
                 }
 
-                iwx_release_frames(sc, sc->sc_ic.ic_bss, baid_data, &baid_data->reorder_buf, nssn, ml);
+                iwx_release_frames(sc, sc->sc_ic.ic_bss, baid_data, iwx_rx_window(baid_data, rxq), nssn, ml);
 
                 break;
             }
@@ -1638,7 +1649,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 break;
         }
 
-        if (generation != sc->sc_generation || cookie != sc->sc_rx_service_cookie) {
+        if (generation != sc->sc_generation || cookie != iwx_rxq(sc, rxq).service_cookie) {
             /* An attached notification buffer belongs to the new ring now. */
             if (m0 && (joined || nmpdu != 0))
                 mbuf_freem(m0);
@@ -1651,7 +1662,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
          * For example, uCode issues IWX_REPLY_RX when it sends a
          * received frame to the driver.
          */
-        if (handled && !(qid & (1 << 7))) {
+        if (!rxq && handled && !(qid & (1 << 7))) {
             iwx_cmd_done(sc, qid, idx, code);
         }
 #ifdef AIRPORT_WCL
@@ -1682,7 +1693,7 @@ struct iwx_rx_group {
 };
 
 static int
-iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, iwx_rx_group &group)
+iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, bool pooled, bool legacy, bool multi, iwx_rx_group &group)
 {
     const void *used = ring.used_desc_dma.vaddr;
     group.count = 0;
@@ -1691,7 +1702,10 @@ iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, iwx_rx_group &g
         if (slot == hw)
             return EAGAIN;
         uint16_t id;
-        if (bz) {
+        if (legacy) {
+            id = le32toh(static_cast<const uint32_t *>(used)[slot]) & 0xfff;
+            group.more = false;
+        } else if (bz) {
             const auto &desc = static_cast<const iwx_rx_completion_desc_bz *>(used)[slot];
             id = le16toh(desc.rbid);
             group.more = desc.flags & 1;
@@ -1701,9 +1715,10 @@ iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, iwx_rx_group &g
             group.more = desc.flags & 1;
         }
         group.ids[group.count] = id;
-        // iwx_update_rx_desc posts one-based IDs only on BZ.
-        if (id < unsigned(bz) || id - int(bz) >= ring.count)
+        if (id >= ring.count || (pooled && !id))
             return ERANGE;
+        if (multi && !ring.data[id - 1].posted)
+            return EINVAL;
         for (unsigned i = 0; i < group.count; i++)
             if (group.ids[i] == id)
                 return EINVAL;
@@ -1715,12 +1730,12 @@ iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, iwx_rx_group &g
 // The packet parser and the AWDL/MPDU consumers require contiguous bytes.
 // Only split packets need a separate mbuf; the DMA mappings remain posted.
 static mbuf_t
-iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool bz)
+iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
 {
     mbuf_t m = nullptr;
     size_t length = 0;
     for (unsigned i = 0; i < group.count; i++) {
-        const auto &data = ring.data[group.ids[i] - int(bz)];
+        const auto &data = ring.data[group.ids[i] - int(pooled)];
         const void *src = bus_dmamap_rx_data(data.map, IWX_RBUF_SIZE);
         if (!src) {
             if (!bus_dmamap_read(data.map, data.m, IWX_RBUF_SIZE)) {
@@ -1749,48 +1764,65 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool bz)
 }
 
 void ItlIwx::
-iwx_notif_intr(struct iwx_softc *sc)
+iwx_publish_rx_credits(iwx_softc *sc, unsigned rxq)
+{
+    auto &ring = iwx_rxq(sc, rxq);
+    if (sc->sc_rx_queues > 1) {
+        // Release ownership only for the complete groups of eight that
+        // firmware will see. The last few slots remain host-owned.
+        while (ring.published != (ring.write & ~7)) {
+            const unsigned id = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+                le16toh(static_cast<iwx_rx_transfer_desc *>(ring.desc)[ring.published].rbid) :
+                le64toh(static_cast<uint64_t *>(ring.desc)[ring.published]) & 0xfff;
+            if (!id || id >= unsigned(ring.count)) {
+                sc->sc_flags |= IWX_FLAG_HW_ERR;
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                return;
+            }
+            ring.data[id - 1].posted = true;
+            ring.published = (ring.published + 1) & (ring.count - 1);
+        }
+    }
+    __sync_synchronize();
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ) {
+        IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
+            (ring.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(rxq));
+    } else {
+        const unsigned last = sc->sc_rx_queues > 1 ? ring.write :
+            ((ring.cur - 1) & (ring.count - 1));
+        IWX_WRITE(sc, IWX_RFH_Q_FRBDCB_WIDX_TRG(rxq), last & ~7U);
+    }
+}
+
+void ItlIwx::
+iwx_notif_intr(struct iwx_softc *sc, unsigned rxq)
 {
     if (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))
         return;
     struct mbuf_list ml = MBUF_LIST_INITIALIZER();
     const int generation = sc->sc_generation;
-    const uint64_t cookie = ++sc->sc_rx_service_cookie;
-    unsigned processed = 0;
-    uint16_t hw;
-
-    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-        hw = le16toh(*(uint16_t *)(sc->rxq.stat));
-    else if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210)
-        hw = le16toh(*(uint16_t *)(sc->rxq.stat)) & 0xfff;
-    else
-        hw = le16toh(((struct iwx_rb_status *)sc->rxq.stat)->closed_rb_num) & 0xfff;
-    hw &= (sc->rxq.count - 1);
-    DPRINTFN(3, ("%s hw=%d\n", __FUNCTION__, hw));
-    const auto publishCredits = [&]() {
-        __sync_synchronize();
-        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
-                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else {
-            unsigned last = sc->rxq.cur ? sc->rxq.cur - 1 : sc->rxq.count - 1;
-            IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, last & ~7U);
-        }
-    };
+    auto &ring = iwx_rxq(sc, rxq);
+    const uint64_t cookie = ++ring.service_cookie;
+    unsigned processed = 0, packets = 0;
     const bool bz = sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
-    const bool completionRing = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210;
-    auto &ring = sc->rxq;
-    OSSynchronizeIO();
+    const bool multi = sc->sc_rx_queues > 1;
+    const bool pooled = bz || multi;
+    const bool legacy = sc->sc_device_family < IWX_DEVICE_FAMILY_AX210;
+    const uint16_t closed = legacy ?
+        le16toh(static_cast<volatile iwx_rb_status *>(ring.stat)->closed_rb_num) :
+        le16toh(*static_cast<volatile uint16_t *>(ring.stat));
+    const unsigned hw = closed & (ring.count - 1);
+    __sync_synchronize();
     while (ring.cur != hw) {
         iwx_rx_group group;
-        if (completionRing) {
-            const int error = iwx_rx_group_read(ring, hw, bz, group);
+        if (pooled || !legacy) {
+            const int error = iwx_rx_group_read(ring, hw, bz, pooled, legacy, multi, group);
             if (error == EAGAIN)
                 break;
             if (error) {
                 const int slot = (ring.cur + group.count) & (ring.count - 1);
                 const int id = group.ids[group.count];
-                XYLogE("Invalid RX completion: slot=%d rbid=%d error=%d\n", slot, id, error);
+                XYLogE("Invalid RX completion: q=%u slot=%d rbid=%d error=%d\n", rxq, slot, id, error);
                 sc->sc_rx_last_completion = slot;
                 sc->sc_rx_last_rbid = id;
                 ++sc->sc_rx_bad_rbid;
@@ -1809,6 +1841,9 @@ iwx_notif_intr(struct iwx_softc *sc)
             group.count = 1;
             group.more = false;
         }
+        if (sc->sc_rx_queues > 1)
+            for (unsigned i = 0; i < group.count; ++i)
+                ring.data[group.ids[i] - 1].posted = false;
         const unsigned fragments = group.count - 1 + group.more;
         if (fragments && !sc->sc_rx_frag_count) {
             sc->sc_rx_frag_first_rbid = group.ids[0];
@@ -1824,9 +1859,9 @@ iwx_notif_intr(struct iwx_softc *sc)
                 sc->sc_ic.ic_if.netStat->inputErrors++;
             ring.discard_fragments = group.more;
         } else {
-            mbuf_t joined = group.count > 1 ? iwx_join_rx_buffers(ring, group, bz) : nullptr;
+            mbuf_t joined = group.count > 1 ? iwx_join_rx_buffers(ring, group, pooled) : nullptr;
             if (group.count == 1 || joined)
-                iwx_rx_pkt(sc, &ring.data[group.ids[0] - int(bz)], &ml, joined);
+                iwx_rx_pkt(sc, &ring.data[group.ids[0] - int(pooled)], &ml, joined, rxq);
             else if (sc->sc_ic.ic_if.netStat)
                 sc->sc_ic.ic_if.netStat->inputErrors++;
         }
@@ -1835,7 +1870,7 @@ iwx_notif_intr(struct iwx_softc *sc)
             ml_purge(&ml);
             return;
         }
-        if (cookie != sc->sc_rx_service_cookie) {
+        if (cookie != ring.service_cookie) {
             if_input(&sc->sc_ic.ic_if, &ml);
             return;
         }
@@ -1843,9 +1878,9 @@ iwx_notif_intr(struct iwx_softc *sc)
             sc->sc_rx_last_completion = ring.cur;
             sc->sc_rx_last_rbid = group.ids[i];
             sc->sc_rx_completed++;
-            if (completionRing)
-                iwx_update_rx_desc(sc, &ring, bz ? ring.write : ring.cur, group.ids[i] - int(bz));
-            if (bz) {
+            ++ring.completed;
+            iwx_update_rx_desc(sc, &ring, pooled ? ring.write : ring.cur, group.ids[i] - int(pooled));
+            if (pooled) {
                 ring.write = (ring.write + 1) & (ring.count - 1);
                 sc->sc_rx_refilled++;
             }
@@ -1855,19 +1890,28 @@ iwx_notif_intr(struct iwx_softc *sc)
                 iwx_publish_rx_diagnostics(sc);
 #endif
         }
-        // Return BZ credits before bounded upper-stack handoffs under load.
+        // Replenish the queue that consumed the global buffer ID.
+        ++packets;
         processed += group.count;
-        if (bz && processed >= 32) {
-            publishCredits();
+        // Bound each RSS action like a NAPI poll. Finish an entire MPDU
+        // before yielding to Q0 and other event sources on this workloop.
+        const bool yield = rxq && packets >= 64 && ring.cur != hw;
+        if (yield || (pooled && processed >= 32)) {
+            iwx_publish_rx_credits(sc, rxq);
             if_input(&sc->sc_ic.ic_if, &ml);
-            if (generation != sc->sc_generation || cookie != sc->sc_rx_service_cookie ||
+            if (generation != sc->sc_generation || cookie != ring.service_cookie ||
                 (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)))
                 return;
+            if (yield) {
+                ring.poll_pending = true;
+                static_cast<IOFilterInterruptEventSource *>(sc->sc_rx_irqs[rxq])->signalInterrupt();
+                return;
+            }
             processed = 0;
         }
     }
     if (processed) {
-        publishCredits();
+        iwx_publish_rx_credits(sc, rxq);
         if_input(&sc->sc_ic.ic_if, &ml);
     }
 }
@@ -1881,6 +1925,9 @@ iwx_fatal_interrupt(IOCommandGate *gate, struct iwx_softc *sc, const char *sourc
         return;
     sc->sc_flags |= IWX_FLAG_HW_ERR;
     gate->commandWakeup(&sc->sc_wow_events);
+    for (auto &sync : sc->sc_rx_sync)
+        if (sync.cookie)
+            gate->commandWakeup(&sync.done);
     gate->commandWakeup(&sc->sc_init_complete);
     gate->commandWakeup(&sc->sc_uc.uc_intr);
     auto &ring = sc->txq[IWX_DQA_CMD_QUEUE];
@@ -1908,7 +1955,6 @@ iwx_sx_wakeup()
 int ItlIwx::
 iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
 {
-//    XYLog("Interrupt!!!\n");
     ItlIwx *that = (ItlIwx*)object;
     struct iwx_softc *sc = &that->com;
     const int generation = sc->sc_generation;
@@ -1956,17 +2002,10 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
     IWX_WRITE(sc, IWX_CSR_INT, r1 | ~sc->sc_intmask);
 
     if (r1 & IWX_CSR_INT_BIT_ALIVE) {
-        int i;
-
-        /* Firmware has now configured the RFH. */
-        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
-                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else {
-            for (i = 0; i < sc->rxq.count; i++)
-                that->iwx_update_rx_desc(sc, &sc->rxq, i, i);
+        if (sc->sc_rx_queues > 1 || sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+            that->iwx_publish_rx_credits(sc, 0);
+        else
             IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, 8);
-        }
     }
 
     if (r1 & IWX_CSR_INT_BIT_RF_KILL) {
@@ -2042,7 +2081,7 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
             IWX_WRITE_1(sc, IWX_CSR_INT_PERIODIC_REG,
                         IWX_CSR_INT_PERIODIC_ENA);
 
-        that->iwx_notif_intr(sc);
+        that->iwx_notif_intr(sc, 0);
     }
 
     rv = 1;
@@ -2057,23 +2096,44 @@ out:
 int ItlIwx::
 iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 {
-//    XYLog("Interrupt!!!\n");
     ItlIwx *that = (ItlIwx*)object;
     struct iwx_softc *sc = &that->com;
-    uint32_t inta_fh, inta_hw;
-    int vector = 0;
     const int generation = sc->sc_generation;
-
-    inta_fh = IWX_READ(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD);
-    inta_hw = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
+    unsigned vector = 0;
+    if (!sc->sc_rx_vectors)
+        return 0;
+    if (sender != sc->sc_ih) {
+        for (vector = 1; vector < sc->sc_rx_vectors; ++vector)
+            if (sender == sc->sc_rx_irqs[vector])
+                break;
+        if (vector == sc->sc_rx_vectors)
+            return 0;
+    }
+    // W1C causes are shared between vectors. Only Q0 owns non-RX causes.
+    const uint32_t cause = 1U << vector;
+    const uint32_t owned = vector ? cause : (cause | (~0U << IWX_MAX_RX_QUEUES));
+    uint32_t inta_fh = IWX_READ(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD);
+    if (inta_fh == 0xffffffffU || (inta_fh & 0xfffffff0U) == 0xa5a5a5a0U)
+        return 0;
+    inta_fh &= owned;
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD, inta_fh);
-    IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, inta_hw);
+    uint32_t inta_hw = 0;
+    if (!vector) {
+        inta_hw = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
+        IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, inta_hw);
+        inta_hw &= sc->sc_hw_mask;
+    }
     inta_fh &= sc->sc_fh_mask;
-    inta_hw &= sc->sc_hw_mask;
-
-    if (inta_fh & IWX_MSIX_FH_INT_CAUSES_Q0 ||
-        inta_fh & IWX_MSIX_FH_INT_CAUSES_Q1) {
-        that->iwx_notif_intr(sc);
+    if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
+        (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_TOP_FATAL_ERR)) {
+        sc->sc_flr_pending = 1;
+        iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
+        return 1;
+    }
+    if (vector < sc->sc_rx_queues && (sc->sc_fh_mask & cause) &&
+        ((inta_fh & cause) || iwx_rxq(sc, vector).poll_pending)) {
+        iwx_rxq(sc, vector).poll_pending = false;
+        that->iwx_notif_intr(sc, vector);
         if (generation != sc->sc_generation)
             return 1;
     }
@@ -2125,17 +2185,10 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         that->iwx_sx_wakeup();
 
     if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_ALIVE) {
-        int i;
-
-        /* Firmware has now configured the RFH. */
-        if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
-            IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR,
-                (sc->rxq.write & ~7U) | IWX_HBUS_TARG_WRPTR_RX_Q(0));
-        else {
-            for (i = 0; i < sc->rxq.count; i++)
-                that->iwx_update_rx_desc(sc, &sc->rxq, i, i);
+        if (sc->sc_rx_queues > 1 || sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ)
+            that->iwx_publish_rx_credits(sc, 0);
+        else
             IWX_WRITE(sc, IWX_RFH_Q0_FRBDCB_WIDX_TRG, 8);
-        }
     }
 
     /*

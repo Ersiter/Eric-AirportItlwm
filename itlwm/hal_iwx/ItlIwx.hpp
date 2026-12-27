@@ -328,6 +328,16 @@ public:
     int    iwx_dma_contig_alloc(bus_dma_tag_t, struct iwx_dma_info *, bus_size_t,
             bus_size_t);
     void    iwx_dma_contig_free(struct iwx_dma_info *);
+    void   iwx_disable_irq_sources();
+    void   iwx_release_irq_sources();
+    int    iwx_alloc_rx_rings(struct iwx_softc *);
+    void   iwx_free_rx_rings(struct iwx_softc *);
+    void   iwx_reset_rx_rings(struct iwx_softc *);
+    void   iwx_prepare_rss(struct iwx_softc *);
+    int    iwx_sync_rx_queues(struct iwx_softc *, struct iwx_rxba_data *);
+    void   iwx_rx_queue_notif(struct iwx_softc *, struct iwx_rx_packet *, unsigned, struct mbuf_list *);
+    int    iwx_configure_rss(struct iwx_softc *);
+    void   iwx_publish_rx_credits(struct iwx_softc *, unsigned);
     int    iwx_alloc_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
     void    iwx_disable_rx_dma(struct iwx_softc *);
     void    iwx_reset_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
@@ -390,6 +400,7 @@ public:
     static void    iwx_updatedtim(struct ieee80211com *);
     void    iwx_init_reorder_buffer(struct iwx_reorder_buffer *, uint16_t,
             uint16_t);
+    int     iwx_setup_rx_windows(struct iwx_softc *, struct iwx_rxba_data *, uint16_t, uint16_t);
     void    iwx_clear_reorder_buffer(struct iwx_softc *, struct iwx_rxba_data *);
     static int    iwx_ampdu_rx_start(struct ieee80211com *, struct ieee80211_node *,
             uint8_t);
@@ -434,7 +445,7 @@ public:
            uint32_t, struct ieee80211_rxinfo *, struct mbuf_list *,
            struct ieee80211com * = nullptr);
     void iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
-                        size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml);
+                        size_t packet_len, unsigned awdl_flags, struct mbuf_list *ml, unsigned rxq);
     void    iwx_rx_tx_cmd_single(struct iwx_softc *, struct iwx_rx_packet *,
             struct iwx_tx_data *, bool);
     void iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd);
@@ -592,6 +603,9 @@ public:
     int    iwx_legacy_ba_peer_remove(struct iwx_softc *, struct iwx_legacy_peer &);
     void   iwx_legacy_ba_publish(struct iwx_softc *, struct iwx_legacy_peer &);
     static int iwx_awdl_rx_ba(struct ieee80211com *, const uint8_t *, uint8_t, uint16_t, uint16_t, int, const uint8_t *, uint8_t);
+    int    iwx_awdl_rx_window_open(struct iwx_softc *, uint32_t, uint8_t, uint8_t,
+                                   uint16_t, uint16_t, uint8_t);
+    int    iwx_awdl_rx_window_close(struct iwx_softc *, uint8_t, int);
     int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
     void iwx_awdl_ba_reply(struct iwx_softc *);
     static bool iwx_awdl_service_ba(struct ieee80211com *);
@@ -770,8 +784,8 @@ public:
     int    iwx_rx_pkt_valid(struct iwx_rx_packet *);
     size_t iwx_rx_buf_used(struct iwx_softc *, const uint8_t *);
     void    iwx_rx_pkt(struct iwx_softc *, struct iwx_rx_data *,
-            struct mbuf_list *, mbuf_t joined);
-    void    iwx_notif_intr(struct iwx_softc *);
+            struct mbuf_list *, mbuf_t joined, unsigned rxq);
+    void    iwx_notif_intr(struct iwx_softc *, unsigned rxq);
     static int    iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwx_match(IOPCIDevice *);
@@ -789,7 +803,7 @@ public:
     bool wowInD3;
     int iwx_d3_handshake(bool suspend);
     void iwx_sx_wakeup();
-    void iwx_handle_wowlan_info(struct iwx_rx_packet *, int);
+    void iwx_handle_wowlan_info(struct iwx_rx_packet *, int, unsigned rxq = 0);
 #ifdef ITL_MACOS27
     bool updatingStationPower = false;
 #endif

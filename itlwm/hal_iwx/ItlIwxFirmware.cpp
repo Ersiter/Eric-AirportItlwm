@@ -264,9 +264,9 @@ iwx_ctxt_info_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
 
     rb_size = IWX_CTXT_INFO_RB_SIZE_4K;
 
-    KASSERT(IWX_RX_QUEUE_CB_SIZE(IWX_MQ_RX_TABLE_SIZE) < 0xF, "IWX_RX_QUEUE_CB_SIZE(IWX_MQ_RX_TABLE_SIZE) < 0xF");
+    KASSERT(IWX_RX_QUEUE_CB_SIZE(sc->rxq.count) < 0xF, "IWX_RX_QUEUE_CB_SIZE(sc->rxq.count) < 0xF");
     control_flags = IWX_CTXT_INFO_TFD_FORMAT_LONG |
-    (IWX_RX_QUEUE_CB_SIZE(IWX_MQ_RX_TABLE_SIZE) <<
+    (IWX_RX_QUEUE_CB_SIZE(sc->rxq.count) <<
      IWX_CTXT_INFO_RB_CB_SIZE_POS) |
     (rb_size << IWX_CTXT_INFO_RB_SIZE_POS);
     ctxt_info->control.control_flags = htole32(control_flags);
