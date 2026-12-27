@@ -247,10 +247,6 @@ public:
     static inline bool iwx_fw_has_api(const struct iwx_softc *sc, unsigned api) {
         return isset(sc->sc_ucode_api, api);
     }
-    inline bool iwx_fw_cmd_ver_known(struct iwx_softc *sc, uint8_t grp, uint8_t cmd) {
-        const uint8_t ver = iwx_lookup_cmd_ver(sc, grp, cmd);
-        return ver != IWX_FW_CMD_VER_UNKNOWN && ver >= 1;
-    }
     inline bool iwx_fw_cmd_ver_at_least(struct iwx_softc *sc, uint8_t grp, uint8_t cmd,
                                         uint8_t min_ver) {
         const uint8_t ver = iwx_lookup_cmd_ver(sc, grp, cmd);

@@ -7611,19 +7611,22 @@ ItlFtm::Capabilities ItlIwm::ftmCapabilities()
     auto *sc = &com;
     ItlFtm::Capabilities caps = {};
     caps.initiator = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_FTM_CALIBRATED);
-    caps.requestVersion = 0xff; caps.responseVersion = 0xff;
+    caps.requestVersion = iwm_lookup_cmd_ver(sc, ItlFtm::LocationGroup, ItlFtm::RangeRequest);
+    caps.responseVersion = IWM_FW_CMD_VER_UNKNOWN;
     for (int i = 0; i < sc->n_cmd_versions; ++i) {
         const auto &entry = sc->cmd_versions[i];
         if (entry.group != ItlFtm::LocationGroup) continue;
-        if (entry.cmd == ItlFtm::RangeRequest) caps.requestVersion = entry.cmd_ver;
-        if (entry.cmd == ItlFtm::RangeResponse) caps.responseVersion = entry.notif_ver;
+        if (entry.cmd == ItlFtm::RangeResponse && entry.notif_ver != IWM_FW_CMD_VER_UNKNOWN)
+            caps.responseVersion = entry.notif_ver;
     }
     // Older MVM firmware predates the command-version TLV. Linux uses API bits 49 and 54 for these layouts.
-    if (caps.requestVersion == 0xff) caps.requestVersion = isset(sc->sc_ucode_api, 49) ? 7 : 5;
-    caps.rttAccuracy = isset(sc->sc_ucode_api, 54);
-    caps.secureLtf = isset(sc->sc_enabled_capa, 121); // IWL_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT
-    if (caps.responseVersion == 0xff) caps.responseVersion = caps.requestVersion == 5 ? 5 :
-        caps.rttAccuracy ? 7 : 6;
+    if (caps.requestVersion == IWM_FW_CMD_VER_UNKNOWN)
+        caps.requestVersion = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FTM_NEW_RANGE_REQ) ? 7 : 5;
+    caps.rttAccuracy = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_FTM_RTT_ACCURACY);
+    caps.secureLtf = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_SECURE_LTF_SUPPORT);
+    if (caps.responseVersion == IWM_FW_CMD_VER_UNKNOWN)
+        caps.responseVersion = caps.requestVersion == 5 ? 5 :
+            caps.rttAccuracy ? 7 : 6;
     return caps;
 }
 

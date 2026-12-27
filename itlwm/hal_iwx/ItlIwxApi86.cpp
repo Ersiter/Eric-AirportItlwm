@@ -380,6 +380,8 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         ::free(req);
         return 0;
     }
+    if (batchBand == 1 && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_SCAN_DONT_TOGGLE_ANT))
+        req->scan_params.general_params.flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_DONT_TOGGLE_ANT;
     if (scanActive && hasLegacyChannel) {
         req->scan_params.probe_params.direct_scan[0].id = IEEE80211_ELEMID_SSID;
         req->scan_params.probe_params.direct_scan[0].len = scanSSIDLength;

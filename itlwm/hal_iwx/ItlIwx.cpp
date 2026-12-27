@@ -2816,6 +2816,8 @@ iwx_fill_sf_command(struct iwx_softc *sc, struct iwx_sf_cfg_cmd *sf_cmd,
 int ItlIwx::
 iwx_sf_config(struct iwx_softc *sc, int new_state)
 {
+    if (iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD))
+        return 0;
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_sf_cfg_cmd sf_cmd = {
         .state = htole32(new_state),
@@ -2899,19 +2901,13 @@ iwx_send_soc_conf(struct iwx_softc *sc)
     * values in VER_1, this is backwards-compatible with VER_2,
     * as long as we don't set any other flag bits.
     */
-   if (!sc->sc_integrated) { /* VER_1 */
+   if (!sc->sc_integrated)
        flags = IWX_SOC_CONFIG_CMD_FLAGS_DISCRETE;
-   } else { /* VER_2 */
-       uint8_t scan_cmd_ver;
-       if (sc->sc_ltr_delay != IWX_SOC_FLAGS_LTR_APPLY_DELAY_NONE)
-           flags |= u32_encode_bits(sc->sc_ltr_delay,
-               IWX_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
-       scan_cmd_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
-           IWX_SCAN_REQ_UMAC);
-       if (scan_cmd_ver != IWX_FW_CMD_VER_UNKNOWN &&
-           scan_cmd_ver >= 2 && sc->sc_low_latency_xtal)
-           flags |= IWX_SOC_CONFIG_CMD_FLAGS_LOW_LATENCY;
-   }
+   else if (sc->sc_ltr_delay != IWX_SOC_FLAGS_LTR_APPLY_DELAY_NONE)
+       flags |= u32_encode_bits(sc->sc_ltr_delay, IWX_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
+   if (sc->sc_low_latency_xtal &&
+       iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC, 2))
+       flags |= IWX_SOC_CONFIG_CMD_FLAGS_LOW_LATENCY;
    cmd.flags = htole32(flags);
 
    cmd.latency = htole32(sc->sc_xtal_latency);
@@ -3710,9 +3706,11 @@ iwx_init_hw(struct iwx_softc *sc)
         goto err;
     }
 
-    err = iwx_send_soc_conf(sc);
-    if (err)
-        goto err;
+    if (iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_SOC_LATENCY_SUPPORT)) {
+        err = iwx_send_soc_conf(sc);
+        if (err)
+            goto err;
+    }
 
     if (isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_DQA_SUPPORT)){
         err = iwx_send_dqa_cmd(sc);

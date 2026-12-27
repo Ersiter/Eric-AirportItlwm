@@ -71,7 +71,6 @@ void iwx_awdl_sync_sta_data_pause(struct iwx_softc *, uint64_t);
 // Shared constants across ItlIwxAWDL.cpp / ItlIwxAWDLLegacy.cpp / ItlIwxAWDLMld.cpp
 static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 static constexpr uint16_t kAwdlGoBeaconInterval = 100;
-static constexpr unsigned kSmartFifoOffload = 68;
 static constexpr uint64_t kAwdlSchedSettleUS = 3000000ULL;
 static constexpr unsigned kLegacyTxBaWindow = 64;
 static constexpr unsigned kAwdlCoexBaTxQueuedMax = 128;

@@ -461,19 +461,15 @@ iwm_send_soc_conf(struct iwm_softc *sc)
      * values in VER_1, this is backwards-compatible with VER_2,
      * as long as we don't set any other flag bits.
      */
-    if (!sc->sc_integrated) { /* VER_1 */
+    if (!sc->sc_integrated)
         flags = IWM_SOC_CONFIG_CMD_FLAGS_DISCRETE;
-    } else { /* VER_2 */
-        uint8_t scan_cmd_ver;
-        if (sc->sc_ltr_delay != IWM_SOC_FLAGS_LTR_APPLY_DELAY_NONE)
-            flags |= (sc->sc_ltr_delay &
-                      IWM_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
-        scan_cmd_ver = iwm_lookup_cmd_ver(sc, IWM_LONG_GROUP,
-                                          IWM_SCAN_REQ_UMAC);
-        if (scan_cmd_ver != IWM_FW_CMD_VER_UNKNOWN &&
-            scan_cmd_ver >= 2 && sc->sc_low_latency_xtal)
-            flags |= IWM_SOC_CONFIG_CMD_FLAGS_LOW_LATENCY;
-    }
+    else
+        flags |= (uint32_t(sc->sc_ltr_delay) << 2) & IWM_SOC_FLAGS_LTR_APPLY_DELAY_MASK;
+    const uint8_t scan_cmd_ver = iwm_lookup_cmd_ver(sc, IWM_LONG_GROUP,
+        IWM_SCAN_REQ_UMAC);
+    if (scan_cmd_ver != IWM_FW_CMD_VER_UNKNOWN &&
+        scan_cmd_ver >= 2 && sc->sc_low_latency_xtal)
+        flags |= IWM_SOC_CONFIG_CMD_FLAGS_LOW_LATENCY;
     cmd.flags = htole32(flags);
     
     cmd.latency = htole32(sc->sc_xtal_latency);

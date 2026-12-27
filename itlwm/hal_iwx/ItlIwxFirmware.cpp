@@ -1162,6 +1162,8 @@ parse_out:
             IwxBE::compatible(version);
         const auto tlc = version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
         if ((!sc->sc_use_mld_api && (!legacy || sc->sc_be.family != IwxBE::None)) ||
+            !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_UMAC_SCAN) ||
+            !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TLC_OFFLOAD) ||
             version(IWX_LONG_GROUP, IWX_SCAN_CFG_CMD) != 5 ||
             (tlc != 4 && !(sc->sc_use_mld_api && tlc == 6)))
             err = ENOTSUP;
@@ -1908,7 +1910,8 @@ iwx_run_init_mvm_ucode(struct iwx_softc *sc, int readnvm)
     sc->sc_ic.ic_awdl_iwx = true;
     sc->sc_ic.ic_awdl_stop = iwx_awdl_stop;
     const bool canPausePeer = sc->sc_use_mld_api ?
-        iwx_fw_cmd_ver_known(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) :
+        !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_NO_HOST_DISABLE_TX) &&
+        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, kIWXStationDisableTxCmd) == 1 :
         iwx_awdl_legacy_ba_enabled();
     sc->sc_ic.ic_awdl_peer_pause = canPausePeer ? iwx_awdl_peer_pause : nullptr;
     sc->sc_ic.ic_awdl_service_ba = sc->sc_use_mld_api || iwx_awdl_legacy_ba_enabled() ?

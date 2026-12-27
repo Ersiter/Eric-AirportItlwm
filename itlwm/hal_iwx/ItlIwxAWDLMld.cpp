@@ -831,7 +831,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_listener_ibss = ibss;
     sc->sc_listener_bi = go ? kAwdlGoBeaconInterval : ic->ic_awdl_sync_period_tu;
     setupStage(1);
-    if (go && !isset(sc->sc_ucode_api, kSmartFifoOffload)) {
+    if (go && !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(IWX_SF_UNINIT);
         iwx_fill_sf_command(sc, &cmd, nullptr);
@@ -1041,7 +1041,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.sta_id = htole32(IWX_LISTENER_STA_ID);
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
-        cmd.mfp = htole32(1);
+        if (iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT))
+            cmd.mfp = htole32(1);
         iwx_record_sta_config(sc, "listener-sta", &cmd);
         err = iwx_mld_send_sta_cfg(sc, &cmd);
         if (err)
@@ -1101,7 +1102,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         cmd.sta_id = htole32(mgmtSta);
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
-        cmd.mfp = htole32(1);
+        if (iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT))
+            cmd.mfp = htole32(1);
         if (ibss) {
             IEEE80211_ADDR_COPY(cmd.peer_mld_address, kAwdlBssid);
             IEEE80211_ADDR_COPY(cmd.peer_link_address, kAwdlBssid);
@@ -1515,7 +1517,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     int err = stop();
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (!err && sc->sc_listener_go && !isset(sc->sc_ucode_api, kSmartFifoOffload)) {
+    if (!err && sc->sc_listener_go && !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(restoreStation ? IWX_SF_FULL_ON : IWX_SF_INIT_OFF);
         iwx_fill_sf_command(sc, &cmd, restoreStation ? sc->sc_ic.ic_bss : nullptr);

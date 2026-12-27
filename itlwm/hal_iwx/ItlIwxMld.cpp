@@ -1910,7 +1910,7 @@ iwx_mld_program_link_sta(struct iwx_softc *sc, struct iwx_node *in,
         ic->ic_wcl_peer_is_mlo ? ic->ic_wcl_peer_mld_addr : in->in_macaddr);
     IEEE80211_ADDR_COPY(sta_cmd.peer_link_address, in->in_macaddr);
     sta_cmd.assoc_id = htole32(IEEE80211_AID(in->in_ni.ni_associd));
-    if (mfp)
+    if (mfp && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT))
         sta_cmd.mfp = htole32(1);
 
     const int is_6ghz = IEEE80211_IS_CHAN_6GHZ(in->in_ni.ni_chan);
