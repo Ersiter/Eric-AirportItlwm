@@ -524,8 +524,7 @@ private:
     bool fHighDutyChanSeq;
     uint64_t fChanSeqGets;         // getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE calls
     uint64_t fChannelGets;         // getCHANNEL calls on this interface
-    uint8_t fChannelLastChan;      // channel number last handed to the family
-    uint32_t fChannelLastFlags;    // apple80211_channel_flag vector handed back with it
+    uint64_t fReportedChannel;     // flags in the high word, channel in the low word
     // 44 MHz-80 slots the listen peer's schedule offered, last / lowest / highest seen.
     uint8_t fPeerSeq44Last, fPeerSeq44Min, fPeerSeq44Max;
     bool fPeerSeq44Seen;

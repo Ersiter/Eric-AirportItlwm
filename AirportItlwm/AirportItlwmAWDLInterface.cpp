@@ -2375,6 +2375,13 @@ publishListenState()
         setProperty("AWDLAdvertisedChanSeq", adv);
         setProperty("AWDLChanSeqGets", fChanSeqGets, 64);
     }
+    const uint64_t gets = __atomic_load_n(&fChannelGets, __ATOMIC_ACQUIRE);
+    if (gets) {
+        const uint64_t reported = __atomic_load_n(&fReportedChannel, __ATOMIC_RELAXED);
+        setProperty("AWDLChannelGets", gets, 64);
+        setProperty("AWDLReportedChan", uint32_t(reported), 32);
+        setProperty("AWDLReportedFlags", reported >> 32, 32);
+    }
     {
         char mix[160];
         const auto counts = fPeerMix.counts(hostUs(), kPeerStaleUs);
@@ -6126,8 +6133,7 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fHighDutyChanSeq = false;
     fChanSeqGets = 0;
     fChannelGets = 0;
-    fChannelLastChan = 0;
-    fChannelLastFlags = 0;
+    fReportedChannel = 0;
     fPeerSeq44Last = fPeerSeq44Min = fPeerSeq44Max = 0;
     fPeerSeq44Seen = false;
     fInAW = false;
@@ -6335,17 +6341,9 @@ getCHANNEL(apple80211_channel_data *d)
     d->channel.flags = (six ? APPLE80211_C_FLAG_6GHZ :
         chan <= 14 ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ) |
         APPLE80211_C_FLAG_20MHZ;
-    /*
-     * The family validates what this getter returns against the band set it expects and logs
-     * "isValidChannel flags (x) not match properties (y)" when they disagree. Record both
-     * halves so a capture can tell whether that value is ours at all.
-     */
-    fChannelGets++;
-    fChannelLastChan = chan;
-    fChannelLastFlags = d->channel.flags;
-    setProperty("AWDLChannelGets", fChannelGets, 64);
-    setProperty("AWDLReportedChan", (uint64_t)chan, 32);
-    setProperty("AWDLReportedFlags", (uint64_t)fChannelLastFlags, 32);
+    // Record the exact pair returned to IO80211 without publishing from a getter.
+    __atomic_store_n(&fReportedChannel, (uint64_t(d->channel.flags) << 32) | chan, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&fChannelGets, 1, __ATOMIC_RELEASE);
     return kIOReturnSuccess;
 }
 
