@@ -2813,12 +2813,12 @@ iwx_send_bt_init_conf(struct iwx_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     struct iwx_bt_coex_cmd bt_cmd;
 
-    // Intel MLD enables normal Bluetooth coexistence with MPLUT and high-band retention.
+    // AX API 89 uses LINK_CONFIG but still reports the MVM Bluetooth profile.
+    const bool mldCoex = iwx_lookup_notif_ver(sc, IWX_BT_COEX_GROUP, IWX_BT_COEX_PROFILE_NOTIF) == 1;
     uint32_t modules = IWX_BT_COEX_HIGH_BAND_RET;
-    if (sc->sc_use_mld_api ||
-        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT))
+    if (mldCoex || isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT))
         modules |= IWX_BT_COEX_MPLUT_ENABLED;
-    if (!sc->sc_use_mld_api)
+    if (!mldCoex)
         modules |= IWX_BT_COEX_SYNC2SCO_ENABLED;
     if (sc->sc_sap.active && sc->sc_sap.channel <= 14)
         modules |= IWX_BT_COEX_CORUN_ENABLED;
