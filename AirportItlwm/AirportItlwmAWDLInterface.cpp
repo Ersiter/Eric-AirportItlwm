@@ -6052,7 +6052,10 @@ withController(AirportItlwm *controller, ether_addr *mac)
         OSSafeReleaseNULL(timer);
         return false;
     };
-    if (!addTimer(ifp->fAWTimer, awTimerFired, "AW") ||
+    ifp->fPeerCacheDone = static_cast<PeerCacheRecord *>(
+        IOMalloc(kPeerCacheQueueDepth * sizeof(PeerCacheRecord)));
+    if (!ifp->fPeerCacheDone ||
+        !addTimer(ifp->fAWTimer, awTimerFired, "AW") ||
         !addTimer(ifp->fPeerCacheTimer, peerCacheTimerFired, "peer cache")) {
         ifp->teardownAW();
         ifp->release();
@@ -6261,6 +6264,8 @@ free()
     AWDL_LOG("calls %llu", fCallCount);
     endDataPlane();
     teardownAW();
+    if (fPeerCacheDone)
+        IOFree(fPeerCacheDone, kPeerCacheQueueDepth * sizeof(PeerCacheRecord));
     delete fRangingKeys;
     IO80211AWDLProtocol::free();
 }

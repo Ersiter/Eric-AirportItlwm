@@ -280,7 +280,8 @@ private:
     // 24H232). A wakeup posted from inside the handler is lost, because the caller has not gone to sleep yet, so the
     // completion is queued and posted by a timer on the controller work loop after the handler has returned.
     static constexpr unsigned kPeerCacheBytes = 464, kPeerCacheQueueDepth = 8;
-    uint8_t fPeerCacheDone[kPeerCacheQueueDepth][kPeerCacheBytes];
+    using PeerCacheRecord = uint8_t[kPeerCacheBytes];
+    PeerCacheRecord *fPeerCacheDone = nullptr;
     unsigned fPeerCacheDoneCount, fPeerCacheCompleted, fPeerCacheDropped;
     IOTimerEventSource *fPeerCacheTimer;
     bool fNativePeerCache = false;
