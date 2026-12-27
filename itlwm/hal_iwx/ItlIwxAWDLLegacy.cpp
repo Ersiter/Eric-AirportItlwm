@@ -673,10 +673,10 @@ iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool
     case ItlAWDL::LegacyDataRateTier::Ht20Mcs7:
         return IWX_RATE_MCS_HT_MSK | antenna | 7;
     case ItlAWDL::LegacyDataRateTier::Vht80Mcs4:
-        return IWX_RATE_MCS_VHT_MSK | IWX_RATE_MCS_CHAN_WIDTH_80 | IWX_RATE_MCS_NSS_MSK |
+        return IWX_RATE_MCS_VHT_MSK | IWX_RATE_MCS_CHAN_WIDTH_80 | IWX_RATE_MCS_NSS_MSK_V2 |
             IWX_RATE_MCS_ANT_AB_MSK | 4;
     case ItlAWDL::LegacyDataRateTier::Vht80Mcs7:
-        return IWX_RATE_MCS_VHT_MSK | IWX_RATE_MCS_CHAN_WIDTH_80 | IWX_RATE_MCS_NSS_MSK |
+        return IWX_RATE_MCS_VHT_MSK | IWX_RATE_MCS_CHAN_WIDTH_80 | IWX_RATE_MCS_NSS_MSK_V2 |
             IWX_RATE_MCS_ANT_AB_MSK | 7;
     }
     return legacy;

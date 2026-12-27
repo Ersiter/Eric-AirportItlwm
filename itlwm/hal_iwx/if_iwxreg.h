@@ -5772,17 +5772,24 @@ enum {
  */
 #define IWX_RATE_LEGACY_RATE_MSK        0x7
 
-/*
- * HT, VHT, HE, EHT rate format for bits 3:0
- * 3-0: MCS
- *
- */
-#define IWX_RATE_HT_MCS_CODE_MSK        0x7
-#define IWX_RATE_MCS_NSS_POS        4
+/* Use Intel rate v3 internally. Legacy VHT injection still sends v2. */
+#define IWX_RATE_HT_MCS_CODE_MSK    0x7
+#define IWX_RATE_MCS_NSS_MSK_V2     0x10
+#define IWX_RATE_MCS_NSS_POS        5
 #define IWX_RATE_MCS_NSS_MSK        (1 << IWX_RATE_MCS_NSS_POS)
-#define IWX_RATE_MCS_CODE_MSK        0xf
-#define IWX_RATE_HT_MCS_INDEX(r)        ((((r) & IWX_RATE_MCS_NSS_MSK) >> 1) | \
-                     ((r) & IWX_RATE_HT_MCS_CODE_MSK))
+#define IWX_RATE_MCS_CODE_MSK       0x1f
+#define IWX_RATE_HT_MCS_INDEX(r)    ((((r) & IWX_RATE_MCS_NSS_MSK) >> 2) | \
+                                     ((r) & IWX_RATE_HT_MCS_CODE_MSK))
+
+static inline uint32_t
+iwx_rate_from_fw(uint32_t raw, bool v3)
+{
+    const uint32_t rate = le32toh(raw);
+    if (v3)
+        return rate;
+    return (rate & ~IWX_RATE_MCS_NSS_MSK_V2) |
+        ((rate & IWX_RATE_MCS_NSS_MSK_V2) << 1);
+}
 
 /* Link Quality definitions */
 

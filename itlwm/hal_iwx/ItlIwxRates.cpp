@@ -1005,7 +1005,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             sc->sc_awdl_tlc_amsdu_valid = true;
         }
         if (flags & IWX_TLC_NOTIF_FLAG_RATE) {
-            sc->sc_awdl_tlc_rate = le32toh(notif->rate);
+            sc->sc_awdl_tlc_rate = iwx_rate_from_fw(notif->rate, sc->sc_rate_v3);
             sc->sc_awdl_tx_rate_kbps = iwx_rate_kbps(sc->sc_awdl_tlc_rate);
         }
         if (sc->sc_pcitag) {
@@ -1059,7 +1059,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         return;
     rs = &ni->ni_rates;
 
-    rate_n_flags = le32toh(notif->rate);
+    rate_n_flags = iwx_rate_from_fw(notif->rate, sc->sc_rate_v3);
     iwx_rs_pretty_print_rate(pretty_rate, sizeof(pretty_rate), rate_n_flags);
     XYLog("%s new rate: %s\n", __FUNCTION__, pretty_rate);
     format = rate_n_flags & IWX_RATE_MCS_MOD_TYPE_MSK;

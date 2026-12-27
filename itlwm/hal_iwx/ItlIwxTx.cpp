@@ -423,7 +423,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         sample.sent += txed;
         sample.acked += done;
         sample.retries += ba_res->retry_cnt;
-        sample.rate = le32toh(ba_res->tx_rate);
+        sample.rate = iwx_rate_from_fw(ba_res->tx_rate, sc->sc_rate_v3);
         if (done && sample.rate) {
             const uint32_t kbps = iwx_rate_kbps(sample.rate);
             if (kbps)

@@ -538,11 +538,10 @@ is5GBandSupport()
 int ItlIwx::
 getTxNSS()
 {
-    if (com.sc_ic.ic_bss && (com.sc_ic.ic_bss->ni_flags & IEEE80211_NODE_HE) &&
-        com.sc_ic.ic_bss->ni_he_tx_nss)
-        return com.sc_ic.ic_bss->ni_he_tx_nss;
-    return iwx_mimo_enabled(&com) &&
-    (com.sc_ic.ic_bss != NULL && com.sc_ic.ic_bss->ni_rx_nss > 1) ? 2 : 1;
+    const auto *ni = ieee80211_mld_active_node(&com.sc_ic);
+    if (ni && (ni->ni_flags & IEEE80211_NODE_HE) && ni->ni_he_tx_nss)
+        return ni->ni_he_tx_nss;
+    return ni && iwx_mimo_enabled(&com) && ni->ni_rx_nss > 1 ? 2 : 1;
 }
 
 bool ItlIwx::

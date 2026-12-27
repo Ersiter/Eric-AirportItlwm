@@ -1073,6 +1073,7 @@ struct iwx_softc {
     uint32_t sc_pnvm_status;
     uint32_t sc_pnvm_payload_len;
     int sc_use_mld_api;
+    bool sc_rate_v3;
     uint8_t sc_mld_link_active;
     uint8_t sc_mld_phy_active;
     uint8_t sc_mld_mac_associated;

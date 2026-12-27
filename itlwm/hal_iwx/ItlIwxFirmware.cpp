@@ -1176,6 +1176,10 @@ out:
         iwx_fw_info_free(fw);
     } else {
         const auto scan = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC);
+        // TLC v4, TX response v9 and RX MPDU v6 introduced rate v3.
+        const auto tlc = iwx_lookup_notif_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_UPDATE_NOTIF);
+        sc->sc_rate_v3 = tlc != IWX_FW_CMD_VER_UNKNOWN && tlc >= 4;
+        sc->sc_pcitag->setProperty("AirportItlwm-RateVersion", sc->sc_rate_v3 ? 3 : 2, 32);
         sc->sc_noise_capable = (scan == 17 || scan == 18) &&
             iwx_lookup_notif_ver(sc, IWX_SCAN_GROUP, IWX_CHANNEL_SURVEY_NOTIF) == 1;
         sc->sc_pcitag->setProperty("AirportItlwm-FirmwareName", sc->sc_fwname);
