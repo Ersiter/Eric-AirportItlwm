@@ -792,7 +792,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     /* The GO owns separate management and multicast stations. */
     {
         const int topSta = dedicatedGroup ? IWX_AWDL_MCAST_STA_ID : mgmtSta;
-        if (ic->ic_mld_link_count > 2 || sc->sc_capa_num_stations <= topSta || !chan)
+        if (ic->ic_mld_link_count > 2 || sc->sc_capa_num_stations <= topSta ||
+            sc->sc_capa_num_links <= IWX_LISTENER_LINK_ID ||
+            (go && !sc->sc_capa_num_beacons) || !chan)
             return ENOTSUP;
     }
 

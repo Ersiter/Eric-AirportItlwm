@@ -141,7 +141,11 @@ static void
 iwx_mld_limit_link_resources(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
-    int max_links = MIN(IWX_NUM_PHY_CTX, IWX_MLD_MAX_LINKS);
+    int max_links = MIN(IWX_NUM_PHY_CTX, sc->sc_capa_num_links);
+    // A protected connection needs one receive IGTK slot per link.
+    if ((ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) &&
+        sc->sc_capa_num_mcast_keys && sc->sc_capa_num_mcast_keys < (unsigned)max_links)
+        max_links = sc->sc_capa_num_mcast_keys;
 
     if (sc->sc_capa_num_stations <= IWX_MONITOR_STA_ID + 1)
         max_links = 1;
@@ -314,6 +318,10 @@ iwx_mld_send_mac_cfg(struct iwx_softc *sc, const struct iwx_mld_mac_config_cmd *
 int ItlIwx::
 iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *cmd)
 {
+    const uint32_t link_id = le32toh(cmd->link_id);
+    if (le32toh(cmd->sta_id) >= (uint32_t)sc->sc_capa_num_stations ||
+        link_id >= sc->sc_capa_num_links)
+        return ENOSPC;
     const uint8_t cmd_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
         IWX_MLD_STA_CONFIG_CMD);
     if (cmd_ver == 1 || cmd_ver == IWX_FW_CMD_VER_UNKNOWN) {
@@ -327,9 +335,6 @@ iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *
             0, sizeof(*cmd), cmd);
     }
     if (cmd_ver == 3 || cmd_ver == 4) {
-        const uint32_t link_id = le32toh(cmd->link_id);
-        if (link_id >= 32)
-            return EINVAL;
         struct iwx_mld_sta_cfg_cmd_v3 v3 = {};
         /* v3/v4 replace the link ID with a mask. No negotiated UHR CIP or EPP. */
         memcpy(&v3, cmd, offsetof(struct iwx_mld_sta_cfg_cmd_v2, use_ldpc_x2_cw));
@@ -355,6 +360,8 @@ iwx_mld_send_sta_cfg(struct iwx_softc *sc, const struct iwx_mld_sta_cfg_cmd_v2 *
 int ItlIwx::
 iwx_mld_send_link_cfg(struct iwx_softc *sc, const struct iwx_mld_link_config_cmd *cmd)
 {
+    if (le32toh(cmd->link_id) >= sc->sc_capa_num_links)
+        return ENOSPC;
     const uint8_t link_ver = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP,
         IWX_MLD_LINK_CONFIG_CMD);
     struct iwx_mld_link_config_cmd wire = *cmd;
@@ -2251,6 +2258,8 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
     }
 
     if (mgmt_key) {
+        if (!remove && is_igtk && !sc->sc_capa_num_mcast_keys)
+            return ENOSPC;
         if ((is_igtk && is_bigtk) ||
             (is_igtk && (k->k_id < 4 || k->k_id > 5)) ||
             (is_bigtk && ((!remove && !sc->sc_ic.ic_beacon_prot) ||

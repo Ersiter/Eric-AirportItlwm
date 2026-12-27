@@ -1036,6 +1036,7 @@ static const uint8_t *
 iwx_channel_numbers(const iwx_softc *sc, int &count)
 {
     if (sc->sc_uhb_supported &&
+        isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_PSC_CHAN_SUPPORT) &&
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
         isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER)) {
         count = nitems(iwx_nvm_channels_uhb);
@@ -1386,6 +1387,7 @@ iwx_setup_he_rates(struct iwx_softc *sc)
         bool reduced = IwxBE::reducedCapability(sc->sc_hw_rf_id, sc->sku_id[0]);
         if (sc->sc_uhb_supported &&
             sc->sc_uhb_320_supported &&
+            iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_PSC_CHAN_SUPPORT) &&
             IwxBE::supports320(sc->sc_hw_rf_id, sc->sku_id[0],
                 sc->sc_integrated, linkSpeed) &&
             iwx_fw_has_api(sc, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&

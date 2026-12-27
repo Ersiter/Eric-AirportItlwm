@@ -1127,6 +1127,9 @@ struct iwx_softc {
 	uint32_t sc_capa_max_probe_len;
 	int sc_capa_n_scan_channels;
     int sc_capa_num_stations;
+    uint32_t sc_capa_num_links;
+    uint32_t sc_capa_num_beacons;
+    uint32_t sc_capa_num_mcast_keys;
 	uint8_t sc_ucode_api[howmany(IWX_NUM_UCODE_TLV_API, NBBY)];
 	uint8_t sc_enabled_capa[howmany(IWX_NUM_UCODE_TLV_CAPA, NBBY)];
 #define IWX_MAX_FW_CMD_VERSIONS	800

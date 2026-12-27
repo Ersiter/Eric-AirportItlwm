@@ -962,6 +962,9 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
     if (iwx_awdl_listener_setting_up(sc) || iwx_awdl_listener_refitting(sc) ||
         iwx_awdl_roc_preparing(sc) || sc->sc_listener_stop_pending)
         return EBUSY;
+    if (!sc->sc_capa_num_beacons || sc->sc_capa_num_stations <= IWX_SAP_MCAST_STA_ID ||
+        (sc->sc_use_mld_api && sc->sc_capa_num_links <= IWX_LISTENER_LINK_ID))
+        return ENOSPC;
     if (!sc->sc_use_mld_api)
         return iwx_sap_setup_legacy(sc);
     sap.channel = iwx_sap_channel(sc, sap.config.channel);

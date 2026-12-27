@@ -716,6 +716,7 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     struct iwx_fw_info *fw = &sc->sc_fw;
     struct iwx_tlv_ucode_header *uhdr;
     bool haveEmbeddedPnvm = false;
+    bool haveInternalFseq = false;
     bool haveDebugDest = false;
     bool debugConfigSeen[IWX_FW_DBG_CONF_MAX] = {};
     struct iwx_ucode_tlv tlv;
@@ -740,6 +741,10 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     sc->sc_capaflags = 0;
     sc->sc_capa_n_scan_channels = IWX_DEFAULT_SCAN_CHANNELS;
     sc->sc_capa_max_probe_len = IWX_SCAN_OFFLOAD_PROBE_REQ_SIZE;
+    sc->sc_capa_num_stations = IWX_STATION_COUNT_MAX;
+    sc->sc_capa_num_links = 0;
+    sc->sc_capa_num_beacons = 1;
+    sc->sc_capa_num_mcast_keys = 2;
     memset(sc->sc_enabled_capa, 0, sizeof(sc->sc_enabled_capa));
     memset(sc->sc_ucode_api, 0, sizeof(sc->sc_ucode_api));
     sc->n_cmd_versions = 0;
@@ -1078,6 +1083,14 @@ iwx_read_firmware_file(struct iwx_softc *sc)
             case IWX_UCODE_TLV_FW_RECOVERY_INFO:
                 break;
 
+            case IWX_UCODE_TLV_FSEQ_BIN_VERSION:
+                // v1 is major/minor. v2 prefixes the CNVi and CNVr identifiers.
+                if (tlv_len != 2 * sizeof(uint32_t) && tlv_len != 4 * sizeof(uint32_t)) {
+                    err = EINVAL;
+                    goto parse_out;
+                }
+                haveInternalFseq = true;
+                break;
             case IWX_UCODE_TLV_FW_FSEQ_VERSION: {
                 struct sfseq_ver {
                     uint8_t version[32];
@@ -1095,18 +1108,34 @@ iwx_read_firmware_file(struct iwx_softc *sc)
             case IWX_UCODE_PHY_INTEGRATION_VERSION:
                 break;
             case IWX_UCODE_TLV_FW_NUM_STATIONS:
+            case IWX_UCODE_TLV_FW_NUM_LINKS:
+            case IWX_UCODE_TLV_FW_NUM_BEACONS:
+            case IWX_UCODE_TLV_FW_NUM_MCAST_KEY_ENTRIES:
+            case IWX_UCODE_TLV_FW_NAN_MAX_CHAN_SWITCH_TIME: {
                 if (tlv_len != sizeof(uint32_t)) {
                     err = EINVAL;
                     goto parse_out;
                 }
-                sc->sc_capa_num_stations = le32toh(*(uint32_t *)tlv_data);
-                if (sc->sc_capa_num_stations > IWX_STATION_COUNT_MAX) {
-                    XYLogE("%d is an invalid number of station\n",
-                          sc->sc_capa_num_stations);
-                    err = EINVAL;
-                    goto parse_out;
+                const uint32_t value = le32toh(*(uint32_t *)tlv_data);
+                if (tlv_type == IWX_UCODE_TLV_FW_NUM_STATIONS) {
+                    if (!value || value > IWX_STATION_COUNT_MAX) {
+                        err = EINVAL;
+                        goto parse_out;
+                    }
+                    sc->sc_capa_num_stations = value;
+                } else if (tlv_type == IWX_UCODE_TLV_FW_NUM_LINKS) {
+                    if (value > IWX_MLD_MAX_LINKS) {
+                        err = EINVAL;
+                        goto parse_out;
+                    }
+                    sc->sc_capa_num_links = value;
+                } else if (tlv_type == IWX_UCODE_TLV_FW_NUM_BEACONS) {
+                    sc->sc_capa_num_beacons = value;
+                } else if (tlv_type == IWX_UCODE_TLV_FW_NUM_MCAST_KEY_ENTRIES) {
+                    sc->sc_capa_num_mcast_keys = value;
                 }
                 break;
+            }
 
                 /* undocumented TLVs found in iwx-cc-a0-48 image */
             case 58:
@@ -1130,8 +1159,8 @@ iwx_read_firmware_file(struct iwx_softc *sc)
                 break;
 
             default:
-                //            err = EINVAL;
-                //            goto parse_out;
+                if (!tlv_type && !tlv_len)
+                    break;
                 XYLog("%s unhandle section type= %d\n", __FUNCTION__, tlv_type);
                 break;
         }
@@ -1148,6 +1177,11 @@ iwx_read_firmware_file(struct iwx_softc *sc)
     }
 
 parse_out:
+    if (!err && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_MANDATORY)) {
+        // This loader ships no external FSEQ. Never boot a mandatory image without it.
+        err = haveInternalFseq || !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_SUPPORT) ?
+            EINVAL : ENOENT;
+    }
     if (!err && sc->sc_be.family != IwxBE::None && !haveEmbeddedPnvm)
         err = ENOENT;
     if (!err) {
@@ -1162,6 +1196,7 @@ parse_out:
             IwxBE::compatible(version);
         const auto tlc = version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
         if ((!sc->sc_use_mld_api && (!legacy || sc->sc_be.family != IwxBE::None)) ||
+            (sc->sc_use_mld_api && !sc->sc_capa_num_links) ||
             !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_UMAC_SCAN) ||
             !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_TLC_OFFLOAD) ||
             version(IWX_LONG_GROUP, IWX_SCAN_CFG_CMD) != 5 ||
