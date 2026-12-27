@@ -46,7 +46,9 @@
 .nw { white-space: nowrap; }
 h1, h2, h3, .big, .lead, .sub, .note { text-wrap: balance; }
 p, li, td { text-wrap: pretty; }
-:lang(zh-Hans) body, :lang(zh-Hant) body { word-break: keep-all; overflow-wrap: break-word; line-break: strict; }
+:lang(zh) body { word-break: normal; overflow-wrap: break-word; line-break: strict; }
+:lang(zh) body .nw { white-space: nowrap; }
+:lang(zh) :is(p, li, td) code { white-space: normal; overflow-wrap: anywhere; }
 html { scroll-behavior: smooth; scroll-padding-top: 72px; -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;

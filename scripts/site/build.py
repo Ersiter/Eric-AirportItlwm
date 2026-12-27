@@ -1,9 +1,9 @@
 """Generate the README files and docs/web site from strings.py.
 
-    python3 scripts/site/build.py
+    python3 -S scripts/site/build.py
 
-Needs `pip install budoux` for line-break hints in Chinese. Without it the Chinese pages still build, with
-breaks anywhere, which is what this script exists to avoid.
+Build without site packages so Chinese prose uses native browser line breaking.
+Keep short technical terms together and allow paths to wrap in narrow columns.
 """
 import hashlib
 import html
@@ -11,6 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urljoin
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from strings import BASE, LANGS, S, URLS  # noqa: E402
@@ -30,8 +31,8 @@ CJK = re.compile(r'[\u3400-\u9fff\uff00-\uffef\u3000-\u303f]')
 ASCII_ALNUM = re.compile(r'[A-Za-z0-9]')
 TAG = re.compile(r'(<[^>]+>)')
 
-# Words that must never be split over two lines: hyphenated compounds (Wi-Fi, macOS-WLAN), 802.11x, paired model names.
-NOWRAP_TOKENS = re.compile(r'(BE\d+ / BE\d+|\w+(?:-\w+)+(?:\u00a0\d)?|802\.11[a-z]+|Tahoe/Sequoia)')
+# Keep short Chinese terms, hyphenated compounds, standards and paired model names together.
+NOWRAP_TOKENS = re.compile(r'(根目[录錄]|固件|韌體|BE\d+ / BE\d+|\w+(?:-\w+)+(?:\u00a0\d)?|802\.11[a-z]+|Tahoe/Sequoia)')
 # A number keeps its unit and a product name keeps its version number (the space becomes a no-break space).
 NBSP_PAIRS = [
     re.compile(r'(\d) (GHz|MHz|ГГц|МГц|Mbit/s|Gbit/s)'),
@@ -268,7 +269,8 @@ def page(code, folder, native, hl):
 <section id="report"><div class="wrap"><h2>{md_(t['rep_h2'])}</h2><p>{md_(t['record'])}</p><p>{md_(t['rep_p'])}</p><p><a class="btn" href="{URLS['newissue']}">{t['rep_btn']}</a></p></div></section>
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
 <div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
-<p>{md_(t['build_p'])}</p></div></section>
+<p>{md_(t['build_p'])}</p>
+<p><a href="https://github.com/Ersiter/Eric-AirportItlwm/tree/main/docs/firmware">{md_(t['firmware'])}</a> · <a href="{'../../' if folder else '../'}firmware/index.html">{md_(t['explorer'])}</a></p></div></section>
 <section class="lineage" id="lineage"><div class="wrap">
 <h2>{md_(t['lin_h2'])}</h2>
 <p class="big">{md_(t['lin_big'])}</p>
@@ -352,7 +354,8 @@ def readme(code):
     maintenance = ('Platform ABI matrix, HAL capabilities and state ownership' if code == 'en-US'
                    else '平台 ABI、网卡能力与状态归属')
     out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p']) +
-               '\n\n[' + maintenance + '](docs/Maintenance.md)'))
+               '\n\n[' + maintenance + '](docs/Maintenance.md)\n\n' +
+               f"[{t['firmware']}](docs/firmware/README.md) · [{t['explorer']}]({urljoin(BASE, '../firmware/')})"))
     out.append(section('lineage', t['lin_h2'], link(t['lin_flow']) + '\n\n### ' + t['cred_h3'] +
                '\n\n' + '\n'.join('- ' + link(item) for item in t['cred'])))
     out.append(section('license', t['lic_h2'], link(t['lic_p'])))
@@ -376,8 +379,6 @@ def redirect_page(lang, target, canonical):
 def main():
     for code, name in [("en-US", "README.md"), ("zh-Hans", "README.zh-CN.md")]:
         Path(ROOT, name).write_text(readme(code), encoding="utf-8")
-    if not PARSERS:
-        print('warning: budoux is not installed; Chinese pages get no line-break hints', file=sys.stderr)
     for code, folder, native, hl in LANGS:
         assert set(S[code]) == set(S['en-US']), (code, set(S['en-US']) ^ set(S[code]))
         d = os.path.join(DOCS, folder) if folder else DOCS

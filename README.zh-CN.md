@@ -145,6 +145,8 @@ scripts/build.sh
 
 [平台 ABI、网卡能力与状态归属](docs/Maintenance.md)
 
+[IWN 至 Wi-Fi 7 固件接口参考（英文）](docs/firmware/README.md) · [检索命令、通知和能力位](https://ersiter.github.io/Eric-AirportItlwm/firmware/)
+
 <a id="lineage"></a>
 
 ## 源流与致谢

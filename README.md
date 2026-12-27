@@ -145,6 +145,8 @@ Run from the repository root for Tahoe Debug. See [Golden Gate](AirportItlwm/WCL
 
 [Platform ABI matrix, HAL capabilities and state ownership](docs/Maintenance.md)
 
+[Firmware interfaces from IWN to Wi-Fi 7](docs/firmware/README.md) · [Search commands, notifications and capabilities](https://ersiter.github.io/Eric-AirportItlwm/firmware/)
+
 <a id="lineage"></a>
 
 ## Lineage and credits
