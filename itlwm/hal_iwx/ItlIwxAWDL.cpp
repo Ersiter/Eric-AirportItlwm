@@ -335,9 +335,11 @@ iwx_bgscan(struct ieee80211com *ic)
     if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
     if (ftmGeneration != sc->sc_generation) return ENXIO;
 
-
     const uint64_t bgNow = iwx_uptime_us();
-    const bool awdlBusy = !ic->ic_wcl_join_requested &&
+    // A managed association alone does not make a background scan directed.
+    const bool directed = ic->ic_wcl_join_requested && ic->ic_wcl_scan_requested &&
+        ic->ic_wcl_scan_ssid_length;
+    const bool awdlBusy = !directed &&
         (iwx_awdl_transfer_active(sc, bgNow) || ic->ic_awdl_tx_pending);
     if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || iwx_awdl_listener_setting_up(sc) ||
         iwx_awdl_ch6_roc_preparing(sc) || awdlBusy) {
@@ -1031,7 +1033,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         const bool active = iwx_awdl_listener_is_up(sc) &&
             (iwx_awdl_transfer_active(sc, gateNow) ||
              (ic->ic_state == IEEE80211_S_RUN && ic->ic_awdl_tx_pending));
-        if (ic->ic_wcl_join_requested || (!discovery && !active)) {
+        const bool managedScan = ic->ic_wcl_join_requested &&
+            (ic->ic_wcl_scan_ssid_length || sc->ns_nstate != IEEE80211_S_RUN ||
+             !iwx_awdl_sta_authorized(*ic));
+        if (managedScan || (!discovery && !active)) {
             // Stage 13: a host scan request owns the window and the ask-hold gate refused.
             failStage(13, EBUSY);
             return EBUSY;

@@ -2519,7 +2519,9 @@ iwm_awdl_radio_ready(const struct iwm_softc *sc)
                          IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return false;
 #ifdef AIRPORT_WCL
-    if (ic.ic_wcl_scan_requested || ic.ic_wcl_join_requested)
+    // WCL keeps the managed join set until leave. RUN is gated by the port below.
+    if (ic.ic_wcl_scan_requested ||
+        (ic.ic_wcl_join_requested && ic.ic_state != IEEE80211_S_RUN))
         return false;
 #endif
     if (ic.ic_state == IEEE80211_S_RUN)

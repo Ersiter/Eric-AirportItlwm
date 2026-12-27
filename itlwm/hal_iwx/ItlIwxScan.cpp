@@ -485,7 +485,7 @@ iwx_scan_abort(struct iwx_softc *sc)
     sc->sc_flags |= IWX_FLAG_SCAN_ABORTING;
     if (scan_v17) {
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
-    iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+        iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
         iwx_scan_state_reset(sc);
         if (!batch_pending) {
             iwx_endscan(sc, IWX_SCAN_OFFLOAD_COMPLETED, false);
@@ -568,7 +568,9 @@ iwx_scan_abort_task(void *arg)
         return;
     }
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested) {
+    // WCL clears the request before scheduling cancellation. A replacement
+    // scan, join, MLO discovery or home survey has a different owner.
+    if (ic->ic_wcl_scan_requested || !sc->sc_scan_wcl_owned || sc->sc_scan_wcl_join) {
         splx(s);
         return;
     }
@@ -780,7 +782,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         scan_aborting = true;
     if (sc->sc_scan_active) {
         iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_task);
-    iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
+        iwx_del_task(sc, sc->sc_nswq, &sc->sc_scan_abort_task);
         iwx_scan_state_reset(sc);
     }
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);

@@ -1161,7 +1161,10 @@ iwm_scan_abort_task(void *arg)
         return;
     }
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested) {
+    // A managed association can still own a cancellable cache scan.
+    const bool background = sc->sc_flags & IWM_FLAG_BGSCAN;
+    if (ic->ic_wcl_scan_requested || (background ?
+            !(ic->ic_flags & IEEE80211_F_DISABLE_BG_AUTO_CONNECT) : ic->ic_wcl_join_requested)) {
         splx(s);
         return;
     }
