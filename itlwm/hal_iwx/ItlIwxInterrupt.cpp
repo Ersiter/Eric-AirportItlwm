@@ -686,7 +686,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
         }
     }
     m0 = joined ? joined : data->m;
-    while (m0 && offset + minsz < capacity) {
+    while (m0 && offset + minsz <= capacity) {
         handled = 1;
         pkt = (struct iwx_rx_packet *)((uint8_t*)mbuf_data(m0) + offset);
         qid = pkt->hdr.qid;
@@ -1687,7 +1687,7 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
 // AX210 and BZ deliver one packet per group. Keep a partial group on the
 // ring until its last completion arrives, including across a wrap.
 struct iwx_rx_group {
-    uint16_t ids[howmany(IWX_FH_RSCSR_FRAME_SIZE_MSK, IWX_RBUF_SIZE)];
+    uint16_t ids[howmany(IWX_FH_RSCSR_FRAME_SIZE_MSK, IWX_RBUF_HALF)];
     unsigned count;
     bool more;
 };
@@ -1723,22 +1723,26 @@ iwx_rx_group_read(const iwx_rx_ring &ring, unsigned hw, bool bz, bool pooled, bo
             if (group.ids[i] == id)
                 return EINVAL;
         group.count++;
-    } while (group.more && group.count < nitems(group.ids) && !ring.discard_fragments);
+    } while (group.more && group.count < howmany(IWX_FH_RSCSR_FRAME_SIZE_MSK, ring.rb_size) && !ring.discard_fragments);
     return 0;
 }
 
 // The packet parser and the AWDL/MPDU consumers require contiguous bytes.
-// Only split packets need a separate mbuf; the DMA mappings remain posted.
+// Paired mappings stay in the pool even for a one-RB packet.
 static mbuf_t
 iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
 {
     mbuf_t m = nullptr;
     size_t length = 0;
     for (unsigned i = 0; i < group.count; i++) {
-        const auto &data = ring.data[group.ids[i] - int(pooled)];
+        const unsigned idx = group.ids[i] - int(pooled);
+        const bool paired = ring.rb_size == IWX_RBUF_HALF;
+        const auto &data = ring.data[paired ? idx / 2 : idx];
         const void *src = bus_dmamap_rx_data(data.map, IWX_RBUF_SIZE);
+        if (src && paired && (idx & 1))
+            src = static_cast<const uint8_t *>(src) + IWX_RBUF_HALF;
         if (!src) {
-            if (!bus_dmamap_read(data.map, data.m, IWX_RBUF_SIZE)) {
+            if (paired || !bus_dmamap_read(data.map, data.m, IWX_RBUF_SIZE)) {
                 if (m)
                     mbuf_freem(m);
                 return nullptr;
@@ -1748,7 +1752,8 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
         if (!i) {
             const auto *pkt = static_cast<const iwx_rx_packet *>(src);
             length = sizeof(pkt->len_n_flags) + iwx_rx_packet_len(pkt);
-            if (howmany(length, IWX_RBUF_SIZE) != group.count)
+            if (length < sizeof(pkt->len_n_flags) + sizeof(pkt->hdr) ||
+                howmany(length, ring.rb_size) != group.count)
                 return nullptr;
             unsigned chunks = 1;
             if (mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &m))
@@ -1756,9 +1761,9 @@ iwx_join_rx_buffers(iwx_rx_ring &ring, const iwx_rx_group &group, bool pooled)
             mbuf_setlen(m, length);
             mbuf_pkthdr_setlen(m, length);
         }
-        const size_t offset = i * IWX_RBUF_SIZE;
+        const size_t offset = i * ring.rb_size;
         memcpy(static_cast<uint8_t *>(mbuf_data(m)) + offset, src,
-            MIN(length - offset, size_t(IWX_RBUF_SIZE)));
+            MIN(length - offset, size_t(ring.rb_size)));
     }
     return m;
 }
@@ -1859,9 +1864,12 @@ iwx_notif_intr(struct iwx_softc *sc, unsigned rxq)
                 sc->sc_ic.ic_if.netStat->inputErrors++;
             ring.discard_fragments = group.more;
         } else {
-            mbuf_t joined = group.count > 1 ? iwx_join_rx_buffers(ring, group, pooled) : nullptr;
-            if (group.count == 1 || joined)
-                iwx_rx_pkt(sc, &ring.data[group.ids[0] - int(pooled)], &ml, joined, rxq);
+            const bool paired = ring.rb_size == IWX_RBUF_HALF;
+            const bool copy = paired || group.count > 1;
+            mbuf_t joined = copy ? iwx_join_rx_buffers(ring, group, pooled) : nullptr;
+            const unsigned idx = group.ids[0] - int(pooled);
+            if (!copy || joined)
+                iwx_rx_pkt(sc, &ring.data[paired ? idx / 2 : idx], &ml, joined, rxq);
             else if (sc->sc_ic.ic_if.netStat)
                 sc->sc_ic.ic_if.netStat->inputErrors++;
         }

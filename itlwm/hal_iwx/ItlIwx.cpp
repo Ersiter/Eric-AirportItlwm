@@ -86,7 +86,8 @@ iwx_publish_rx_diagnostics(struct iwx_softc *sc)
 {
     sc->sc_pcitag->setProperty("AirportItlwm-RxRingCount", sc->rxq.count, 32);
     sc->sc_pcitag->setProperty("AirportItlwm-RxBufferBytes",
-        (uint64_t)sc->rxq.count * IWX_RBUF_SIZE, 64);
+        (uint64_t)sc->rxq.count * sc->rxq.rb_size, 64);
+    sc->sc_pcitag->setProperty("AirportItlwm-RxBufferSize", sc->rxq.rb_size, 32);
     uint64_t completed[IWX_MAX_RX_QUEUES];
     for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
         completed[q] = iwx_rxq(sc, q).completed;
@@ -3567,7 +3568,9 @@ iwx_init_hw(struct iwx_softc *sc)
         return err;
     }
 
-    iwx_prepare_rss(sc);
+    err = iwx_prepare_rss(sc);
+    if (err)
+        return err;
     sc->sc_pcitag->setProperty("AirportItlwm-RxQueueCount", sc->sc_rx_queues, 32);
 #ifdef AIRPORT_WCL
     iwx_publish_rx_diagnostics(sc);

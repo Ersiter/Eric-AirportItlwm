@@ -262,7 +262,8 @@ iwx_ctxt_info_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
     /* size is in DWs */
     ctxt_info->version.size = htole16(sizeof(*ctxt_info) / 4);
 
-    rb_size = IWX_CTXT_INFO_RB_SIZE_4K;
+    rb_size = sc->rxq.rb_size == IWX_RBUF_HALF ?
+        IWX_CTXT_INFO_RB_SIZE_2K : IWX_CTXT_INFO_RB_SIZE_4K;
 
     KASSERT(IWX_RX_QUEUE_CB_SIZE(sc->rxq.count) < 0xF, "IWX_RX_QUEUE_CB_SIZE(sc->rxq.count) < 0xF");
     control_flags = IWX_CTXT_INFO_TFD_FORMAT_LONG |
@@ -346,7 +347,9 @@ iwx_ctxt_info_gen3_init(struct iwx_softc *sc, const struct iwx_fw_sects *fws)
             (uint32_t)offsetof(struct iwx_prph_scratch, dram), 32);
     }
 
-    control_flags = IWX_PRPH_SCRATCH_RB_SIZE_4K;
+    // Gen3 scratch encodes 2 KiB as zero, unlike the v1 context.
+    if (sc->rxq.rb_size == IWX_RBUF_SIZE)
+        control_flags |= IWX_PRPH_SCRATCH_RB_SIZE_4K;
     control_flags |= IWX_PRPH_SCRATCH_MTR_MODE;
     control_flags |= (uint32_t)IWX_PRPH_MTR_FORMAT_256B & (uint32_t)IWX_PRPH_SCRATCH_MTR_FORMAT;
 

@@ -335,7 +335,27 @@ iwx_alloc_rx_rings(iwx_softc *sc)
     return err;
 }
 
-void ItlIwx::
+int ItlIwx::
+iwx_fill_rx_pool(iwx_softc *sc)
+{
+    for (int i = 0; i < sc->rxq.count; ++i) {
+        auto &data = sc->rxq.data[i];
+        if (!data.map) {
+            const int err = bus_dmamap_create(sc->sc_dmat, IWX_RBUF_SIZE, 1,
+                IWX_RBUF_SIZE, 0, BUS_DMA_NOWAIT, &data.map);
+            if (err)
+                return err;
+        }
+        if (!data.m) {
+            const int err = iwx_rx_addbuf(sc, IWX_RBUF_SIZE, i);
+            if (err)
+                return err;
+        }
+    }
+    return 0;
+}
+
+int ItlIwx::
 iwx_prepare_rss(iwx_softc *sc)
 {
     // Only called with DMA stopped. Every queue has its own descriptor
@@ -344,11 +364,12 @@ iwx_prepare_rss(iwx_softc *sc)
         while (sc->sc_rx_queues > 1)
             iwx_free_rx_ring(sc, &iwx_rxq(sc, --sc->sc_rx_queues));
         sc->sc_rx_split = false;
-        return;
+        sc->rxq.rb_size = IWX_RBUF_SIZE;
+        return iwx_fill_rx_pool(sc);
     }
     if (!sc->sc_msix || sc->sc_rx_queues > 1 ||
         !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_MULTI_QUEUE_RX_SUPPORT))
-        return;
+        return 0;
     while (sc->sc_rx_queues < sc->sc_rx_vectors) {
         auto &ring = sc->sc_rx_extra[sc->sc_rx_queues - 1];
         ring.count = sc->rxq.count;
@@ -360,13 +381,32 @@ iwx_prepare_rss(iwx_softc *sc)
     }
     sc->sc_rx_split = sc->sc_rx_queues > 1 && sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 &&
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_RFH_QUEUE_CONFIG_CMD) == 3;
+#ifdef AIRPORT_VTD
+    if (sc->sc_rx_split) {
+        // Keep one arena mapping per pair. RBIDs are independent even when
+        // their halves complete on different queues. Only Q0 frees the maps.
+        for (int i = 0; i < sc->rxq.count; ++i) {
+            auto &data = sc->rxq.data[i];
+            mbuf_freem(data.m);
+            data.m = nullptr;
+            if (i >= sc->rxq.count / 2) {
+                bus_dmamap_destroy(sc->sc_dmat, data.map);
+                data.map = nullptr;
+            }
+        }
+        for (unsigned q = 0; q < sc->sc_rx_queues; ++q)
+            iwx_rxq(sc, q).rb_size = IWX_RBUF_HALF;
+    }
+#endif
+    return 0;
 }
 
 int ItlIwx::
 iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
 {
     bus_size_t size;
-    int i, err;
+    int err;
+    ring->rb_size = IWX_RBUF_SIZE;
     int rb_stts_size = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ? sizeof(uint16_t) : sizeof(iwx_rb_status);
     const int rb_stts_align = 16;
 
@@ -418,22 +458,9 @@ iwx_alloc_rx_ring(struct iwx_softc *sc, struct iwx_rx_ring *ring)
         goto fail;
     }
 
-    for (i = 0; i < ring->count; i++) {
-        struct iwx_rx_data *data = &ring->data[i];
-        err = bus_dmamap_create(sc->sc_dmat, IWX_RBUF_SIZE, 1,
-                                IWX_RBUF_SIZE, 0, BUS_DMA_NOWAIT,
-                                &data->map);
-        if (err) {
-            XYLog("%s: could not create RX buf DMA map\n",
-                  DEVNAME(sc));
-            goto fail;
-        }
-
-        err = iwx_rx_addbuf(sc, IWX_RBUF_SIZE, i);
-        if (err)
-            goto fail;
-    }
-    return 0;
+    err = iwx_fill_rx_pool(sc);
+    if (!err)
+        return 0;
 
 fail:
     iwx_free_rx_ring(sc, ring);

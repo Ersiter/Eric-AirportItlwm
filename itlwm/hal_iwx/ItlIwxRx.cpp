@@ -249,17 +249,20 @@ void ItlIwx::
 iwx_update_rx_desc(struct iwx_softc *sc, struct iwx_rx_ring *ring,
                    int slot, int data_idx)
 {
-    struct iwx_rx_data *data = &ring->data[data_idx];
+    const bool paired = ring->rb_size == IWX_RBUF_HALF;
+    const auto &page = ring->data[paired ? data_idx / 2 : data_idx];
+    const auto address = page.map->dm_segs[0].location +
+        (paired && (data_idx & 1) ? IWX_RBUF_HALF : 0);
 
     const bool pooled = sc->sc_rx_queues > 1 || sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ;
     const uint16_t id = data_idx + unsigned(pooled);
     if (sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210) {
         auto *bd = static_cast<iwx_rx_transfer_desc *>(ring->desc);
-        bd[slot].addr = htole64(data->map->dm_segs[0].location);
+        bd[slot].addr = htole64(address);
         bd[slot].rbid = htole16(id);
     } else {
         static_cast<uint64_t *>(ring->desc)[slot] =
-            htole64(data->map->dm_segs[0].location | id);
+            htole64(address | id);
     }
 }
 

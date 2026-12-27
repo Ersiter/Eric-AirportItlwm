@@ -333,7 +333,8 @@ public:
     int    iwx_alloc_rx_rings(struct iwx_softc *);
     void   iwx_free_rx_rings(struct iwx_softc *);
     void   iwx_reset_rx_rings(struct iwx_softc *);
-    void   iwx_prepare_rss(struct iwx_softc *);
+    int    iwx_prepare_rss(struct iwx_softc *);
+    int    iwx_fill_rx_pool(struct iwx_softc *);
     int    iwx_sync_rx_queues(struct iwx_softc *, struct iwx_rxba_data *);
     void   iwx_rx_queue_notif(struct iwx_softc *, struct iwx_rx_packet *, unsigned, struct mbuf_list *);
     int    iwx_configure_rss(struct iwx_softc *);

@@ -425,6 +425,7 @@ iwx_tx_cmd_slot(const struct iwx_tx_ring *ring, int idx)
 #define IWX_RX_MQ_RING_COUNT	512
 /* Hardware and host use a full DMA page, including with split RB. */
 #define IWX_RBUF_SIZE		4096
+#define IWX_RBUF_HALF           (IWX_RBUF_SIZE / 2)
 
 struct iwx_rx_data {
     bool posted;
@@ -445,6 +446,7 @@ struct iwx_rx_ring {
 	bool			discard_fragments;
     bool poll_pending;
     int published;
+    unsigned rb_size;
     uint64_t service_cookie;
     uint64_t completed;
 };
