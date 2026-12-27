@@ -2854,15 +2854,17 @@ tuneRadioMonitor(unsigned number, uint32_t band, unsigned mhz, bool above)
     auto &phy = sc->sc_phyctxt[0];
     const auto previous = phy;
     auto next = phy;
-    if (!mhz && band == IEEE80211_CHAN_5GHZ && (number == 44 || number == 149) &&
-        iwx_monitor_channel(ic, number, band, 80, false, next)) {
-        mhz = 80;
-    } else {
-        if (!mhz)
+    if (!mhz) {
+        // An omitted width preserves the current tuning only on the same primary and band.
+        if (number == sc->sc_monitor.channel && (phy.channel->ic_flags & band)) {
+            mhz = sc->sc_monitor.width_mhz;
+            above = phy.mld_center_freq > phy.channel->ic_freq;
+        } else {
             mhz = 20;
-        if (!iwx_monitor_channel(ic, number, band, mhz, above, next))
-            return kIOReturnBadArgument;
+        }
     }
+    if (!iwx_monitor_channel(ic, number, band, mhz, above, next))
+        return kIOReturnBadArgument;
     if (next.channel == phy.channel && next.mld_width == phy.mld_width &&
         next.mld_center_freq == phy.mld_center_freq)
         return kIOReturnSuccess;
@@ -2986,13 +2988,9 @@ iwx_mld_start_monitor(iwx_softc *sc)
     const int generation = sc->sc_generation;
     auto &phy = sc->sc_phyctxt[0];
     phy = {};
-    phy.channel = channel;
-    phy.mld_width = IEEE80211_CHAN_WIDTH_20;
-    phy.mld_center_freq = channel->ic_freq;
-    phy.mld_config_valid = 1;
     const unsigned number = ieee80211_chan2number(&ic, channel);
-    if ((number == 44 || number == 149) && IEEE80211_IS_CHAN_5GHZ(channel))
-        iwx_monitor_channel(ic, number, IEEE80211_CHAN_5GHZ, 80, false, phy);
+    if (!iwx_monitor_channel(ic, number, channel->ic_flags, 20, false, phy))
+        return EINVAL;
     const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
     int err = iwx_phy_ctxt_cmd(sc, &phy, chains, chains, IWX_FW_CTXT_ACTION_ADD, 0);
     if (err || generation != sc->sc_generation)
@@ -3060,9 +3058,10 @@ iwx_mld_start_monitor(iwx_softc *sc)
             return err ? err : ENXIO;
     }
     sc->sc_monitor.active = true;
-    sc->sc_monitor.width_mhz = phy.mld_width == IEEE80211_CHAN_WIDTH_80 ? 80 : 20;
+    sc->sc_monitor.width_mhz = 20;
     sc->sc_monitor.center_mhz = phy.mld_center_freq;
     ic.ic_bss->ni_chw = phy.mld_width;
+    ic.ic_bss->ni_htop0 = 0;
     ic.ic_if.if_timer = 1;
     return 0;
 }
