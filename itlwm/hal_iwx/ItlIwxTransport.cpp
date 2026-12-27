@@ -318,6 +318,7 @@ iwx_alloc_rx_rings(iwx_softc *sc)
 {
     // Boot with Q0. Firmware capabilities are available only after preinit.
     sc->sc_rx_queues = 1;
+    sc->sc_rx_shared_mask = 0;
     sc->sc_rx_split = false;
     sc->sc_rx_rss_failed = false;
     memset(sc->sc_rx_sync, 0, sizeof(sc->sc_rx_sync));
@@ -361,6 +362,7 @@ iwx_prepare_rss(iwx_softc *sc)
     // Only called with DMA stopped. Every queue has its own descriptor
     // rings, but an RB posted on Q0 may complete on any RSS queue.
     if (sc->sc_rx_rss_failed) {
+        sc->sc_rx_shared_mask = 0;
         while (sc->sc_rx_queues > 1)
             iwx_free_rx_ring(sc, &iwx_rxq(sc, --sc->sc_rx_queues));
         // DMA has stopped. Never reuse a 2 KiB posted mbuf as a full page.
@@ -1208,11 +1210,12 @@ iwx_conf_msix_hw(struct iwx_softc *sc, int stopped)
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~0);
     IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_MASK_AD, ~0);
 
-    // Only Q0 shares a vector with non-RX causes. Dedicated RSS vectors
-    // use hardware auto-clear, as in iwl_pcie_map_rx_causes().
+    // Restore the verified routing after reset or retained D3. Only
+    // dedicated causes may be cleared automatically by the device.
     IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(0), IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
     for (unsigned q = 1; q < sc->sc_rx_queues; ++q)
-        IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q), q);
+        IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q),
+            (sc->sc_rx_shared_mask & (1U << q)) ? IWX_MSIX_NON_AUTO_CLEAR_CAUSE : q);
     IWX_CLRBITS(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, (1U << sc->sc_rx_queues) - 1);
 
     IWX_WRITE_1(sc, IWX_CSR_MSIX_IVAR(IWX_MSIX_IVAR_CAUSE_D2S_CH0_NUM),

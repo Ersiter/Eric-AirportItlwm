@@ -1034,6 +1034,7 @@ struct iwx_softc {
     IOInterruptEventSource *sc_rx_irqs[IWX_MAX_RX_QUEUES];
     unsigned sc_rx_vectors;
     unsigned sc_rx_queues;
+    uint32_t sc_rx_shared_mask;
     uint8_t sc_rss_key[40];
     bool sc_rx_split;
     bool sc_rx_rss_failed;

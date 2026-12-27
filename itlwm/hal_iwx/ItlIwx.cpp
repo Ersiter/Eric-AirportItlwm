@@ -3778,6 +3778,30 @@ iwx_init_hw(struct iwx_softc *sc)
         // A successful RSS command only proves Q0 works. Require an echo
         // through every data ring before allowing association and DHCP.
         err = iwx_sync_rx_queues(sc, nullptr);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        const auto &probe = sc->sc_rx_sync[IWX_MAX_BAID];
+        const uint32_t missing = ((1U << sc->sc_rx_queues) - 1) & ~uint32_t(probe.done);
+        if (err == EWOULDBLOCK && (probe.done & 1) && missing && !sc->sc_rx_shared_mask) {
+            // Q0 delivered the echo. Re-route only the silent causes to
+            // that proven vector and require a fresh cookie on every ring.
+            uint32_t advanced = 0;
+            IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~sc->sc_fh_mask | missing);
+            for (unsigned q = 1; q < sc->sc_rx_queues; ++q) {
+                if (!(missing & (1U << q)))
+                    continue;
+                const auto &ring = iwx_rxq(sc, q);
+                if (le16toh(*static_cast<volatile uint16_t *>(ring.stat)) != ring.cur)
+                    advanced |= 1U << q;
+                IWX_WRITE_1(sc, IWX_CSR_MSIX_RX_IVAR(q), IWX_MSIX_NON_AUTO_CLEAR_CAUSE);
+            }
+            sc->sc_rx_shared_mask = missing;
+            IWX_WRITE(sc, IWX_CSR_MSIX_AUTOMASK_ST_AD, missing);
+            IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_MASK_AD, ~sc->sc_fh_mask);
+            sc->sc_pcitag->setProperty("AirportItlwm-RxProbePendingDMA", advanced, 32);
+            sc->sc_pcitag->setProperty("AirportItlwm-RxSharedCauses", missing, 32);
+            err = iwx_sync_rx_queues(sc, nullptr);
+        }
         if (generation == sc->sc_generation)
             sc->sc_pcitag->setProperty("AirportItlwm-RxProbeMask",
                 static_cast<uint32_t>(sc->sc_rx_sync[IWX_MAX_BAID].done), 32);

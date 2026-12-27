@@ -2161,6 +2161,12 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         // already be clear, including on the worker's software completion.
         if (vector >= sc->sc_rx_queues || !(sc->sc_fh_mask & cause))
             return 0;
+        // Shared rings still use their own software worker completion.
+        if (sc->sc_rx_shared_mask & cause) {
+            if (iwx_rxq(sc, vector).poll_pending)
+                that->iwx_notif_intr(sc, vector);
+            return 1;
+        }
         that->iwx_notif_intr(sc, vector);
         if (generation == sc->sc_generation && !iwx_rxq(sc, vector).poll_pending &&
             (sc->sc_fh_mask & cause))
@@ -2170,7 +2176,7 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
     uint32_t inta_fh = IWX_READ(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD);
     if (inta_fh == 0xffffffffU || (inta_fh & 0xfffffff0U) == 0xa5a5a5a0U)
         return 0;
-    inta_fh &= 1U | (~0U << IWX_MAX_RX_QUEUES);
+    inta_fh &= 1U | sc->sc_rx_shared_mask | (~0U << IWX_MAX_RX_QUEUES);
     IWX_WRITE(sc, IWX_CSR_MSIX_FH_INT_CAUSES_AD, inta_fh);
     uint32_t inta_hw = IWX_READ(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD);
     IWX_WRITE(sc, IWX_CSR_MSIX_HW_INT_CAUSES_AD, inta_hw);
@@ -2181,6 +2187,13 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         sc->sc_flr_pending = 1;
         iwx_fatal_interrupt(that->getMainCommandGate(), sc, __FUNCTION__, __LINE__);
         return 1;
+    }
+    // Snapshot and acknowledge shared causes once. A busy worker rechecks
+    // its own closed pointer before going idle, including split groups.
+    for (uint32_t pending = inta_fh & sc->sc_rx_shared_mask; pending; pending &= pending - 1) {
+        const unsigned q = __builtin_ctz(pending);
+        if (!iwx_rxq(sc, q).poll_pending)
+            that->iwx_notif_intr(sc, q);
     }
     if ((inta_fh & cause) && sc->sc_rx_queues) {
         that->iwx_notif_intr(sc, 0);
