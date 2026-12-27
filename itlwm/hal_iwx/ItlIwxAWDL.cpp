@@ -1107,7 +1107,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     const bool standing = sc->sc_use_mld_api ?
         itlAWDLStandingFlag() : iwx_awdl_listener_enabled();
     if (sc->sc_use_mld_api) {
-        memset(ic->ic_awdl_listener_why, standing ? 0 : 0x40, sizeof(ic->ic_awdl_listener_why));
+        for (unsigned i = 0; i < nitems(ItlAWDL::kSocialChannels); ++i) {
+            const auto c = ItlAWDL::kSocialChannels[i];
+            ic->ic_awdl_listener_why[i] = !standing ? 0x40 :
+                (c != 6 && !iwx_awdl_channel_allows_ibss(sc, c) ? 0x20 : 0);
+        }
         ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
         const uint8_t announce = iwx_awdl_go_home_channel(sc);

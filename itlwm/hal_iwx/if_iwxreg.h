@@ -2107,6 +2107,9 @@ struct iwx_tx_queue_cfg_rsp {
 /* REGULATORY_AND_NVM group subcommand IDs */
 #define IWX_NVM_ACCESS_COMPLETE    0x00
 #define IWX_LARI_CONFIG_CHANGE     0x01
+#define IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK (1U << 7)
+#define IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12              0x7fU
+#define IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK               (1U << 0)
 #define IWX_NVM_GET_INFO    0x02
 
 #define IWX_SAR_OFFSET_MAPPING_TABLE_CMD 0x04

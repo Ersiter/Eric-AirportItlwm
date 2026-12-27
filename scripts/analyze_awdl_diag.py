@@ -14,6 +14,8 @@ import zipfile
 
 KEY_PROPS = [
     "AirportItlwm-Commit", "AirportItlwm-FirmwareMCC", "AWDLBaRequestParams",
+    "AirportItlwm-FirmwareAPI", "AirportItlwm-DsmSource", "AirportItlwm-LariRequest",
+    "AirportItlwm-LariError", "AWDLListener",
     "AWDLRxChan6", "AWDLRxChan44", "AWDLRxChan149", "AWDLRxChanOther",
     "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
     "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",

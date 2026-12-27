@@ -3441,6 +3441,16 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     cmd.edt_bitmap = htole32(raw ? v[EnergyThreshold] : v[EnergyThreshold] & 0x7ffff0);
     cmd.oem_320mhz_allow_bitmap = htole32(tables.wbem);
     cmd.oem_11be_allow_bitmap = htole32(v[Enable11be]);
+    // On BE hosts without a WLAN DSM an empty command leaves both AWDL
+    // data channels passive. Restore the pre-DSM request before GET_CURRENT.
+    // Firmware still supplies all channel permissions in the MCC response.
+    const bool awdlProfile = ver >= 12 && sc->sc_device_family == IWX_DEVICE_FAMILY_BZ &&
+        sc->sc_use_mld_api && itlAWDLStandingFlag() && tables.source == ItlLari::None;
+    if (awdlProfile) {
+        cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
+        cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
+        cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
+    }
     const iwx_bios_config_hdr header = {tables.source, uint8_t(tables.source == Uefi ? 4 : 0), {}};
     if (ver >= 14) {
         cmd.oem_11bn_allow_bitmap = htole32(v[Enable11bn]);
@@ -3463,7 +3473,10 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
             return err;
     }
     const iwx_lari_config_change_cmd_v15 empty = {};
-    if (memcmp(&cmd, &empty, size) == 0)
+    const bool skip = memcmp(&cmd, &empty, size) == 0;
+    sc->sc_pcitag->setProperty("AirportItlwm-LariRequest",
+        skip ? "empty" : awdlProfile ? "BE-AWDL" : "platform");
+    if (skip)
         return 0;
     if (ver >= 14) {
         cmd.bios_hdr = header;
