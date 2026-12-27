@@ -1107,32 +1107,66 @@ ieee80211_eht_puncturing_valid(unsigned width, uint16_t puncture,
     return false;
 }
 
+static const uint8_t eht_widths[] = { IEEE80211_CHAN_WIDTH_20,
+    IEEE80211_CHAN_WIDTH_40, IEEE80211_CHAN_WIDTH_80,
+    IEEE80211_CHAN_WIDTH_160, IEEE80211_CHAN_WIDTH_320 };
+
+static bool
+ieee80211_eht_block_allowed(struct ieee80211com *ic, const struct ieee80211_channel *primary,
+    unsigned width, int center, uint16_t puncture)
+{
+    static const uint8_t excluded[] = {0, IEEE80211_CHAN_NO_40MHZ, IEEE80211_CHAN_NO_80MHZ,
+        IEEE80211_CHAN_NO_160MHZ, IEEE80211_CHAN_NO_320MHZ};
+    const unsigned band = primary->ic_flags &
+        (IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ | IEEE80211_CHAN_6GHZ);
+    const unsigned count = 1U << width;
+    const int low = center - int(count - 1) * 10;
+    const unsigned prohibited = excluded[width] | IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT |
+        (puncture ? IEEE80211_CHAN_NO_PUNCTURE : 0);
+    for (unsigned i = 0; i < count; ++i) {
+        const int freq = low + int(i) * 20;
+        const unsigned number = ieee80211_mhz2ieee(freq, band);
+        const unsigned idx = ieee80211_ieee2chanidx(ic, number, band);
+        if (!idx || !isset(ic->ic_chan_active, idx) || ic->ic_channels[idx].ic_freq != freq ||
+            (ic->ic_channels[idx].ic_reg_flags & prohibited))
+            return false;
+    }
+    return true;
+}
+
+bool
+ieee80211_eht_has_320(struct ieee80211com *ic, const struct ieee80211_channel *primary)
+{
+    if (!IEEE80211_IS_CHAN_6GHZ(primary))
+        return false;
+    // Two 320 MHz grids, staggered by 160 MHz. A primary can belong to both.
+    for (int center = 6105; center <= 6905; center += 160)
+        if (abs(center - int(primary->ic_freq)) <= 150 &&
+            ieee80211_eht_block_allowed(ic, primary, 4, center, 0))
+            return true;
+    return false;
+}
+
 void
 ieee80211_eht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    static const uint8_t widths[] = { IEEE80211_CHAN_WIDTH_20,
-        IEEE80211_CHAN_WIDTH_40, IEEE80211_CHAN_WIDTH_80,
-        IEEE80211_CHAN_WIDTH_160, IEEE80211_CHAN_WIDTH_320 };
-    uint8_t local_widths = ic->ic_he_cap_elem.phy_cap_info[0] &
-        ni->ni_he_cap_elem.phy_cap_info[0];
-    uint8_t restrictions = ni->ni_chan->ic_reg_flags;
     uint16_t center, puncture = ni->ni_eht_puncture;
-    unsigned width;
-    int primary = ni->ni_chan->ic_freq;
+    uint8_t chw;
 
     ni->ni_flags &= ~IEEE80211_NODE_EHT;
     ni->ni_eht_center_freq1 = 0;
     if (!ni->ni_eht_requested || !ic->ic_eht_cap_valid ||
-        (restrictions & IEEE80211_CHAN_NO_EHT) ||
+        (ni->ni_chan->ic_reg_flags & (IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT)) ||
         !(ni->ni_flags & IEEE80211_NODE_HE) ||
         (ni->ni_flags & (IEEE80211_NODE_EHTCAP | IEEE80211_NODE_EHTOP)) !=
             (IEEE80211_NODE_EHTCAP | IEEE80211_NODE_EHTOP))
         return;
 
     if (ni->ni_eht_oper[0] & IEEE80211_EHT_OPER_INFO_PRESENT) {
-        width = ni->ni_eht_oper_width;
-        if (width >= nitems(widths))
+        const unsigned width = ni->ni_eht_oper_width;
+        if (width >= nitems(eht_widths))
             return;
+        chw = eht_widths[width];
         uint8_t center_channel = width >= 3 ? ni->ni_eht_ccfs1 : ni->ni_eht_ccfs0;
         if (!center_channel)
             return;
@@ -1140,25 +1174,51 @@ ieee80211_eht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
             (IEEE80211_CHAN_2GHZ | IEEE80211_CHAN_5GHZ | IEEE80211_CHAN_6GHZ));
     } else {
         /* With no EHT Operation Information, retain the HE channel definition. */
-        for (width = 0; width < nitems(widths); width++)
-            if (ni->ni_chw == widths[width])
-                break;
-        if (width == nitems(widths))
-            return;
+        chw = ni->ni_chw;
         center = ni->ni_chan->ic_center_freq1;
     }
-    unsigned original_width = width;
-    int distance = abs(primary - int(center));
+    if (!ieee80211_eht_limit_channel(ic, ni, &chw, &center, &puncture))
+        return;
+    ni->ni_chw = chw;
+    ni->ni_eht_center_freq1 = center;
+    ni->ni_eht_puncture = puncture;
+    ni->ni_flags |= IEEE80211_NODE_EHT;
+    XYLog("EHT negotiated: width=%s center1=%u puncture=%04x\n",
+        ieee80211_chan_width_name[ni->ni_chw], center, puncture);
+}
+
+// Negotiation and a later MCC change must select the same primary-containing
+// sub-block. Never clear an AP's disabled channels and transmit over them.
+bool
+ieee80211_eht_limit_channel(struct ieee80211com *ic, const struct ieee80211_node *ni,
+    uint8_t *chw, uint16_t *center_freq, uint16_t *mask)
+{
+    const uint8_t local_widths = ic->ic_he_cap_elem.phy_cap_info[0] &
+        ni->ni_he_cap_elem.phy_cap_info[0];
+    const uint8_t restrictions = ni->ni_chan->ic_reg_flags;
+    const int primary = ni->ni_chan->ic_freq;
+    const int center = *center_freq;
+    const uint16_t puncture = *mask;
+    unsigned width = 0;
+    while (width < nitems(eht_widths) && *chw != eht_widths[width])
+        ++width;
+    if (width == nitems(eht_widths) || (width == 4 &&
+        (!IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) || center < 6105 ||
+         center > 6905 || (center - 6105) % 160)))
+        return false;
+    if (!(ni->ni_eht_mcs_nss[0] & 0x0f) || !(ni->ni_eht_mcs_nss[0] >> 4))
+        return false;
+    const int low = center - int(1U << width) * 10 + 10;
+    const int distance = abs(primary - center);
     if ((width == 0 && center != primary) ||
         (width != 0 && (distance < 10 || distance > int((20U << width) / 2 - 10) ||
                        (distance - 10) % 20)))
-        return;
-    unsigned primary_index = (primary - (center - (20U << width) / 2 + 10)) / 20;
-    unsigned narrowed_primary_index = primary_index;
+        return false;
+    const unsigned primary_index = (primary - low) / 20;
     if (!ieee80211_eht_puncturing_valid(width, puncture, primary_index))
-        return;
-    while (width) {
-        bool allowed = false;
+        return false;
+    for (;;) {
+        bool allowed = width == 0;
         if (width == 1)
             allowed = !ieee80211_2ghz_ht20_only(ic, ni->ni_chan) &&
                 !(restrictions & IEEE80211_CHAN_NO_40MHZ) &&
@@ -1175,7 +1235,8 @@ ieee80211_eht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
                 (local_widths & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G);
         if (width == 4)
             allowed = IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) &&
-                !(restrictions & IEEE80211_CHAN_NO_320MHZ) &&
+                (local_widths & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) &&
+                !(restrictions & (IEEE80211_CHAN_NO_160MHZ | IEEE80211_CHAN_NO_320MHZ)) &&
                 (ic->ic_eht_cap_elem.phy_cap_info[0] & IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ) &&
                 (ni->ni_eht_cap_elem.phy_cap_info[0] & IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ);
         unsigned bw = width > 2 ? width - 2 : 0;
@@ -1186,29 +1247,20 @@ ieee80211_eht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
             !(ni->ni_eht_mcs_nss[peer_offset] >> 4) ||
             !(local[bw * 3] & 0x0f) || !(local[bw * 3] >> 4))
             allowed = false;
-        if (allowed)
-            break;
-        width--;
+        const unsigned start = (primary_index >> width) << width;
+        const int candidate = low + int(start) * 20 + int(1U << width) * 10 - 10;
+        const uint16_t bits = (puncture >> start) & ((1U << (1U << width)) - 1);
+        if (allowed && ieee80211_eht_puncturing_valid(width, bits, primary_index - start) &&
+            ieee80211_eht_block_allowed(ic, ni->ni_chan, width, candidate, bits)) {
+            *chw = eht_widths[width];
+            *center_freq = candidate;
+            *mask = bits;
+            return true;
+        }
+        if (!width)
+            return false;
+        --width;
     }
-    if (width < original_width) {
-        int low = center - (20U << original_width) / 2 + 10;
-        unsigned start_index = (primary_index >> width) << width;
-        center = low + start_index * 20 + (20U << width) / 2 - 10;
-        puncture = (puncture >> start_index) & ((1U << (1U << width)) - 1);
-        narrowed_primary_index = primary_index - start_index;
-    }
-    if (!ieee80211_eht_puncturing_valid(width, puncture,
-        narrowed_primary_index))
-        return;
-    if (!(ni->ni_eht_mcs_nss[0] & 0x0f) ||
-        !(ni->ni_eht_mcs_nss[0] >> 4))
-        return;
-    ni->ni_chw = widths[width];
-    ni->ni_eht_center_freq1 = center;
-    ni->ni_eht_puncture = puncture;
-    ni->ni_flags |= IEEE80211_NODE_EHT;
-    XYLog("EHT negotiated: width=%s center1=%u puncture=%04x\n",
-        ieee80211_chan_width_name[ni->ni_chw], center, puncture);
 }
 
 void

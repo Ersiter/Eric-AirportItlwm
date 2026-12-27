@@ -2323,7 +2323,7 @@ struct iwx_temp_report_ths_cmd {
  * @IWX_NVM_CHANNEL_40MHZ: 40 MHz channel okay (?)
  * @IWX_NVM_CHANNEL_80MHZ: 80 MHz channel okay (?)
  * @IWX_NVM_CHANNEL_160MHZ: 160 MHz channel okay (?)
- * @IWX_NVM_CHANNEL_DC_HIGH: DC HIGH required/allowed (?)
+ * @IWX_NVM_CHANNEL_320MHZ: 320 MHz operation allowed on this channel
  */
 #define IWX_NVM_CHANNEL_VALID    (1 << 0)
 #define IWX_NVM_CHANNEL_IBSS    (1 << 1)
@@ -2336,7 +2336,7 @@ struct iwx_temp_report_ths_cmd {
 #define IWX_NVM_CHANNEL_40MHZ    (1 << 9)
 #define IWX_NVM_CHANNEL_80MHZ    (1 << 10)
 #define IWX_NVM_CHANNEL_160MHZ    (1 << 11)
-#define IWX_NVM_CHANNEL_DC_HIGH    (1 << 12)
+#define IWX_NVM_CHANNEL_320MHZ    (1 << 12)
 
 /**
  * struct iwx_nvm_access_complete_cmd - NVM_ACCESS commands are completed
@@ -3680,12 +3680,20 @@ struct iwx_phy_context_cmd {
     /* PHY_CONTEXT_DATA_API_S_VER_3 */
     struct iwx_fw_channel_info ci;
     uint32_t lmac_id;
-    uint32_t rxchain_info;
+    union {
+        uint32_t rxchain_info;
+        struct {
+            uint8_t sbb_bandwidth;
+            uint8_t sbb_ctrl_channel_loc;
+            uint16_t puncture_mask;
+        } __packed;
+    };
     uint32_t dsp_cfg_flags;
     uint8_t secondary_ctrl_chnl_loc;
     uint8_t reserved[3];
-} __packed; /* PHY_CONTEXT_CMD_API_VER_3/4/5; rxchain_info reserved/zero in v4/v5 */
-static_assert(sizeof(iwx_phy_context_cmd) == 32, "PHY context v3/v4/v5 command ABI");
+} __packed; /* PHY_CONTEXT_CMD_API_VER_3..6 */
+static_assert(sizeof(iwx_phy_context_cmd) == 32, "PHY context v3..6 command ABI");
+static_assert(offsetof(iwx_phy_context_cmd, puncture_mask) == 22, "PHY v6 puncturing offset");
 static_assert(offsetof(iwx_phy_context_cmd, lmac_id) == 16,
     "PHY context lmac_id offset");
 static_assert(offsetof(iwx_phy_context_cmd, rxchain_info) == 20,
@@ -7857,8 +7865,10 @@ struct iwx_mcc_update_resp {
 
 /**
  * MCC_UPDATE_CMD response version 8 changes cap to 32 bits and adds
- * two-byte padding after mcc.
+ * two-byte padding after mcc. Version 10 reuses this layout and adds
+ * per-country EHT puncturing permission in cap bit 18.
  */
+#define IWX_MCC_CAP_EHT_PUNCTURING (1U << 18)
 struct iwx_mcc_update_resp_v8 {
     uint32_t status;
     uint16_t mcc;

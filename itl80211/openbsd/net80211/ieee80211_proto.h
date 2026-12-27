@@ -74,6 +74,7 @@ extern	void ieee80211_proto_attach(struct _ifnet *);
 extern	void ieee80211_proto_detach(struct _ifnet *);
 
 struct ieee80211_node;
+struct ieee80211_channel;
 struct ieee80211_rxinfo;
 struct ieee80211_rsnparams;
 extern	void ieee80211_set_link_state(struct ieee80211com *, int);
@@ -220,6 +221,9 @@ extern  void ieee80211_he_negotiate(struct ieee80211com *,
     struct ieee80211_node *);
 extern  void ieee80211_eht_negotiate(struct ieee80211com *,
     struct ieee80211_node *);
+extern bool ieee80211_eht_has_320(struct ieee80211com *, const struct ieee80211_channel *);
+extern bool ieee80211_eht_limit_channel(struct ieee80211com *, const struct ieee80211_node *,
+    uint8_t *, uint16_t *, uint16_t *);
 extern  void ieee80211_sta_set_rx_nss(struct ieee80211com *, struct ieee80211_node *);
 extern	void ieee80211_tx_ba_timeout(void *);
 extern	void ieee80211_rx_ba_timeout(void *);

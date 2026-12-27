@@ -1406,6 +1406,13 @@ ieee80211_add_he_6ghz_capa(uint8_t *frm, const struct ieee80211com *ic)
     return frm + 2;
 }
 
+static bool
+ieee80211_offer_eht(const struct ieee80211com *ic, const struct ieee80211_node *ni)
+{
+    return ic->ic_eht_cap_valid && (ni->ni_flags & IEEE80211_NODE_EHTCAP) &&
+        !(ni->ni_chan->ic_reg_flags & (IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT));
+}
+
 uint8_t *
 ieee80211_add_ehtcaps(uint8_t *frm, struct ieee80211com *ic,
     const struct ieee80211_node *ni)
@@ -1422,8 +1429,8 @@ ieee80211_add_ehtcaps(uint8_t *frm, struct ieee80211com *ic,
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
     if (ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_160MHZ)
         he_cap.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
-    if (!IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) ||
-        (ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_320MHZ))
+    if (!(he_cap.phy_cap_info[0] & IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) ||
+        !ieee80211_eht_has_320(ic, ni->ni_chan))
         eht_cap.phy_cap_info[0] &= ~IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
     uint8_t mcs_len = ieee80211_eht_mcs_nss_size(&he_cap, &eht_cap, 0);
 
@@ -1568,8 +1575,7 @@ ieee80211_mld_assoc_req_size(struct ieee80211com *ic)
                 IEEE80211_HE_PPE_THRES_MAX_LEN;
             if (IEEE80211_IS_CHAN_6GHZ(ni->ni_chan))
                 size += 5;
-            if (ic->ic_eht_cap_valid &&
-                (ni->ni_flags & IEEE80211_NODE_EHTCAP))
+            if (ieee80211_offer_eht(ic, ni))
                 size += 2 + 1 + sizeof(struct ieee80211_eht_cap_elem_fixed) +
                     sizeof(struct ieee80211_eht_mcs_nss_supp) +
                     IEEE80211_EHT_PPE_THRES_MAX_LEN;
@@ -1670,8 +1676,7 @@ ieee80211_add_mld_assoc_req(uint8_t *frm, struct ieee80211com *ic,
         if (IEEE80211_IS_CHAN_6GHZ(ic->ic_bss->ni_chan))
             ieee80211_assoc_present_add(outer, &outer_count,
                 0x100 | IEEE80211_ELEMID_EXT_HE_6GHZ_CAPA);
-        if (ic->ic_eht_cap_valid &&
-            (ic->ic_bss->ni_flags & IEEE80211_NODE_EHTCAP))
+        if (ieee80211_offer_eht(ic, ic->ic_bss))
             ieee80211_assoc_present_add(outer, &outer_count,
                 0x100 | IEEE80211_ELEMID_EXT_EHT_CAPABILITY);
     }
@@ -1734,8 +1739,7 @@ ieee80211_add_mld_assoc_req(uint8_t *frm, struct ieee80211com *ic,
                 ieee80211_assoc_present_add(inner, &inner_count,
                     0x100 | IEEE80211_ELEMID_EXT_HE_6GHZ_CAPA);
             }
-            if (ic->ic_eht_cap_valid &&
-                (ni->ni_flags & IEEE80211_NODE_EHTCAP)) {
+            if (ieee80211_offer_eht(ic, ni)) {
                 frm = ieee80211_add_ehtcaps(frm, ic, ni);
                 ieee80211_assoc_present_add(inner, &inner_count,
                     0x100 | IEEE80211_ELEMID_EXT_EHT_CAPABILITY);
@@ -2128,8 +2132,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 		rsne_space = 2 + ic->ic_rsn_ie_override[1];
 #endif
 	int addeht = ieee80211_akm_allows_eht(ni->ni_rsnakms) &&
-	    ic->ic_eht_cap_valid && addhe &&
-	    (ni->ni_flags & IEEE80211_NODE_EHTCAP);
+	    addhe && ieee80211_offer_eht(ic, ni);
 
 	if (ieee80211_node_allow_wpa3(ic, ni) &&
 	    !ieee80211_sae_auth_current(ic, ni))

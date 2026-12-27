@@ -720,6 +720,7 @@ public:
     int iwx_mld_update_active_links(iwx_softc *, uint8_t, uint8_t, bool);
     bool iwx_mld_associated_channels_valid(iwx_softc *);
     bool iwx_mld_associated_channel_usable(iwx_softc *);
+    int iwx_mld_restrict_eht(iwx_softc *);
 #ifdef AIRPORT_WCL
     uint8_t iwx_mld_select_links(iwx_softc *, uint8_t *, bool *);
     void iwx_mld_apply_link_selection(iwx_softc *);

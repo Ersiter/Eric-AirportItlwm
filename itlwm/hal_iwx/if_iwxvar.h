@@ -518,7 +518,9 @@ struct iwx_phy_ctxt {
 	uint16_t mld_center_freq;
 	uint8_t mld_width;
 	uint8_t mld_config_valid;
+	uint16_t mld_puncture;
 };
+static_assert(sizeof(iwx_phy_ctxt) == 24, "MLD puncture uses PHY tail padding");
 
 struct iwx_bf_data {
 	int bf_enabled;		/* filtering	*/
@@ -1136,7 +1138,8 @@ struct iwx_softc {
     char sc_beacon_hint_mcc[2];    /* country the beacon hints were heard under */
     uint8_t sc_mcc_last_source;
     int sc_mcc_last_valid;
-    int sc_mcc_profile_synced;
+    uint32_t sc_mcc_profile_cap;
+    bool sc_mcc_profile_synced;
     char sc_mcc_echo[2];           /* last country a firmware notice was answered for while associated */
     long sc_mcc_echo_sec;
     int sc_mcc_echo_valid;

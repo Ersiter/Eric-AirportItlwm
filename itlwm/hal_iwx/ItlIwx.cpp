@@ -1027,7 +1027,38 @@ iwx_mcc_channel_restrictions(uint32_t cap, uint8_t version, bool is_2ghz)
     }
     if (disable_he) restrictions |= IEEE80211_CHAN_NO_HE;
     if (disable_eht) restrictions |= IEEE80211_CHAN_NO_EHT;
+    if (version >= 10 && !(cap & IWX_MCC_CAP_EHT_PUNCTURING))
+        restrictions |= IEEE80211_CHAN_NO_PUNCTURE;
     return restrictions;
+}
+
+static const uint8_t *
+iwx_channel_numbers(const iwx_softc *sc, int &count)
+{
+    if (sc->sc_uhb_supported &&
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
+        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER)) {
+        count = nitems(iwx_nvm_channels_uhb);
+        return iwx_nvm_channels_uhb;
+    }
+    count = nitems(iwx_nvm_channels_8000);
+    return iwx_nvm_channels_8000;
+}
+
+static unsigned
+iwx_profile_index(int i, uint8_t number)
+{
+    return i >= int(nitems(iwx_nvm_channels_8000)) ? 181 + (number + 3) / 4 : number;
+}
+
+static uint16_t
+iwx_profile_flags(const iwx_softc *sc, int i, uint16_t flags)
+{
+    if (!(flags & IWX_NVM_CHANNEL_VALID) ||
+        (i >= IWX_NUM_2GHZ_CHANNELS && i < int(nitems(iwx_nvm_channels_8000)) &&
+         !sc->sc_nvm.sku_cap_band_52GHz_enable))
+        return 0;
+    return flags;
 }
 
 void ItlIwx::
@@ -1042,17 +1073,10 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
     int is_5ghz, is_6ghz;
     int flags, hw_value;
     int nchan;
-    const uint8_t *nvm_channels;
-
-    if (sc->sc_uhb_supported &&
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_BAND_IN_RX_DATA) &&
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_SCAN_EXT_CHAN_VER)) {
-        nchan = nitems(iwx_nvm_channels_uhb);
-        nvm_channels = iwx_nvm_channels_uhb;
-    } else {
-        nchan = nitems(iwx_nvm_channels_8000);
-        nvm_channels = iwx_nvm_channels_8000;
-    }
+    const uint8_t *nvm_channels = iwx_channel_numbers(sc, nchan);
+    // LINK v2 carries puncture on older devices. LINK v3+ requires PHY v6.
+    const bool hasPuncture = iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 6) ||
+        iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD) == 2;
 
     data->vht160_supported = false;
     const uint8_t prevFailedChan = sc->sc_listener_failed_chan;
@@ -1065,14 +1089,12 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
         else
             ch_flags = le16_to_cpup(channel_profile_v3 + ch_idx);
 
-        is_6ghz = ch_idx >= IWX_NUM_2GHZ_CHANNELS + 37;
+        is_6ghz = ch_idx >= int(nitems(iwx_nvm_channels_8000));
         is_5ghz = ch_idx >= IWX_NUM_2GHZ_CHANNELS && !is_6ghz;
-        if (is_5ghz && !data->sku_cap_band_52GHz_enable)
-            ch_flags &= ~IWX_NVM_CHANNEL_VALID;
-
+        ch_flags = iwx_profile_flags(sc, ch_idx, ch_flags);
 
         hw_value = nvm_channels[ch_idx];
-        const int channel_idx = is_6ghz ? 181 + (hw_value + 3) / 4 : hw_value;
+        const int channel_idx = iwx_profile_index(ch_idx, hw_value);
         channel = &ic->ic_channels[channel_idx];
 
         if (!(ch_flags & IWX_NVM_CHANNEL_VALID)) {
@@ -1089,7 +1111,10 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
             }
         }
 
-        channel->ic_reg_flags = is_6ghz ? 0 : IEEE80211_CHAN_NO_320MHZ;
+        channel->ic_reg_flags = is_6ghz && (ch_flags & IWX_NVM_CHANNEL_320MHZ) ?
+            0 : IEEE80211_CHAN_NO_320MHZ;
+        if (!hasPuncture)
+            channel->ic_reg_flags |= IEEE80211_CHAN_NO_PUNCTURE;
         if (!(ch_flags & IWX_NVM_CHANNEL_40MHZ))
             channel->ic_reg_flags |= IEEE80211_CHAN_NO_40MHZ;
         if (!(ch_flags & IWX_NVM_CHANNEL_80MHZ))
@@ -1155,7 +1180,7 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
             }
         }
 
-        if (ch_flags & IWX_NVM_CHANNEL_DFS) {
+        if (ch_flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)) {
             channel->ic_flags |= IEEE80211_CHAN_DFS;
         }
 
@@ -1180,7 +1205,7 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
             const uint8_t want = kShown[i];
             unsigned found = 0;
             for (ch_idx = 0; ch_idx < nchan && ch_idx < nchan_profile; ch_idx++) {
-                if (nvm_channels[ch_idx] != want || ch_idx >= IWX_NUM_2GHZ_CHANNELS + 37)
+                if (nvm_channels[ch_idx] != want || ch_idx >= int(nitems(iwx_nvm_channels_8000)))
                     continue;
                 const uint32_t raw = channel_profile_v4 ? le32_to_cpup(channel_profile_v4 + ch_idx) :
                     le16_to_cpup(channel_profile_v3 + ch_idx);
@@ -1661,7 +1686,9 @@ iwx_chan_ctxt_task(void *arg)
     auto next = *in->in_phyctxt;
     if (next.mld_config_valid) {
         next.mld_width = in->in_ni.ni_chw;
-        next.mld_center_freq = in->in_ni.ni_chan->ic_center_freq1;
+        const bool eht = in->in_ni.ni_flags & IEEE80211_NODE_EHT;
+        next.mld_center_freq = eht ? in->in_ni.ni_eht_center_freq1 : in->in_ni.ni_chan->ic_center_freq1;
+        next.mld_puncture = eht ? in->in_ni.ni_eht_puncture : 0;
     }
     err = that->iwx_phy_ctxt_apply(sc, in->in_phyctxt, next, chains, chains, 0);
     if (err) {
@@ -2154,14 +2181,15 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     cmd.rxchain_info |= htole32(idle_cnt << IWX_PHY_RX_CHAIN_CNT_POS);
     cmd.rxchain_info |= htole32(active_cnt <<
                                 IWX_PHY_RX_CHAIN_MIMO_CNT_POS);
-    /* v4 reserves this word; v5 reuses it for optional SBB parameters. */
-    if (iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 4)) {
-        /*
-         * v5 reserves this word; v6 reinterprets it as sbb_bandwidth,
-         * sbb_ctrl_channel_loc and puncture_mask. Zero disables SBB and
-         * puncturing, which is the accepted core-102 default.
-         */
+    // v4 reserves the word. v5 assigns the low half to SBB and v6 adds
+    // the puncture mask in the high half. Do not copy RX chain bits there.
+    if (iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 4))
         cmd.rxchain_info = 0;
+    if (ctxt->mld_config_valid && ctxt->mld_puncture && action != IWX_FW_CTXT_ACTION_REMOVE &&
+        iwx_fw_cmd_ver_at_least(sc, IWX_LONG_GROUP, IWX_PHY_CONTEXT_CMD, 6)) {
+        if (chan->ic_reg_flags & (IEEE80211_CHAN_NO_EHT | IEEE80211_CHAN_NO_PUNCTURE))
+            return EACCES;
+        cmd.puncture_mask = htole16(ctxt->mld_puncture);
     }
     const int generation = sc->sc_generation;
     int err = iwx_send_cmd_pdu(sc, IWX_PHY_CONTEXT_CMD, 0, sizeof(cmd), &cmd);
@@ -3005,22 +3033,35 @@ iwx_mcc_profile_changed(uint32_t status)
 }
 
 static bool
-iwx_mcc_profile_needs_apply(uint32_t status, bool profileSynced)
+iwx_mcc_profile_needs_apply(const iwx_softc *sc, const iwx_mcc_response_view &response)
 {
-    return !profileSynced || iwx_mcc_profile_changed(status);
+    if (!sc->sc_mcc_profile_synced || iwx_mcc_profile_changed(response.status) ||
+        sc->sc_mcc_profile_cap != response.cap || le16toh(sc->sc_fw_mcc_int) != response.mcc)
+        return true;
+
+    // Check the effective table even for SAME, including a truncated tail.
+    int count;
+    const auto *numbers = iwx_channel_numbers(sc, count);
+    for (int i = 0; i < count; ++i) {
+        const uint16_t flags = unsigned(i) < response.n_channels ?
+            iwx_profile_flags(sc, i, le32toh(response.channels[i])) : 0;
+        if (sc->sc_chan_nvm_flags[iwx_profile_index(i, numbers[i])] != flags)
+            return true;
+    }
+    return false;
 }
 
 static int
-iwx_validate_mcc_profile(const struct iwx_mcc_response_view *view)
+iwx_validate_mcc_profile(const iwx_softc *sc, const struct iwx_mcc_response_view *view)
 {
     if (!view->n_channels || view->n_channels > IWX_NUM_CHANNELS_V3)
         return EIO;
-    bool hasValidChannel = false;
-    for (uint32_t i = 0; i < view->n_channels; ++i)
-        hasValidChannel |= (le32toh(view->channels[i]) & IWX_NVM_CHANNEL_VALID) != 0;
-    if (!hasValidChannel)
-        return EIO;
-    return 0;
+    int count;
+    iwx_channel_numbers(sc, count);
+    for (int i = 0; i < count && unsigned(i) < view->n_channels; ++i)
+        if (iwx_profile_flags(sc, i, le32toh(view->channels[i])))
+            return 0;
+    return EIO;
 }
 
 int ItlIwx::
@@ -3040,8 +3081,11 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
 
     if (sc->sc_flags & IWX_FLAG_SHUTDOWN)
         return ENXIO;
+    const int generation = sc->sc_generation;
     if (sc->sc_scan_active) {
         int scanErr = iwx_scan_abort(sc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (scanErr)
             return scanErr;
     }
@@ -3058,11 +3102,9 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     uint8_t parse_version;
     struct iwx_mcc_response_view response{};
     struct iwx_mcc_chub_notif notif = {};
-    bool profileChanged = false;
-    bool countryChanged = false;
     bool applyProfile = false;
+    bool disconnect = false;
     char effectiveMcc[3] = {};
-    const bool profileWasSynced = sc->sc_mcc_profile_synced;
     const bool oem = manual && sourceId == IWX_MCC_SOURCE_MCC_API;
     int err;
 
@@ -3093,6 +3135,10 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     }
 
     pkt = hcmd.resp_pkt;
+    if (generation != sc->sc_generation || (sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        err = ENXIO;
+        goto out;
+    }
     if (!pkt || (pkt->hdr.group_id & IWX_CMD_FAILED_MSK)) {
         err = EIO;
         goto out;
@@ -3128,7 +3174,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         goto out;
     }
 
-    err = iwx_validate_mcc_profile(&response);
+    err = iwx_validate_mcc_profile(sc, &response);
     if (err) {
         // Test status can be returned without a channel table. Read it back separately.
         if (oem)
@@ -3143,9 +3189,17 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
             response.status != IWX_MCC_RESP_TEST_MODE_ACTIVE &&
             memcmp(effectiveMcc, alpha2, 2) == 0;
 
-    profileChanged = iwx_mcc_profile_changed(response.status);
-    applyProfile = iwx_mcc_profile_needs_apply(response.status,
-        profileWasSynced);
+    applyProfile = iwx_mcc_profile_needs_apply(sc, response);
+    // Revoke old hints and publish the new domain before a deferred scan
+    // or disconnect can observe this response.
+    if (iwx_resolved_mcc(effectiveMcc) && memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
+        memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
+        memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
+    }
+    notif.mcc = htole16(response.mcc);
+    notif.source_id = oem || response.status == IWX_MCC_RESP_TEST_MODE_ACTIVE ?
+        IWX_MCC_SOURCE_MCC_API : response.source_id;
+    iwx_mcc_update(sc, &notif);
     if (applyProfile) {
         struct ieee80211com *ic = &sc->sc_ic;
         iwx_init_channel_map(sc, NULL,
@@ -3165,17 +3219,9 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         }
         ieee80211_channel_init(IC2IFP(ic));
         ieee80211_setmode(ic, static_cast<enum ieee80211_phymode>(ic->ic_curmode));
-        /*
-         * Only a channel that is gone ends the link here. A narrower answer
-         * from the regulatory domain is not a reason to drop a connection that
-         * is already up - Linux narrows the channel instead of disconnecting -
-         * so record the mismatch and leave the link alone.
-         */
-        const bool channelUsable = iwx_mld_associated_channel_usable(sc);
-        bool disconnect = ic->ic_state == IEEE80211_S_RUN && !channelUsable;
+        sc->sc_mcc_profile_cap = response.cap;
         sc->sc_mcc_profile_synced = 1;
-        if (iwx_awdl_listener_is_up(sc) && !sc->sc_use_mld_api)
-            iwx_awdl_listener_refit(sc);
+        disconnect = ic->ic_state == IEEE80211_S_RUN && !iwx_mld_associated_channel_usable(sc);
         /*
          * A scan asked for while the domain was still unknown was refused, not
          * failed. Now that the domain is in, that request is due - which is the
@@ -3198,48 +3244,46 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         }
     }
 
-    countryChanged = memcmp(sc->sc_fw_mcc, effectiveMcc, 2) != 0;
-    /*
-     * Beacon hints were heard under the old country's rules; Linux drops them on a regulatory change too.
-     * A detour through the world domain is not a change of country, so only a resolved one counts.
-     */
-    if (iwx_resolved_mcc(effectiveMcc) && memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
-        memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
-        memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
+    {
+        char state[192];
+        const auto limits = iwx_mcc_channel_restrictions(response.cap, parse_version, false);
+        snprintf(state, sizeof(state),
+            "v%u mcc=%s source=%u status=%u apply=%u n=%u cap=0x%x noHE=%u noEHT=%u allow320=%u puncture=%s 44=0x%x 149=0x%x",
+            parse_version, effectiveMcc, response.source_id, response.status, applyProfile,
+            response.n_channels, response.cap, !!(limits & IEEE80211_CHAN_NO_HE),
+            !!(limits & IEEE80211_CHAN_NO_EHT), !(limits & IEEE80211_CHAN_NO_320MHZ),
+            parse_version < 10 ? "unknown" : limits & IEEE80211_CHAN_NO_PUNCTURE ? "denied" : "allowed",
+            sc->sc_chan_nvm_flags[44], sc->sc_chan_nvm_flags[149]);
+        sc->sc_pcitag->setProperty("AirportItlwm-MccProfile", state);
     }
-    notif.mcc = htole16(response.mcc);
-    notif.source_id = oem || response.status == IWX_MCC_RESP_TEST_MODE_ACTIVE ?
-        IWX_MCC_SOURCE_MCC_API : response.source_id;
-    iwx_mcc_update(sc, &notif);
-    /*
-     * Hand the initial domain to the framework as well. Upstream does the same
-     * with regulatory_set_wiphy_regd_sync() and it is what starts the second
-     * round: without it the boot profile is never questioned again, which is
-     * why 6 GHz only showed up after the user toggled Wi-Fi. Country changes
-     * also refresh the native cache when the channel profile stays the same.
-     * Unchanged replies stay quiet.
-     */
-    /*
-     * The framework can only re-read the country code once it considers this
-     * driver available, and that happens at the end of iwx_init(), long after
-     * this response is processed. Posting here made airportd ask with
-     * isDriverAvailable=0 and drop the answer, so nothing ever asked again and
-     * the boot-time 6 GHz channels stayed out of the WCL table until the user
-     * toggled Wi-Fi. Hold the notification until the driver is ready.
-     */
-    if ((countryChanged || profileChanged || (!profileWasSynced && applyProfile)) &&
-        sc->sc_ic.ic_event_handler) {
+out:
+    iwx_free_resp(sc, &hcmd);
+    // Refit can sleep. Publish the new country, hints and channel map first.
+    if (applyProfile && !disconnect && generation == sc->sc_generation) {
+        auto *ic = &sc->sc_ic;
+        if (sc->sc_use_mld_api && ic->ic_opmode == IEEE80211_M_STA &&
+            ic->ic_state == IEEE80211_S_RUN && sc->ns_nstate == IEEE80211_S_RUN) {
+            const int result = iwx_mld_restrict_eht(sc);
+            if (result) {
+                if (result != ECANCELED && generation == sc->sc_generation) {
+                    XYLogE("MCC: could not retain the negotiated PHY (error %d)\n", result);
+                    ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
+                }
+                err = result;
+            }
+        }
+        if (!err && iwx_awdl_listener_is_up(sc))
+            iwx_awdl_listener_refit(sc);
+    }
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    // airportd drops country notifications until the driver is available.
+    if (applyProfile && sc->sc_ic.ic_event_handler) {
         if (sc->sc_driver_ready)
-            (*sc->sc_ic.ic_event_handler)(&sc->sc_ic,
-                IEEE80211_EVT_COUNTRY_CODE_UPDATE, NULL);
+            (*sc->sc_ic.ic_event_handler)(&sc->sc_ic, IEEE80211_EVT_COUNTRY_CODE_UPDATE, NULL);
         else
             sc->sc_mcc_notify_pending = 1;
     }
-
-
-out:
-    iwx_free_resp(sc, &hcmd);
-
     return !err && manual && !oem && !sc->sc_mcc_fixed ? EOPNOTSUPP : err;
 }
 
@@ -3546,12 +3590,17 @@ iwx_process_mcc_request(struct iwx_softc *sc, const char *alpha2,
     if (sourceId == IWX_MCC_SOURCE_WIFI && sc->sc_ic.ic_state == IEEE80211_S_RUN) {
         struct timeval now;
         getmicrouptime(&now);
-        if (sc->sc_mcc_echo_valid && memcmp(sc->sc_mcc_echo, alpha2, 2) == 0 &&
+        if (sc->sc_mcc_echo_valid && !memcmp(sc->sc_fw_mcc, alpha2, 2) &&
+            memcmp(sc->sc_mcc_echo, alpha2, 2) == 0 &&
             now.tv_sec - sc->sc_mcc_echo_sec < 30)
             return 0;
+        const int err = iwx_send_update_mcc_cmd(sc, alpha2, sourceId);
+        if (err)
+            return err;
         memcpy(sc->sc_mcc_echo, alpha2, 2);
         sc->sc_mcc_echo_sec = now.tv_sec;
         sc->sc_mcc_echo_valid = 1;
+        return 0;
     }
 
     return iwx_send_update_mcc_cmd(sc, alpha2, sourceId);

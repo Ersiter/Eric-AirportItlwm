@@ -1340,9 +1340,13 @@ iwx_mld_associated_channels_valid(struct iwx_softc *sc)
         if ((ni->ni_flags & IEEE80211_NODE_HE) &&
             (restrictions & IEEE80211_CHAN_NO_HE))
             return false;
-        if ((ni->ni_flags & IEEE80211_NODE_EHT) &&
-            (restrictions & IEEE80211_CHAN_NO_EHT))
-            return false;
+        if (ni->ni_flags & IEEE80211_NODE_EHT) {
+            auto width = ni->ni_chw;
+            auto center = ni->ni_eht_center_freq1;
+            auto mask = ni->ni_eht_puncture;
+            return ieee80211_eht_limit_channel(ic, ni, &width, &center, &mask) &&
+                width == ni->ni_chw;
+        }
         switch (ni->ni_chw) {
         case IEEE80211_CHAN_WIDTH_20_NOHT:
         case IEEE80211_CHAN_WIDTH_20:
@@ -1390,6 +1394,10 @@ iwx_mld_associated_channel_usable(struct iwx_softc *sc)
         if (index <= 0 || index > IEEE80211_CHAN_MAX)
             return false;
         struct ieee80211_channel *channel = &ic->ic_channels[index];
+        if ((ni->ni_flags & IEEE80211_NODE_HE) && (channel->ic_reg_flags & IEEE80211_CHAN_NO_HE))
+            return false;
+        if ((ni->ni_flags & IEEE80211_NODE_EHT) && (channel->ic_reg_flags & IEEE80211_CHAN_NO_EHT))
+            return false;
         return channel->ic_freq != 0 && channel->ic_flags != 0;
     };
     if (!usable(ic->ic_bss))
@@ -1402,6 +1410,65 @@ iwx_mld_associated_channel_usable(struct iwx_softc *sc)
         }
     }
     return true;
+}
+
+// An MCC update may revoke 320 MHz or puncturing while the primary
+// remains usable. Restrict the current assignment without widening it.
+int ItlIwx::
+iwx_mld_restrict_eht(struct iwx_softc *sc)
+{
+    auto *ic = &sc->sc_ic;
+    const int generation = sc->sc_generation;
+    auto *bss = ic->ic_bss;
+    const auto association = bss->ni_assoc_gen;
+    for (int i = 0; i < MAX(1, ic->ic_mld_link_count); ++i) {
+        if (i && !ic->ic_mld_links[i].assoc_accepted)
+            continue;
+        auto *ni = i ? ic->ic_mld_links[i].ni : bss;
+        if (!(ni->ni_flags & IEEE80211_NODE_EHT))
+            continue;
+        auto *in = (struct iwx_node *)ni;
+        auto *phy = in->in_phyctxt;
+        if (!phy || !phy->mld_config_valid || phy->channel != ni->ni_chan)
+            return ENXIO;
+        auto next = *phy;
+        if (!ieee80211_eht_limit_channel(ic, ni, &next.mld_width,
+            &next.mld_center_freq, &next.mld_puncture))
+            return EACCES;
+        if (next.mld_width == phy->mld_width)
+            continue;
+
+        const auto current = [&]() {
+            return sc->sc_generation == generation && ic->ic_state == IEEE80211_S_RUN &&
+                sc->ns_nstate == IEEE80211_S_RUN && ic->ic_bss == bss &&
+                bss->ni_assoc_gen == association && iwx_mld_link_slot(ic, ni) == i &&
+                (!i || ic->ic_mld_links[i].assoc_accepted) && in->in_phyctxt == phy;
+        };
+        if (ic->ic_awdl_shared_phy && sc->sc_listener_phy.id == phy->id) {
+            const int err = iwx_awdl_mld_standing_stop(sc, true, true);
+            if (!current())
+                return ECANCELED;
+            if (err)
+                return err;
+        }
+        const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
+        int err = iwx_phy_ctxt_apply(sc, phy, next, chains, chains, 0);
+        if (!current())
+            return ECANCELED;
+        if (err)
+            return err;
+        ni->ni_chw = next.mld_width;
+        ni->ni_eht_center_freq1 = next.mld_center_freq;
+        ni->ni_eht_puncture = next.mld_puncture;
+        XYLog("MCC EHT link=%d width=%d MHz center=%u puncture=0x%x\n",
+            i, iwx_mld_width_mhz(ni), next.mld_center_freq, next.mld_puncture);
+        err = iwx_rs_init(sc, in, !(ic->ic_flags & IEEE80211_F_RSNON) || bss->ni_port_valid);
+        if (!current())
+            return ECANCELED;
+        if (err)
+            return err;
+    }
+    return 0;
 }
 
 void ItlIwx::
@@ -1684,7 +1751,7 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
         (ni->ni_he_cap_elem.mac_cap_info[5] & IEEE80211_HE_MAC_CAP5_OM_CTRL_UL_MU_DATA_DIS_RX))
         cmd->ul_mu_data_disable = 1;
     // EHT puncture moved out of LINK in v3; PHY v6 owns it from core 102 on.
-    if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) &&
+    if ((changes & IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS) && (ni->ni_flags & IEEE80211_NODE_EHT) &&
         link_ver < 3)
         cmd->puncture_mask = htole16(ni->ni_eht_puncture);
 
@@ -2019,13 +2086,14 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
      */
     cmd.mac_type = htole32(IWX_FW_MAC_TYPE_BSS_STA);
     IEEE80211_ADDR_COPY(cmd.local_mld_addr, ic->ic_myaddr);
-    if (ic->ic_flags & IEEE80211_F_HEON) {
+    if ((ic->ic_flags & IEEE80211_F_HEON) && !(ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_HE)) {
         cmd.nic_not_ack_enabled = htole32(
             (ic->ic_he_cap_elem.mac_cap_info[2] &
                 IEEE80211_HE_MAC_CAP2_ACK_EN) ? 0 : 1);
         if (action != IWX_FW_CTXT_ACTION_ADD) {
             cmd.he_support = htole16(1);
-            if (ic->ic_wcl_peer_is_mlo || (ni->ni_flags & IEEE80211_NODE_EHT))
+            if (!(ni->ni_chan->ic_reg_flags & IEEE80211_CHAN_NO_EHT) &&
+                (ic->ic_wcl_peer_is_mlo || (ni->ni_flags & IEEE80211_NODE_EHT)))
                 cmd.eht_support = htole32(1);
         }
     }
@@ -2650,6 +2718,7 @@ iwx_mld_auth(struct iwx_softc *sc)
     for (int i = 0; i < IWX_NUM_PHY_CTX; i++) {
         sc->sc_phyctxt[i].id = i;
         sc->sc_phyctxt[i].mld_config_valid = 0;
+        sc->sc_phyctxt[i].mld_puncture = 0;
     }
 
     in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
@@ -2726,7 +2795,7 @@ iwx_mld_log_links(struct iwx_softc *sc)
 
         if (ni == NULL || ni->ni_chan == NULL)
             continue;
-        XYLog("%s: slot %d link id %u %s ch %d width %d MHz %s rssi %d %s\n",
+        XYLog("%s: slot %d link id %u %s ch %d width %d MHz %s rssi %d %s puncture=0x%x\n",
             __FUNCTION__, i, mlo ? link->ap_link_id : 0,
             IEEE80211_IS_CHAN_6GHZ(ni->ni_chan) ? "6GHz" :
             IEEE80211_IS_CHAN_5GHZ(ni->ni_chan) ? "5GHz" : "2.4GHz",
@@ -2734,7 +2803,8 @@ iwx_mld_log_links(struct iwx_softc *sc)
             (ni->ni_flags & IEEE80211_NODE_EHT) ? "EHT" :
             (ni->ni_flags & IEEE80211_NODE_HE) ? "HE" : "legacy",
             (int)ni->ni_rssi + IWX_MIN_DBM,
-            !mlo || i == 0 || link->assoc_accepted ? "accepted" : "rejected");
+            !mlo || i == 0 || link->assoc_accepted ? "accepted" : "rejected",
+            (ni->ni_flags & IEEE80211_NODE_EHT) ? ni->ni_eht_puncture : 0);
     }
 }
 
@@ -2777,7 +2847,7 @@ iwx_monitor_channel(ieee80211com &ic, unsigned number, uint32_t band,
             !(ic.ic_eht_cap_elem.phy_cap_info[0] & IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ))
             return false;
         width = IEEE80211_CHAN_WIDTH_320;
-        prohibited = IEEE80211_CHAN_NO_320MHZ | IEEE80211_CHAN_NO_EHT;
+        prohibited = IEEE80211_CHAN_NO_320MHZ | IEEE80211_CHAN_NO_EHT | IEEE80211_CHAN_NO_HE;
         break;
     default:
         return false;
@@ -2828,6 +2898,7 @@ iwx_monitor_channel(ieee80211com &ic, unsigned number, uint32_t band,
     phy.mld_config_valid = 1;
     phy.mld_width = width;
     phy.mld_center_freq = primary->ic_freq + (first - int(number)) * 5 + (count - 1) * 10;
+    phy.mld_puncture = 0;
     return true;
 }
 
@@ -3082,11 +3153,13 @@ iwx_mld_run(struct iwx_softc *sc)
         return ENOTSUP;
     if (in->in_ni.ni_chan == NULL)
         return EINVAL;
-    in->in_phyctxt->mld_width = in->in_ni.ni_chw;
-    in->in_phyctxt->mld_center_freq = in->in_ni.ni_eht_center_freq1 ?
+    auto next = *in->in_phyctxt;
+    next.channel = in->in_ni.ni_chan;
+    next.mld_width = in->in_ni.ni_chw;
+    next.mld_center_freq = in->in_ni.ni_eht_center_freq1 ?
         in->in_ni.ni_eht_center_freq1 : in->in_ni.ni_chan->ic_center_freq1;
-    err = iwx_phy_ctxt_update(sc, in->in_phyctxt, in->in_ni.ni_chan,
-        chains, chains, 0);
+    next.mld_puncture = (in->in_ni.ni_flags & IEEE80211_NODE_EHT) ? in->in_ni.ni_eht_puncture : 0;
+    err = iwx_phy_ctxt_apply(sc, in->in_phyctxt, next, chains, chains, 0);
     if (err)
         return err;
     sc->sc_mld_active_links = 1;
@@ -3113,6 +3186,8 @@ iwx_mld_run(struct iwx_softc *sc)
             linkin->in_ni.ni_eht_center_freq1 :
                 linkin->in_ni.ni_chan->ic_center_freq1;
         linkin->in_phyctxt->mld_config_valid = 1;
+        linkin->in_phyctxt->mld_puncture = (linkin->in_ni.ni_flags & IEEE80211_NODE_EHT) ?
+            linkin->in_ni.ni_eht_puncture : 0;
         err = iwx_phy_ctxt_cmd(sc, linkin->in_phyctxt, chains, chains,
             IWX_FW_CTXT_ACTION_ADD, 0);
         if (err)

@@ -2661,6 +2661,7 @@ ieee80211_mld_discovery_iter(void *arg, struct ieee80211_node *ni)
 	 */
 	if (discovery->count >= IEEE80211_MLD_MAX_LINKS || ni == primary ||
 	    !ni->ni_mld_valid || ni->ni_mld_link_id >= 16 || ni->ni_chan == NULL ||
+	    (ni->ni_chan->ic_reg_flags & (IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT)) ||
 	    (ni->ni_flags & (IEEE80211_NODE_HECAP | IEEE80211_NODE_EHTCAP)) !=
 	        (IEEE80211_NODE_HECAP | IEEE80211_NODE_EHTCAP) ||
 	    memcmp(ni->ni_mld_addr, primary->ni_mld_addr,
@@ -2768,6 +2769,8 @@ ieee80211_mlo_unusable_reason(struct ieee80211com *ic,
 		return "the AKM is not supported for MLO";
 	if (!ic->ic_wcl_local_mlo_addrs_valid || !ic->ic_eht_cap_valid)
 		return "no local MLD addresses or EHT capabilities";
+	if (ni->ni_chan->ic_reg_flags & (IEEE80211_CHAN_NO_HE | IEEE80211_CHAN_NO_EHT))
+		return "EHT disabled on this channel";
 	if (!ni->ni_mld_valid)
 		return "the BSS advertises no Basic Multi-Link element";
 	if (!IEEE80211_ADDR_EQ(ni->ni_mld_addr, ic->ic_wcl_peer_mld_addr))

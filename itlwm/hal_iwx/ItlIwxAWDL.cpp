@@ -1621,6 +1621,9 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
 
     if (!iwx_awdl_listener_is_up(sc))
         iwx_awdl_listen_kick(sc);
+    else if (sc->sc_use_mld_api && sc->sc_listener_go && chan == sc->sc_listener_chan &&
+        !iwx_awdl_channel_allows_ibss(sc, chan))
+        return 0;
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool ch6Busy = sc->sc_use_mld_api &&
         (iwx_awdl_roc_is_ch6(sc) || iwx_awdl_ch6_roc_preparing(sc));
