@@ -15,7 +15,8 @@ import zipfile
 KEY_PROPS = [
     "AirportItlwm-Commit", "AirportItlwm-FirmwareMCC", "AWDLBaRequestParams",
     "AirportItlwm-FirmwareAPI", "AirportItlwm-DsmSource", "AirportItlwm-LariRequest",
-    "AirportItlwm-DsmQuery", "AirportItlwm-LariProfile", "AirportItlwm-LariError", "AWDLListener",
+    "AirportItlwm-DsmQuery", "AirportItlwm-LariProfile", "AirportItlwm-LariDsm",
+    "AirportItlwm-LariError", "AirportItlwm-MccProfile", "AWDLListener",
     "AWDLRxChan6", "AWDLRxChan44", "AWDLRxChan149", "AWDLRxChanOther",
     "AWDLFwGroupSyncROC", "AWDLFwGroupSyncOutsideROC", "AWDLFwGroupDataROC", "AWDLFwGroupDataOutsideROC",
     "AWDLUmiAckPosted", "AWDLCoexStaLinkSuspendCount", "AWDLCoexRewidthCount",
@@ -129,7 +130,8 @@ def summarize_zip(path, show_timeline=False, window=None):
             if bv is not None and bv.isdigit() and av.isdigit():
                 print(f"  {k:28s}: {int(bv):8d} -> {int(av):8d} (d={int(av)-int(bv):+d})")
             else:
-                print(f"  {k:28s}: {av[:120]}")
+                limit = 192 if k in ("AirportItlwm-LariProfile", "AirportItlwm-MccProfile") else 120
+                print(f"  {k:28s}: {av[:limit]}")
         if a.get("AirportItlwm-StationAPI") == '"MLD"':
             profile = a.get("AirportItlwm-ChanProfile", "")
             channels = re.findall(r"\b(44|149):raw=(0x[0-9a-fA-F]+)", profile)

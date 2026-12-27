@@ -730,6 +730,8 @@ Tables read(IOPCIDevice *device, bool antennas)
         out.wbemSource = Uefi;
     else if (wifiPackage(acpi, "WBEM", out.wbem))
         out.wbemSource = Acpi;
+    // WBEM revision 0 defines only Japan and South Korea.
+    out.wbem &= 0x3U;
     auto *trusted = locked ? options : nullptr;
     if (antennas)
         antennaTables(acpi, trusted, out);

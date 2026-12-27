@@ -3441,15 +3441,6 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     cmd.edt_bitmap = htole32(raw ? v[EnergyThreshold] : v[EnergyThreshold] & 0x7ffff0);
     cmd.oem_320mhz_allow_bitmap = htole32(tables.wbem);
     cmd.oem_11be_allow_bitmap = htole32(v[Enable11be]);
-    // v15 consumes the platform's DSM source and supported-function bitmap.
-    // The older standalone bitmap request has no backing DSM on these devices.
-    const bool awdlProfile = ver >= 12 && ver < 15 && sc->sc_device_family == IWX_DEVICE_FAMILY_BZ &&
-        sc->sc_use_mld_api && itlAWDLStandingFlag() && tables.source == ItlLari::None;
-    if (awdlProfile) {
-        cmd.config_bitmap = htole32(IWX_LARI_CONFIG_ENABLE_CHINA_22_REG_SUPPORT_MSK);
-        cmd.chan_state_active_bitmap = htole32(IWX_LARI_CHAN_STATE_ACTIVE_ALL_V12);
-        cmd.oem_11be_allow_bitmap = htole32(IWX_LARI_OEM_11BE_ALLOW_CHINA_MSK);
-    }
     const iwx_bios_config_hdr header = {tables.source, uint8_t(tables.source == Uefi ? 4 : 0), {}};
     if (ver >= 14) {
         cmd.oem_11bn_allow_bitmap = htole32(v[Enable11bn]);
@@ -3457,18 +3448,24 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
         cmd.oem_uhb_allow_extension_bitmap = htole32(v[Regulatory]);
         cmd.wcpe_bitmap = htole32(tables.puncturing);
     }
-    if (ver == 15) {
-        // Preserve OEM query bits outside the LARI functions we read. A failed
-        // read must not turn into an explicit zero override for that function.
-        const uint32_t fields = ((1U << Count) - 1) & ~((1U << 5) | (1U << 11));
-        cmd.oem_supported_dsm_bitmap = htole32(v[Query] & (tables.valid | ~fields));
-    }
+    // v15 carries the BIOS function-zero answer, not our per-read success mask.
+    if (ver == 15)
+        cmd.oem_supported_dsm_bitmap = htole32(v[Query]);
     char profile[192];
     snprintf(profile, sizeof(profile),
-        "v%u bytes=%u source=%u rev=%u query=0x%x valid=0x%x supported=0x%x active=0x%x reg=0x%x",
+        "v%u bytes=%u source=%u rev=%u query=0x%x valid=0x%x supported=0x%x config=0x%x wbem=0x%x wcpe=0x%x",
         ver, size, header.table_source, header.table_revision, v[Query], tables.valid,
-        le32toh(cmd.oem_supported_dsm_bitmap), le32toh(cmd.chan_state_active_bitmap), v[Regulatory]);
+        le32toh(cmd.oem_supported_dsm_bitmap), le32toh(cmd.config_bitmap),
+        size > offsetof(iwx_lari_config_change_cmd_v15, oem_320mhz_allow_bitmap) ? tables.wbem : 0,
+        le32toh(cmd.wcpe_bitmap));
     sc->sc_pcitag->setProperty("AirportItlwm-LariProfile", profile);
+    const uint32_t watched = (1U << Regulatory) | (1U << ActiveChannels) |
+        (1U << DisableChannels) | (1U << Enable11be);
+    snprintf(profile, sizeof(profile),
+        "missing=0x%x reg4=0x%x active8=0x%x disable9=0x%x be12=0x%x",
+        v[Query] & watched & ~tables.valid, v[Regulatory], v[ActiveChannels],
+        v[DisableChannels], v[Enable11be]);
+    sc->sc_pcitag->setProperty("AirportItlwm-LariDsm", profile);
     // Send the extension before CONFIG_CHANGE triggers the new profile.
     if (tables.has(Regulatory) && iwx_lookup_cmd_ver(sc, IWX_REGULATORY_AND_NVM_GROUP,
         IWX_LARI_CONFIG_EXTENSION) == 1) {
@@ -3484,8 +3481,7 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     }
     const iwx_lari_config_change_cmd_v15 empty = {};
     const bool skip = memcmp(&cmd, &empty, size) == 0;
-    sc->sc_pcitag->setProperty("AirportItlwm-LariRequest",
-        skip ? "empty" : awdlProfile ? "BE-AWDL" : "platform");
+    sc->sc_pcitag->setProperty("AirportItlwm-LariRequest", skip ? "empty" : "platform");
     if (skip)
         return 0;
     if (ver >= 14) {
