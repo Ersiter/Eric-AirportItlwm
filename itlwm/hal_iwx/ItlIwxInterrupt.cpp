@@ -959,8 +959,6 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     auto &ic = sc->sc_ic;
                     if (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
                         ieee80211_mld_active_node(&ic)->ni_chan == &ic.ic_channels[index]) {
-                        __atomic_store_n(&sc->sc_noise_requested, false, __ATOMIC_RELAXED);
-                        sc->sc_noise_next_us = now + 30000000;
                         char sample[96];
                         snprintf(sample, sizeof(sample), "us=%llu band=%u ch=%u dBm=%d",
                             now, band, le32toh(survey->channel), noise);

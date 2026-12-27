@@ -223,6 +223,9 @@ public:
     
     //driver controller
     virtual void clearScanningFlags() override;
+#ifdef AIRPORT_WCL
+    void requestBSSNoise() override;
+#endif
     
     virtual IOReturn setMulticastList(IOEthernetAddress *addr, int count) override;
 

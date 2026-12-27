@@ -392,8 +392,7 @@ clearScanningFlags()
     iwx_del_task(&com, com.sc_nswq, &com.sc_scan_abort_task);
     if (com.sc_scan_noise) {
         com.sc_scan_noise = false;
-        if (__atomic_load_n(&com.sc_noise_requested, __ATOMIC_RELAXED))
-            com.sc_noise_next_us = 0;
+        com.sc_noise_next_us = 0;
         com.sc_ic.ic_flags &= ~IEEE80211_F_BGSCAN;
     }
     iwx_scan_state_reset(&com);
@@ -510,8 +509,7 @@ int16_t ItlIwx::
 getBSSNoise(const struct ieee80211_channel *channel)
 {
     auto &ic = com.sc_ic;
-    const bool current = !channel;
-    if (current) {
+    if (!channel) {
         if (ic.ic_state != IEEE80211_S_RUN || !ic.ic_bss)
             return 0;
         channel = ieee80211_mld_active_node(&ic)->ni_chan;
@@ -523,11 +521,6 @@ getBSSNoise(const struct ieee80211_channel *channel)
         return 0;
     const uint64_t sample = __atomic_load_n(&com.sc_noise_sample[index], __ATOMIC_RELAXED);
     const uint64_t age = iwx_uptime_us() - (sample >> 8);
-#ifdef AIRPORT_WCL
-    // The getter can run on the beacon path. Submit only from the gated watchdog.
-    if (current && (!sample || age >= 30000000) && com.sc_noise_capable)
-        __atomic_store_n(&com.sc_noise_requested, true, __ATOMIC_RELAXED);
-#endif
     return sample && age < 60000000 ? -int(sample & 0xff) : 0;
 }
 
@@ -4020,9 +4013,11 @@ iwx_stop(struct _ifnet *ifp)
     }
 
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
-    memset(sc->sc_noise_sample, 0, sizeof(sc->sc_noise_sample));
+    for (auto &sample : sc->sc_noise_sample)
+        __atomic_store_n(&sample, 0, __ATOMIC_RELAXED);
     sc->sc_noise_next_us = 0;
-    __atomic_store_n(&sc->sc_noise_requested, false, __ATOMIC_RELAXED);
+    sc->sc_pcitag->removeProperty("AirportItlwm-NoiseSurvey");
+    sc->sc_pcitag->removeProperty("AirportItlwm-NoiseSurveyError");
     if (sc->sc_scan_noise) {
         sc->sc_scan_noise = false;
         sc->sc_ic.ic_flags &= ~IEEE80211_F_BGSCAN;

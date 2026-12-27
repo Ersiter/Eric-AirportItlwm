@@ -330,7 +330,7 @@ iwx_bgscan(struct ieee80211com *ic)
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;
-    if (sc->sc_scan_noise)
+    if (sc->sc_scan_noise && !ic->ic_wcl_scan_restart)
         return EBUSY;
     if (sc->sc_ftm.active) that->cancelFtm(sc->sc_ftm.request.cookie);
     if (ftmGeneration != sc->sc_generation) return ENXIO;

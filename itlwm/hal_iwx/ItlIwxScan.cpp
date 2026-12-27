@@ -580,6 +580,46 @@ iwx_scan_abort_task(void *arg)
     splx(s);
 }
 
+#ifdef AIRPORT_WCL
+static constexpr uint64_t kSurveyRefreshUs = 30000000;
+
+static bool
+iwx_home_survey_due(iwx_softc *sc, uint64_t now)
+{
+    auto &ic = sc->sc_ic;
+    if (!sc->sc_noise_capable || now < sc->sc_noise_next_us ||
+        !iwx_awdl_sta_authorized(ic) || !ic.ic_sta_radio_ready(&ic) ||
+        sc->sc_scan_mlo || ic.ic_mgt_timer || (ic.ic_flags & IEEE80211_F_BGSCAN) ||
+        ic.ic_wcl_scan_requested || ic.ic_wcl_scan_restart || sc->sc_monitor.active ||
+        sc->sc_sap.active || sc->sc_sap.stack || sc->sc_ftm.active || sc->sc_ftm.commandPending() ||
+        iwx_awdl_listener_setting_up(sc) || iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending ||
+        iwx_awdl_transfer_active(sc, now))
+        return false;
+
+    const auto *channel = ieee80211_mld_active_node(&ic)->ni_chan;
+    if (!channel || channel == IEEE80211_CHAN_ANYC)
+        return false;
+    const unsigned index = ieee80211_chan2ieee(&ic, channel);
+    if (!index || index > IEEE80211_CHAN_MAX)
+        return false;
+    // A passive scan may already have sampled this channel before association.
+    const auto sample = __atomic_load_n(&sc->sc_noise_sample[index], __ATOMIC_RELAXED);
+    return !sample || now - (sample >> 8) >= kSurveyRefreshUs;
+}
+
+void ItlIwx::
+requestBSSNoise()
+{
+    if (!iwx_home_survey_due(&com, iwx_uptime_us()))
+        return;
+    // Never submit a command in the beacon callback. A real scan invalidates
+    // this idle request through iwx_scan_state_reset before taking the task.
+    com.sc_scan_task_generation = com.sc_scan_generation;
+    com.sc_scan_task_device_generation = com.sc_generation;
+    iwx_add_task(&com, com.sc_nswq, &com.sc_scan_task);
+}
+#endif
+
 void ItlIwx::
 iwx_scan_task(void *psc)
 {
@@ -595,15 +635,34 @@ iwx_scan_task(void *psc)
     }
 
     struct ieee80211com *ic = &sc->sc_ic;
-    int scanGeneration = sc->sc_scan_task_generation;
+    uint32_t scanGeneration = sc->sc_scan_task_generation;
     int deviceGeneration = sc->sc_scan_task_device_generation;
     int err;
     int s = splnet();
-    if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) || !sc->sc_scan_active ||
-        sc->sc_scan_batch_pending ||
+    if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) || sc->sc_scan_batch_pending ||
         scanGeneration != sc->sc_scan_generation ||
-        deviceGeneration != sc->sc_generation ||
-        !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        deviceGeneration != sc->sc_generation)
+        goto out;
+
+    if (!sc->sc_scan_active) {
+#ifdef AIRPORT_WCL
+        const uint64_t now = iwx_uptime_us();
+        if (iwx_home_survey_due(sc, now)) {
+            sc->sc_scan_noise = true;
+            err = that->iwx_umac_scan(sc, 1);
+            sc->sc_pcitag->setProperty("AirportItlwm-NoiseSurveyError", err, 32);
+            if (err) {
+                sc->sc_scan_noise = false;
+            } else {
+                sc->sc_noise_next_us = now + kSurveyRefreshUs;
+                sc->sc_flags |= IWX_FLAG_BGSCAN;
+                ic->ic_flags |= IEEE80211_F_BGSCAN;
+            }
+        }
+#endif
+        goto out;
+    }
+    if (!(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
         goto out;
 
 #ifdef AIRPORT_WCL
@@ -730,7 +789,7 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     sc->sc_scan_mlo = 0;
     if (sc->sc_scan_noise) {
         sc->sc_scan_noise = false;
-        if (scan_aborting && __atomic_load_n(&sc->sc_noise_requested, __ATOMIC_RELAXED))
+        if (scan_aborting)
             sc->sc_noise_next_us = 0;
         ic->ic_flags &= ~IEEE80211_F_BGSCAN;
         return;

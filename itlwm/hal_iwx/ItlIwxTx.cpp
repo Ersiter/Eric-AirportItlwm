@@ -1978,38 +1978,6 @@ iwx_watchdog(struct _ifnet *ifp)
                 return kIOReturnSuccess;
             }, sc);
 #ifdef AIRPORT_WCL
-    // WCL retains ic_wcl_join_requested after association. Check the
-    // authorized RUN state and actual scan activity for a home survey.
-    if (__atomic_load_n(&sc->sc_noise_requested, __ATOMIC_RELAXED))
-        that->getMainCommandGate()->runAction(
-            [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
-                auto *that = static_cast<ItlIwx *>(arg);
-                auto *sc = &that->com;
-                auto &ic = sc->sc_ic;
-                const uint64_t now = iwx_uptime_us();
-                if (!sc->sc_noise_capable || now < sc->sc_noise_next_us ||
-                    !iwx_awdl_sta_authorized(ic) || sc->ns_nstate != IEEE80211_S_RUN ||
-                    sc->sc_scan_active || sc->sc_scan_mlo || ic.ic_mgt_timer ||
-                    (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL |
-                        IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING)) ||
-                    (ic.ic_flags & IEEE80211_F_BGSCAN) || ic.ic_wcl_scan_requested ||
-                    ic.ic_wcl_scan_restart ||
-                    sc->sc_sap.active || sc->sc_ftm.active || sc->sc_ftm.commandPending() ||
-                    iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending || iwx_awdl_transfer_active(sc, now))
-                    return kIOReturnSuccess;
-
-                sc->sc_scan_noise = true;
-                const int error = that->iwx_umac_scan(sc, 1);
-                sc->sc_pcitag->setProperty("AirportItlwm-NoiseSurveyError", error, 32);
-                if (error) {
-                    sc->sc_scan_noise = false;
-                } else {
-                    sc->sc_noise_next_us = now + 30000000;
-                    sc->sc_flags |= IWX_FLAG_BGSCAN;
-                    ic.ic_flags |= IEEE80211_F_BGSCAN;
-                }
-                return kIOReturnSuccess;
-            }, that);
     const uint64_t scanResumeUs = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
     if (scanResumeUs && iwx_uptime_us() < scanResumeUs)
         ifp->if_timer = 1;

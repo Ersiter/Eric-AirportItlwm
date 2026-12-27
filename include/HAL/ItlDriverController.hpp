@@ -24,6 +24,9 @@ public:
     virtual IOReturn setMulticastList(IOEthernetAddress *addr, int count) = 0;
 
     virtual bool setCountryCode(const char *) { return false; }
+#ifdef AIRPORT_WCL
+    virtual void requestBSSNoise() {}
+#endif
 };
 
 #endif /* ItlDriverController_h */

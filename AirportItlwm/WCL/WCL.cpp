@@ -398,6 +398,9 @@ IOReturn AirportItlwmSkywalkInterface::updateWCLLinkQualityGated(
     auto self = static_cast<AirportItlwmSkywalkInterface *>(arg0);
     if (self->isWCLStopping())
         return kIOReturnNotReady;
+    // Link-up and the existing beacon LQM cadence share one measurement path.
+    if (self->portAuthorized && !self->scanPending && !self->joinPending)
+        self->fHalService->getDriverController()->requestBSSNoise();
     return self->publishWCLLinkQuality(arg1 != nullptr);
 }
 
@@ -800,6 +803,8 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     uint32_t legacyScanDone = 0;
     this->postMessage(APPLE80211_M_SCAN_DONE, &legacyScanDone,
                       sizeof(legacyScanDone), false);
+    if (firmwareDone && portAuthorized && !scanPending && !joinPending && !isWCLStopping())
+        fHalService->getDriverController()->requestBSSNoise();
 }
 
 void AirportItlwmSkywalkInterface::keepWCLScanResult(
@@ -1593,7 +1598,7 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     wclBssValid = false;
     joinPending = true;
     assocNotified = firstBeaconNotified = portAuthorized = false;
-    wclAssociatedBeacons = 0;
+    wclAssociatedBeacons = wclLqmReportedBeacons = 0;
     bzero(wclBeaconInfo, sizeof(wclBeaconInfo));
     disassocIsVoluntary = false;
     joinTimer->setTimeoutMS(30000);
@@ -1690,7 +1695,7 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
     ic->ic_wcl_join_requested = false;
     ic->ic_wcl_peer_is_mlo = false;
     bzero(ic->ic_wcl_peer_mld_addr, sizeof(ic->ic_wcl_peer_mld_addr));
-    wclAssociatedBeacons = 0;
+    wclAssociatedBeacons = wclLqmReportedBeacons = 0;
     wclBssValid = false;
     disassocIsVoluntary = true;
     ic->ic_deauth_reason = IEEE80211_REASON_AUTH_LEAVE;
@@ -1853,12 +1858,21 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                 memcpy(wclBeaconInfo, &length, sizeof(length));
                 memcpy(wclBeaconInfo + 4, beacon->frame, length);
                 ++wclAssociatedBeacons;
-                ++wclLqmBeacons;
+                const uint32_t delta = wclAssociatedBeacons - wclLqmReportedBeacons;
+                bool report = delta >= 8;
+#if __IO80211_TARGET == __MAC_26_0
+                // Publish the first measured pair without waiting for a full LQM interval.
+                apple80211_noise_data noise = {};
+                if (portAuthorized && (report || !wclLqmReportedBeacons) &&
+                    getNOISE(&noise) == kIOReturnSuccess)
+                    report = true;
+#endif
                 // WCL has no legacy LQMData instance at createLQMData().
                 // Send the snapshot consumed by WCL instead of legacy 227/229.
-                if (portAuthorized && (wclLqmBeacons % 8 == 0)) {
+                if (portAuthorized && report) {
 #if __IO80211_TARGET == __MAC_15_2
                     apple80211_rssi_data rssi = {};
+                    wclLqmReportedBeacons = wclAssociatedBeacons;
                     if (getRSSI(&rssi) == kIOReturnSuccess) {
                         AirportWCL::SequoiaLqmUpdate update = {};
                         update.rssiValid = 1;
@@ -1868,18 +1882,17 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                     }
 #else
                     apple80211_rssi_data rssi = {};
-                    apple80211_noise_data noise = {};
 #if __IO80211_TARGET == __MAC_26_0
                     getRSSI(&rssi);
-                    getNOISE(&noise);
+#else
+                    apple80211_noise_data noise = {};
 #endif
                     AirportWCL::LqmBeaconUpdate update;
-                    if (AirportWCL::makeBeaconUpdate(
-                            wclLqmBeacons - wclLqmReportedBeacons, update,
+                    if (AirportWCL::makeBeaconUpdate(delta, update,
                             rssi.aggregate_rssi, noise.aggregate_noise)) {
+                        wclLqmReportedBeacons = wclAssociatedBeacons;
                         instance->postMessage(this, AirportWCL::LqmUpdate,
                             &update, sizeof(update), true);
-                        wclLqmReportedBeacons = wclLqmBeacons;
                     }
 #endif
                     updateWCLLinkQuality();
@@ -1908,8 +1921,10 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                 wclLinkIndicated = true;
                 instance->postMessage(this, AirportWCL::LinkStatus, &link, sizeof(link), true);
                 instance->postMessage(this, AirportWCL::FirstBeacon, &event, sizeof(event), true);
-                if (portAuthorized)
+                if (portAuthorized) {
                     finishWCLJoin(0, 0, kIOReturnSuccess);
+                    updateWCLLinkQuality(true);
+                }
             }
             break;
         }
