@@ -221,6 +221,24 @@ iwm_phy_ctxt_cmd_data(struct iwm_softc *sc, struct iwm_phy_context_cmd *cmd,
     cmd->txchain_info = htole32(iwm_fw_valid_tx_ant(sc));
 }
 
+// The independent listener has no BSS center frequency. 44 is 10 MHz
+// above center 42 and 149 is 30 MHz below center 155.
+template <typename ChannelInfo>
+static void iwm_awdl_phy_width(iwm_softc *sc, iwm_phy_ctxt *ctxt, uint8_t chains,
+                               uint32_t action, ChannelInfo &ci)
+{
+    const auto *node = sc->sc_awdl_node;
+    if (ctxt != &sc->sc_phyctxt[IWM_AWDL_PHY] || chains != 2 || !node ||
+        node->in_ni.ni_chan != ctxt->channel || node->in_ni.ni_chw != IEEE80211_CHAN_WIDTH_80 ||
+        action == IWM_FW_CTXT_ACTION_REMOVE)
+        return;
+    const auto primary = ieee80211_chan2ieee(&sc->sc_ic, ctxt->channel);
+    if (primary == 44 || primary == 149) {
+        ci.width = IWM_PHY_VHT_CHANNEL_MODE80;
+        ci.ctrl_pos = primary == 44 ? IWM_PHY_VHT_CTRL_POS_1_ABOVE : IWM_PHY_VHT_CTRL_POS_2_BELOW;
+    }
+}
+
 int ItlIwm::
 iwm_phy_ctxt_cmd_uhb(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
                      uint8_t chains_static, uint8_t chains_dynamic, uint32_t action,
@@ -244,6 +262,7 @@ iwm_phy_ctxt_cmd_uhb(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
     const bool secondary = ctxt != &sc->sc_phyctxt[IWM_STA_PHY];
     cmd.ci.width = iwm_get_channel_width(ic, chan, secondary);
     cmd.ci.ctrl_pos = iwm_get_ctrl_pos(ic, chan, secondary);
+    iwm_awdl_phy_width(sc, ctxt, chains_static, action, cmd.ci);
     
     idle_cnt = chains_static;
     active_cnt = chains_dynamic;
@@ -280,6 +299,7 @@ iwm_phy_ctxt_cmd(struct iwm_softc *sc, struct iwm_phy_ctxt *ctxt,
 
     iwm_phy_ctxt_cmd_data(sc, &cmd, ctxt->channel,
         chains_static, chains_dynamic, ctxt != &sc->sc_phyctxt[IWM_STA_PHY]);
+    iwm_awdl_phy_width(sc, ctxt, chains_static, action, cmd.ci);
 
     return iwm_send_cmd_pdu(sc, IWM_PHY_CONTEXT_CMD, 0,
         sizeof(struct iwm_phy_context_cmd), &cmd);

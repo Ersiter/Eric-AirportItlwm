@@ -188,6 +188,10 @@ def summarize_zip(path, show_timeline=False, window=None):
             print(f"  kernel-after.txt            : reorder_expired={reord} roc_cmd_3e={roc_cmd} fw_assert={asserts}")
             if ibss:
                 print(f"  last AWDL listener line     : {ibss[-1][:120]}")
+            for label in ("RX frames", "reclaim tid", "BA tid"):
+                samples = re.findall(r"IWM AWDL " + label + r"=[0-9a-zA-Z= -]+", ka)
+                if samples:
+                    print(f"  last {samples[-1].strip()}")
 
 
 def main():

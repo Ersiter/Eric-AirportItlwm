@@ -1,9 +1,12 @@
-// One VHT peer on the shared listener. Management and ordinary data stay on
+// One VHT peer on the listener. Management and ordinary data stay on
 // the general-purpose station while the peer owns its own BA sequence space.
 static bool iwm_awdl_agg_home(const struct iwm_softc *sc)
 {
     const auto *bss = sc->sc_ic.ic_bss;
-    return sc->sc_awdl_shared && bss && bss->ni_chw == IEEE80211_CHAN_WIDTH_80 &&
+    if (!sc->sc_awdl_shared)
+        return sc->sc_awdl_node && sc->sc_awdl_node->in_ni.ni_chw == IEEE80211_CHAN_WIDTH_80 &&
+            sc->sc_ic.ic_state != IEEE80211_S_RUN;
+    return bss && bss->ni_chw == IEEE80211_CHAN_WIDTH_80 &&
         sc->sc_awdl_node && sc->sc_awdl_node->in_ni.ni_chan == bss->ni_chan;
 }
 
@@ -74,7 +77,8 @@ iwm_awdl_agg_station(struct iwm_softc *sc, bool add)
         if (generation != sc->sc_generation)
             return ENXIO;
         if (!err) {
-            XYLog("IWM AWDL TID7 BA runs=%u sent=%u acked=%u\n", a.runs, a.sent, a.acked);
+            XYLog("IWM AWDL BA tid=%u runs=%u sent=%u acked=%u reclaimed=%u rx=%u gaps=%u late=%u\n",
+                a.tid, a.runs, a.sent, a.acked, a.reclaimed, a.rxFrames, a.rxGaps, a.rxLate);
             const uint8_t token = a.token;
             a = {};
             a.token = token;
@@ -99,6 +103,7 @@ iwm_awdl_agg_station(struct iwm_softc *sc, bool add)
     if (err || (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS)
         return err ? err : EIO;
     a.generation = generation;
+    a.tid = sc->sc_awdl_shared ? 7 : 0;
     a.station = true;
     a.rate = sc->sc_awdl_vht.rate;
     IEEE80211_ADDR_COPY(a.peer, cmd.addr);
@@ -114,7 +119,7 @@ iwm_awdl_agg_modify(struct iwm_softc *sc, bool enable)
     cmd.add_modify = IWM_STA_MODE_MODIFY;
     cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
     cmd.tfd_queue_msk = htole32(enable ? 1U << IWM_AWDL_AGG_QUEUE : 0);
-    cmd.tid_disable_tx = htole16(enable ? 0xffff ^ (1U << IWM_AWDL_AGG_TID) : 0xffff);
+    cmd.tid_disable_tx = htole16(enable ? 0xffff ^ (1U << sc->sc_awdl_agg.tid) : 0xffff);
     uint32_t status = IWM_ADD_STA_SUCCESS;
     const auto len = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ?
         sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7);
@@ -140,7 +145,7 @@ iwm_awdl_agg_disable(struct iwm_softc *sc)
         cmd.scd_queue = IWM_AWDL_AGG_QUEUE;
         cmd.sta_id = IWM_AWDL_AGG_STA;
         cmd.enable = IWM_SCD_CFG_DISABLE_QUEUE;
-        cmd.tid = IWM_AWDL_AGG_TID;
+        cmd.tid = a.tid;
         err = iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, 0, sizeof(cmd), &cmd);
         if (err || generation != sc->sc_generation)
             return err ? err : ENXIO;
@@ -149,7 +154,7 @@ iwm_awdl_agg_disable(struct iwm_softc *sc)
         sc->sc_tx_timer[IWM_AWDL_AGG_QUEUE] = 0;
     }
     a.state = IwmAwdlTxBa::Idle;
-    sc->sc_ic.ic_awdl_tx_qos = sc->sc_awdl_listener_up && sc->sc_awdl_peer_mimo2;
+    sc->sc_ic.ic_awdl_tx_qos = sc->sc_awdl_listener_up && sc->sc_awdl_peer_mimo2 && a.tid != 0;
     a.amsdu = false;
     a.attempts = 0;
     a.retry_us = iwm_awdl_agg_now() + 1000000;
@@ -168,12 +173,6 @@ iwm_awdl_agg_action(struct iwm_softc *sc, bool teardown)
     if ((!teardown && now < a.retry_us) || (ic->ic_awdl_ba_tx_ready &&
         !ic->ic_awdl_ba_tx_ready(ic, a.peer, sc->sc_awdl_listener_chan)))
         return;
-    if (!teardown && a.attempts >= 3) {
-        a.state = IwmAwdlTxBa::Idle;
-        a.attempts = 0;
-        a.retry_us = now + 20000000;
-        return;
-    }
     uint8_t bytes[sizeof(ieee80211_frame) + 9] = {};
     auto *wh = reinterpret_cast<ieee80211_frame *>(bytes);
     wh->i_fc[0] = IEEE80211_FC0_SUBTYPE_ACTION;
@@ -186,21 +185,23 @@ iwm_awdl_agg_action(struct iwm_softc *sc, bool teardown)
     body[0] = IEEE80211_CATEG_BA;
     if (teardown) {
         body[1] = IEEE80211_ACTION_DELBA;
-        LE_WRITE_2(body + 2, (IWM_AWDL_AGG_TID << 12) | 0x0800);
+        LE_WRITE_2(body + 2, (a.tid << 12) | 0x0800);
         LE_WRITE_2(body + 4, 37); // Originator no longer uses this agreement.
         iwm_awdl_tx(ic, sc->sc_awdl_listener_chan, bytes, sizeof(*wh) + 6);
         return;
     }
     body[1] = IEEE80211_ACTION_ADDBA_REQ;
     body[2] = a.token == 255 ? 1 : a.token + 1;
-    LE_WRITE_2(body + 3, (IWM_FRAME_LIMIT << 6) | (IWM_AWDL_AGG_TID << 2) | 2 |
+    LE_WRITE_2(body + 3, (IWM_FRAME_LIMIT << 6) | (a.tid << 2) | 2 |
         (ic->ic_awdl_tx_amsdu_limit ? 1 : 0));
     LE_WRITE_2(body + 7, a.sequence << 4);
     if (!iwm_awdl_tx(ic, sc->sc_awdl_listener_chan, bytes, sizeof(bytes))) {
         a.state = IwmAwdlTxBa::Waiting;
         a.token = body[2];
-        a.retry_us = now + 1000000;
-        ++a.attempts;
+        a.response_end_us = now + 1000000;
+        a.retry_us = a.attempts < 4 ? now + 300000 : a.response_end_us;
+        if (a.attempts < 4)
+            ++a.attempts;
     }
 }
 
@@ -217,13 +218,13 @@ iwm_awdl_agg_rx(struct iwm_softc *sc, const struct ieee80211_frame *wh, size_t l
     if (body[0] != IEEE80211_CATEG_BA)
         return;
     if (body[1] == IEEE80211_ACTION_DELBA &&
-        (LE_READ_2(body + 2) & 0xf800) == (IWM_AWDL_AGG_TID << 12) &&
+        (LE_READ_2(body + 2) & 0xf800) == (a.tid << 12) &&
         (a.state == IwmAwdlTxBa::Active || a.state == IwmAwdlTxBa::Enable)) {
         a.state = IwmAwdlTxBa::Disable;
     } else if (body[1] == IEEE80211_ACTION_ADDBA_RESP && length >= hdr + 9 &&
-        a.state == IwmAwdlTxBa::Waiting && body[2] == a.token && iwm_awdl_agg_now() < a.retry_us) {
+        a.state == IwmAwdlTxBa::Waiting && body[2] == a.token && iwm_awdl_agg_now() < a.response_end_us) {
         const unsigned params = LE_READ_2(body + 5);
-        if (((params >> 2) & 15) != IWM_AWDL_AGG_TID)
+        if (((params >> 2) & 15) != a.tid)
             return;
         if (LE_READ_2(body + 3) != IEEE80211_STATUS_SUCCESS || !(params & 2)) {
             a.state = IwmAwdlTxBa::Idle;
@@ -254,7 +255,7 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
             err = EBUSY;
         else {
             err = iwm_enable_txq(sc, IWM_AWDL_AGG_STA, IWM_AWDL_AGG_QUEUE,
-                iwm_ac_to_tx_fifo[EDCA_AC_VO], a.sequence, IWM_AWDL_AGG_TID, 1);
+                iwm_ac_to_tx_fifo[EDCA_AC_VO], a.sequence, a.tid, 1);
             iwm_nic_unlock(sc);
             if (generation != sc->sc_generation)
                 return;
@@ -278,7 +279,7 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
             a.state = IwmAwdlTxBa::Active;
             sc->sc_ic.ic_awdl_tx_qos = 1;
             XYLog("IWM AWDL TX BA active q=%d tid=%d window=%u rate=0x%x\n",
-                IWM_AWDL_AGG_QUEUE, IWM_AWDL_AGG_TID, a.window, a.rate);
+                IWM_AWDL_AGG_QUEUE, a.tid, a.window, a.rate);
         }
     }
     if (a.state != IwmAwdlTxBa::Active) {
@@ -298,13 +299,19 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
 void ItlIwm::
 iwm_awdl_agg_reclaim(struct iwm_softc *sc, uint16_t ssn)
 {
-    const auto &a = sc->sc_awdl_agg;
+    auto &a = sc->sc_awdl_agg;
     auto &ring = sc->txq[IWM_AWDL_AGG_QUEUE];
     const auto next = IWM_AGG_SSN_TO_TXQ_IDX(ssn);
     if (!a.queue || a.generation != sc->sc_generation || next == ring.tail ||
         !iwm_txq_advance_valid(&ring, next) || ring.data[ring.tail].sta_id != IWM_AWDL_AGG_STA)
         return;
+    const auto queued = ring.queued;
     iwm_ampdu_txq_advance(sc, &ring, next);
+    const uint32_t before = a.reclaimed;
+    a.reclaimed += queued - ring.queued;
+    if (!before || (a.reclaimed >> 12) != (before >> 12))
+        XYLog("IWM AWDL reclaim tid=%u ssn=%u runs=%u sent=%u acked=%u reclaimed=%u queued=%u\n",
+            a.tid, ssn, a.runs, a.sent, a.acked, a.reclaimed, ring.queued);
     sc->sc_tx_timer[IWM_AWDL_AGG_QUEUE] = ring.queued ? 15 : 0;
     if (sc->sc_ic.ic_awdl_tx_reclaim)
         sc->sc_ic.ic_awdl_tx_reclaim(&sc->sc_ic);

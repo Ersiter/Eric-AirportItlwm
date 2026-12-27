@@ -843,6 +843,42 @@ drop:
     return 1;
 }
 
+static void iwm_awdl_rx_sample(iwm_softc *sc, mbuf_t m, uint32_t rate)
+{
+    const auto *wh = mtod(m, const struct ieee80211_frame *);
+    if (mbuf_len(m) < sizeof(*wh) || (wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_DATA ||
+        !IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_ic.ic_awdl_addr) ||
+        !IEEE80211_ADDR_EQ(wh->i_addr2, sc->sc_awdl_peer_addr))
+        return;
+    auto &a = sc->sc_awdl_agg;
+    // Arrival order before host reorder. A forward gap does not prove loss.
+    if (ieee80211_has_qos(wh) && mbuf_len(m) >= ieee80211_get_hdrlen(wh)) {
+        const auto tid = ieee80211_get_qos(wh) & IEEE80211_QOS_TID;
+        if (tid < IWM_MAX_TID_COUNT) {
+            const unsigned sn = LE_READ_2(wh->i_seq) >> 4;
+            const unsigned delta = (sn - a.rxNext[tid]) & 0xfff;
+            if ((a.rxSeen & (1U << tid)) && delta >= 2048)
+                ++a.rxLate;
+            else {
+                if (a.rxSeen & (1U << tid))
+                    a.rxGaps += delta;
+                a.rxSeen |= 1U << tid;
+                a.rxNext[tid] = (sn + 1) & 0xfff;
+            }
+        }
+    }
+    if (++a.rxFrames != 1 && (a.rxFrames & 4095))
+        return;
+    const bool vht = rate & RATE_MCS_VHT_MSK, ht = rate & RATE_MCS_HT_MSK;
+    const unsigned nss = vht ? 1 + ((rate & RATE_VHT_MCS_NSS_MSK) >> RATE_VHT_MCS_NSS_POS) :
+        ht ? 1 + ((rate & RATE_HT_MCS_NSS_MSK) >> RATE_HT_MCS_NSS_POS) : 1;
+    XYLog("IWM AWDL RX frames=%u flags=0x%x nss=%u mcs=%d MHz=%u sgi=%u gaps=%u late=%u BA tid=%u runs=%u sent=%u acked=%u reclaimed=%u queued=%u\n",
+        a.rxFrames, rate, nss, vht ? int(rate & 15) : ht ? int(rate & 31) : -1,
+        20U << ((rate & RATE_MCS_CHAN_WIDTH_MSK) >> RATE_MCS_CHAN_WIDTH_POS),
+        !!(rate & RATE_MCS_SGI_MSK), a.rxGaps, a.rxLate, a.tid, a.runs, a.sent,
+        a.acked, a.reclaimed, sc->txq[IWM_AWDL_AGG_QUEUE].queued);
+}
+
 void ItlIwm::
 iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
                size_t maxlen, struct mbuf_list *ml)
@@ -979,8 +1015,12 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     device_timestamp = le32toh(desc->v1.gp2_on_air_rise);
     
     rssi = iwm_rxmq_get_signal_strength(sc, &rx_status, rate_n_flags, desc);
-    if (!sapFrame && !iwm_awdl_is_frame(sc, m) && iwm_sta_rssi_sample(sc, m))
+    const bool awdlFrame = !sapFrame && iwm_awdl_is_frame(sc, m);
+    if (!sapFrame && !awdlFrame && iwm_sta_rssi_sample(sc, m))
         rs_update_last_rssi(sc, &rx_status);
+    if (awdlFrame && sc->sc_awdl_listener_active && sc->sc_awdl_peer_valid &&
+        chanidx == sc->sc_awdl_listener_chan && !(rxi.rxi_flags & IEEE80211_RXI_HWDEC_SAME_PN))
+        iwm_awdl_rx_sample(sc, m, rate_n_flags);
     rssi = (0 - IWM_MIN_DBM) + rssi;    /* normalize */
     rssi = MIN(rssi, ic->ic_max_rssi);    /* clip to max. 100% */
     

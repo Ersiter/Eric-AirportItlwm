@@ -539,7 +539,6 @@ struct iwm_awdl_key {
 static_assert(IWM_LAST_TX_QUEUE < IWM_MAX_QUEUES, "IWM DQA queue capacity");
 #define IWM_AWDL_AGG_QUEUE (IWM_SAP_FIRST_CLIENT_QUEUE + IWM_SAP_CLIENT_MAX)
 #define IWM_AWDL_AGG_STA 8
-#define IWM_AWDL_AGG_TID 7
 static_assert(IWM_AWDL_AGG_QUEUE > IWM_LAST_TX_QUEUE && IWM_AWDL_AGG_QUEUE < IWM_MAX_QUEUES,
     "AWDL must never take an infrastructure or SoftAP queue");
 static_assert(IWM_AWDL_AGG_STA >= IWM_SAP_CLIENT_STA_BASE + IWM_SAP_CLIENT_MAX &&
@@ -556,15 +555,18 @@ struct iwm_awdl_peer_update {
     bool valid, mimo2, pending, applying;
 };
 struct iwm_awdl_agg {
-    uint64_t retry_us;
+    uint64_t retry_us, response_end_us;
     uint32_t rate;
     int generation;
     uint8_t peer[ETHER_ADDR_LEN];
     uint16_t sequence;
     IwmAwdlTxBa state;
-    uint8_t token, attempts, window;
+    uint8_t token, attempts, window, tid;
     bool station, queue, amsdu, busy;
-    uint32_t runs, sent, acked;
+    uint32_t runs, sent, acked, reclaimed;
+    uint32_t rxFrames, rxGaps, rxLate;
+    uint16_t rxNext[IWM_MAX_TID_COUNT];
+    uint8_t rxSeen;
 };
 #define IWM_SAP_KEY_CACHE 8
 

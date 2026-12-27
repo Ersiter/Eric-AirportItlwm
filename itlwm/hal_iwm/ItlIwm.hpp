@@ -373,6 +373,7 @@ public:
     void   iwm_awdl_agg_rx(struct iwm_softc *, const struct ieee80211_frame *, size_t, int);
     void   iwm_awdl_agg_reclaim(struct iwm_softc *, uint16_t);
     bool       iwm_awdl_listener_allowed(struct iwm_softc *, uint8_t);
+    bool   iwm_awdl_standalone80(struct iwm_softc *, uint8_t);
     int    iwm_awdl_phy_context_set(struct iwm_softc *, struct ieee80211_channel *);
     int    iwm_awdl_listener_setup(struct iwm_softc *, uint8_t);
     int    iwm_awdl_mac_context_cmd(struct iwm_softc *, uint32_t);
