@@ -392,6 +392,8 @@ clearScanningFlags()
     iwx_del_task(&com, com.sc_nswq, &com.sc_scan_abort_task);
     if (com.sc_scan_noise) {
         com.sc_scan_noise = false;
+        if (__atomic_load_n(&com.sc_noise_requested, __ATOMIC_RELAXED))
+            com.sc_noise_next_us = 0;
         com.sc_ic.ic_flags &= ~IEEE80211_F_BGSCAN;
     }
     iwx_scan_state_reset(&com);

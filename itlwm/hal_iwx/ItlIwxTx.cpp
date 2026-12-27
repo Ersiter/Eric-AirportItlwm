@@ -1978,7 +1978,8 @@ iwx_watchdog(struct _ifnet *ifp)
                 return kIOReturnSuccess;
             }, sc);
 #ifdef AIRPORT_WCL
-    if (__atomic_exchange_n(&sc->sc_noise_requested, false, __ATOMIC_RELAXED))
+    // Keep the request pending until the home channel returns a valid sample.
+    if (__atomic_load_n(&sc->sc_noise_requested, __ATOMIC_RELAXED))
         that->getMainCommandGate()->runAction(
             [](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
                 auto *that = static_cast<ItlIwx *>(arg);
@@ -1996,11 +1997,13 @@ iwx_watchdog(struct _ifnet *ifp)
                     iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending || iwx_awdl_transfer_active(sc, now))
                     return kIOReturnSuccess;
 
-                sc->sc_noise_next_us = now + 30000000;
                 sc->sc_scan_noise = true;
-                if (that->iwx_umac_scan(sc, 1)) {
+                const int error = that->iwx_umac_scan(sc, 1);
+                sc->sc_pcitag->setProperty("AirportItlwm-NoiseSurveyError", error, 32);
+                if (error) {
                     sc->sc_scan_noise = false;
                 } else {
+                    sc->sc_noise_next_us = now + 30000000;
                     sc->sc_flags |= IWX_FLAG_BGSCAN;
                     ic.ic_flags |= IEEE80211_F_BGSCAN;
                 }

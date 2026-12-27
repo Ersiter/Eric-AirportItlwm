@@ -953,11 +953,21 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                     break;
                 const int noise = iwx_survey_noise(*survey);
                 if (noise < 0) {
+                    const uint64_t now = iwx_uptime_us();
                     __atomic_store_n(&sc->sc_noise_sample[index],
-                        (iwx_uptime_us() << 8) | uint64_t(-noise), __ATOMIC_RELAXED);
-                    if (sc->sc_scan_noise)
+                        (now << 8) | uint64_t(-noise), __ATOMIC_RELAXED);
+                    auto &ic = sc->sc_ic;
+                    if (ic.ic_state == IEEE80211_S_RUN && ic.ic_bss &&
+                        ieee80211_mld_active_node(&ic)->ni_chan == &ic.ic_channels[index]) {
+                        __atomic_store_n(&sc->sc_noise_requested, false, __ATOMIC_RELAXED);
+                        sc->sc_noise_next_us = now + 30000000;
+                        char sample[96];
+                        snprintf(sample, sizeof(sample), "us=%llu band=%u ch=%u dBm=%d",
+                            now, band, le32toh(survey->channel), noise);
+                        sc->sc_pcitag->setProperty("AirportItlwm-NoiseSurvey", sample);
                         XYLog("home survey band=%u channel=%u noise=%d dBm\n",
                             band, le32toh(survey->channel), noise);
+                    }
                 }
                 break;
             }

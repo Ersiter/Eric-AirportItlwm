@@ -21,7 +21,9 @@
 
 static constexpr uint8_t IWL_SCAN_DWELL_ACTIVE = 10;
 static constexpr uint8_t IWL_SCAN_DWELL_PASSIVE = 110;
+#ifdef AIRPORT_WCL
 static constexpr uint8_t IWL_SCAN_NUM_OF_FRAGS = 3;
+#endif
 static constexpr uint8_t IWX_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL = 10;
 static constexpr uint8_t IWX_SCAN_ADWELL_DEFAULT_LB_N_APS = 2;
 static constexpr uint8_t IWX_SCAN_ADWELL_DEFAULT_HB_N_APS = 8;
@@ -60,8 +62,12 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     // airportd scans do not stall active STA TCP/WebSocket streams.
     const uint32_t awayMs = (sc->sc_use_mld_api && bgscan && !ic->ic_wcl_scan_away_time_ms) ?
         44 : ic->ic_wcl_scan_away_time_ms;
+    // The survey stays on the associated channel. It needs a full passive
+    // dwell and the firmware link id, even when WCL last requested a short scan.
+    if (sc->sc_scan_noise && sc->sc_use_mld_api)
+        general_params->scan_start_mac_or_link_id = sc->sc_mld_primary_link;
     const auto timing = AirportWCL::scanTiming(awayMs, activeLink,
-        isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
+        !sc->sc_scan_noise && isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_FRAGMENTED_SCAN),
         iwx_awdl_scan_p2p_go_concurrent(sc), ic->ic_wcl_scan_high_traffic);
     const uint32_t timeout = htole32(timing.suspendTU);
     const uint32_t maxOut = htole32(timing.maxOutTU);

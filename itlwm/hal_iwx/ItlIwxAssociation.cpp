@@ -340,6 +340,9 @@ int ItlIwx::
 iwx_auth(struct iwx_softc *sc)
 {
     sc->sc_noise_next_us = 0;
+#ifdef AIRPORT_WCL
+    __atomic_store_n(&sc->sc_noise_requested, sc->sc_noise_capable, __ATOMIC_RELAXED);
+#endif
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
     for (auto &dup : rx_in->dup_data) {
         memset(dup.last_seq, 0xff, sizeof(dup.last_seq));

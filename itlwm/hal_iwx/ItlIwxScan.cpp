@@ -730,6 +730,8 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     sc->sc_scan_mlo = 0;
     if (sc->sc_scan_noise) {
         sc->sc_scan_noise = false;
+        if (scan_aborting && __atomic_load_n(&sc->sc_noise_requested, __ATOMIC_RELAXED))
+            sc->sc_noise_next_us = 0;
         ic->ic_flags &= ~IEEE80211_F_BGSCAN;
         return;
     }
