@@ -570,7 +570,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
         }
     }
     const uint16_t qos = hasQos ? ieee80211_get_qos(wh) : 0;
-    if (!IEEE80211_IS_MULTICAST(wh->i_addr1)) {
+    if (!IEEE80211_IS_MULTICAST(wh->i_addr1) &&
+        !(rxi && (rxi->rxi_flags & (IEEE80211_RXI_AMPDU_DONE | IEEE80211_RXI_SAME_SEQ)))) {
         AirportItlwmAWDLPlane::RxIdentity frame;
         memcpy(frame.source, wh->i_addr2, sizeof(frame.source));
         memcpy(&frame.seqControl, wh->i_seq, sizeof(frame.seqControl));
@@ -744,6 +745,8 @@ receiveData(mbuf_t m, ieee80211com *ic, const ieee80211_rxinfo *rxi)
     if (awdlIf)
         mbuf_pkthdr_setrcvif(m, awdlIf);
     fDataRx++;
+    if (rxi && rxi->rxi_subframe > 0)
+        fDataRxAmsdu++;
     fDataRxLastLen = (uint32_t)mbuf_pkthdr_len(m);
     fDataRxLastType = (uint16_t)((ethType[0] << 8) | ethType[1]);
     seedNeighbor(m);
@@ -2768,7 +2771,7 @@ listenerTransfer(const ieee80211com *ic, uint64_t now) const
     const bool auxiliary = ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener;
     if (auxiliary && peer->lastDataRxChan != listener)
         return nullptr;
-    const uint64_t last = auxiliary ? peer->lastDataRxUs : MAX(peer->lastDataRxUs, peer->lastDataTxUs);
+    const uint64_t last = MAX(peer->lastDataRxUs, peer->lastDataTxUs);
     return last && last <= now && now - last <= kPeerCacheActiveUs ? peer : nullptr;
 }
 
@@ -2778,7 +2781,9 @@ static bool awdlNeedsStationBreak(const ieee80211com *ic)
         ic->ic_state == IEEE80211_S_SCAN)
         return false;
     return ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
-        ic->ic_bss->ni_chan != &ic->ic_channels[ic->ic_awdl_listener_chan];
+        !ic->ic_bss->ni_chan || ic->ic_bss->ni_chan == IEEE80211_CHAN_ANYC ||
+        ieee80211_chan2ieee(const_cast<ieee80211com *>(ic), ic->ic_bss->ni_chan) !=
+            ic->ic_awdl_listener_chan;
 }
 
 uint8_t AirportItlwmAWDLInterface::
@@ -2817,8 +2822,9 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
         return ic->ic_awdl_listener_rx_chan;
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
-        // Outside transfers, keep both pairs of Wi-Fi slots.
-        if (stationPair)
+        // Outside transfers, keep both pairs of Wi-Fi slots only when the station
+        // is on a different channel and actually needs off-channel station breaks.
+        if (stationPair && awdlNeedsStationBreak(ic))
             return 0;
         return ic->ic_awdl_listener_chan;
     }
