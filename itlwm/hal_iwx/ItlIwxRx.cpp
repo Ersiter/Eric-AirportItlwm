@@ -845,6 +845,8 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
                 rxba->epoch != epoch || reorder_buf->removed)
                 return;
             reorder_buf->num_stored--;
+            // Split A-MSDUs share a sequence number but have distinct RX identities.
+            ++rxi.rxi_subframe;
 
             /*
              * Allow the same frame sequence number and CCMP PN for
