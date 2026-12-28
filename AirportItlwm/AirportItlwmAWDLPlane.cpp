@@ -271,6 +271,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         return 0;
     const uint64_t now = planeHostUs();
     UInt32 accepted = 0;
+    bool queued = false;
     uint8_t firstDst[6] = {};
     bool hasMultipleDsts = false;
     size_t minLen = kTxFrameMax;
@@ -286,18 +287,23 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         const bool acceptedFrame = self->fTxHandler ?
             self->fTxHandler(self->fTxContext, bytes + offset, length) :
             self->pushTx(bytes + offset, length, now);
-        if (!acceptedFrame)
+        if (!acceptedFrame) {
+            // Draining the copy ring does not rearm Skywalk submission.
+            if (!self->fTxHandler && self->fCount >= kTxRingLen)
+                continue;
             break;
-        if (!accepted)
+        }
+        if (!queued) {
             memcpy(firstDst, bytes + offset, sizeof(firstDst));
-        else if (!hasMultipleDsts && memcmp(firstDst, bytes + offset, sizeof(firstDst)))
+            queued = true;
+        } else if (!hasMultipleDsts && memcmp(firstDst, bytes + offset, sizeof(firstDst)))
             hasMultipleDsts = true;
         if (length < minLen)
             minLen = length;
     }
     if (!accepted)
         return 0;
-    // Completion means "copied into the ring", not "on the air".
+    // Return every consumed packet, including drops, to Skywalk.
     const UInt32 completed = itlSkywalkTxCompletionEnqueue(self->fTxComplete,
         (IOSkywalkPacket *const *)packets, accepted, 0);
     if (completed != kIOReturnSuccess) {
@@ -310,7 +316,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
             itlSkywalkPoolDeallocate(self->fTxPool, packet);
         }
     }
-    if (self->fTxNotify)
+    if (queued && self->fTxNotify)
         self->fTxNotify(self->fOwner, now, hasMultipleDsts ? nullptr : firstDst, minLen);
     return accepted;
 }
