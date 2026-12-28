@@ -1072,6 +1072,7 @@ ieee80211_wcl_take_scan_restart(struct ieee80211com *ic)
     ic->ic_wcl_scan_restart = false;
     return true;
 }
+#endif
 
 static inline unsigned ieee80211_wcl_ac(unsigned tid)
 {
@@ -1081,7 +1082,6 @@ static inline unsigned ieee80211_wcl_ac(unsigned tid)
     };
     return tid < 8 ? categories[tid] : EDCA_AC_BE;
 }
-#endif
 
 /* list of APs we want to automatically use */
 /* all data is copied from struct ieee80211com */

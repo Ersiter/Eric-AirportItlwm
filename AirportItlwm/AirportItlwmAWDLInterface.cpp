@@ -1597,8 +1597,10 @@ stopAWTimeline()
     memset(&fSyncParent, 0, sizeof(fSyncParent));
     memset(&fSyncMaster, 0, sizeof(fSyncMaster));
     memset(fPeers, 0, sizeof(fPeers));
-    if (fDataPlane)
+    if (fDataPlane) {
         fDataPlane->resetRxHistory();
+        fDataPlane->sampleStationTraffic(0, 0);
+    }
     fListenPeer = 0;
     fTxPeerUs = 0;
     memset(fPendingUnicastMI, 0, sizeof(fPendingUnicastMI));
@@ -1971,6 +1973,12 @@ postAWEvents()
     // there: sanityCheckAWStart counts the skipped slots and only complains
     // about skipped slots that have a channel.
     ieee80211com *ic = fController->fHalService->get80211Controller();
+    if (fDataPlane) {
+        uint64_t packets = 0;
+        for (unsigned ac = 0; ac < 4; ++ac)
+            packets += ic->ic_wcl_tx_packets[ac] + ic->ic_wcl_rx_packets[ac];
+        fDataPlane->sampleStationTraffic(ic->ic_state == IEEE80211_S_RUN ? now : 0, packets);
+    }
 #ifdef DEBUG
     sampleTxProgress(ic, now);
 #endif
@@ -3382,6 +3390,11 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     if (peer) {
         if (!stationPair || !awdlNeedsStationBreak(ic))
             return ic->ic_awdl_listener_chan;
+        // Yield the second slot too under station load, but never take away
+        // a sparse peer's only possible rendezvous in the four return slots.
+        if (fDataPlane && fDataPlane->stationBusy() &&
+            ItlAWDL::countChannelEntries(toScheduleView(*peer), ic->ic_awdl_listener_chan) > 4)
+            return 0;
         const int64_t slot = slotUs();
         const int64_t firstUs = fRefUs + (int64_t(first) - channelSequenceIndex(fRefSeq)) * slot;
         const bool earlier = peer->calib.known() && peer->slotUs == slot &&
@@ -5591,6 +5604,7 @@ publishTxState()
         setProperty("AWDLNotifs", hist);
     }
     setProperty("AWDLBaReq", ic->ic_awdl_ba_req, 32);
+    setProperty("AWDLStationBusy", fDataPlane && fDataPlane->stationBusy());
     setProperty("AWDLBaRespSent", ic->ic_awdl_ba_resp_sent, 32);
     setProperty("AWDLBaRespErr", ic->ic_awdl_ba_resp_err, 32);
     setProperty("AWDLBaReqPending",

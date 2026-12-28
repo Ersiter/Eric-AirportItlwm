@@ -335,6 +335,23 @@ completionArrived(OSObject *, void *, void **, UInt32, void *)
     return 0;
 }
 
+void AirportItlwmAWDLPlane::
+sampleStationTraffic(uint64_t nowUs, uint64_t packets)
+{
+    // Use the same half-second, 50 packets/s threshold as WCL without
+    // depending on when the last infrastructure scan happened.
+    if (!fStationSampleUs || nowUs <= fStationSampleUs || packets < fStationPackets) {
+        fStationBusy = false;
+    } else {
+        const uint64_t elapsed = nowUs - fStationSampleUs;
+        if (elapsed < 500000)
+            return;
+        fStationBusy = (packets - fStationPackets) * 1000000 >= 50 * elapsed;
+    }
+    fStationSampleUs = nowUs;
+    fStationPackets = packets;
+}
+
 bool AirportItlwmAWDLPlane::
 pushTx(const uint8_t *frame, size_t length, uint64_t nowUs)
 {

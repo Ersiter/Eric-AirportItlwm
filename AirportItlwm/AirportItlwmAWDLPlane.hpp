@@ -65,6 +65,8 @@ public:
     static constexpr unsigned kRxHistory = 64; // AWDL Block Ack window
     bool duplicateRx(const RxIdentity &frame, bool retry);
     void resetRxHistory() { fRxNext = 0; }
+    void sampleStationTraffic(uint64_t nowUs, uint64_t packets);
+    bool stationBusy() const { return fStationBusy; }
 
 private:
     RxIdentity fRxHistory[kRxHistory];
@@ -121,6 +123,9 @@ private:
     bool fRegistered;
     bool fEnabled;
     char fReason[80];
+    uint64_t fStationSampleUs = 0;
+    uint64_t fStationPackets = 0;
+    bool fStationBusy = false;
 };
 
 #endif /* AirportItlwmAWDLPlane_hpp */
