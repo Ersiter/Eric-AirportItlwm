@@ -22,7 +22,9 @@ class IOWorkLoop;
 
 class AirportItlwmAWDLPlane {
 public:
-    enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
+    // Software copy ring (~12.5 MB, heap-allocated while keeping Skywalk fTxPool at 4096)
+    // so high-rate QUIC bursts across peer off-channel windows avoid ring tail-drops.
+    enum { kTxRingLen = 8192, kTxFrameMax = 1514 };
     typedef bool (*TxHandler)(OSObject *, const uint8_t *, size_t);
 
     using TxNotifyFn = void (*)(OSObject *owner, uint64_t nowUs, const uint8_t *destination, size_t minLen);
@@ -39,6 +41,8 @@ public:
     bool active() const { return fActive; }
     const char *reason() const { return fReason; }
     UInt32 poolType() const { return fPoolType; }
+    UInt32 txPoolPackets() const { return fTxPoolPackets; }
+    UInt32 rxPoolPackets() const { return fRxPoolPackets; }
 
     // Transmit ring: the Skywalk submission queue hands over Ethernet frames,
     // the scheduler pops them window by window.
@@ -112,6 +116,8 @@ private:
     uint64_t fTxQueued;
     uint64_t fRxBad;
     UInt32 fPoolType;
+    UInt32 fTxPoolPackets = 0;
+    UInt32 fRxPoolPackets = 0;
     UInt32 fUnit;
     UInt32 fMtu;
     uint8_t fMac[6];

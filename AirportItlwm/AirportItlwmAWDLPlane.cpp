@@ -116,13 +116,38 @@ startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
 int AirportItlwmAWDLPlane::
 attach(UInt32 poolType)
 {
-    IOSkywalkPacketBufferPool::PoolOptions txOptions = { 2048, 2048, 2048, 1, 4096, 0, 0 };
-    IOSkywalkPacketBufferPool::PoolOptions rxOptions = { 128, 128, 2048, 1, 4096, 0, 0 };
+    // FQ_CODEL on awdl0 sizes its queue to ~1488 packets on Tahoe; keep the TX pool
+    // well above FQ_CODEL + submission/completion rings + per-CPU skmem magazines so
+    // bulk AirDrop transfers never wedge QUIC in "Link is flow controlled", and size
+    // the RX pool for sustained HE80 A-MPDU/A-MSDU bursts (cascade down if tight).
+    auto createPool = [&](const char *name, const UInt32 *sizes, size_t count,
+                          UInt32 &allocated) -> IOSkywalkPacketBufferPool * {
+        for (size_t i = 0; i < count; ++i) {
+            IOSkywalkPacketBufferPool::PoolOptions opts = { sizes[i], sizes[i], 2048, 1, 4096, 0, 0 };
+            if (auto *pool = itlSkywalkPoolWithName(name, fOwner, poolType, &opts)) {
+                allocated = sizes[i];
+                return pool;
+            }
+        }
+        allocated = 0;
+        return nullptr;
+    };
+    const bool isAwdl = strcmp(fPrefix, "awdl") == 0;
+    static constexpr UInt32 kAwdlTxSizes[] = { 4096, 2048, 1024, 512 };
+    static constexpr UInt32 kAwdlRxSizes[] = { 1024, 512, 256, 128 };
+    static constexpr UInt32 kOtherTxSizes[] = { 2048, 1024, 512 };
+    static constexpr UInt32 kOtherRxSizes[] = { 256, 128 };
     char poolName[32];
     snprintf(poolName, sizeof(poolName), "itlwm-%s-tx", fPrefix);
-    fTxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &txOptions);
+    fTxPool = createPool(poolName,
+        isAwdl ? kAwdlTxSizes : kOtherTxSizes,
+        isAwdl ? (sizeof(kAwdlTxSizes) / sizeof(kAwdlTxSizes[0])) : (sizeof(kOtherTxSizes) / sizeof(kOtherTxSizes[0])),
+        fTxPoolPackets);
     snprintf(poolName, sizeof(poolName), "itlwm-%s-rx", fPrefix);
-    fRxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &rxOptions);
+    fRxPool = createPool(poolName,
+        isAwdl ? kAwdlRxSizes : kOtherRxSizes,
+        isAwdl ? (sizeof(kAwdlRxSizes) / sizeof(kAwdlRxSizes[0])) : (sizeof(kOtherRxSizes) / sizeof(kOtherRxSizes[0])),
+        fRxPoolPackets);
     if (!fTxPool || !fRxPool) {
         snprintf(fReason, sizeof(fReason), "pool create");
         return 2;
@@ -131,11 +156,13 @@ attach(UInt32 poolType)
         !anchored(fRxPool, itlSkywalkZTVPacketPool, "pool"))
         return 2;
 
+    // Match the 128-entry ring size advertised in RegistrationInfo (0x80).
+    constexpr UInt32 kQueueCapacity = 128;
     OSObject *ownerObject = fOwner;
-    fTxSubmit = itlSkywalkTxSubmissionWithPool(fTxPool, 64, 0, ownerObject, txSubmitted, this, 0);
-    fTxComplete = itlSkywalkTxCompletionWithPool(fTxPool, 64, 0, ownerObject, completionArrived, nullptr, 0);
-    fRxSubmit = itlSkywalkRxSubmissionWithPool(fRxPool, 64, 1, 0, ownerObject, rxSupplied, this, 0);
-    fRxComplete = itlSkywalkRxCompletionWithPool(fRxPool, 64, 0, ownerObject, completionArrived, nullptr, 0);
+    fTxSubmit = itlSkywalkTxSubmissionWithPool(fTxPool, kQueueCapacity, 0, ownerObject, txSubmitted, this, 0);
+    fTxComplete = itlSkywalkTxCompletionWithPool(fTxPool, kQueueCapacity, 0, ownerObject, completionArrived, nullptr, 0);
+    fRxSubmit = itlSkywalkRxSubmissionWithPool(fRxPool, kQueueCapacity, 1, 0, ownerObject, rxSupplied, this, 0);
+    fRxComplete = itlSkywalkRxCompletionWithPool(fRxPool, kQueueCapacity, 0, ownerObject, completionArrived, nullptr, 0);
     if (!fTxSubmit || !fTxComplete || !fRxSubmit || !fRxComplete) {
         snprintf(fReason, sizeof(fReason), "queue create");
         return 2;
@@ -238,6 +265,7 @@ release()
     if (fRxPool)
         fRxPool->release();
     fTxPool = fRxPool = nullptr;
+    fTxPoolPackets = fRxPoolPackets = 0;
     fEnabled = false;
     fActive = false;
 }
@@ -271,6 +299,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
         return 0;
     const uint64_t now = planeHostUs();
     UInt32 accepted = 0;
+    UInt32 queuedCount = 0;
     uint8_t firstDst[6] = {};
     bool hasMultipleDsts = false;
     size_t minLen = kTxFrameMax;
@@ -283,17 +312,23 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
             self->fTxDropFull++;
             continue;
         }
-        const bool acceptedFrame = self->fTxHandler ?
-            self->fTxHandler(self->fTxContext, bytes + offset, length) :
-            self->pushTx(bytes + offset, length, now);
-        if (!acceptedFrame)
-            break;
-        if (!accepted)
+        if (self->fTxHandler) {
+            if (!self->fTxHandler(self->fTxContext, bytes + offset, length))
+                break;
+        } else if (!self->pushTx(bytes + offset, length, now)) {
+            // Ring is full (fTxDropFull already incremented). Complete and recycle
+            // the Skywalk packet via tail-drop instead of breaking/returning 0,
+            // because txFinishPass() does not re-poke fTxSubmit on ring drain;
+            // leaving packets unconsumed in fTxSubmit wedges QUIC permanently.
+            continue;
+        }
+        if (!queuedCount)
             memcpy(firstDst, bytes + offset, sizeof(firstDst));
         else if (!hasMultipleDsts && memcmp(firstDst, bytes + offset, sizeof(firstDst)))
             hasMultipleDsts = true;
         if (length < minLen)
             minLen = length;
+        queuedCount++;
     }
     if (!accepted)
         return 0;
@@ -310,7 +345,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
             itlSkywalkPoolDeallocate(self->fTxPool, packet);
         }
     }
-    if (self->fTxNotify)
+    if (self->fTxNotify && queuedCount)
         self->fTxNotify(self->fOwner, now, hasMultipleDsts ? nullptr : firstDst, minLen);
     return accepted;
 }
