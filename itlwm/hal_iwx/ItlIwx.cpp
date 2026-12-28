@@ -8167,6 +8167,7 @@ iwx_release_frames(struct iwx_softc *sc, struct ieee80211_node *ni,
              */
             rxi->rxi_flags |= IEEE80211_RXI_SAME_SEQ;
             rxi->rxi_flags |= IEEE80211_RXI_HWDEC_SAME_PN;
+            rxi->rxi_subframe++;
         }
 
         ssn = (ssn + 1) & 0xfff;

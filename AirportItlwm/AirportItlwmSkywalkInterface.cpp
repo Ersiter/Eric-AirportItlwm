@@ -1263,7 +1263,8 @@ getVHT_CAPABILITY(apple80211_vht_capability *d)
     uint8_t *raw = reinterpret_cast<uint8_t *>(d);
     raw[4] = 191; /* IEEE80211_ELEMID_VHTCAPS */
     raw[5] = 12;
-    const uint32_t vhtCap = 0x038001b2u;
+    /* Bits 1..0 = 0 (3895 B max MPDU) so RX A-MSDU fits safely inside 4 KiB IWX_RBUF_SIZE. */
+    const uint32_t vhtCap = 0x038001b0u;
     raw[6] = (uint8_t)(vhtCap & 0xff);
     raw[7] = (uint8_t)((vhtCap >> 8) & 0xff);
     raw[8] = (uint8_t)((vhtCap >> 16) & 0xff);
