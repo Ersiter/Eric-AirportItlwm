@@ -360,6 +360,11 @@ static bool wifiPackage(IOACPIPlatformDevice *device, const char *method, uint32
 
 static void acpiDsm(IOACPIPlatformDevice *device, Tables &out, IOPCIDevice *pci)
 {
+    char path[256];
+    int pathLength = sizeof(path);
+    pci->setProperty("AirportItlwm-DsmNode", !device ? "none" :
+        device->getPath(path, &pathLength, gIOACPIPlane) ? path : device->getName());
+    pci->removeProperty("AirportItlwm-DsmRaw");
     if (!device) {
         pci->setProperty("AirportItlwm-DsmQuery", "no ACPI device");
         return;
@@ -415,10 +420,22 @@ static void acpiDsm(IOACPIPlatformDevice *device, Tables &out, IOPCIDevice *pci)
                 if (valid)
                     memcpy(&value, data->getBytesNoCopy(), len < width ? len : width);
             }
-            result->release();
-            if (i == Query)
+            if (i == Query) {
+                char raw[96];
+                if (auto *data = OSDynamicCast(OSData, result)) {
+                    snprintf(raw, sizeof(raw), "Buffer bytes=%u first=0x%02x value=0x%x",
+                        data->getLength(), unsigned(value & 0xff), value);
+                } else if (auto *number = OSDynamicCast(OSNumber, result)) {
+                    snprintf(raw, sizeof(raw), "Integer bits=%u value=0x%llx",
+                        unsigned(number->numberOfBits()), number->unsigned64BitValue());
+                } else {
+                    snprintf(raw, sizeof(raw), "unexpected type");
+                }
+                pci->setProperty("AirportItlwm-DsmRaw", raw);
                 pci->setProperty("AirportItlwm-DsmQuery", !valid ? "invalid" : !value ? "unsupported" :
                     OSDynamicCast(OSData, args[3]) ? "buffer" : "package");
+            }
+            result->release();
             if (valid) {
                 out.dsm[i] = value;
                 out.valid |= 1U << i;

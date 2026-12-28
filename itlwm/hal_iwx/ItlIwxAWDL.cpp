@@ -611,6 +611,22 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center)
     }
 }
 
+static bool iwx_awdl_concurrent_go(const struct iwx_softc *sc, uint8_t chan)
+{
+    if (!sc->sc_use_mld_api || !itlAWDLStandingFlag() || !ItlAWDL::data5GHz(chan) ||
+        sc->sc_ic.ic_state != IEEE80211_S_RUN || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+        !iwx_awdl_sta_authorized(sc->sc_ic))
+        return false;
+    const auto flags = sc->sc_chan_nvm_flags[chan];
+    const unsigned required = IWX_NVM_CHANNEL_VALID | IWX_NVM_CHANNEL_GO_CONCURRENT;
+    if ((flags & required) != required || (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR)))
+        return false;
+    const auto home = iwx_awdl_station_channel(sc);
+    return home == chan ||
+        (home >= 36 && home <= 48 && chan >= 36 && chan <= 48) ||
+        (home >= 149 && home <= 161 && chan >= 149 && chan <= 161);
+}
+
 bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
 {
     const ieee80211com &ic = sc->sc_ic;
@@ -626,13 +642,14 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
             if ((sc->sc_mld_phy_active & (1U << i)) && sc->sc_phyctxt[i].channel == &ic.ic_channels[chan])
                 return false;
     }
-    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan))
+    const bool concurrent = iwx_awdl_concurrent_go(sc, chan);
+    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan) && !concurrent)
         return false;
     const auto &c = ic.ic_channels[chan];
     return c.ic_freq && IEEE80211_IS_CHAN_5GHZ(&c) &&
         isset(ic.ic_chan_active, chan) &&
         !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (!(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan));
+        (concurrent || !(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan));
 }
 
 // Candidate HT40 pair within a permitted 5 GHz data block. Both halves
@@ -739,7 +756,7 @@ iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan)
     const auto *c = &sc->sc_ic.ic_channels[chan];
     return IEEE80211_IS_CHAN_5GHZ(c) && isset(sc->sc_ic.ic_chan_active, chan) &&
         !(c->ic_flags & IEEE80211_CHAN_DFS) && ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, chan) &&
-        !iwx_awdl_channel_allows_ibss(sc, chan);
+        !iwx_awdl_channel_allows_ibss(sc, chan) && !iwx_awdl_go_channel_usable(sc, chan);
 }
 
 
@@ -903,7 +920,8 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     const auto retryMs = [now](uint64_t retryUS) {
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
-    const char *mode = !iwx_awdl_listener_is_up(sc) ? "none" : sc->sc_listener_ibss ? "ibss" : sc->sc_listener_go ? "go" : "listener";
+    const char *mode = !iwx_awdl_listener_is_up(sc) ? "none" : sc->sc_listener_ibss ? "ibss" :
+        sc->sc_listener_go ? (sc->sc_use_mld_api ? "go-conc" : "go") : "listener";
     char rxba[56] = {};
     if (sc->sc_use_mld_api) {
         const iwx_reorder_buffer *window = nullptr;
@@ -1067,9 +1085,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     }
     if (ftmGeneration != sc->sc_generation) return ENXIO;
     int err;
+    bool coldPassiveRoc = false;
+    if (ic->ic_awdl_passive_chan && !iwx_awdl_ctrl_chan(sc, ic->ic_awdl_passive_chan))
+        ic->ic_awdl_passive_chan = 0;
     const bool passive = chan == ic->ic_awdl_passive_chan;
-    if (passive && !iwx_awdl_ctrl_chan(sc, chan))
-        return EACCES;
     const bool second = ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan;
     if (second && (!ic->ic_awdl_dual_plan || !iwx_awdl_go_channel_usable(sc, chan) || chan == iwx_awdl_go_home_channel(sc) ||
         iwx_awdl_transfer_active(sc, iwx_uptime_us())))
@@ -1110,7 +1129,8 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         for (unsigned i = 0; i < nitems(ItlAWDL::kSocialChannels); ++i) {
             const auto c = ItlAWDL::kSocialChannels[i];
             ic->ic_awdl_listener_why[i] = !standing ? 0x40 :
-                (c != 6 && !iwx_awdl_channel_allows_ibss(sc, c) ? 0x20 : 0);
+                (c == 6 ? 0 : sc->sc_listener_failed_chan == c ? 0x80 :
+                 !iwx_awdl_go_channel_usable(sc, c) ? 0x20 : 0);
         }
         ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
@@ -1143,6 +1163,13 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             if (sc->sc_use_mld_api) {
                 target = that->iwx_awdl_standing_channel(sc, chan);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
+                if (!target && (chan == 44 || chan == 149) && iwx_awdl_ctrl_chan(sc, chan) &&
+                    !iwx_awdl_roc_busy(sc)) {
+                    ic->ic_awdl_passive_chan = chan;
+                    ic->ic_awdl_data_social_map = 0;
+                    coldPassiveRoc = true;
+                    goto roc;
+                }
                 if (!target)
                     goto roc;
                 if (!ic->ic_awdl_addr_gen || sc->sc_mld_link_updates)
@@ -1297,11 +1324,15 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         }
     }
 roc:
-    // Without a data candidate only a channel-6 management visit is allowed.
-    if (standing && sc->sc_use_mld_api && chan != 6) {
+    // Without a data candidate only a channel-6 management visit or a verified
+    // receive-only 5 GHz discovery ROC is allowed.
+    if (standing && sc->sc_use_mld_api && chan != 6 && !coldPassiveRoc) {
         failStage(15, EAGAIN);
         return EAGAIN;
     }
+
+    if (coldPassiveRoc)
+        dwell_tu = MIN(dwell_tu, (uint16_t)32);
 
     if (iwx_p2p_listen_enabled()) {
         err = that->iwx_p2p_roc(sc, chan, dwell_tu);
@@ -1622,7 +1653,8 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     if (!iwx_awdl_listener_is_up(sc))
         iwx_awdl_listen_kick(sc);
     else if (sc->sc_use_mld_api && sc->sc_listener_go && chan == sc->sc_listener_chan &&
-        !iwx_awdl_channel_allows_ibss(sc, chan))
+        (sc->sc_listener_ibss ? !iwx_awdl_channel_allows_ibss(sc, chan) :
+         !iwx_awdl_go_channel_usable(sc, chan)))
         return 0;
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool ch6Busy = sc->sc_use_mld_api &&
@@ -1636,7 +1668,8 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
         return 0;
     const bool standingWindow = iwx_awdl_listener_tx_window(sc, chan);
     const bool rocWindow = iwx_awdl_roc_running(sc) && chan == sc->sc_p2p_roc_chan;
-    return chan && (chan != ic->ic_awdl_listener_rx_chan || secondaryChannel) &&
+    return chan && chan != ic->ic_awdl_passive_chan &&
+        (chan != ic->ic_awdl_listener_rx_chan || secondaryChannel) &&
         sc->sc_p2p_queue && (standingWindow || rocWindow) &&
         (!ch6Roc || (rocWindow && secondaryChannel && iwx_uptime_us() + 3 * IEEE80211_DUR_TU <
             sc->sc_p2p_start_us + uint64_t(sc->sc_p2p_dwell_tu) * IEEE80211_DUR_TU)) &&
@@ -4038,7 +4071,8 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
     if (addrChanged || (go && !iwx_awdl_go_matches_channel(sc, sc->sc_listener_chan))) {
         // FW92 asserted 0x20101a28 on PHY_CONTEXT_CMD with a peer still
         // attached. Retire BA, stations and links before changing IBSS width.
-        const bool sameLink = !addrChanged && sc->sc_listener_ibss && chan && chan == sc->sc_listener_chan;
+        const bool sameLink = !addrChanged && sc->sc_listener_go && chan && chan == sc->sc_listener_chan &&
+            sc->sc_listener_ibss == iwx_awdl_channel_allows_ibss(sc, chan);
         rebuild(sameLink && ic->ic_awdl_sta_link_suspended && iwx_awdl_coex_rewidth_pending(sc));
         return;
     }

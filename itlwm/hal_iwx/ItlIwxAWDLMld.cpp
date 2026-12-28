@@ -110,7 +110,9 @@ iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
 
 bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
-    return chan == sc->sc_listener_chan && sc->sc_listener_ibss &&
+    return chan == sc->sc_listener_chan && sc->sc_listener_go &&
+        sc->sc_listener_ibss == iwx_awdl_channel_allows_ibss(sc, chan) &&
+        iwx_awdl_go_channel_usable(sc, chan) &&
         iwx_awdl_mld_phy_matches(sc, chan);
 }
 
@@ -760,14 +762,13 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     bool activationDeferred = false;
     // MCAST/TID 0 is an AP/GO resource. A P2P client cannot carry AWDL's
     // no-DS group data through that station; use GO even without infrastructure.
-    // Supported regdomains (NVM_CHANNEL_IBSS set, e.g. US/learned 0xf4b on ch149) run STA + IBSS.
-    // On MLD FW92, FW_MAC_TYPE_LISTENER asserts LMAC_FATAL 0x4e at Stage 7 (tid=8 TXQ); if the
-    // channel does not yet have NVM_CHANNEL_IBSS, defer standing setup and let AUX ROC serve
-    // discovery until LAR updates the channel table, avoiding FW crash and HE80 demotion.
+    // A concurrent GO must never replace an IBSS suppressed by its failure guard.
     const bool canIbss = iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
-    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !canIbss)
+    const bool concurrent = sc->sc_use_mld_api && itlAWDLStandingFlag() &&
+        !iwx_awdl_channel_allows_ibss(sc, chan) && iwx_awdl_go_channel_usable(sc, chan);
+    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !canIbss && !concurrent)
         return EAGAIN;
-    const bool go = itlAWDLStandingFlag() && canIbss;
+    const bool go = itlAWDLStandingFlag() && (canIbss || concurrent);
     const bool dedicatedGroup = go;
     const int mgmtSta = dedicatedGroup ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
     uint32_t addrGen;
@@ -1175,7 +1176,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         ic->ic_awdl_second_chan = go && other && iwx_awdl_go_channel_usable(sc, other) ? other : 0;
         ic->ic_awdl_second_roc = ic->ic_awdl_second_chan != 0;
     }
-    ic->ic_awdl_passive_chan = ibss && chan == 44 && iwx_awdl_ctrl_chan(sc, 149) ? 149 : 0;
+    ic->ic_awdl_passive_chan = go && chan == 44 && iwx_awdl_ctrl_chan(sc, 149) ? 149 : 0;
+    if (concurrent)
+        ic->ic_awdl_data_social_map = ItlAWDL::socialBit(chan);
     // Only the standing data link owns peers. Channel 6 stays on AUX ROC.
     ic->ic_awdl_listener_rx_chan = ic->ic_awdl_listener_tx_chan =
         go && isset(ic->ic_chan_active, 6) ? 6 : 0;
@@ -1223,13 +1226,13 @@ fail:
     sc->sc_listener_phy_owned = false;
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
-    if (go && err && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+    if (go && err && generation == sc->sc_generation && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
         // A failed optional primary must leave the social listener available.
         const bool linked = ibss && (ic->ic_state == IEEE80211_S_RUN || sc->sc_mld_active_links);
         if (linked && ItlAWDL::socialBit(chan)) {
             sc->sc_listener_ibss_linked_failed = true;
             XYLog("AWDL IBSS linked setup failed stage=%u err=%d, deferring IBSS\n", stage, err);
-        } else if (linked || stage == 5 || stage == 51 || stage == 52) {
+        } else if (linked || concurrent || stage == 5 || stage == 51 || stage == 52) {
             sc->sc_listener_failed_chan = chan;
             sc->sc_listener_failed_home = iwx_awdl_station_channel(sc);
         }
