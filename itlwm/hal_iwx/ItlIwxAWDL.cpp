@@ -619,12 +619,32 @@ static bool iwx_awdl_concurrent_go(const struct iwx_softc *sc, uint8_t chan)
         return false;
     const auto flags = sc->sc_chan_nvm_flags[chan];
     const unsigned required = IWX_NVM_CHANNEL_VALID | IWX_NVM_CHANNEL_GO_CONCURRENT;
-    if ((flags & required) != required || (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR)))
+    if ((flags & required) != required ||
+        (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
     const auto home = iwx_awdl_station_channel(sc);
     return home == chan ||
         (home >= 36 && home <= 48 && chan >= 36 && chan <= 48) ||
         (home >= 149 && home <= 161 && chan >= 149 && chan <= 161);
+}
+
+// The virtual AP is a listener resource. It cannot supply a beacon hint or
+// the infrastructure association needed for concurrent operation.
+bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
+{
+    if (!sc->sc_use_mld_api || !sc->sc_awdl_vsta_supported || !itlAWDLStandingFlag() ||
+        (chan != 44 && chan != 149))
+        return false;
+    if ((sc->sc_listener_vsta_failed & ItlAWDL::socialBit(chan)) &&
+        sc->sc_listener_vsta_home == iwx_awdl_station_channel(sc))
+        return false;
+    const auto flags = sc->sc_chan_nvm_flags[chan];
+    if (!(flags & IWX_NVM_CHANNEL_VALID) ||
+        (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
+        return false;
+    return iwx_awdl_concurrent_go(sc, chan) ||
+        (!(flags & IWX_NVM_CHANNEL_INDOOR_ONLY) &&
+         ((flags & IWX_NVM_CHANNEL_ACTIVE) || isset(sc->sc_ic.ic_beacon_hint, chan)));
 }
 
 bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
@@ -643,7 +663,8 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
                 return false;
     }
     const bool concurrent = iwx_awdl_concurrent_go(sc, chan);
-    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan) && !concurrent)
+    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan) &&
+        !concurrent && !iwx_awdl_can_vsta(sc, chan))
         return false;
     const auto &c = ic.ic_channels[chan];
     return c.ic_freq && IEEE80211_IS_CHAN_5GHZ(&c) &&
@@ -902,7 +923,7 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     const struct { const char *name; int qid; } queues[] = {
-        { "mgmt", sc->sc_aux_roc_qid }, { "data", sc->sc_awdl_listener_data_qid },
+        { "mgmt", sc->sc_aux_roc_qid }, { sc->sc_listener_vsta ? "vsta" : "data", sc->sc_awdl_listener_data_qid },
         { "mcast", sc->sc_awdl_mcast_qid },
         { "ch6mgmt", sc->sc_awdl_ch6_qid },
         { "peer", sc->sc_awdl_peer_qid }, { "peerllw", sc->sc_awdl_peer_llw_qid },
@@ -920,7 +941,8 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     const auto retryMs = [now](uint64_t retryUS) {
         return retryUS > now ? (retryUS - now + 999) / 1000 : 0;
     };
-    const char *mode = !iwx_awdl_listener_is_up(sc) ? "none" : sc->sc_listener_ibss ? "ibss" :
+    const char *mode = !iwx_awdl_listener_is_up(sc) ? "none" : sc->sc_listener_vsta ? "vsta" :
+        sc->sc_listener_ibss ? "ibss" :
         sc->sc_listener_go ? (sc->sc_use_mld_api ? "go-conc" : "go") : "listener";
     char rxba[56] = {};
     if (sc->sc_use_mld_api) {
@@ -1653,8 +1675,9 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     if (!iwx_awdl_listener_is_up(sc))
         iwx_awdl_listen_kick(sc);
     else if (sc->sc_use_mld_api && sc->sc_listener_go && chan == sc->sc_listener_chan &&
-        (sc->sc_listener_ibss ? !iwx_awdl_channel_allows_ibss(sc, chan) :
-         !iwx_awdl_go_channel_usable(sc, chan)))
+        (!iwx_awdl_go_channel_usable(sc, chan) ||
+         sc->sc_listener_ibss != iwx_awdl_channel_allows_ibss(sc, chan) ||
+         sc->sc_listener_vsta != iwx_awdl_can_vsta(sc, chan)))
         return 0;
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool ch6Busy = sc->sc_use_mld_api &&
@@ -2239,7 +2262,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     // 5 GHz MLD IBSS supports full 4-layer HE (MCS 0..11 with LDPC, unmasked 0x0fff as verified
     // on BE200 FW92 at 52 MB/s in e78167bd). Unverified HE auto-demotes to VHT on repeated
     // unacked TX failures or low-rate/narrow-BW TLC updates.
-    const bool tryHe = sc->sc_use_mld_api && sc->sc_listener_ibss && peerHe &&
+    const bool tryHe = sc->sc_use_mld_api && (sc->sc_listener_ibss || sc->sc_listener_vsta) && peerHe &&
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
         phy->channel && !IEEE80211_IS_CHAN_2GHZ(phy->channel);
@@ -2626,7 +2649,7 @@ iwx_awdl_peer_task(void *arg)
                 sc->sc_awdl_peer_ht.hc_mcsset[1] != 0;
             if (canMimo && peer2ss)
                 cmd.mimo = htole32(1);
-            if (sc->sc_listener_ibss && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled &&
+            if ((sc->sc_listener_ibss || sc->sc_listener_vsta) && sc->sc_awdl_peer_he && !sc->sc_awdl_he_disabled &&
                 sc->sc_listener_phy.channel &&
                 !IEEE80211_IS_CHAN_2GHZ(sc->sc_listener_phy.channel)) {
                 cmd.ack_enabled = htole32(1);
@@ -2925,7 +2948,10 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     }
     if (standing && !ch6) {
         if (isData && !unicast) {
-            qid = sc->sc_awdl_mcast_qid >= 0 ? sc->sc_awdl_mcast_qid : sc->sc_awdl_listener_data_qid;
+            // BSS_STA has no AP multicast station. Send group frames on the
+            // broadcast queue, never on the placeholder AP's private queue.
+            qid = sc->sc_listener_vsta ? sc->sc_aux_roc_qid :
+                sc->sc_awdl_mcast_qid >= 0 ? sc->sc_awdl_mcast_qid : sc->sc_awdl_listener_data_qid;
             if (qid < 0) {
                 iwx_awdl_record_uc(ic, chan, -1, frame, len, 4);
                 return ENXIO;

@@ -79,6 +79,7 @@ static constexpr unsigned kP2pRocWaitLimit = 64;
 // Cross-TU helpers shared across ItlIwxAWDL.cpp / ItlIwxAWDLLegacy.cpp / ItlIwxAWDLMld.cpp
 void iwx_awdl_cancel_sta_drain(struct iwx_softc *sc);
 bool iwx_awdl_channel_allows_ibss(const struct iwx_softc *sc, uint8_t chan);
+bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan);
 bool iwx_awdl_coex_rewidth_pending(struct iwx_softc *sc);
 bool iwx_awdl_ctrl_chan(const struct iwx_softc *sc, uint8_t chan);
 uint32_t iwx_awdl_data_rate(struct iwx_softc *sc, uint32_t antenna, uint32_t legacy, bool twoAntennas);

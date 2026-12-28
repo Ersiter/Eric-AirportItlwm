@@ -3124,6 +3124,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     // or disconnect can observe this response.
     if (iwx_resolved_mcc(effectiveMcc) && memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
         memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
+        sc->sc_listener_vsta_failed = 0;
         memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
     }
     notif.mcc = htole16(response.mcc);
@@ -3703,6 +3704,19 @@ iwx_init_hw(struct iwx_softc *sc)
     if (err)
         goto err;
 
+    // Check the listener command set once per firmware load, outside TX readiness.
+    if (sc->sc_use_mld_api) {
+        const auto link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
+        const auto sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
+        sc->sc_awdl_vsta_supported =
+            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD) == 4 &&
+            ((link == 8 && sta == 3) || (link == 9 && sta == 4)) &&
+            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD) == 3 &&
+            iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3 &&
+            iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MCAST_FILTER_CMD) == 1 &&
+            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 2;
+    }
+
     if (sc->sc_nvm.lar_enabled) {
         char lastMcc[3] = {};
         uint8_t lastSource = IWX_MCC_SOURCE_OLD_FW;
@@ -4156,6 +4170,10 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_go = 0;
     sc->sc_listener_ibss = false;
     sc->sc_listener_ibss_linked_failed = false;
+    sc->sc_listener_vsta = false;
+    sc->sc_listener_vsta_failed = 0;
+    sc->sc_listener_vsta_home = 0;
+    sc->sc_awdl_vsta_supported = false;
     sc->sc_listener_phy_owned = false;
     sc->sc_awdl_he_active = false;
     sc->sc_awdl_peer_he = false;

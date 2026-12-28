@@ -103,7 +103,7 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
         IWX_SCAN_ADWELL_MAX_BUDGET_FULL_SCAN);
 
     general_params->scan_priority = htole32(IWX_SCAN_PRIORITY_EXT_6);
-    if (iwx_awdl_scan_respect_go(sc))
+    if (iwx_awdl_scan_respect_go(sc) && !sc->sc_listener_vsta)
         general_params->flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB |
             IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB;
     general_params->max_out_of_time[IWX_SCAN_LB_LMAC_IDX] = maxOut;

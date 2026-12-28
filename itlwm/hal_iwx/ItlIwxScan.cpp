@@ -373,7 +373,7 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     }
 #endif
     req->scan_params.general_params.flags = gen_flags;
-    if (iwx_awdl_scan_respect_go(sc))
+    if (iwx_awdl_scan_respect_go(sc) && !sc->sc_listener_vsta)
         general_params->flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_LB |
             IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_RESPECT_P2P_GO_HB;
 

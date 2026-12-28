@@ -1470,6 +1470,10 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml,
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_session_prot_notif *);
                 const uint32_t id = le32toh(notif->mac_id);
                 const uint32_t config = le32toh(notif->conf_id);
+                // A late end for the listener must not cancel the real AP's protection.
+                if (sc->sc_use_mld_api && config == IWX_SESSION_PROTECT_CONF_ASSOC &&
+                    id == IWX_LISTENER_LINK_ID)
+                    break;
                 if (config == IWX_SESSION_PROTECT_CONF_P2P_DEVICE_DISCOV ||
                     config == IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION) {
                     if (config == IWX_SESSION_PROTECT_CONF_P2P_GO_NEGOTIATION && sc->sc_awdl_discovery_state &&

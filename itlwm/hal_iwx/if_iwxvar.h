@@ -1319,6 +1319,8 @@ struct iwx_softc {
 	bool sc_listener_ibss;
 	bool sc_listener_ibss_linked_failed;
 	bool sc_listener_phy_owned;
+	bool sc_listener_vsta;
+	uint8_t sc_listener_vsta_failed; /* rejected social channels for this home */
 	struct iwx_legacy_share sc_awdl_legacy_share;
 	int sc_awdl_legacy_sched_gen;
 	uint64_t sc_awdl_legacy_sched_us;
@@ -1346,6 +1348,7 @@ struct iwx_softc {
 	uint8_t sc_awdl_rewidth_chan;
 	uint8_t sc_listener_candidate;
 	uint8_t sc_awdl_rebuild_chan;
+	bool sc_awdl_vsta_supported;
 	uint32_t sc_awdl_rebuild_addr_gen;
 	uint64_t sc_listener_candidate_us;
 	uint64_t sc_listener_last_data_us;
@@ -1353,6 +1356,7 @@ struct iwx_softc {
 	uint8_t sc_listener_failed_chan;
 	uint8_t sc_listener_failed_home;
 	uint8_t sc_listener_chan;
+	uint8_t sc_listener_vsta_home;
 	uint32_t sc_listener_bi;	/* beacon interval of the listener link, fixed while it exists */
 	/* -itlawdllegacyba: a firmware receive Block Ack session for the AWDL peer on pre-MLD firmware. */
 	struct iwx_legacy_peer sc_legacy_peers[32];
@@ -1397,7 +1401,7 @@ struct iwx_softc {
 	bool sc_awdl_peer_llw_requested;
 	uint8_t sc_awdl_peer_llw_target[IEEE80211_ADDR_LEN];
 	int sc_awdl_peer_mgmt_qid;  /* management/action frames, TID 15 */
-	int sc_awdl_listener_data_qid; /* group data, listener STA TID 0 */
+	int sc_awdl_listener_data_qid; /* listener STA: TID 0, or MGMT for the virtual AP */
 	int sc_awdl_mcast_qid; /* group data, multicast STA TID 0 */
 	int sc_awdl_peer_error;
 	bool sc_awdl_peer_paused;

@@ -196,7 +196,7 @@ iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8
         }
     } else if (qid == sc->sc_awdl_listener_data_qid) {
         *sta = IWX_LISTENER_STA_ID;
-        *tid = 0;
+        *tid = sc->sc_listener_vsta ? IWX_MGMT_TID : 0;
     } else if (qid == sc->sc_awdl_mcast_qid) {
         *sta = IWX_AWDL_MCAST_STA_ID;
         *tid = 0;
@@ -1678,7 +1678,7 @@ iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
             if (qid != sc->sc_awdl_mcast_qid)
                 continue;
         } else if (sta_id == IWX_LISTENER_STA_ID) {
-            if (qid != sc->sc_aux_roc_qid &&
+            if ((sc->sc_listener_vsta || qid != sc->sc_aux_roc_qid) &&
                 (!sc->sc_use_mld_api || qid != sc->sc_awdl_listener_data_qid))
                 continue;
         } else if (sc->sc_use_mld_api) {
