@@ -441,6 +441,9 @@ struct ScanRequest {
     uint32_t type;
     uint8_t ssid[32];
     uint32_t ssidLength;
+    uint8_t ssidList[10][32];
+    uint8_t ssidListLength[10];
+    uint8_t ssidListCount;
     uint8_t bssid[6];
     uint32_t channelCount;
     uint8_t channels[32];

@@ -533,20 +533,34 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
         return kIOReturnBadArgument;
     }
 #if __IO80211_TARGET == __MAC_26_0
-    // Instant Hotspot supplies one name plus a wildcard in the native SSID list.
+    // Extract all directed/wildcard SSIDs from Tahoe's native scan SSID list
+    // (used by both AutoJoin hidden-network scans and Instant Hotspot).
     const auto raw = reinterpret_cast<const uint8_t *>(request);
-    if (!scan.ssidLength && AirportWCL::read32(raw + 0x1318) == 2) {
-        constexpr size_t kFirstLength = 0x1320;
-        constexpr size_t kEntrySize = 0x38;
-        const uint8_t *target = raw + kFirstLength;
-        if (!AirportWCL::read32(target))
-            target += kEntrySize;
-        const uint32_t length = AirportWCL::read32(target);
-        if (length > sizeof(scan.ssid))
-            return kIOReturnBadArgument;
-        scan.ssidLength = length;
-        memcpy(scan.ssid, target + sizeof(length), length);
-        XYLog("%s: native SSID list target length %u\n", __FUNCTION__, length);
+    const uint32_t listCount = AirportWCL::read32(raw + 0x1318);
+    constexpr size_t kFirstLength = 0x1320;
+    constexpr size_t kEntrySize = 0x38;
+    constexpr uint32_t kMaxListCount = 10; // (0x1550 - 0x1320) / 0x38
+    if (listCount >= 1 && listCount <= kMaxListCount) {
+        uint8_t outCount = 0;
+        for (uint32_t i = 0; i < listCount; ++i) {
+            const uint8_t *entry = raw + kFirstLength + size_t(i) * kEntrySize;
+            const uint32_t length = AirportWCL::read32(entry);
+            if (length > sizeof(scan.ssid))
+                continue;
+            scan.ssidListLength[outCount] = static_cast<uint8_t>(length);
+            if (length > 0) {
+                memcpy(scan.ssidList[outCount], entry + sizeof(length), length);
+                if (!scan.ssidLength) {
+                    scan.ssidLength = length;
+                    memcpy(scan.ssid, entry + sizeof(length), length);
+                }
+            }
+            ++outCount;
+        }
+        scan.ssidListCount = outCount;
+        if (outCount > 0)
+            XYLog("%s: native SSID list count=%u extracted=%u firstLen=%u\n",
+                  __FUNCTION__, listCount, outCount, scan.ssidLength);
     }
 #endif
     return startWCLScan(scan);
@@ -658,6 +672,9 @@ IOReturn AirportItlwmSkywalkInterface::programWCLScan()
     ic->ic_wcl_scan_active = scan.type != 2;
     ic->ic_wcl_scan_ssid_length = scan.type == 2 ? 0 : scan.ssidLength;
     memcpy(ic->ic_wcl_scan_ssid, scan.ssid, sizeof(scan.ssid));
+    ic->ic_wcl_scan_ssid_list_count = scan.type == 2 ? 0 : scan.ssidListCount;
+    memcpy(ic->ic_wcl_scan_ssid_list_len, scan.ssidListLength, sizeof(scan.ssidListLength));
+    memcpy(ic->ic_wcl_scan_ssid_list, scan.ssidList, sizeof(scan.ssidList));
     ic->ic_wcl_scan_restricted = restricted;
     memcpy(ic->ic_wcl_scan_channels, mappedChannels, sizeof(mappedChannels));
     memcpy(ic->ic_wcl_scan_channels6GHz, mappedChannels6GHz, sizeof(mappedChannels6GHz));

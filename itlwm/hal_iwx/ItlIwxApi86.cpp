@@ -123,12 +123,17 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     int scanSSIDLength = ic->ic_des_esslen;
     const uint8_t *scanSSID = ic->ic_des_essid;
     bool scanActive = scanSSIDLength != 0 && !bgscan;
+    uint8_t directCount = 1;
 #ifdef AIRPORT_WCL
     scanActive = AirportWCL::scanUsesProbes(ic->ic_wcl_scan_requested,
         ic->ic_wcl_scan_active);
     if (ic->ic_wcl_scan_requested) {
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
+        if (ic->ic_wcl_scan_ssid_list_count > 0) {
+            directCount = MIN(ic->ic_wcl_scan_ssid_list_count,
+                              (uint8_t)IWX_PROBE_OPTION_MAX);
+        }
     }
 #endif
     int err = 0, async = bgscan;
@@ -340,7 +345,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
 #else
             if (scanActive && !bgscan)
 #endif
-                channelFlags |= 1;
+                channelFlags |= (directCount > 1) ? ((1U << directCount) - 1U) : 1U;
         }
         channel->flags = htole32(channelFlags);
         channel->channel_num = channelNumber;
@@ -367,10 +372,24 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         return 0;
     }
     if (scanActive && hasLegacyChannel) {
-        req->scan_params.probe_params.direct_scan[0].id = IEEE80211_ELEMID_SSID;
-        req->scan_params.probe_params.direct_scan[0].len = scanSSIDLength;
-        memcpy(req->scan_params.probe_params.direct_scan[0].ssid, scanSSID,
-               scanSSIDLength);
+#ifdef AIRPORT_WCL
+        if (ic->ic_wcl_scan_requested && ic->ic_wcl_scan_ssid_list_count > 0) {
+            for (uint8_t si = 0; si < directCount; ++si) {
+                uint8_t slen = MIN(ic->ic_wcl_scan_ssid_list_len[si], (uint8_t)32);
+                req->scan_params.probe_params.direct_scan[si].id = IEEE80211_ELEMID_SSID;
+                req->scan_params.probe_params.direct_scan[si].len = slen;
+                if (slen > 0)
+                    memcpy(req->scan_params.probe_params.direct_scan[si].ssid,
+                           ic->ic_wcl_scan_ssid_list[si], slen);
+            }
+        } else
+#endif
+        {
+            req->scan_params.probe_params.direct_scan[0].id = IEEE80211_ELEMID_SSID;
+            req->scan_params.probe_params.direct_scan[0].len = scanSSIDLength;
+            memcpy(req->scan_params.probe_params.direct_scan[0].ssid, scanSSID,
+                   scanSSIDLength);
+        }
     }
     cp->n_aps_override[0] = IWX_SCAN_ADWELL_N_APS_GO_FRIENDLY;
     cp->n_aps_override[1] = IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS;
