@@ -3317,8 +3317,10 @@ static bool awdlNeedsStationBreak(const ieee80211com *ic)
     if (ic->ic_awdl_sta_link_suspended || ic->ic_state == IEEE80211_S_INIT ||
         ic->ic_state == IEEE80211_S_SCAN)
         return false;
-    return ic->ic_state != IEEE80211_S_RUN || !ic->ic_bss ||
-        ic->ic_bss->ni_chan != &ic->ic_channels[ic->ic_awdl_listener_chan];
+    const auto *home = ic->ic_bss ? ic->ic_bss->ni_chan : nullptr;
+    return ic->ic_state != IEEE80211_S_RUN || !home || home == IEEE80211_CHAN_ANYC ||
+        !ic->ic_awdl_listener_chan ||
+        home->ic_freq != ic->ic_channels[ic->ic_awdl_listener_chan].ic_freq;
 }
 
 uint8_t AirportItlwmAWDLInterface::
@@ -3406,8 +3408,8 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     }
     if (ic && (ic->ic_awdl_listener_chan == 44 || ic->ic_awdl_listener_chan == 149 ||
         (ic->ic_awdl_listener_chan == 6 && ic->ic_awdl_target_5g_chan))) {
-        // Outside transfers, keep both pairs of Wi-Fi slots.
-        if (stationPair)
+        // Returning to the station costs no AWDL window on the same channel.
+        if (stationPair && awdlNeedsStationBreak(ic))
             return 0;
         // Only follow a real two-channel plan; an infrastructure entry is not a second AWDL channel.
         if (ic->ic_awdl_dual_plan && ic->ic_awdl_second_chan && c->channel == ic->ic_awdl_second_chan &&
