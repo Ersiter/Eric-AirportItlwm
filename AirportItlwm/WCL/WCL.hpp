@@ -410,9 +410,11 @@ inline ScanTiming scanTiming(uint32_t awayMilliseconds, bool associated,
 {
     if (!associated)
         return {0, false, 0};
-    // Linux fast-balance scans while station and P2P GO use different chanctxs.
+    // Use 44 TU maxOut (matching IWL_SCAN_DWELL_FRAGMENTED) and 60 TU suspend when
+    // station and P2P GO use different chanctxs; 37 TU < 44 TU fragmented passive
+    // dwell stalls 5 GHz DFS scans indefinitely on BE200 FW92.
     if (p2pGoConcurrent)
-        return supportsFragmentation ? ScanTiming{37, true, 30} :
+        return supportsFragmentation ? ScanTiming{44, true, 60} :
             ScanTiming{120, false, 120};
     uint64_t requested = uint64_t(awayMilliseconds) * 1000 / 1024;
     if (supportsFragmentation && (highTraffic || (awayMilliseconds && requested < 100)))

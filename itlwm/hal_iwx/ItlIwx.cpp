@@ -13571,7 +13571,11 @@ iwx_scan_abort_task(void *arg)
         return;
     }
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested || ic->ic_wcl_join_requested) {
+    // A completed WCL join keeps ic_wcl_join_requested set until disconnect; only
+    // skip aborting a timed-out/yielded scan while a join scan is actually active.
+    const bool joinScanning = ic->ic_wcl_join_requested &&
+        (ic->ic_state != IEEE80211_S_RUN || sc->ns_nstate != IEEE80211_S_RUN);
+    if (ic->ic_wcl_scan_requested || joinScanning) {
         splx(s);
         return;
     }
