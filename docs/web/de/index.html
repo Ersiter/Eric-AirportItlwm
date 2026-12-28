@@ -106,7 +106,7 @@
 </ol>
 <h3><span class="nw">Boot-Argumente</span></h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Wirkung</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Experimentelles AirDrop und LLW aktivieren.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>AirDrop auf geeigneten <span class="nw">BE-Einzelverbindungen</span> priorisieren. WLAN kann pausieren.</td></tr>
+<tr><td><code>-itlawdlcoex</code></td><td>Mit <code>-itlawdl</code> pausiert der Treiber den normalen WLAN-Datenverkehr und die Netzwerksuche im Hintergrund, sobald er eine AirDrop-Übertragung erkennt. Bei langen Übertragungen kann der Router die Verbindung trennen.</td></tr>
 <tr><td><code>-itlrangingrssi</code></td><td>Experimentelles Entsperren per Apple Watch: <span class="nw">FTM-Ranging</span> über <span class="nw">AWDL-RSSI</span> simulieren (standardmäßig aus; erfordert <code>-itlawdl</code> und Bluetooth; Standard <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Tests und Diagnose</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Wirkung</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Den gewählten <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">Ländercode</a> vorübergehend anfordern. Für Automatik leer lassen.<br><small class="snote">Einige <span class="nw">Intel-Firmwareversionen</span> trennen im Testmodus nach etwa 2 Stunden die Verbindung. Es kann rund 15 Minuten dauern, bis wieder Netzwerke erscheinen. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Dauer und Quellen</a></small></td></tr>

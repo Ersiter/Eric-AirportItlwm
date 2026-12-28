@@ -66,6 +66,7 @@ uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);
 int iwx_awdl_dump(struct ieee80211com *, char *, size_t);
 int iwx_awdl_tx_ready(struct ieee80211com *, uint8_t);
 bool iwx_awdl_transfer_active(const struct iwx_softc *, uint64_t);
+bool iwx_awdl_can_suspend_sta(const struct iwx_softc *);
 void iwx_awdl_sync_sta_data_pause(struct iwx_softc *, uint64_t);
 
 // Shared constants across ItlIwxAWDL.cpp / ItlIwxAWDLLegacy.cpp / ItlIwxAWDLMld.cpp

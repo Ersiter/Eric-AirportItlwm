@@ -28,7 +28,8 @@ inline bool advertisesAsquic(const uint8_t *tlvs, size_t length, uint16_t port)
             memcmp(record + name + 1 - sizeof(suffix), suffix, sizeof(suffix)))
             continue;
         const uint8_t *srv = record + name + 2;
-        if ((srv[0] | (srv[1] << 8)) == size - name - 6 &&
+        const size_t dataLength = srv[0] | (srv[1] << 8);
+        if (dataLength == size - name - 6 &&
             ((srv[8] << 8) | srv[9]) == port)
             return true;
     }
@@ -94,6 +95,36 @@ struct BulkRx {
                 return;
         }
         confirmedMs = now;
+    }
+};
+
+// A directed registration precedes acceptance. The 25G229 pre-UPLOAD
+// exchange exceeded 100 KiB inbound but stayed below 32 KiB outbound.
+struct TransferProgress {
+    uint64_t untilUs;
+    struct Window { uint32_t startMs, bytes; } tx, rx;
+
+    bool active(uint64_t nowUs) const { return nowUs < untilUs; }
+
+    void note(uint64_t nowUs, uint64_t holdUs, size_t length, bool received,
+              bool registered, bool confirmedRx)
+    {
+        if (!confirmedRx && !registered)
+            return;
+        if (!confirmedRx && !active(nowUs)) {
+            const uint32_t nowMs = uint32_t(nowUs / 1000);
+            // A slow receiver may need several peer visits to reach the
+            // higher threshold. Replies must not reset its measurement.
+            auto &window = received ? rx : tx;
+            const auto span = received ? BulkRx::HoldMs : BulkRx::WindowMs;
+            if (!window.bytes || nowMs - window.startMs >= span)
+                window = {nowMs, 0};
+            window.bytes += uint32_t(length);
+            if (window.bytes < (received ? 4 : 1) * BulkRx::Threshold)
+                return;
+        }
+        untilUs = nowUs + holdUs;
+        tx.bytes = rx.bytes = 0;
     }
 };
 

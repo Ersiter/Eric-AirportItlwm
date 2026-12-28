@@ -2449,6 +2449,17 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         quota = IWM_MAX_QUOTA / num_active_macs;
         quota_rem = IWM_MAX_QUOTA % num_active_macs;
     }
+
+    // Linux iwl_mvm_update_quotas: one low-latency binding gets 64%.
+    // Do not change a shared binding, dynamic firmware quotas or SoftAP.
+    int preferred = -1;
+    if (running && num_active_macs == 2 && !sc->sc_sap.phy &&
+        sc->sc_awdl_listener_up && sc->sc_awdl_binding_up && !sc->sc_awdl_shared &&
+        !isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA) &&
+        ieee80211_awdl_priority(&sc->sc_ic)) {
+        preferred = sc->sc_awdl_node->in_phyctxt->id;
+        quota_rem = 0;
+    }
     
     for (idx = 0, i = 0; i < IWM_MAX_BINDINGS; i++) {
         if (colors[i] < 0)
@@ -2460,6 +2471,9 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (n_ifs[i] <= 0) {
             cmd.quotas[idx].quota = htole32(0);
             cmd.quotas[idx].max_duration = htole32(0);
+        } else if (preferred >= 0) {
+            const unsigned awdl = IWM_MAX_QUOTA * 64 / 100;
+            cmd.quotas[idx].quota = htole32(i == preferred ? awdl : IWM_MAX_QUOTA - awdl);
         } else {
             cmd.quotas[idx].quota = htole32(quota * n_ifs[i]);
             cmd.quotas[idx].max_duration = htole32(0);
@@ -5731,6 +5745,7 @@ iwm_stop(struct _ifnet *ifp)
         sc->sc_cmd_resp_len[i] = 0;
     }
     ifp->if_flags &= ~IFF_RUNNING;
+    __atomic_store_n(&ic->ic_awdl_priority, false, __ATOMIC_RELEASE);
 #ifdef AIRPORT_WCL
     // Firmware scan was cancelled by stop_device; no completion will clear these.
     // Clear software busy state before advertising the stop or starting a new scan.

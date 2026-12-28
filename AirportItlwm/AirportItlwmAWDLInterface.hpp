@@ -250,6 +250,7 @@ private:
     PeerSchedule &peerRecord(const uint8_t *address);
     enum : uint8_t { kAirDropLocal = 1, kAirDropRemote = 2, kAirDropData = 4, kAirDropIdle = 8 };
     static bool airDropDataActive(const PeerSchedule &peer, uint64_t now);
+    void syncTransferPriority(uint64_t now);
     void noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs,
                                  size_t length, uint8_t role);
     const PeerSchedule *findPeerSchedule(const uint8_t *address, uint64_t us) const;
@@ -353,6 +354,7 @@ private:
         // Which of the 16 entries is current, learned from this peer's own frames.
         ItlAWDL::PeerCalibration calib;
         ItlAWDL::BulkRx bulkRx;
+        ItlAWDL::TransferProgress transfer;
     };
     PeerSchedule fPeers[8];
     unsigned fListenPeer;
@@ -558,7 +560,8 @@ private:
         kAwdlTrafficAirDrop = 1U << 0,
         kAwdlTrafficSidecar = 1U << 1,
         kAwdlTrafficLLWParams = 1U << 2,
-        kAwdlTrafficRTG = 1U << 3
+        kAwdlTrafficRTG = 1U << 3,
+        kAwdlTrafficTransfer = 1U << 4
     };
     uint8_t fAwdlTrafficMask;
     IOReturn setAwdlTrafficReason(uint8_t reason, bool active);

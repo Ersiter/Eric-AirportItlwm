@@ -97,8 +97,7 @@ iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
     }
 
     // ForbiddenItlwm AWDLListenerWidth: opening a wider channel is optional.
-    // Keep admitting windows on the valid narrower PHY while waiting, including
-    // the HELLO/Ask exchange that triggered station suspension in the first place.
+    // Keep admitting windows on the valid narrower PHY while data is flowing.
     constexpr uint64_t settleUs = 3000000, quietUs = 2000000;
     const uint64_t now = iwx_uptime_us();
     if (!sc->sc_awdl_widen_since_us)
@@ -502,9 +501,7 @@ iwx_awdl_sta_coex_task(void *arg)
         (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) ||
         sc->sc_mld_active_links != (1U << link) ||
         (want && (sc->ns_nstate != IEEE80211_S_RUN || (sc->sc_flags & IWX_FLAG_TXFLUSH) ||
-                  !iwx_awdl_dedicated_transfer(*ic, iwx_uptime_us()) || !iwx_awdl_sta_authorized(*ic) ||
-                  !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_ibss ||
-                  ic->ic_awdl_shared_phy || sc->sc_listener_chan == iwx_awdl_station_channel(sc)))) {
+                  !iwx_awdl_can_suspend_sta(sc)))) {
         iwx_awdl_cancel_sta_drain(sc);
         return;
     }
@@ -537,6 +534,11 @@ iwx_awdl_sta_coex_task(void *arg)
     sc->sc_awdl_sta_data_paused = ic->ic_awdl_sta_link_suspended;
     if (!sc->sc_awdl_sta_data_paused)
         that->iwx_add_task(sc, sc->sc_nswq, &sc->start_task);
+#ifdef __PRIVATE_SPI__
+    if (!err && !want && !ieee80211_awdl_priority(ic) &&
+        ic->ic_if.iface && (ic->ic_if.if_flags & IFF_RUNNING))
+        ic->ic_if.iface->signalOutputThread();
+#endif
     if (err) {
         XYLogE("%s: AWDL coex STA link %s failed (error %d)\n",
                DEVNAME(sc), want ? "suspend" : "resume", err);

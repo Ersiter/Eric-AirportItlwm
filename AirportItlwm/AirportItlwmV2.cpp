@@ -1292,7 +1292,14 @@ setLinkStateGated(OSObject *target, void *arg0, void *arg1, void *arg2, void *ar
 #ifdef __PRIVATE_SPI__
 IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits options)
 {
-    struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
+    auto *ic = fHalService->get80211Controller();
+    struct _ifnet *ifp = &ic->ic_ac.ac_if;
+    // Leave ordinary packets with BSD. In-flight TX and the separate
+    // management/EAPOL paths must be able to drain and complete.
+    if ((ieee80211_awdl_priority(ic) || ic->ic_awdl_sta_link_suspended) &&
+        ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+        (!(ic->ic_flags & IEEE80211_F_RSNON) || ic->ic_bss->ni_port_valid))
+        return kIOReturnNoResources;
     mbuf_t m = NULL;
 #ifdef AIRPORT_WCL
     if (!ifp->if_snd.queue)

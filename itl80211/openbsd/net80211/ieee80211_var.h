@@ -638,6 +638,7 @@ struct ieee80211com {
     bool ic_wcl_scan_high_traffic;
     bool ic_awdl_transfer_busy;
     bool ic_awdl_airdrop_active; /* directed AirDrop registration plus same-peer data */
+    bool ic_awdl_priority; /* confirmed batch, independent of firmware STA suspension */
     uint32_t ic_awdl_bulk_rx_ms; /* last bulk ASQUIC reception from the selected peer */
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];
@@ -1023,6 +1024,11 @@ struct ieee80211com {
     uint8_t         ic_awdl_data_social_map; /* permitted 5 GHz data contexts, excluding AUX */
     uint64_t        ic_awdl_tx_window_end_us; /* current synchronous data submission only */
 };
+
+static inline bool ieee80211_awdl_priority(const struct ieee80211com *ic)
+{
+    return __atomic_load_n(&ic->ic_awdl_priority, __ATOMIC_ACQUIRE);
+}
 
 static inline bool ieee80211_awdl_management_only(const struct ieee80211com *ic, uint8_t chan)
 {

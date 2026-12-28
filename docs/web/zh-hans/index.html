@@ -106,7 +106,7 @@
 </ol>
 <h3>启动参数</h3>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>启用实验性隔空投送和 LLW 接口。</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>支持的 BE 单链路优先传输，普通 <span class="nw">Wi-Fi</span> 可能暂时中断。</td></tr>
+<tr><td><code>-itlawdlcoex</code></td><td>配合 <code>-itlawdl</code> 使用。检测到隔空投送开始传输后，暂停普通 <span class="nw">Wi-Fi</span> 业务和后台扫描。长时间投送时，路由器可能断开连接。</td></tr>
 <tr><td><code>-itlrangingrssi</code></td><td>实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 <code>-itlawdl</code> 与蓝牙，默认阈值 <code>-60 dBm</code>）。</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>测试与排查参数</summary>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>临时请求所设<a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">国家码</a>，日用留空自动识别。<br><small class="snote">部分 Intel <span class="nw">固件</span>在测试模式下约 2 小时后可能断连，随后约 15 分钟内可能搜不到网络。时长仅供参考。 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">时长与出处</a></small></td></tr>

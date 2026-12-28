@@ -77,7 +77,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | Argument | Effect |
 | --- | --- |
 | **`-itlawdl`** | Enable experimental AirDrop and the LLW interface. |
-| `-itlawdlcoex` | On eligible BE links, prioritize AirDrop. Wi-Fi may pause. |
+| `-itlawdlcoex` | With `-itlawdl`, pause ordinary Wi-Fi traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers. |
 | `-itlrangingrssi` | Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`). |
 
 <details>

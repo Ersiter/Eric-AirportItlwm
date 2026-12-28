@@ -987,7 +987,7 @@ iwx_mld_mlo_scan(struct iwx_softc *sc)
 {
     struct ieee80211com *ic = &sc->sc_ic;
 
-    if (ic->ic_state != IEEE80211_S_RUN || (ic->ic_flags & IEEE80211_F_BGSCAN) ||
+    if (ieee80211_awdl_priority(ic) || ic->ic_state != IEEE80211_S_RUN || (ic->ic_flags & IEEE80211_F_BGSCAN) ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN)) ||
         ic->ic_mgt_timer != 0 || ic->ic_bgscan_start == NULL)
         return false;

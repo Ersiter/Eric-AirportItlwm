@@ -8330,6 +8330,7 @@ iwn_stop(struct _ifnet *ifp)
 #endif
     ifp->if_timer = sc->sc_tx_timer = 0;
     ifp->if_flags &= ~IFF_RUNNING;
+    __atomic_store_n(&ic->ic_awdl_priority, false, __ATOMIC_RELEASE);
 #ifdef AIRPORT_WCL
     // A stopped firmware scan cannot deliver its completion event.
     ic->ic_flags &= ~(IEEE80211_F_BGSCAN | IEEE80211_F_ASCAN);

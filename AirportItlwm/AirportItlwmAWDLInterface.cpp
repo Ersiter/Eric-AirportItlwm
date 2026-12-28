@@ -1579,6 +1579,7 @@ stopAWTimeline()
     }
     setTxReclaimHook(false);
     fAWRunning = false;
+    syncTransferPriority(0);
     clearNativePlan();
     clearRangingKeys();
     for (auto &entry : fRxGap)
@@ -1651,6 +1652,7 @@ teardownAW()
     if (wasRunning)
         setTxReclaimHook(false);
     fAWRunning = false;
+    syncTransferPriority(0);
     clearNativePlan();
     clearRangingKeys();
     for (auto &entry : fRxGap)
@@ -1711,6 +1713,10 @@ awTimerFired(OSObject *owner, IOTimerEventSource *)
 {
     AirportItlwmAWDLInterface *that = OSDynamicCast(AirportItlwmAWDLInterface, owner);
     if (!that || !that->fAWRunning)
+        return;
+    // Never issue a sleeping radio command from the RX or TX data path.
+    that->syncTransferPriority(hostUs());
+    if (!that->fAWRunning)
         return;
     if (that->fMasterResyncPending) {
         that->fMasterResyncPending = false;
@@ -2721,8 +2727,10 @@ noteAirDropRegistration(const uint8_t *address, const uint8_t *tlvs, size_t leng
                 peer.airDropRoles |= role;
             } else {
                 peer.airDropRoles &= ~role;
-                if (!(peer.airDropRoles & (kAirDropLocal | kAirDropRemote)))
+                if (!(peer.airDropRoles & (kAirDropLocal | kAirDropRemote))) {
                     peer.airDropRoles = 0;
+                    peer.transfer = {};
+                }
             }
             updatePeerChannels(fController->fHalService->get80211Controller(), now);
             return;
@@ -2945,8 +2953,12 @@ preferredPeerSchedule(uint64_t now) const
 {
     // An incoming transfer can start while an older directed TX peer is still cached.
     const PeerSchedule *active = nullptr;
+    const PeerSchedule *batch = nullptr;
     uint64_t latest = 0;
     for (const auto &peer : fPeers) {
+        if (peer.transfer.active(now) && peerScheduleFresh(peer, now) &&
+            (!batch || peer.transfer.untilUs > batch->transfer.untilUs))
+            batch = &peer;
         const uint64_t last = MAX(peer.lastDataRxUs, peer.lastDataTxUs);
         if (last > latest && last <= now && now - last <= kPeerCacheActiveUs &&
             peerScheduleFresh(peer, now)) {
@@ -2954,6 +2966,8 @@ preferredPeerSchedule(uint64_t now) const
             latest = last;
         }
     }
+    if (batch)
+        return batch;
     // A pending service announcement must not move the data listener
     // away from a peer whose file transfer is still making progress.
     if (active && (airDropDataActive(*active, now) ||
@@ -2994,6 +3008,46 @@ preferredPeerSchedule(uint64_t now) const
     }
     const auto &peer = fPeers[fListenPeer];
     return peerScheduleFresh(peer, now) ? &peer : nullptr;
+}
+
+void AirportItlwmAWDLInterface::
+syncTransferPriority(uint64_t now)
+{
+    if (!fTrackBulkRx || !fController)
+        return;
+    auto *ic = fController->fHalService->get80211Controller();
+    if (!ic)
+        return;
+    const bool previous = ieee80211_awdl_priority(ic);
+    const bool reset = !previous && (fAwdlTrafficMask & kAwdlTrafficTransfer);
+    // A firmware stop clears the shared flag before the next timer tick.
+    // Data progress can outlive a channel sequence, but never a reset.
+    bool active = false;
+    for (auto &peer : fPeers) {
+        if (reset) {
+            peer.transfer = {};
+            peer.bulkRx = {};
+        } else if (fAWRunning && peer.transfer.active(now)) {
+            active = true;
+            break;
+        }
+    }
+    if (!reset && previous == active)
+        return;
+    __atomic_store_n(&ic->ic_awdl_priority, active, __ATOMIC_RELEASE);
+    setProperty("AWDLTransferPriority", active);
+    XYLog("AWDL transfer priority active=%d reset=%d\n", active, reset);
+#ifdef __PRIVATE_SPI__
+    if (!active && !ic->ic_awdl_sta_link_suspended &&
+        ic->ic_if.iface && (ic->ic_if.if_flags & IFF_RUNNING))
+        ic->ic_if.iface->signalOutputThread();
+#endif
+#ifdef AIRPORT_WCL
+    if (active && fController->fNetIf)
+        static_cast<AirportItlwmSkywalkInterface *>(fController->fNetIf)->yieldWCLScanToAWDL();
+#endif
+    if (setAwdlTrafficReason(kAwdlTrafficTransfer, active) != kIOReturnSuccess)
+        XYLogE("AWDL: transfer low-latency update failed (active=%d)\n", active);
 }
 
 static bool awdlBonjourGroup(const uint8_t *dst)
@@ -3125,6 +3179,7 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
         peer.socialMap = 0;
         peer.airDropRoles = 0;
         peer.bulkRx = {};
+        peer.transfer = {};
     }
     const bool onSix = ic && rxChan && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[rxChan]);
     if (onSix) {
@@ -3310,12 +3365,14 @@ listenerTransfer(const ieee80211com *ic, uint64_t now) const
     if (!peer || !memchr(peer->channels, listener, sizeof(peer->channels)))
         return nullptr;
 
-    // A submitted TX can go unacknowledged. Keep the discovery window until
-    // this peer has actually delivered unicast on the standing channel.
+    // Keep a confirmed batch across file gaps, but never pin a shared IWM
+    // listener to home when the data was actually exchanged on an AUX visit.
     const bool auxiliary = ic->ic_awdl_aux_map ||
         (ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener);
     if (auxiliary && peer->lastDataRxChan != listener)
         return nullptr;
+    if (peer->transfer.active(now))
+        return peer;
     const uint64_t last = auxiliary ? peer->lastDataRxUs : MAX(peer->lastDataRxUs, peer->lastDataTxUs);
     return last && last <= now && now - last <= kPeerCacheActiveUs ? peer : nullptr;
 }
@@ -3343,6 +3400,26 @@ ownChannelAt(uint16_t seq, uint64_t nowUs) const
     constexpr unsigned half = ItlAWDL::kPeerSeqEntries / 2;
     const unsigned first = idx / half * half + half - 2;
     const bool stationPair = idx < ItlAWDL::kPeerSeqEntries && idx >= first;
+    if (ic && ieee80211_awdl_priority(ic) && ic->ic_awdl_listener_chan &&
+        fChanSeq[kChanSeqCount] == ItlAWDL::kPeerSeqEntries) {
+        const auto *batch = listenerTransfer(ic, nowUs);
+        if (batch && batch->transfer.active(nowUs)) {
+            const auto listener = ic->ic_awdl_listener_chan;
+            // Only offer a return to infrastructure in a known peer gap.
+            // In particular, never reserve a whole pair because BSD has a backlog.
+            if (stationPair && awdlNeedsStationBreak(ic) && batch->calib.known() &&
+                batch->slotUs == slotUs() && batch->pm == presenceMode() &&
+                batch->pm == fChanSeq[kChanSeqStep] + 1) {
+                const int64_t start = fRefUs +
+                    (int64_t(idx) - channelSequenceIndex(fRefSeq)) * int64_t(batch->slotUs);
+                const auto view = toScheduleView(*batch);
+                if (ItlAWDL::peerChannelAt(view, start) != listener &&
+                    ItlAWDL::peerChannelAt(view, start + batch->slotUs - 1) != listener)
+                    return 0;
+            }
+            return listener;
+        }
+    }
     if (ic && ic->ic_awdl_iwx && ic->ic_awdl_shared_phy && ic->ic_awdl_listener_chan &&
         ic->ic_state == IEEE80211_S_RUN && !ic->ic_awdl_sta_link_suspended && !awdlNeedsStationBreak(ic)) {
         // A borrowed PHY remains tuned during the infrastructure slots and
@@ -3737,7 +3814,7 @@ scheduleOwnListen(uint64_t afterUs, uint64_t requestAfterUs)
                 dwell = MIN(dwell, 32U);
             else if (!listener || chan != listener || standingLimit)
                 dwell = MIN(dwell, fListenDwellTU);
-            else if (!transferring || awdlNeedsStationBreak(ic))
+            else if (!transferring || (!ieee80211_awdl_priority(ic) && awdlNeedsStationBreak(ic)))
                 dwell = MIN(dwell, MAX(fListenDwellTU, halfCycleTU));
             if (protectOwnSlots && usesRoc(chan) && chan != home && start < (int64_t)fInfraNextRocUs) {
                 const int64_t end = start + (int64_t)dwell * 1024;
@@ -6128,6 +6205,8 @@ init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char con
     fSyncState = 0;
     fAwdlTrafficMask = 0;
     fTrackBulkRx = itlAWDLCoexMode() == kItlAWDLCoexDedicated;
+    if (fTrackBulkRx)
+        setProperty("AWDLTransferPriority", false);
     fCallCount = 0;
 #ifdef DEBUG
     fTxProgress = {};
@@ -6707,6 +6786,10 @@ notePeerData(const uint8_t *address, uint64_t now, size_t length, bool received,
     const bool wasBulk = ItlAWDL::BulkRx::active(peer.bulkRx.confirmedMs, nowMs);
     if (packet && !peer.airDropRoles)
         peer.bulkRx.note(packet, length, received, nowMs, fMITmpl, fMITmplLen);
+    if (packet && length >= kAWDLBulkFrameMin)
+        peer.transfer.note(now, kCoexResumeGapUs, length, received,
+            (peer.airDropRoles & (kAirDropLocal | kAirDropRemote)) != 0,
+            received && nowMs && peer.bulkRx.confirmedMs == nowMs);
 
     // A quiet gap releases the STA, but the next file need not repeat TLV 35.
     // Small background replies alone must not restart an idle transfer.
@@ -7414,11 +7497,14 @@ setAwdlTrafficReason(uint8_t reason, bool active)
     else
         fAwdlTrafficMask &= static_cast<uint8_t>(~reason);
     const bool lowLatency = fAwdlTrafficMask != 0;
-    if (lowLatency == previousLowLatency)
+    if (lowLatency == previousLowLatency && reason != kAwdlTrafficTransfer)
         return kIOReturnSuccess;
     int err = ic->ic_awdl_set_low_latency(ic, lowLatency);
     if (err) {
-        fAwdlTrafficMask = previous;
+        // The transfer bit tracks host backpressure, even if the optional
+        // firmware latency hint failed or a stop arrived during the command.
+        if (reason != kAwdlTrafficTransfer)
+            fAwdlTrafficMask = previous;
         return kIOReturnError;
     }
     setProperty("AWDLLowLatencyActive", lowLatency);

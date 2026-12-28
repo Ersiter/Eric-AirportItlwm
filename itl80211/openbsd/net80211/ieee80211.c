@@ -96,7 +96,7 @@ ieee80211_begin_bgscan(struct _ifnet *ifp)
 {
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
     
-    if (ic->ic_state != IEEE80211_S_RUN || ic->ic_mgt_timer != 0)
+    if (ieee80211_awdl_priority(ic) || ic->ic_state != IEEE80211_S_RUN || ic->ic_mgt_timer != 0)
         return;
     
     if ((ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid)
@@ -132,6 +132,8 @@ ieee80211_begin_cache_bgscan(struct _ifnet *ifp)
 {
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
     struct timeval tv;
+    if (ieee80211_awdl_priority(ic))
+        return EBUSY;
     
     if (((ic->ic_flags & IEEE80211_F_BGSCAN)
 #ifdef AIRPORT_WCL

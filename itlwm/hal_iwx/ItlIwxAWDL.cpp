@@ -628,6 +628,13 @@ static bool iwx_awdl_concurrent_go(const struct iwx_softc *sc, uint8_t chan)
         (home >= 149 && home <= 161 && chan >= 149 && chan <= 161);
 }
 
+static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan)
+{
+    const auto flags = sc->sc_chan_nvm_flags[chan];
+    return !(flags & IWX_NVM_CHANNEL_INDOOR_ONLY) &&
+        ((flags & IWX_NVM_CHANNEL_ACTIVE) || isset(sc->sc_ic.ic_beacon_hint, chan));
+}
+
 // The virtual AP is a listener resource. It cannot supply a beacon hint or
 // the infrastructure association needed for concurrent operation.
 bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
@@ -642,9 +649,7 @@ bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
     if (!(flags & IWX_NVM_CHANNEL_VALID) ||
         (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
-    return iwx_awdl_concurrent_go(sc, chan) ||
-        (!(flags & IWX_NVM_CHANNEL_INDOOR_ONLY) &&
-         ((flags & IWX_NVM_CHANNEL_ACTIVE) || isset(sc->sc_ic.ic_beacon_hint, chan)));
+    return iwx_awdl_concurrent_go(sc, chan) || iwx_awdl_vsta_independent(sc, chan);
 }
 
 bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
@@ -2123,12 +2128,55 @@ iwx_awdl_update_low_latency(struct iwx_softc *sc)
     return 0;
 }
 
+// Pausing BSD traffic does not require removing the station radio link.
+// Only borrow its airtime from firmware if the listener can survive alone.
+bool iwx_awdl_can_suspend_sta(const struct iwx_softc *sc)
+{
+    const auto &ic = sc->sc_ic;
+    const auto chan = sc->sc_listener_chan;
+    if (!sc->sc_use_mld_api || sc->sc_awdl_coex_mode != kItlAWDLCoexDedicated ||
+        !ieee80211_awdl_priority(&ic) || !iwx_awdl_sta_authorized(ic) ||
+        sc->sc_mld_emlsr_active || sc->sc_mld_active_links != (1U << sc->sc_mld_primary_link) ||
+        !iwx_awdl_listener_is_up(sc) || !sc->sc_listener_phy_owned || ic.ic_awdl_shared_phy ||
+        !chan || chan == iwx_awdl_station_channel(sc) || !iwx_awdl_go_channel_usable(sc, chan))
+        return false;
+    if ((ic.ic_channels[chan].ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic.ic_beacon_hint, chan))
+        return false;
+    if (sc->sc_listener_ibss)
+        return iwx_awdl_channel_allows_ibss(sc, chan);
+    return sc->sc_listener_vsta && iwx_awdl_can_vsta(sc, chan) &&
+        iwx_awdl_vsta_independent(sc, chan);
+}
+
+static void iwx_awdl_request_sta_pause(struct iwx_softc *sc)
+{
+    if (!sc->sc_use_mld_api || sc->sc_awdl_coex_mode != kItlAWDLCoexDedicated)
+        return;
+    const auto &ic = sc->sc_ic;
+    // Only bridge the same listener's width rebuild. Never extend a pause
+    // through withdrawal, loss of authorization or a change to the home channel.
+    const bool handoff = ic.ic_awdl_sta_link_suspended && sc->sc_awdl_rewidth_chan &&
+        sc->sc_awdl_rewidth_chan != iwx_awdl_station_channel(sc) &&
+        ieee80211_awdl_priority(&ic) && iwx_awdl_sta_authorized(ic) &&
+        !sc->sc_mld_emlsr_active && sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link) &&
+        iwx_awdl_go_channel_usable(sc, sc->sc_awdl_rewidth_chan);
+    const bool want = handoff || iwx_awdl_can_suspend_sta(sc);
+    sc->sc_awdl_sta_link_want_suspend = want;
+    if (!want) {
+        sc->sc_awdl_rewidth_chan = 0;
+        iwx_awdl_cancel_sta_drain(sc);
+    }
+    if (want != ic.ic_awdl_sta_link_suspended && !(sc->sc_flags & IWX_FLAG_AWDL_DRAIN))
+        static_cast<ItlIwx *>(sc->sc_dev.hal)->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
+}
+
 int ItlIwx::
 iwx_awdl_set_low_latency(struct ieee80211com *ic, int active)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
     const uint8_t previous = sc->sc_awdl_low_latency;
+    iwx_awdl_request_sta_pause(sc);
     if (previous == (active != 0))
         return 0;
     if (iwx_awdl_listener_setting_up(sc))
@@ -3811,35 +3859,9 @@ iwx_awdl_sync_sta_data_pause(struct iwx_softc *sc, uint64_t nowUs)
         sc->sc_awdl_last_uc_rx = received;
         sc->sc_awdl_last_uc_rx_us = nowUs;
     }
-    const bool awdlActive = iwx_awdl_transfer_active(sc, nowUs);
-    sc->sc_ic.ic_awdl_transfer_busy = awdlActive;
-    // Require directed registration plus traffic, or a confirmed local
-    // ASQUIC receive burst. Generic unicast and BA setup cannot pause STA.
-    const bool dedicated = sc->sc_use_mld_api &&
-        sc->sc_awdl_coex_mode == kItlAWDLCoexDedicated &&
-        iwx_awdl_dedicated_transfer(sc->sc_ic, nowUs) &&
-        iwx_awdl_sta_authorized(sc->sc_ic) &&
-        sc->sc_mld_active_links == (1U << sc->sc_mld_primary_link);
-    const uint8_t home = iwx_awdl_station_channel(sc);
-    const bool away = sc->sc_listener_ibss && sc->sc_listener_chan != home;
-    bool wantPause = dedicated && awdlActive && away;
-    // Count the quiet gap from traffic, not from the last poll that still
-    // classified that traffic as recent.
-    const uint64_t lastData = iwx_awdl_last_activity_us(sc);
-    // Only a same-channel width rebuild needs to bridge the listener-down gap.
-    if (dedicated && (away || (sc->sc_awdl_rewidth_chan && sc->sc_awdl_rewidth_chan != home)) &&
-        sc->sc_ic.ic_awdl_sta_link_suspended && lastData &&
-        nowUs >= lastData && nowUs - lastData < kCoexResumeGapUs)
-        wantPause = true;
+    sc->sc_ic.ic_awdl_transfer_busy = iwx_awdl_transfer_active(sc, nowUs);
+    iwx_awdl_request_sta_pause(sc);
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
-    // Resume STA dequeue only after firmware accepts the link activation.
-    sc->sc_awdl_sta_link_want_suspend = wantPause;
-    if (!wantPause) {
-        sc->sc_awdl_rewidth_chan = 0;
-        iwx_awdl_cancel_sta_drain(sc);
-    }
-    if (wantPause != sc->sc_ic.ic_awdl_sta_link_suspended && !(sc->sc_flags & IWX_FLAG_AWDL_DRAIN))
-        that->iwx_add_task(sc, sc->sc_nswq, &sc->sc_awdl_sta_coex_task);
     if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && !iwx_awdl_ch6_roc_preparing(sc) &&
         sc->sc_awdl_go_low_latency != iwx_awdl_go_want_low_latency(sc, nowUs))
         that->iwx_awdl_update_low_latency(sc);

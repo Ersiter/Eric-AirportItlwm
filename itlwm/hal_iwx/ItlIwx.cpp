@@ -4196,6 +4196,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     ic->ic_awdl_transfer_busy = false;
+    __atomic_store_n(&ic->ic_awdl_priority, false, __ATOMIC_RELEASE);
     __atomic_store_n(&ic->ic_awdl_last_data_us, 0, __ATOMIC_RELAXED);
     ic->ic_awdl_airdrop_active = false;
     ic->ic_awdl_bulk_rx_ms = 0;

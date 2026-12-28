@@ -647,7 +647,7 @@ iwx_scan_task(void *psc)
     if (!sc->sc_scan_active) {
 #ifdef AIRPORT_WCL
         const uint64_t now = iwx_uptime_us();
-        if (iwx_home_survey_due(sc, now)) {
+        if (!ieee80211_awdl_priority(ic) && iwx_home_survey_due(sc, now)) {
             sc->sc_scan_noise = true;
             err = that->iwx_umac_scan(sc, 1);
             sc->sc_pcitag->setProperty("AirportItlwm-NoiseSurveyError", err, 32);

@@ -609,6 +609,11 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(const AirportWCL::ScanReques
     const bool offline = ic->ic_state == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
         ic->ic_awdl_standalone_roc;
     const bool associated = ic->ic_state == IEEE80211_S_RUN && portAuthorized && ic->ic_awdl_iwx;
+    if (!joinPending && ieee80211_awdl_priority(ic)) {
+        if (!scanPending && wclWildcardScan(scan) && tryServeWCLScanFromCache(ic, scan, nowNs))
+            return kIOReturnSuccess;
+        return kIOReturnBusy;
+    }
     if (!joinPending && (offline || associated) && (ic->ic_if.if_flags & IFF_RUNNING) &&
         wclWildcardScan(scan) && wclRecentAWDLData(ic, nowNs)) {
         if (associated && !scanPending && tryServeWCLScanFromCache(ic, scan, nowNs))
@@ -737,7 +742,8 @@ void AirportItlwmSkywalkInterface::resumeWCLScan()
     if (!scanDeferred)
         return;
     scanDeferred = false;
-    IOReturn status = programWCLScan();
+    auto *ic = fHalService->get80211Controller();
+    IOReturn status = ieee80211_awdl_priority(ic) ? kIOReturnBusy : programWCLScan();
     if (status != kIOReturnSuccess)
         finishWCLScan(status);
 }
@@ -871,7 +877,7 @@ bool AirportItlwmSkywalkInterface::updateWCLTrafficBusy(struct ieee80211com *ic,
 bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
     struct ieee80211com *ic, const AirportWCL::ScanRequest &scan, uint64_t nowNs)
 {
-    if (!ic->ic_awdl_transfer_busy || ic->ic_state != IEEE80211_S_RUN ||
+    if ((!ic->ic_awdl_transfer_busy && !ieee80211_awdl_priority(ic)) || ic->ic_state != IEEE80211_S_RUN ||
         !(ic->ic_if.if_flags & IFF_RUNNING) || !wclScanResultCount)
         return false;
 
@@ -904,10 +910,16 @@ bool AirportItlwmSkywalkInterface::tryServeWCLScanFromCache(
 
 void AirportItlwmSkywalkInterface::yieldWCLScanToAWDL()
 {
-    if (!scanPending || scanDeferred || scanCompleted || isWCLStopping() || joinPending ||
-        !portAuthorized || !wclScanResultCount || !wclWildcardScan(deferredScan))
+    if (!scanPending || scanDeferred || scanCompleted || isWCLStopping() || joinPending)
         return;
     auto *ic = fHalService->get80211Controller();
+    if (ieee80211_awdl_priority(ic)) {
+        // The scan timer owns completion even when no result has arrived yet.
+        scanSource->setTimeoutMS(0);
+        return;
+    }
+    if (!portAuthorized || !wclScanResultCount || !wclWildcardScan(deferredScan))
+        return;
     if (ic->ic_awdl_listener_chan) {
         uint64_t nowNs;
         absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);

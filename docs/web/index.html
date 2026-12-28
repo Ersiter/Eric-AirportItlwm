@@ -107,7 +107,7 @@
 </ol>
 <h3>Boot arguments</h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Enable experimental AirDrop and the LLW interface.</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>On eligible BE links, prioritize AirDrop. <span class="nw">Wi-Fi</span> may pause.</td></tr>
+<tr><td><code>-itlawdlcoex</code></td><td>With <code>-itlawdl</code>, pause ordinary <span class="nw">Wi-Fi</span> traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers.</td></tr>
 <tr><td><code>-itlrangingrssi</code></td><td>Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires <code>-itlawdl</code> and Bluetooth; default <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Testing and diagnostics</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Temporarily request the specified <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">country code</a>. Leave unset for automatic detection.<br><small class="snote">Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Timing and sources</a></small></td></tr>

@@ -77,7 +77,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 参数 | 作用 |
 | --- | --- |
 | **`-itlawdl`** | 启用实验性隔空投送和 LLW 接口。 |
-| `-itlawdlcoex` | 支持的 BE 单链路优先传输，普通 Wi-Fi 可能暂时中断。 |
+| `-itlawdlcoex` | 配合 `-itlawdl` 使用。检测到隔空投送开始传输后，暂停普通 Wi-Fi 业务和后台扫描。长时间投送时，路由器可能断开连接。 |
 | `-itlrangingrssi` | 实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。 |
 
 <details>
