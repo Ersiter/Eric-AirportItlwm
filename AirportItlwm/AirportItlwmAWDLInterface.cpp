@@ -4496,6 +4496,8 @@ beginDataPlane(const ether_addr &mac)
                  fDataPlane->reason()[0] ? fDataPlane->reason() : "unavailable");
     setProperty("AWDLDataPlane", state);
     setProperty("AWDLDataPlanePoolType", fDataPlane->poolType(), 32);
+    setProperty("AWDLDataPlaneTxPool", fDataPlane->txPoolPackets(), 32);
+    setProperty("AWDLDataPlaneRxPool", fDataPlane->rxPoolPackets(), 32);
     if (!started)
         AWDL_LOG("skywalk data plane unavailable: %s", fDataPlane->reason());
     return started;
