@@ -360,15 +360,17 @@ static bool wifiPackage(IOACPIPlatformDevice *device, const char *method, uint32
 
 static void acpiDsm(IOACPIPlatformDevice *device, Tables &out, IOPCIDevice *pci)
 {
-    char path[256];
-    int pathLength = sizeof(path);
-    pci->setProperty("AirportItlwm-DsmNode", !device ? "none" :
-        device->getPath(path, &pathLength, gIOACPIPlane) ? path : device->getName());
     pci->removeProperty("AirportItlwm-DsmRaw");
     if (!device) {
+        pci->setProperty("AirportItlwm-DsmNode", "none");
         pci->setProperty("AirportItlwm-DsmQuery", "no ACPI device");
         return;
     }
+    char path[256];
+    int pathLength = sizeof(path);
+    const auto *plane = IORegistryEntry::getPlane("IOACPIPlane");
+    pci->setProperty("AirportItlwm-DsmNode",
+        plane && device->getPath(path, &pathLength, plane) ? path : device->getName());
     const uint8_t guid[] = {0xbf, 0x02, 0x12, 0xf2, 0x78, 0x8f, 0xc6, 0x4d,
                             0xa5, 0xb3, 0x1f, 0x73, 0x8e, 0x28, 0x5a, 0xde};
     OSObject *args[] = {OSData::withBytes(guid, sizeof(guid)), OSNumber::withNumber(0ULL, 32),
