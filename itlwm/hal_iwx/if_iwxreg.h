@@ -2341,6 +2341,7 @@ struct iwx_temp_report_ths_cmd {
  */
 #define IWX_NVM_CHANNEL_VALID    (1 << 0)
 #define IWX_NVM_CHANNEL_IBSS    (1 << 1)
+#define IWX_NVM_CHANNEL_ALLOW_20MHZ_ACTIVITY    (1 << 2)
 #define IWX_NVM_CHANNEL_ACTIVE    (1 << 3)
 #define IWX_NVM_CHANNEL_RADAR    (1 << 4)
 #define IWX_NVM_CHANNEL_INDOOR_ONLY    (1 << 5)
@@ -2351,6 +2352,17 @@ struct iwx_temp_report_ths_cmd {
 #define IWX_NVM_CHANNEL_80MHZ    (1 << 10)
 #define IWX_NVM_CHANNEL_160MHZ    (1 << 11)
 #define IWX_NVM_CHANNEL_320MHZ    (1 << 12)
+
+static inline int
+iwx_nvm_allows_ibss(uint16_t flags, int lar)
+{
+    /* LAR replaces the static IBSS bit with ACTIVE on the current MCC map. */
+    unsigned required = IWX_NVM_CHANNEL_VALID | IWX_NVM_CHANNEL_ACTIVE;
+    if (!lar)
+        required |= IWX_NVM_CHANNEL_IBSS;
+    return (flags & required) == required &&
+        !(flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS | IWX_NVM_CHANNEL_INDOOR_ONLY));
+}
 
 /**
  * struct iwx_nvm_access_complete_cmd - NVM_ACCESS commands are completed

@@ -409,9 +409,13 @@ ItlIwx::iwx_sap_update_ies(struct iwx_softc *sc)
 static uint8_t
 sapWidth(const ieee80211_channel &channel, uint32_t requested)
 {
-    if (requested >= 80 && IEEE80211_IS_CHAN_VHT80(&channel))
+    if (channel.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY)
+        return IEEE80211_CHAN_WIDTH_20;
+    if (requested >= 80 && !(channel.ic_reg_flags & IEEE80211_CHAN_NO_AP_80MHZ) &&
+        IEEE80211_IS_CHAN_VHT80(&channel))
         return IEEE80211_CHAN_WIDTH_80;
-    if (requested >= 40 && IEEE80211_IS_CHAN_HT40(&channel))
+    if (requested >= 40 && !(channel.ic_reg_flags & IEEE80211_CHAN_NO_AP_40MHZ) &&
+        IEEE80211_IS_CHAN_HT40(&channel))
         return IEEE80211_CHAN_WIDTH_40;
     return IEEE80211_CHAN_WIDTH_20;
 }

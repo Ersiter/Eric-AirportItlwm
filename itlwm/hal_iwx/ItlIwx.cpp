@@ -1108,7 +1108,7 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
         }
         if (channel_idx > 0 && channel_idx <= IEEE80211_CHAN_MAX) {
             sc->sc_chan_nvm_flags[channel_idx] = (uint16_t)ch_flags;
-            if (prevFailedChan == channel_idx && (ch_flags & IWX_NVM_CHANNEL_IBSS)) {
+            if (prevFailedChan == channel_idx && iwx_nvm_allows_ibss(ch_flags, sc->sc_nvm.lar_enabled)) {
                 sc->sc_listener_failed_chan = 0;
                 sc->sc_listener_failed_home = 0;
             }
@@ -1116,6 +1116,10 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
 
         channel->ic_reg_flags = is_6ghz && (ch_flags & IWX_NVM_CHANNEL_320MHZ) ?
             0 : IEEE80211_CHAN_NO_320MHZ;
+        if (ch_flags & IWX_NVM_CHANNEL_INDOOR_ONLY)
+            channel->ic_reg_flags |= IEEE80211_CHAN_INDOOR_ONLY;
+        if (sc->sc_nvm.lar_enabled)
+            channel->ic_reg_flags |= IEEE80211_CHAN_NO_BEACON_HINTS;
         if (!hasPuncture)
             channel->ic_reg_flags |= IEEE80211_CHAN_NO_PUNCTURE;
         if (!(ch_flags & IWX_NVM_CHANNEL_40MHZ))
@@ -3124,7 +3128,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     applyProfile = iwx_mcc_profile_needs_apply(sc, response);
     // Revoke old hints and publish the new domain before a deferred scan
     // or disconnect can observe this response.
-    if (iwx_resolved_mcc(effectiveMcc) && memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
+    if (!sc->sc_mcc_profile_synced || memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
         memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
         sc->sc_listener_vsta_failed = 0;
         memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
@@ -3135,14 +3139,22 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     iwx_mcc_update(sc, &notif);
     if (applyProfile) {
         struct ieee80211com *ic = &sc->sc_ic;
+        const auto old44 = sc->sc_chan_nvm_flags[44];
+        const auto old149 = sc->sc_chan_nvm_flags[149];
         iwx_init_channel_map(sc, NULL,
             const_cast<uint32_t *>(response.channels), response.n_channels, "mcc", effectiveMcc);
+        if (old44 != sc->sc_chan_nvm_flags[44] || old149 != sc->sc_chan_nvm_flags[149])
+            sc->sc_listener_vsta_failed = 0;
         for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {
             auto channel = &ic->ic_channels[i];
             if (!channel->ic_freq)
                 continue;
             channel->ic_reg_flags |= iwx_mcc_channel_restrictions(response.cap,
                 parse_version, IEEE80211_IS_CHAN_2GHZ(channel));
+            const unsigned ap20 = IWX_NVM_CHANNEL_WIDE | IWX_NVM_CHANNEL_ALLOW_20MHZ_ACTIVITY;
+            if (sc->sc_nvm.lar_enabled && (channel->ic_flags & IEEE80211_CHAN_PASSIVE) &&
+                (sc->sc_chan_nvm_flags[i] & ap20) == ap20)
+                channel->ic_reg_flags |= IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
             if (channel->ic_reg_flags & IEEE80211_CHAN_NO_40MHZ)
                 channel->ic_flags &= ~(IEEE80211_CHAN_HT40 | IEEE80211_CHAN_VHT40);
             if (channel->ic_reg_flags & IEEE80211_CHAN_NO_80MHZ)
@@ -3154,6 +3166,18 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         ieee80211_setmode(ic, static_cast<enum ieee80211_phymode>(ic->ic_curmode));
         sc->sc_mcc_profile_cap = response.cap;
         sc->sc_mcc_profile_synced = 1;
+#ifdef AIRPORT_WCL
+        ieee80211_ap_block_limits(ic->ic_channels);
+        if (sc->sc_sap.active) {
+            const auto &ap = ic->ic_channels[sc->sc_sap.channel];
+            const auto width = sc->sc_sap.phy.mld_width;
+            if (!ieee80211_channel_allows_ap(&ap) ||
+                (width >= IEEE80211_CHAN_WIDTH_40 && (ap.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY)) ||
+                (width == IEEE80211_CHAN_WIDTH_40 && (ap.ic_reg_flags & IEEE80211_CHAN_NO_AP_40MHZ)) ||
+                (width >= IEEE80211_CHAN_WIDTH_80 && (ap.ic_reg_flags & IEEE80211_CHAN_NO_AP_80MHZ)))
+                stopSoftAP();
+        }
+#endif
         disconnect = ic->ic_state == IEEE80211_S_RUN && !iwx_mld_associated_channel_usable(sc);
         /*
          * A scan asked for while the domain was still unknown was refused, not

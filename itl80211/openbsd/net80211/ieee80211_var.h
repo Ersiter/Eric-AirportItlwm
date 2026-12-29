@@ -274,7 +274,7 @@ enum ieee80211_protmode {
 struct ieee80211_channel {
 	u_int16_t	ic_freq;	/* setting in MHz */
 	u_int32_t	ic_flags;	/* see below */
-    uint8_t ic_reg_flags; /* per-channel bandwidth and PHY restrictions */
+    uint16_t ic_reg_flags; /* per-channel regulatory and PHY restrictions */
     u_int16_t   ic_center_freq1;
     u_int16_t   ic_center_freq2;
 };
@@ -313,6 +313,50 @@ struct ieee80211_channel {
 #define IEEE80211_CHAN_NO_HE     0x10
 #define IEEE80211_CHAN_NO_EHT    0x20
 #define IEEE80211_CHAN_NO_PUNCTURE 0x40
+#define IEEE80211_CHAN_INDOOR_ONLY 0x80
+#define IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY 0x100
+#define IEEE80211_CHAN_NO_BEACON_HINTS 0x200
+#define IEEE80211_CHAN_NO_AP_40MHZ 0x400
+#define IEEE80211_CHAN_NO_AP_80MHZ 0x800
+
+static inline int
+ieee80211_channel_allows_ap(const struct ieee80211_channel *c)
+{
+    if (!c->ic_freq || !c->ic_flags ||
+        (c->ic_flags & (IEEE80211_CHAN_6GHZ | IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
+        (c->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY))
+        return 0;
+    return !(c->ic_flags & IEEE80211_CHAN_PASSIVE) ||
+        (c->ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY);
+}
+
+/* Apply each 20 MHz member's limits to its 5 GHz AP block, leaving STA widths intact. */
+static inline void
+ieee80211_ap_block_limits(struct ieee80211_channel *channels)
+{
+    static const uint8_t starts[] = {36, 52, 100, 116, 132, 149, 165};
+    for (unsigned b = 0; b < sizeof(starts) / sizeof(starts[0]); ++b) {
+        struct ieee80211_channel *block = &channels[starts[b]];
+        uint16_t limits[2] = {0, 0};
+        for (unsigned i = 0; i < 16; i += 4) {
+            const struct ieee80211_channel *c = &block[i];
+            int restricted = !ieee80211_channel_allows_ap(c) ||
+                (c->ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY);
+            if (restricted || (c->ic_reg_flags & IEEE80211_CHAN_NO_40MHZ))
+                limits[i / 8] |= IEEE80211_CHAN_NO_AP_40MHZ;
+            if (restricted || (c->ic_reg_flags & IEEE80211_CHAN_NO_80MHZ)) {
+                limits[0] |= IEEE80211_CHAN_NO_AP_80MHZ;
+                limits[1] |= IEEE80211_CHAN_NO_AP_80MHZ;
+            }
+        }
+        for (unsigned i = 0; i < 16; i += 4) {
+            if (!block[i].ic_freq || (block[i].ic_flags & IEEE80211_CHAN_6GHZ))
+                continue;
+            block[i].ic_reg_flags &= ~(IEEE80211_CHAN_NO_AP_40MHZ | IEEE80211_CHAN_NO_AP_80MHZ);
+            block[i].ic_reg_flags |= limits[i / 8];
+        }
+    }
+}
 
 #define IEEE80211_CHAN_HT40    (IEEE80211_CHAN_HT40U | IEEE80211_CHAN_HT40D)
 #define IEEE80211_CHAN_HT    (IEEE80211_CHAN_HT20 | IEEE80211_CHAN_HT40)

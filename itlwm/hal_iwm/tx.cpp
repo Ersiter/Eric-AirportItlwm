@@ -630,9 +630,19 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2, bool manual, b
             goto out;
         }
 
+        memset(ic->ic_beacon_hint, 0, sizeof(ic->ic_beacon_hint));
         for (size_t i = 0; i < channelCount; i++)
             ic->ic_channels[channels[i]] = {};
         iwm_init_channel_map(sc, flags, channels, channelCount);
+        if (sc->sc_nvm.lar_enabled) {
+            const unsigned required = IWM_NVM_CHANNEL_WIDE | IWM_NVM_CHANNEL_ALLOW_20MHZ_ACTIVITY;
+            for (size_t i = 0; i < channelCount; i++) {
+                auto &c = ic->ic_channels[channels[i]];
+                if ((c.ic_flags & IEEE80211_CHAN_PASSIVE) &&
+                    (le16toh(flags[i]) & required) == required)
+                    c.ic_reg_flags |= IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
+            }
+        }
         ieee80211_channel_init(IC2IFP(ic));
         ieee80211_setmode(ic, IEEE80211_MODE_AUTO);
         sc->sc_mcc_fixed = true;

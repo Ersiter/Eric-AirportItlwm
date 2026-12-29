@@ -28,8 +28,7 @@ static inline uint8_t ItlSapPreferredChannel(ieee80211com *ic, uint8_t requested
     const auto band = flags & (APPLE80211_C_FLAG_2GHZ | APPLE80211_C_FLAG_5GHZ);
     const auto usable = [&](unsigned index) {
         const auto &channel = ic->ic_channels[index];
-        if (!channel.ic_freq || !channel.ic_flags || IEEE80211_IS_CHAN_6GHZ(&channel) ||
-            (channel.ic_flags & (IEEE80211_CHAN_PASSIVE | IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)))
+        if (!ieee80211_channel_allows_ap(&channel))
             return false;
         if (IEEE80211_IS_CHAN_5GHZ(&channel))
             return allow5GHz && (requested || band != APPLE80211_C_FLAG_2GHZ);

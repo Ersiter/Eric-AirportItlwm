@@ -2248,6 +2248,7 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLChannels(void *data)
             continue;
         }
         AirportWCL::appendChannel(*info, number, wclChannelBand(channel),
+            channel->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY,
             channel->ic_flags & IEEE80211_CHAN_DFS,
             channel->ic_flags & IEEE80211_CHAN_PASSIVE,
             !(channel->ic_reg_flags & IEEE80211_CHAN_NO_40MHZ) &&

@@ -2349,8 +2349,10 @@ struct iwm_calib_res_notif_phy_db {
  */
 #define IWM_NVM_CHANNEL_VALID    (1 << 0)
 #define IWM_NVM_CHANNEL_IBSS    (1 << 1)
+#define IWM_NVM_CHANNEL_ALLOW_20MHZ_ACTIVITY    (1 << 2)
 #define IWM_NVM_CHANNEL_ACTIVE    (1 << 3)
 #define IWM_NVM_CHANNEL_RADAR    (1 << 4)
+#define IWM_NVM_CHANNEL_INDOOR_ONLY    (1 << 5)
 #define IWM_NVM_CHANNEL_DFS    (1 << 7)
 #define IWM_NVM_CHANNEL_WIDE    (1 << 8)
 #define IWM_NVM_CHANNEL_40MHZ    (1 << 9)

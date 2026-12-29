@@ -2843,6 +2843,7 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
     if (!isprobe && channel_band != IEEE80211_CHAN_6GHZ &&
         rxi->rxi_chan != 0 && chan == rxi->rxi_chan &&
         (capinfo & IEEE80211_CAPINFO_ESS) &&
+        !(ic->ic_channels[chanidx].ic_reg_flags & IEEE80211_CHAN_NO_BEACON_HINTS) &&
         !(ic->ic_channels[chanidx].ic_flags & IEEE80211_CHAN_DFS)) {
         setbit(ic->ic_beacon_hint, chanidx);
         if (vhtopmode != NULL) {
@@ -2859,6 +2860,7 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
                 first = 36;
             for (unsigned c = first; first && c <= first + 12; c += 4)
                 if (ic->ic_channels[c].ic_flags &&
+                    !(ic->ic_channels[c].ic_reg_flags & IEEE80211_CHAN_NO_BEACON_HINTS) &&
                     !(ic->ic_channels[c].ic_flags & IEEE80211_CHAN_DFS))
                     setbit(ic->ic_beacon_hint, c);
         }

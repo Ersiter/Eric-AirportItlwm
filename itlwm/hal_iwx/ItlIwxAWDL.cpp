@@ -619,20 +619,22 @@ static bool iwx_awdl_concurrent_go(const struct iwx_softc *sc, uint8_t chan)
         return false;
     const auto flags = sc->sc_chan_nvm_flags[chan];
     const unsigned required = IWX_NVM_CHANNEL_VALID | IWX_NVM_CHANNEL_GO_CONCURRENT;
-    if ((flags & required) != required ||
-        (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
+    if ((flags & required) != required || iwx_awdl_channel_allows_ibss(sc, chan) ||
+        (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
     const auto home = iwx_awdl_station_channel(sc);
+    // A station on 165 covers 149–161, but the reverse is not permitted.
     return home == chan ||
         (home >= 36 && home <= 48 && chan >= 36 && chan <= 48) ||
-        (home >= 149 && home <= 161 && chan >= 149 && chan <= 161);
+        (home >= 149 && home <= 165 && chan >= 149 && chan <= 161);
 }
 
 static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan)
 {
     const auto flags = sc->sc_chan_nvm_flags[chan];
     return !(flags & IWX_NVM_CHANNEL_INDOOR_ONLY) &&
-        ((flags & IWX_NVM_CHANNEL_ACTIVE) || isset(sc->sc_ic.ic_beacon_hint, chan));
+        ((flags & IWX_NVM_CHANNEL_ACTIVE) ||
+         (!sc->sc_nvm.lar_enabled && isset(sc->sc_ic.ic_beacon_hint, chan)));
 }
 
 // The virtual AP is a listener resource. It cannot supply a beacon hint or
@@ -640,6 +642,7 @@ static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan)
 bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
 {
     if (!sc->sc_use_mld_api || !sc->sc_awdl_vsta_supported || !itlAWDLStandingFlag() ||
+        (sc->sc_nvm.lar_enabled && !sc->sc_mcc_profile_synced) ||
         (chan != 44 && chan != 149))
         return false;
     if ((sc->sc_listener_vsta_failed & ItlAWDL::socialBit(chan)) &&
@@ -649,7 +652,7 @@ bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
     if (!(flags & IWX_NVM_CHANNEL_VALID) ||
         (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
-    if (sc->sc_awdl_ibss_first && (flags & IWX_NVM_CHANNEL_IBSS) && iwx_awdl_want_ibss(sc))
+    if (sc->sc_awdl_ibss_first && iwx_awdl_channel_allows_ibss(sc, chan) && iwx_awdl_want_ibss(sc))
         return false;
     return iwx_awdl_concurrent_go(sc, chan) || iwx_awdl_vsta_independent(sc, chan);
 }
@@ -665,6 +668,7 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
 {
     const ieee80211com &ic = sc->sc_ic;
     if (!ItlAWDL::data5GHz(chan) ||
+        (sc->sc_nvm.lar_enabled && !sc->sc_mcc_profile_synced) ||
         (chan >= 149 && ItlAWDLRegdom::unii3Prohibited(sc->sc_fw_mcc)) ||
         !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, chan))
         return false;
@@ -677,14 +681,22 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
                 return false;
     }
     const bool concurrent = iwx_awdl_concurrent_go(sc, chan);
-    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan) &&
-        !concurrent && !iwx_awdl_can_vsta(sc, chan))
-        return false;
     const auto &c = ic.ic_channels[chan];
+    if (!concurrent && (c.ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY))
+        return false;
+    // A 20 MHz AP grant permits a dedicated GO, not a virtual STA or IBSS.
+    const bool go20 = c.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
+    if (go20 && !concurrent &&
+        (!sc->sc_use_mld_api || !itlAWDLStandingFlag() || ic.ic_state == IEEE80211_S_RUN))
+        return false;
+    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !iwx_awdl_channel_allows_ibss(sc, chan) &&
+        !concurrent && !go20 && !iwx_awdl_can_vsta(sc, chan))
+        return false;
     return c.ic_freq && IEEE80211_IS_CHAN_5GHZ(&c) &&
         isset(ic.ic_chan_active, chan) &&
         !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (concurrent || !(c.ic_flags & IEEE80211_CHAN_PASSIVE) || isset(ic.ic_beacon_hint, chan));
+        (concurrent || go20 || !(c.ic_flags & IEEE80211_CHAN_PASSIVE) ||
+         (!sc->sc_nvm.lar_enabled && isset(ic.ic_beacon_hint, chan)));
 }
 
 // Candidate HT40 pair within a permitted 5 GHz data block. Both halves
@@ -698,6 +710,8 @@ uint16_t iwx_awdl_pair_center(const struct iwx_softc *sc, uint8_t chan)
     const uint8_t other = upper ? chan - 4 : chan + 4;
     const auto &primary = sc->sc_ic.ic_channels[chan];
     const auto &extension = sc->sc_ic.ic_channels[other];
+    if ((primary.ic_reg_flags | extension.ic_reg_flags) & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY)
+        return 0;
     if (!(primary.ic_flags & (upper ? IEEE80211_CHAN_HT40D : IEEE80211_CHAN_HT40U)) ||
         ((primary.ic_reg_flags | extension.ic_reg_flags) & IEEE80211_CHAN_NO_40MHZ) ||
         !iwx_awdl_go_channel_usable(sc, chan) || !iwx_awdl_go_channel_usable(sc, other))
@@ -770,8 +784,8 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
 
 bool iwx_awdl_channel_allows_ibss(const struct iwx_softc *sc, uint8_t chan)
 {
-    return chan > 0 && chan <= IEEE80211_CHAN_MAX &&
-        (sc->sc_chan_nvm_flags[chan] & IWX_NVM_CHANNEL_IBSS) != 0;
+    return chan && (!sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced) &&
+        iwx_nvm_allows_ibss(sc->sc_chan_nvm_flags[chan], sc->sc_nvm.lar_enabled);
 }
 
 bool iwx_awdl_want_ibss(const struct iwx_softc *sc)

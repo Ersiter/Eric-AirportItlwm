@@ -344,7 +344,7 @@ static_assert(offsetof(NativeChannelInfo, channelBitmap) == 0x12d0, "CHANNELS_IN
 static_assert(offsetof(NativeChannelInfo, sixGHz) == 0x1aa0, "CHANNELS_INFO 6 GHz flag");
 
 inline bool appendChannel(NativeChannelInfo &info, unsigned channel, ChannelBand band,
-                          bool dfs, bool passive, bool supports40MHz, bool supports80MHz)
+                          bool indoor, bool dfs, bool passive, bool supports40MHz, bool supports80MHz)
 {
     uint16_t spec = channelSpec20(channel, band);
     if (!spec || info.count >= 400)
@@ -353,6 +353,7 @@ inline bool appendChannel(NativeChannelInfo &info, unsigned channel, ChannelBand
     info.channelSpec[index] = spec;
     info.firmwareChannelSpec[index] = spec;
     info.channel[index] = channel;
+    info.indoor[index] = indoor;
     info.dfs[index] = dfs;
     info.passive[index] = passive;
     info.supports40MHz[index] = supports40MHz;
