@@ -400,8 +400,9 @@ iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
         cmd.nic_not_ack_enabled = htole32(
             (ic->ic_he_cap_elem.mac_cap_info[2] & IEEE80211_HE_MAC_CAP2_ACK_EN) ? 0 : 1);
     cmd.filter_flags = htole32(filter);
+    const int generation = sc->sc_generation;
     const int error = iwx_mld_send_mac_cfg(sc, &cmd);
-    if (!error)
+    if (!error && generation == sc->sc_generation)
         sc->sc_pcitag->setProperty("AWDLP2PExtended", extendedDiscoverability);
     return error;
 }
@@ -649,6 +650,19 @@ iwx_mld_aux_sta_add(struct iwx_softc *sc, bool discovery)
     return 0;
 }
 
+namespace {
+enum class ListenerMac : uint32_t { Primary = IWX_LISTENER_MAC_ID };
+enum class ListenerLink : uint32_t { Primary = IWX_LISTENER_LINK_ID };
+enum class ListenerPhy : uint32_t { Unbound = IWX_FW_CTXT_INVALID };
+
+void bindListener(iwx_mld_link_config_cmd &cmd, ListenerLink link, ListenerMac mac, ListenerPhy phy)
+{
+    cmd.link_id = htole32(uint32_t(link));
+    cmd.mac_id = htole32(uint32_t(mac));
+    cmd.phy_id = htole32(uint32_t(phy));
+}
+}
+
 int ItlIwx::
 iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, uint32_t active)
 {
@@ -658,11 +672,9 @@ iwx_mld_listener_link(struct iwx_softc *sc, uint32_t action, uint32_t changes, u
 
     memset(&cmd, 0, sizeof(cmd));
     cmd.action = htole32(action);
-    cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
-    cmd.mac_id = htole32(IWX_LISTENER_MAC_ID);
+    bindListener(cmd, ListenerLink::Primary, ListenerMac::Primary,
+        action == IWX_FW_CTXT_ACTION_ADD ? ListenerPhy::Unbound : ListenerPhy(sc->sc_listener_phy.id));
     cmd.spec_link_id = 0;
-    cmd.phy_id = htole32(action == IWX_FW_CTXT_ACTION_ADD ? IWX_FW_CTXT_INVALID :
-        sc->sc_listener_phy.id);
     /*
      * The beacon interval is fixed for as long as the link exists: macOS changes the synchronization frame period
      * between its power states (110 and 440 TU were both seen on a BE200), and a LINK_CONFIG that carried another
@@ -777,12 +789,152 @@ static int iwx_awdl_vsta_session(iwx_softc *sc, bool start)
 {
     iwx_session_prot_cmd protect = {};
     // SESSION_PROTECTION v2 identifies the firmware link, not the MAC.
-    protect.id_and_color = htole32(IWX_LISTENER_LINK_ID);
+    protect.id_and_color = htole32(uint32_t(ListenerLink::Primary));
     protect.action = htole32(start ? IWX_FW_CTXT_ACTION_ADD : IWX_FW_CTXT_ACTION_REMOVE);
     protect.conf_id = htole32(IWX_SESSION_PROTECT_CONF_ASSOC);
     protect.duration_tu = htole32(start ? 900 : 0);
     return static_cast<ItlIwx *>(sc->sc_dev.hal)->iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD), 0, sizeof(protect), &protect);
+}
+
+namespace {
+enum class ListenerRole { Unavailable, Monitor, VirtualStation, Ibss, GroupOwner };
+enum class ListenerPhase { Empty, MacAdded, LinkAdded, Active };
+enum class PhyOwnership { Unowned, Adding, Owned };
+
+// Roll back only the contexts created before setup stopped.
+[[nodiscard]] int detachListener(ItlIwx &device, iwx_softc *sc, int generation, ListenerPhase phase)
+{
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (phase == ListenerPhase::Active) {
+        const int err = device.iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
+            IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
+            return err;
+    }
+    if (phase >= ListenerPhase::LinkAdded) {
+        iwx_mld_link_config_cmd link = {};
+        link.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+        link.link_id = htole32(uint32_t(ListenerLink::Primary));
+        link.phy_id = htole32(uint32_t(ListenerPhy::Unbound));
+        const int err = device.iwx_mld_send_link_cfg(sc, &link);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err)
+            return err;
+    }
+    if (phase == ListenerPhase::Empty)
+        return 0;
+    iwx_mld_mac_config_cmd mac = {};
+    mac.id_and_color = htole32(uint32_t(ListenerMac::Primary));
+    mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
+    const int err = device.iwx_mld_send_mac_cfg(sc, &mac);
+    return generation == sc->sc_generation ? err : ENXIO;
+}
+
+[[nodiscard]] ListenerRole listenerRole(const iwx_softc *sc, uint8_t chan)
+{
+    if (!itlAWDLStandingFlag())
+        return ListenerRole::Monitor;
+    const bool vsta = iwx_awdl_can_vsta(sc, chan);
+    const bool ibssAllowed = !vsta && iwx_awdl_channel_allows_ibss(sc, chan);
+    if (ibssAllowed && iwx_awdl_want_ibss(sc))
+        return ListenerRole::Ibss;
+    if (!sc->sc_use_mld_api)
+        return ListenerRole::Monitor;
+    if (ibssAllowed || !iwx_awdl_go_channel_usable(sc, chan))
+        return ListenerRole::Unavailable;
+    return vsta ? ListenerRole::VirtualStation : ListenerRole::GroupOwner;
+}
+
+enum class ListenerSta : unsigned {
+    Primary = IWX_LISTENER_STA_ID, Broadcast = IWX_AWDL_BCAST_STA_ID,
+    Multicast = IWX_AWDL_MCAST_STA_ID, Peer = IWX_AWDL_PEER_STA_ID, Aux = IWX_AUX_STA_ID,
+};
+enum class ListenerTid : int {
+    Data = 0, LowLatency = 6, Management = IWX_MGMT_TID, Aux = IWX_MAX_TID_COUNT,
+};
+
+static_assert(IWX_LISTENER_STA_ID < 32 && IWX_AWDL_BCAST_STA_ID < 32 &&
+    IWX_AWDL_MCAST_STA_ID < 32 && IWX_AWDL_PEER_STA_ID < 32 && IWX_AUX_STA_ID < 32,
+    "MLD queue station mask is 32 bits");
+
+class ListenerNicLock {
+    ItlIwx &device;
+    iwx_softc *sc;
+public:
+    ListenerNicLock(ItlIwx &device, iwx_softc *sc)
+        : device(device), sc(device.iwx_nic_lock(sc) ? sc : nullptr) {}
+    ListenerNicLock(const ListenerNicLock &) = delete;
+    ListenerNicLock &operator=(const ListenerNicLock &) = delete;
+    explicit operator bool() const { return sc != nullptr; }
+    ~ListenerNicLock() { if (sc) device.iwx_nic_unlock(sc); }
+};
+
+// The queue ID belongs to the setup attempt until publication, then to the softc.
+struct ListenerQueue {
+    ListenerSta station;
+    ListenerTid tid;
+    int &id;
+};
+
+struct ListenerTx {
+    ItlIwx &device;
+    iwx_softc *sc;
+    int generation;
+
+    [[nodiscard]] int add(ListenerQueue queue) const
+    {
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        int assigned;
+        {
+            ListenerNicLock lock(device, sc);
+            if (!lock)
+                return EBUSY;
+            assigned = device.iwx_tvqm_enable_txq(sc, int(queue.tid), 0,
+                IWX_DEFAULT_QUEUE_SIZE, int(queue.station));
+        }
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (assigned < 0)
+            return -assigned;
+        queue.id = assigned;
+        return 0;
+    }
+
+    [[nodiscard]] int remove(ListenerQueue queue) const
+    {
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (queue.id < 0)
+            return 0;
+        if (sc->txq[queue.id].queued)
+            return EBUSY;
+        const int err = device.iwx_mld_queue_cmd(sc, 1U << unsigned(queue.station),
+            int(queue.tid), 1, 0, 0, 0, nullptr, nullptr);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (!err) {
+            device.iwx_free_tx_ring(sc, &sc->txq[queue.id]);
+            queue.id = -1;
+        }
+        return err;
+    }
+
+    [[nodiscard]] int removeStation(ListenerSta station) const
+    {
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        iwx_mld_mvm_remove_sta_cmd cmd = {};
+        cmd.sta_id = htole32(unsigned(station));
+        return device.iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+            IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
+    }
+};
 }
 
 int ItlIwx::
@@ -797,29 +949,29 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     uint32_t stage = 0;
     int err = 0, queue = -1, dataQueue = -1, mcastQueue = -1;
-    bool mac_added = false, link_added = false, phy_added = false, phy_incomplete = false;
-    bool link_active = false, sta_added = false, bcast_added = false;
-    bool queue_added = false, data_queue_added = false;
-    bool mcast_added = false, mcast_queue_added = false, sf_held = false;
+    auto phase = ListenerPhase::Empty;
+    auto phyOwnership = PhyOwnership::Unowned;
+    bool sta_added = false, bcast_added = false;
+    bool mcast_added = false, sf_held = false;
     bool activationDeferred = false;
     bool associated = false, filtered = false, protectedLink = false;
-    // Keep the broadcast management station for every standing role.
-    // Only IBSS/GO need an additional AP multicast station.
-    const bool vsta = iwx_awdl_can_vsta(sc, chan);
-    const bool canIbss = !vsta && iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
-    const bool nonIbss = sc->sc_use_mld_api && itlAWDLStandingFlag() &&
-        (vsta || !iwx_awdl_channel_allows_ibss(sc, chan)) && iwx_awdl_go_channel_usable(sc, chan);
-    if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !canIbss && !nonIbss)
+    const auto role = listenerRole(sc, chan);
+    if (role == ListenerRole::Unavailable)
         return EAGAIN;
-    const bool go = itlAWDLStandingFlag() && (canIbss || nonIbss);
+    const bool go = role != ListenerRole::Monitor;
+    const bool vsta = role == ListenerRole::VirtualStation;
+    const bool ibss = role == ListenerRole::Ibss;
+    const bool nonIbss = vsta || role == ListenerRole::GroupOwner;
     const auto initialHome = iwx_awdl_station_channel(sc);
     const bool standalone = vsta && ic->ic_state != IEEE80211_S_RUN;
-    const int listenerTid = vsta ? IWX_MGMT_TID : 0;
-    const bool dedicatedGroup = go;
-    const int mgmtSta = dedicatedGroup ? IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
+    const ListenerQueue management { go ? ListenerSta::Broadcast : ListenerSta::Primary,
+        go ? ListenerTid::Management : ListenerTid::Aux, queue };
+    const ListenerQueue data { ListenerSta::Primary,
+        vsta ? ListenerTid::Management : ListenerTid::Data, dataQueue };
+    const ListenerQueue multicast { ListenerSta::Multicast, ListenerTid::Data, mcastQueue };
     uint32_t addrGen;
-    const int mgmtTid = dedicatedGroup ? IWX_MGMT_TID : IWX_MAX_TID_COUNT;
-    int generation = sc->sc_generation;
+    const int generation = sc->sc_generation;
+    const ListenerTx tx { *this, sc, generation };
     /*
      * Every command here can sleep across a firmware restart. Commands sent after one went to the freshly
      * booted firmware (no MAC, no PHY context yet): AWDL-9 shows 0x309 error=6 and 0x517 error=35 in INIT
@@ -857,7 +1009,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         return iwx_mld_send_sta_cfg(sc, &cmd);
     };
     {
-        const int topSta = dedicatedGroup && !vsta ? IWX_AWDL_MCAST_STA_ID : mgmtSta;
+        const int topSta = int(go && !vsta ? multicast.station : management.station);
         if (ic->ic_mld_link_count > 2 || sc->sc_capa_num_stations <= topSta ||
             sc->sc_capa_num_links <= IWX_LISTENER_LINK_ID ||
             (go && !vsta && !sc->sc_capa_num_beacons) || !chan)
@@ -868,7 +1020,6 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         IWX_BEACON_TEMPLATE_CMD);
     if (go && (!ic->ic_awdl_addr_gen || (!vsta && (bcnVer < 13 || bcnVer > 15))))
         return ENOTSUP;
-    const bool ibss = go && canIbss;
     sc->sc_listener_go = go;
     sc->sc_listener_ibss = ibss;
     sc->sc_listener_vsta = vsta;
@@ -925,7 +1076,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             if (err)
                 goto fail;
         }
-        mac_added = true;
+        phase = ListenerPhase::MacAdded;
     }
     setupStage(2);
     if (generation != sc->sc_generation) {
@@ -934,7 +1085,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     if ((err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_ADD, 0, 0)) != 0)
         goto fail;
-    link_added = true;
+    phase = ListenerPhase::LinkAdded;
     setupStage(3);
     if (generation != sc->sc_generation) {
         err = ENXIO;
@@ -958,11 +1109,10 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             sc->sc_listener_phy_owned = true;
         }
         if (sc->sc_listener_phy_owned) {
-            phy_incomplete = true;
+            phyOwnership = PhyOwnership::Adding;
             if ((err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0)) != 0)
                 goto fail;
-            phy_incomplete = false;
-            phy_added = true;
+            phyOwnership = PhyOwnership::Owned;
         }
     }
     setupStage(4);
@@ -977,7 +1127,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
      * never completes (TxFwSent rises, TxFwOk frozen). Same wire layout as the
      * station path (v2 RLC, 32 bytes). Only send for a dedicated listener PHY.
      */
-    if (go && phy_added && iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) == 2) {
+    if (go && phyOwnership == PhyOwnership::Owned &&
+        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) == 2) {
         struct {
             uint32_t phy_id;
             uint32_t rx_chain_info;
@@ -986,6 +1137,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             uint8_t flags;
             uint8_t reserved[3];
         } __packed rlc = {};
+        static_assert(sizeof(rlc) == 32, "MLD RLC v2 command size");
         const unsigned chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) > 1 ? 2 : 1;
         rlc.phy_id = htole32(sc->sc_listener_phy.id);
         rlc.rx_chain_info = htole32((iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS) |
@@ -1041,7 +1193,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     if (generation != sc->sc_generation)
         return ENXIO;
-    link_active = true;
+    phase = ListenerPhase::Active;
     if (vsta) {
         if (assignmentChanged()) {
             err = EAGAIN;
@@ -1055,19 +1207,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         sta_added = true;
         setupStage(54);
-        if (!iwx_nic_lock(sc)) {
-            err = EBUSY;
+        if ((err = tx.add(data)))
             goto fail;
-        }
-        dataQueue = iwx_tvqm_enable_txq(sc, listenerTid, 0, IWX_DEFAULT_QUEUE_SIZE, IWX_LISTENER_STA_ID);
-        iwx_nic_unlock(sc);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (dataQueue < 0) {
-            err = -dataQueue;
-            goto fail;
-        }
-        data_queue_added = true;
         if (standalone) {
             err = iwx_awdl_vsta_session(sc, true);
             if (generation != sc->sc_generation)
@@ -1172,7 +1313,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             goto fail;
         sta_added = true;
     }
-    if (dedicatedGroup && !vsta) {
+    if (go && !vsta) {
         setupStage(12);
         if (generation != sc->sc_generation) {
             err = ENXIO;
@@ -1198,23 +1339,10 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     if (mcast_added) {
         setupStage(13);
-        if (!iwx_nic_lock(sc)) {
-            err = EBUSY;
+        if ((err = tx.add(multicast)))
             goto fail;
-        }
-        mcastQueue = iwx_tvqm_enable_txq(sc, 0, 0, IWX_DEFAULT_QUEUE_SIZE, IWX_AWDL_MCAST_STA_ID);
-        iwx_nic_unlock(sc);
-        if (generation != sc->sc_generation) {
-            err = ENXIO;
-            goto fail;
-        }
-        if (mcastQueue < 0) {
-            err = -mcastQueue;
-            goto fail;
-        }
-        mcast_queue_added = true;
     }
-    if (dedicatedGroup) {
+    if (go) {
         setupStage(11);
         if (generation != sc->sc_generation) {
             err = ENXIO;
@@ -1222,7 +1350,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         /* Broadcast management has its own station on the same firmware link. */
         struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
-        cmd.sta_id = htole32(mgmtSta);
+        cmd.sta_id = htole32(unsigned(management.station));
         cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
         cmd.station_type = htole32(IWX_STA_GENERAL_PURPOSE);
         if (iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT))
@@ -1241,40 +1369,12 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         bcast_added = true;
     }
     setupStage(7);
-    if (generation != sc->sc_generation) {
-        err = ENXIO;
+    if ((err = tx.add(management)))
         goto fail;
-    }
-    if (!iwx_nic_lock(sc)) {
-        err = EBUSY;
-        goto fail;
-    }
-    queue = iwx_tvqm_enable_txq(sc, mgmtTid, 0, IWX_DEFAULT_QUEUE_SIZE, mgmtSta);
-    iwx_nic_unlock(sc);
-    if (generation != sc->sc_generation) {
-        err = ENXIO;
-        goto fail;
-    }
-    if (queue < 0) {
-        err = -queue;
-        goto fail;
-    }
-    queue_added = true;
     if (!go) {
         setupStage(9);
-        if (!iwx_nic_lock(sc)) {
-            err = EBUSY;
+        if ((err = tx.add(data)))
             goto fail;
-        }
-        dataQueue = iwx_tvqm_enable_txq(sc, 0, 0, IWX_DEFAULT_QUEUE_SIZE, IWX_LISTENER_STA_ID);
-        iwx_nic_unlock(sc);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (dataQueue < 0) {
-            err = -dataQueue;
-            goto fail;
-        }
-        data_queue_added = true;
     }
     // Do not attach a separate P2P_DEVICE discovery link to an active MLD GO:
     // SESSION_PROTECTION_CMD (P2P_DEVICE_DISCOV) on IWX_P2P_MAC_ID preempts
@@ -1294,7 +1394,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
      * the AP is active. Repeat that after all stations and low latency exist,
      * so the GO's second PHY is scheduled with the final channel definition.
      */
-    if (go && !vsta && phy_added) {
+    if (go && !vsta && phyOwnership == PhyOwnership::Owned) {
         if (assignmentChanged()) {
             activationDeferred = true;
             err = EAGAIN;
@@ -1394,7 +1494,7 @@ fail:
     }
     if (generation == sc->sc_generation &&
         !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
-        if (phy_incomplete) {
+        if (phyOwnership == PhyOwnership::Adding) {
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             return err;
         }
@@ -1403,76 +1503,34 @@ fail:
             sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
             cleanup = iwx_mld_p2p_mac_cmd(sc, IWX_FW_CTXT_ACTION_MODIFY,
                 sc->sc_p2p_promisc, false);
+            if (generation != sc->sc_generation)
+                return err;
             if (!cleanup) {
                 sc->sc_p2p_ext_disc = 0;
                 sc->sc_p2p_handle_addr = 0;
             }
         }
-        if (!cleanup && queue_added && generation == sc->sc_generation) {
-            cleanup = iwx_mld_queue_cmd(sc, 1U << mgmtSta,
-                mgmtTid, 1, 0, 0, 0, NULL, NULL);
-            if (generation != sc->sc_generation)
-                return err;
-            if (!cleanup)
-                iwx_free_tx_ring(sc, &sc->txq[queue]);
-        }
+        if (!cleanup)
+            cleanup = tx.remove(management);
         if (!cleanup && protectedLink && generation == sc->sc_generation)
             cleanup = iwx_awdl_vsta_session(sc, false);
         if (!cleanup && filtered && generation == sc->sc_generation)
             cleanup = iwx_awdl_vsta_filter(sc, false);
         if (!cleanup && associated && generation == sc->sc_generation)
             cleanup = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_MODIFY, false, false, true);
-        if (!cleanup && data_queue_added && generation == sc->sc_generation) {
-            cleanup = iwx_mld_queue_cmd(sc, 1U << IWX_LISTENER_STA_ID,
-                listenerTid, 1, 0, 0, 0, NULL, NULL);
-            if (generation != sc->sc_generation)
-                return err;
-            if (!cleanup)
-                iwx_free_tx_ring(sc, &sc->txq[dataQueue]);
-        }
-        if (!cleanup && mcast_queue_added && generation == sc->sc_generation) {
-            cleanup = iwx_mld_queue_cmd(sc, 1U << IWX_AWDL_MCAST_STA_ID,
-                0, 1, 0, 0, 0, NULL, NULL);
-            if (generation != sc->sc_generation)
-                return err;
-            if (!cleanup)
-                iwx_free_tx_ring(sc, &sc->txq[mcastQueue]);
-        }
-        if (!cleanup && generation == sc->sc_generation && bcast_added) {
-            struct iwx_mld_mvm_remove_sta_cmd cmd = {};
-            cmd.sta_id = htole32(mgmtSta);
-            cleanup = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-                IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
-        }
-        if (!cleanup && generation == sc->sc_generation && mcast_added) {
-            struct iwx_mld_mvm_remove_sta_cmd cmd = {};
-            cmd.sta_id = htole32(IWX_AWDL_MCAST_STA_ID);
-            cleanup = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-                IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
-        }
-        if (!cleanup && generation == sc->sc_generation && sta_added) {
-            struct iwx_mld_mvm_remove_sta_cmd cmd = {};
-            cmd.sta_id = htole32(IWX_LISTENER_STA_ID);
-            cleanup = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-                IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
-        }
-        if (!cleanup && generation == sc->sc_generation && link_active)
-            cleanup = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
-                IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
-        if (!cleanup && generation == sc->sc_generation && link_added) {
-            struct iwx_mld_link_config_cmd cmd = {};
-            cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-            cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
-            cmd.phy_id = htole32(IWX_FW_CTXT_INVALID);
-            cleanup = iwx_mld_send_link_cfg(sc, &cmd);
-        }
-        if (!cleanup && generation == sc->sc_generation && mac_added) {
-            struct iwx_mld_mac_config_cmd cmd = {};
-            cmd.id_and_color = htole32(IWX_LISTENER_MAC_ID);
-            cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-            cleanup = iwx_mld_send_mac_cfg(sc, &cmd);
-        }
-        if (!cleanup && generation == sc->sc_generation && phy_added)
+        if (!cleanup)
+            cleanup = tx.remove(data);
+        if (!cleanup)
+            cleanup = tx.remove(multicast);
+        if (!cleanup && bcast_added)
+            cleanup = tx.removeStation(management.station);
+        if (!cleanup && mcast_added)
+            cleanup = tx.removeStation(multicast.station);
+        if (!cleanup && sta_added)
+            cleanup = tx.removeStation(data.station);
+        if (!cleanup)
+            cleanup = detachListener(*this, sc, generation, phase);
+        if (!cleanup && generation == sc->sc_generation && phyOwnership == PhyOwnership::Owned)
             cleanup = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1,
                 IWX_FW_CTXT_ACTION_REMOVE, 0);
         if (!cleanup && sf_held && generation == sc->sc_generation) {
@@ -1532,26 +1590,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_ic.ic_awdl_listener_width = 0;
     sc->sc_ic.ic_awdl_listener_dwell_limit_tu = 0;
 
-    const auto removeQueue = [&](int &qid, int sta, int tid) -> int {
-        if (qid < 0)
-            return 0;
-        if (sc->txq[qid].queued)
-            return EBUSY;
-        const int err = iwx_mld_queue_cmd(sc, 1U << sta, tid, 1, 0, 0, 0, nullptr, nullptr);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (!err) {
-            iwx_free_tx_ring(sc, &sc->txq[qid]);
-            qid = -1;
-        }
-        return err;
-    };
-    const auto removeStation = [&](int sta) -> int {
-        struct iwx_mld_mvm_remove_sta_cmd cmd = {};
-        cmd.sta_id = htole32(sta);
-        return iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-            IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
-    };
+    const ListenerTx tx { *this, sc, generation };
     const auto stop = [&]() -> int {
         int err = iwx_mld_roc_cancel(sc);
         if (generation != sc->sc_generation)
@@ -1564,8 +1603,8 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
                 return ENXIO;
             if (err)
                 return err;
-            if ((err = removeQueue(sc->sc_awdl_ch6_qid, IWX_AUX_STA_ID, IWX_MAX_TID_COUNT)) ||
-                (err = removeStation(IWX_AUX_STA_ID)))
+            if ((err = tx.remove({ListenerSta::Aux, ListenerTid::Aux, sc->sc_awdl_ch6_qid})) ||
+                (err = tx.removeStation(ListenerSta::Aux)))
                 return err;
             if (generation != sc->sc_generation)
                 return ENXIO;
@@ -1600,16 +1639,16 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
                 if (err)
                     return err;
             }
-            if ((err = removeQueue(sc->sc_awdl_peer_qid, IWX_AWDL_PEER_STA_ID, 0)) ||
-                (err = removeQueue(sc->sc_awdl_peer_mgmt_qid, IWX_AWDL_PEER_STA_ID, IWX_MGMT_TID)) ||
-                (err = removeQueue(sc->sc_awdl_peer_llw_qid, IWX_AWDL_PEER_STA_ID, 6)) ||
-                (err = removeStation(IWX_AWDL_PEER_STA_ID)))
+            if ((err = tx.remove({ListenerSta::Peer, ListenerTid::Data, sc->sc_awdl_peer_qid})) ||
+                (err = tx.remove({ListenerSta::Peer, ListenerTid::Management, sc->sc_awdl_peer_mgmt_qid})) ||
+                (err = tx.remove({ListenerSta::Peer, ListenerTid::LowLatency, sc->sc_awdl_peer_llw_qid})) ||
+                (err = tx.removeStation(ListenerSta::Peer)))
                 return err;
             if (generation != sc->sc_generation)
                 return ENXIO;
         }
-        if ((err = removeQueue(sc->sc_aux_roc_qid, IWX_AWDL_BCAST_STA_ID, IWX_MGMT_TID)) ||
-            (err = removeStation(IWX_AWDL_BCAST_STA_ID)))
+        if ((err = tx.remove({ListenerSta::Broadcast, ListenerTid::Management, sc->sc_aux_roc_qid})) ||
+            (err = tx.removeStation(ListenerSta::Broadcast)))
             return err;
         if (generation != sc->sc_generation)
             return ENXIO;
@@ -1622,35 +1661,15 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
                 return err;
             if (generation != sc->sc_generation)
                 return ENXIO;
-            if ((err = removeQueue(sc->sc_awdl_listener_data_qid, IWX_LISTENER_STA_ID, IWX_MGMT_TID)) ||
-                (err = removeStation(IWX_LISTENER_STA_ID)))
+            if ((err = tx.remove({ListenerSta::Primary, ListenerTid::Management, sc->sc_awdl_listener_data_qid})) ||
+                (err = tx.removeStation(ListenerSta::Primary)))
                 return err;
-        } else if ((err = removeQueue(sc->sc_awdl_mcast_qid, IWX_AWDL_MCAST_STA_ID, 0)) ||
-            (err = removeStation(IWX_AWDL_MCAST_STA_ID)))
+        } else if ((err = tx.remove({ListenerSta::Multicast, ListenerTid::Data, sc->sc_awdl_mcast_qid})) ||
+            (err = tx.removeStation(ListenerSta::Multicast)))
             return err;
         if (generation != sc->sc_generation)
             return ENXIO;
-        err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
-            IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            return err;
-        struct iwx_mld_link_config_cmd link = {};
-        link.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-        link.link_id = htole32(IWX_LISTENER_LINK_ID);
-        link.phy_id = htole32(IWX_FW_CTXT_INVALID);
-        err = iwx_mld_send_link_cfg(sc, &link);
-        if (generation != sc->sc_generation)
-            return ENXIO;
-        if (err)
-            return err;
-        struct iwx_mld_mac_config_cmd mac = {};
-        mac.id_and_color = htole32(IWX_LISTENER_MAC_ID);
-        mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-        err = iwx_mld_send_mac_cfg(sc, &mac);
-        if (generation != sc->sc_generation)
-            return ENXIO;
+        err = detachListener(*this, sc, generation, ListenerPhase::Active);
         if (err)
             return err;
         if (sc->sc_p2p_mac && sc->sc_p2p_ext_disc) {
