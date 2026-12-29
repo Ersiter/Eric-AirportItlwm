@@ -435,7 +435,7 @@ void loadInitWithComponents(proc_t process)
 
 void prepareComponents()
 {
-    if (version_major != 27 || version_minor != 2)
+    if (version_major != 27)
         return;
     if (auto root = vfs_rootvnode()) {
         vnode_put(root);

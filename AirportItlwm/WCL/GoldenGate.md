@@ -1,6 +1,6 @@
 # Golden Gate x86_64 components
 
-The GoldenGate-27 workflow archive includes an embedded payload for macOS 27.2.1 (26B131 / Darwin 27.2.0).
+The GoldenGate-27 workflow archive includes an embedded payload based on macOS 27.2.1 (26B131 / Darwin 27.2.0).
 It uses the same two bundle inputs as
 [SimpleBCM fcec84c](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0).
 The first is the x86_64 EAPOLController built from Apple's
@@ -24,8 +24,8 @@ The Xcode target can also compile without the payload directory for driver ABI
 checks. Such builds do not mount the two components. The generated data are
 local build inputs and are kept outside the source tree.
 
-With the payload present, the module start entry requires Darwin 27.2 and
-runs before the root mount. It looks for one aligned call from `bsdinit_task`
+With the payload present, the module start entry checks compatibility on
+Darwin 27.x only, before the root mount. It looks for one aligned call from `bsdinit_task`
 to `load_init_program` within the reviewed frame boundaries. It also resolves
 the mount routine from the call in `vfs_mount_at_path`. The 26B131 templates
 still define the required instruction and argument layout. Only the reviewed
