@@ -2069,6 +2069,7 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_node *ni = &in->in_ni;
     struct iwx_mld_mac_config_cmd cmd;
+    const int generation = sc->sc_generation;
     int err;
 
     if (ic->ic_opmode != IEEE80211_M_STA)
@@ -2079,8 +2080,12 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
 
     if (action == IWX_FW_CTXT_ACTION_REMOVE) {
         err = iwx_mld_send_mac_cfg(sc, &cmd);
-        if (!err)
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (!err) {
             sc->sc_mld_mac_associated = 0;
+            memset(sc->sc_mld_mac_addr, 0, sizeof(sc->sc_mld_mac_addr));
+        }
         return err;
     }
 
@@ -2104,7 +2109,7 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
                 cmd.eht_support = htole32(1);
         }
     }
-    cmd.client.assoc_id = htole16(IEEE80211_AID(ni->ni_associd));
+    cmd.client.assoc_id = assoc ? htole16(IEEE80211_AID(ni->ni_associd)) : 0;
     if (assoc && ic->ic_wcl_peer_is_mlo && ni->ni_mld_valid) {
         uint16_t timeout = (ni->ni_mld_eml_capa &
             IEEE80211_EML_CAP_TRANSITION_TIMEOUT) >>
@@ -2141,8 +2146,12 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
         le16toh(cmd.client.medium_sync_delay), le32toh(cmd.filter_flags),
         ni->ni_mld_valid);
     err = iwx_mld_send_mac_cfg(sc, &cmd);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (!err) {
         sc->sc_mld_mac_associated = cmd.client.is_assoc;
+        if (action == IWX_FW_CTXT_ACTION_ADD)
+            IEEE80211_ADDR_COPY(sc->sc_mld_mac_addr, cmd.local_mld_addr);
 #if defined(AIRPORT_WCL) && defined(DEBUG)
         XYLog("IWX station address gen=%d action=%u assoc=%d local=%s\n",
             sc->sc_generation, action, assoc, ether_sprintf(cmd.local_mld_addr));
@@ -2683,7 +2692,7 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
 }
 
 int ItlIwx::
-iwx_mld_auth(struct iwx_softc *sc)
+iwx_mld_auth(struct iwx_softc *sc, bool reuseMac)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
@@ -2693,7 +2702,9 @@ iwx_mld_auth(struct iwx_softc *sc)
     if (ic->ic_opmode != IEEE80211_M_STA ||
         !isset(sc->sc_enabled_capa, IWX_UCODE_TLV_CAPA_SESSION_PROT_CMD))
         return ENOTSUP;
-    if (sc->sc_mld_phy_active || (sc->sc_flags & IWX_FLAG_MAC_ACTIVE))
+    if (sc->sc_mld_phy_active || !!(sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != reuseMac ||
+        (reuseMac && (sc->sc_mld_mac_associated || in->in_id != 0 ||
+            !IEEE80211_ADDR_EQ(sc->sc_mld_mac_addr, ic->ic_myaddr))))
         return EBUSY;
 
 #ifdef AIRPORT_WCL
@@ -2743,13 +2754,17 @@ iwx_mld_auth(struct iwx_softc *sc)
     in->in_phyctxt->mld_config_valid = 1;
     IEEE80211_ADDR_COPY(in->in_macaddr, in->in_ni.ni_macaddr);
     err = iwx_phy_ctxt_cmd(sc, in->in_phyctxt, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0);
-    if (err)
-        return err;
-    sc->sc_mld_phy_active |= 1U;
-    err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_ADD, 0);
+    if (generation != sc->sc_generation)
+        return ENXIO;
     if (err)
         goto fail;
-    sc->sc_flags |= IWX_FLAG_MAC_ACTIVE;
+    sc->sc_mld_phy_active |= 1U;
+    if (!reuseMac) {
+        err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_ADD, 0);
+        if (err)
+            goto fail;
+        sc->sc_flags |= IWX_FLAG_MAC_ACTIVE;
+    }
     /* The BSS is known now, as when iwlmld handles BSS_CHANGED_BSSID. */
     err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_MODIFY, 0);
     if (err)
@@ -3288,7 +3303,7 @@ iwx_mld_run_stop(struct iwx_softc *sc)
 }
 
 int ItlIwx::
-iwx_mld_deauth(struct iwx_softc *sc)
+iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
 {
     struct iwx_node *in = (struct iwx_node *)sc->sc_ic.ic_bss;
     int err;
@@ -3307,7 +3322,7 @@ iwx_mld_deauth(struct iwx_softc *sc)
         return err;
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) {
+    if ((sc->sc_flags & IWX_FLAG_MAC_ACTIVE) && !retainMac) {
         err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_REMOVE, 0);
         if (err) {
             iwx_mld_log_failure(sc, "deauth", "mac-remove", err,
@@ -3332,6 +3347,8 @@ iwx_mld_deauth(struct iwx_softc *sc)
         }
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1,
             IWX_FW_CTXT_ACTION_REMOVE, 0);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (err) {
             iwx_mld_log_failure(sc, "deauth", "phy-remove", err,
                 IWX_PHY_CONTEXT_CMD, i);

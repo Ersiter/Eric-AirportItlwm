@@ -679,8 +679,8 @@ public:
                               uint8_t, uint8_t, uint32_t);
     int    iwx_phy_ctxt_update(struct iwx_softc *, struct iwx_phy_ctxt *,
                                struct ieee80211_channel *, uint8_t, uint8_t, uint32_t);
-    int    iwx_auth(struct iwx_softc *);
-    int    iwx_deauth(struct iwx_softc *);
+    int    iwx_auth(struct iwx_softc *, bool reuseMac = false);
+    int    iwx_deauth(struct iwx_softc *, bool retainMac = false);
     int    iwx_run(struct iwx_softc *);
     int    iwx_run_stop(struct iwx_softc *, bool peerDisconnected);
     static struct ieee80211_node *iwx_node_alloc(struct ieee80211com *);
@@ -709,10 +709,10 @@ public:
     int iwx_mld_remove_link(iwx_softc *, iwx_node *, int);
     int iwx_mld_rm_sta_cmd(iwx_softc *, iwx_node *);
     void iwx_mld_rm_sta_local(iwx_softc *, iwx_node *);
-    int iwx_mld_auth(iwx_softc *);
+    int iwx_mld_auth(iwx_softc *, bool reuseMac);
     int iwx_mld_run(iwx_softc *);
     int iwx_mld_run_stop(iwx_softc *);
-    int iwx_mld_deauth(iwx_softc *);
+    int iwx_mld_deauth(iwx_softc *, bool retainMac = false);
     int iwx_mld_set_key(iwx_softc *, ieee80211_node *, ieee80211_key *, int);
     int iwx_mld_queue_cmd(iwx_softc *, uint32_t, int, int, uint32_t, uint64_t, uint64_t, uint16_t *, uint16_t *);
     int iwx_mld_set_fw_link_active(iwx_softc *, int, int);

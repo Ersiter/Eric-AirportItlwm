@@ -1082,6 +1082,7 @@ struct iwx_softc {
     uint8_t sc_mld_link_active;
     uint8_t sc_mld_phy_active;
     uint8_t sc_mld_mac_associated;
+    uint8_t sc_mld_mac_addr[IEEE80211_ADDR_LEN]; /* valid with IWX_FLAG_MAC_ACTIVE */
 	uint8_t sc_mld_active_links;
 	uint8_t sc_mld_primary_link;
 	uint8_t sc_mld_emlsr_active;

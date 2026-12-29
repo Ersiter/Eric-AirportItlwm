@@ -337,7 +337,7 @@ iwx_leave_bss(struct iwx_softc *sc)
 }
 
 int ItlIwx::
-iwx_auth(struct iwx_softc *sc)
+iwx_auth(struct iwx_softc *sc, bool reuseMac)
 {
     sc->sc_noise_next_us = 0;
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
@@ -348,7 +348,7 @@ iwx_auth(struct iwx_softc *sc)
     for (auto &queue : rx_in->rss)
         memset(queue.seq, 0xff, sizeof(queue.seq));
     if (sc->sc_use_mld_api)
-        return iwx_mld_auth(sc);
+        return iwx_mld_auth(sc, reuseMac);
     XYLog("%s\n", __FUNCTION__);
     const int generation = sc->sc_generation;
     int err = iwx_awdl_listen_abort(sc);
@@ -465,12 +465,12 @@ rm_mac_ctxt:
 }
 
 int ItlIwx::
-iwx_deauth(struct iwx_softc *sc)
+iwx_deauth(struct iwx_softc *sc, bool retainMac)
 {
     if (sc->sc_monitor.active)
         return 0;
     if (sc->sc_use_mld_api)
-        return iwx_mld_deauth(sc);
+        return iwx_mld_deauth(sc, retainMac);
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
@@ -1042,6 +1042,7 @@ iwx_newstate_task(void *psc)
     int generation = sc->sc_generation;
     int arg = sc->ns_arg;
     int err = 0, s = splnet();
+    bool reuseMac = false;
 #ifdef AIRPORT_WCL
     iwx_publish_diagnostics(sc);
 #endif
@@ -1109,6 +1110,18 @@ iwx_newstate_task(void *psc)
                     if (err)
                         goto out;
                 }
+                // A direct reassociation can hand MAC 0 to AUTH in this
+                // worker. Never park it across a scan or an address change.
+#ifdef AIRPORT_WCL
+                reuseMac = nstate == IEEE80211_S_AUTH && sc->sc_use_mld_api &&
+                    ic->ic_opmode == IEEE80211_M_STA && !sc->sc_monitor.active && !sc->sc_sap.stack &&
+                    sc->sc_mld_mac_associated && sc->sc_mld_active_links == 1 &&
+                    !ic->ic_wcl_peer_is_mlo && !sc->sc_mld_link_updates &&
+                    !(sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
+                    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) && ic->ic_bss &&
+                    reinterpret_cast<iwx_node *>(ic->ic_bss)->in_id == 0 &&
+                    IEEE80211_ADDR_EQ(sc->sc_mld_mac_addr, ic->ic_myaddr);
+#endif
                 err = that->iwx_run_stop(sc, arg == IEEE80211_FC0_SUBTYPE_DISASSOC ||
                     arg == IEEE80211_FC0_SUBTYPE_DEAUTH);
                 if (err)
@@ -1117,7 +1130,7 @@ iwx_newstate_task(void *psc)
             case IEEE80211_S_ASSOC:
             case IEEE80211_S_AUTH:
                 if (nstate <= IEEE80211_S_AUTH) {
-                    err = that->iwx_deauth(sc);
+                    err = that->iwx_deauth(sc, reuseMac);
                     if (err)
                         goto out;
                 }
@@ -1134,6 +1147,22 @@ iwx_newstate_task(void *psc)
             return;
         }
 
+        // Stop and deauth sleep. A replacement request must not inherit
+        // ownership of the old firmware MAC.
+        if (reuseMac && (!ic->ic_bss || reinterpret_cast<iwx_node *>(ic->ic_bss)->in_id != 0 ||
+            (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)))) {
+            err = ENXIO;
+            goto out;
+        }
+        if (reuseMac && (nstate != sc->ns_nstate || arg != sc->ns_arg ||
+            !IEEE80211_ADDR_EQ(sc->sc_mld_mac_addr, ic->ic_myaddr))) {
+            err = that->iwx_mld_mac_ctxt_cmd(sc, reinterpret_cast<iwx_node *>(ic->ic_bss),
+                IWX_FW_CTXT_ACTION_REMOVE, 0);
+            if (err || generation != sc->sc_generation)
+                goto out;
+            sc->sc_flags &= ~IWX_FLAG_MAC_ACTIVE;
+            reuseMac = false;
+        }
         if (nstate != sc->ns_nstate || arg != sc->ns_arg) {
             that->iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
             nstate = sc->ns_nstate;
@@ -1204,7 +1233,7 @@ iwx_newstate_task(void *psc)
             return;
 
         case IEEE80211_S_AUTH:
-            err = that->iwx_auth(sc);
+            err = that->iwx_auth(sc, reuseMac);
             break;
 
         case IEEE80211_S_ASSOC:
