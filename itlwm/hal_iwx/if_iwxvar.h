@@ -1329,6 +1329,7 @@ struct iwx_softc {
 	bool sc_awdl_sta_data_paused;
 	bool sc_awdl_sta_link_want_suspend;
 	uint8_t sc_awdl_coex_mode;
+	bool sc_awdl_ibss_first;
 	uint32_t sc_awdl_sta_link_suspend_cnt;
 	uint64_t sc_awdl_last_uc_rx_us;	/* last observed AWDL unicast RX progress */
 	uint32_t sc_awdl_coex_rewidth_cnt;	/* width upgrades requested after STA suspension */

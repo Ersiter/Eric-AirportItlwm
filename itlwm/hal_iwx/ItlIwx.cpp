@@ -175,6 +175,8 @@ bool ItlIwx::attach(IOPCIDevice *device)
     com.sc_awdl_low_latency = 0;
     com.sc_awdl_coex_mode = itlAWDLCoexMode();
     device->setProperty("AWDLCoexMode", com.sc_awdl_coex_mode, 32);
+    com.sc_awdl_ibss_first = itlAWDLIbssFirst();
+    device->setProperty("AWDLIBSSFirst", com.sc_awdl_ibss_first);
     com.sc_awdl_ch6_qid = -1;
     com.sc_awdl_aux_end_events = 0;
     com.sc_awdl_aux_end_queued = 0;

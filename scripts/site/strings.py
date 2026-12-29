@@ -142,7 +142,8 @@ S['en-US'] = dict(
     th_boot=['Argument', 'Effect'],
     boot=[
         'Enable experimental AirDrop and the LLW interface.',
-        'On eligible BE links, prioritize AirDrop. Wi-Fi may pause.',
+        'With `-itlawdl`, pause ordinary Wi-Fi traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers.',
+        'Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply.',
         'Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`).',
     ],
     test_h3='Testing and diagnostics',
@@ -268,7 +269,8 @@ S['zh-Hans'] = dict(
     th_boot=['参数', '作用'],
     boot=[
         '启用实验性隔空投送和 LLW 接口。',
-        '支持的 BE 单链路优先传输，普通 Wi-Fi 可能暂时中断。',
+        '配合 `-itlawdl` 使用。检测到隔空投送开始传输后，暂停普通 Wi-Fi 业务和后台扫描。长时间投送时，路由器可能断开连接。',
+        'AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。',
         '实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。',
     ],
     test_h3='测试与排查参数',
@@ -394,7 +396,8 @@ S['zh-Hant'] = dict(
     th_boot=['參數', '作用'],
     boot=[
         '啟用實驗性 AirDrop 與 LLW 介面。',
-        '支援的 BE 單一連結優先傳輸，Wi-Fi 可能短暫中斷。',
+        '搭配 `-itlawdl` 使用。偵測到 AirDrop 開始傳輸後，暫停一般 Wi-Fi 流量與背景掃描。長時間傳輸時，路由器可能中斷連線。',
+        '兩種 AWDL 角色皆可用時，預設優先使用虛擬 BSS_STA。加上此參數可恢復 IBSS 優先，仍受頻道許可限制。',
         '實驗性 Apple Watch 解鎖：以 AWDL RSSI 模擬 FTM 測距（預設關閉，須搭配 `-itlawdl` 與藍牙，預設閾值 `-60 dBm`）。',
     ],
     test_h3='測試與診斷參數',
@@ -520,7 +523,8 @@ S['de'] = dict(
     th_boot=['Argument', 'Wirkung'],
     boot=[
         'Experimentelles AirDrop und LLW aktivieren.',
-        'AirDrop auf geeigneten BE-Einzelverbindungen priorisieren. WLAN kann pausieren.',
+        'Mit `-itlawdl` pausiert der Treiber den normalen WLAN-Datenverkehr und die Netzwerksuche im Hintergrund, sobald er eine AirDrop-Übertragung erkennt. Bei langen Übertragungen kann der Router die Verbindung trennen.',
+        'Wenn beide AWDL-Rollen verfügbar sind, IBSS anstelle der standardmäßig bevorzugten virtuellen BSS_STA verwenden. Kanalbeschränkungen gelten weiterhin.',
         'Experimentelles Entsperren per Apple Watch: FTM-Ranging über AWDL-RSSI simulieren (standardmäßig aus; erfordert `-itlawdl` und Bluetooth; Standard `-60 dBm`).',
     ],
     test_h3='Tests und Diagnose',
@@ -646,7 +650,8 @@ S['fr'] = dict(
     th_boot=['Argument', 'Effet'],
     boot=[
         'Activer AirDrop expérimental et LLW.',
-        'Donner priorité à AirDrop sur les liaisons BE simples compatibles. Le Wi-Fi peut s’interrompre.',
+        'Avec `-itlawdl`, suspendre le trafic Wi-Fi ordinaire et les recherches de réseaux en arrière-plan dès la détection d’un transfert AirDrop. Le point d’accès peut couper la connexion si le transfert dure longtemps.',
+        'Si les deux rôles AWDL sont disponibles, privilégier IBSS au lieu de la station virtuelle BSS_STA choisie par défaut. Les restrictions de canal restent en vigueur.',
         'Déverrouillage expérimental avec l’Apple Watch : simuler le FTM à partir du RSSI AWDL (désactivé par défaut ; nécessite `-itlawdl` et le Bluetooth ; seuil par défaut `-60 dBm`).',
     ],
     test_h3='Tests et diagnostic',
@@ -772,7 +777,8 @@ S['ru'] = dict(
     th_boot=['Аргумент', 'Действие'],
     boot=[
         'Включить экспериментальный AirDrop и LLW.',
-        'На совместимых BE с одним соединением отдать приоритет AirDrop. Возможна пауза Wi-Fi.',
+        'Вместе с `-itlawdl` приостанавливает обычный трафик Wi-Fi и фоновый поиск сетей, когда драйвер обнаруживает передачу по AirDrop. При длительной передаче роутер может разорвать соединение.',
+        'Если доступны обе роли AWDL, отдавать предпочтение IBSS вместо виртуальной BSS_STA, выбранной по умолчанию. Ограничения каналов сохраняются.',
         'Экспериментальная разблокировка с Apple Watch: имитация FTM по RSSI кадров AWDL (по умолчанию выкл.; требуются `-itlawdl` и Bluetooth; порог `-60 dBm`).',
     ],
     test_h3='Проверка и диагностика',

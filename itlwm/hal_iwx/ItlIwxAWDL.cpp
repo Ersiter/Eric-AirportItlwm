@@ -647,9 +647,18 @@ bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
         return false;
     const auto flags = sc->sc_chan_nvm_flags[chan];
     if (!(flags & IWX_NVM_CHANNEL_VALID) ||
-        (flags & (IWX_NVM_CHANNEL_IBSS | IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
+        (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
+        return false;
+    if (sc->sc_awdl_ibss_first && (flags & IWX_NVM_CHANNEL_IBSS) && iwx_awdl_want_ibss(sc))
         return false;
     return iwx_awdl_concurrent_go(sc, chan) || iwx_awdl_vsta_independent(sc, chan);
+}
+
+bool iwx_awdl_role_matches(const struct iwx_softc *sc, uint8_t chan)
+{
+    const bool vsta = iwx_awdl_can_vsta(sc, chan);
+    const bool ibss = !vsta && iwx_awdl_channel_allows_ibss(sc, chan);
+    return sc->sc_listener_vsta == vsta && sc->sc_listener_ibss == ibss;
 }
 
 bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
@@ -1680,9 +1689,7 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
     if (!iwx_awdl_listener_is_up(sc))
         iwx_awdl_listen_kick(sc);
     else if (sc->sc_use_mld_api && sc->sc_listener_go && chan == sc->sc_listener_chan &&
-        (!iwx_awdl_go_channel_usable(sc, chan) ||
-         sc->sc_listener_ibss != iwx_awdl_channel_allows_ibss(sc, chan) ||
-         sc->sc_listener_vsta != iwx_awdl_can_vsta(sc, chan)))
+        (!iwx_awdl_go_channel_usable(sc, chan) || !iwx_awdl_role_matches(sc, chan)))
         return 0;
     const bool ch6Roc = sc->sc_use_mld_api && iwx_awdl_roc_is_ch6(sc);
     const bool ch6Busy = sc->sc_use_mld_api &&
@@ -4120,7 +4127,7 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
         // FW92 asserted 0x20101a28 on PHY_CONTEXT_CMD with a peer still
         // attached. Retire BA, stations and links before changing IBSS width.
         const bool sameLink = !addrChanged && sc->sc_listener_go && chan && chan == sc->sc_listener_chan &&
-            sc->sc_listener_ibss == iwx_awdl_channel_allows_ibss(sc, chan);
+            iwx_awdl_role_matches(sc, chan);
         rebuild(sameLink && ic->ic_awdl_sta_link_suspended && iwx_awdl_coex_rewidth_pending(sc));
         return;
     }

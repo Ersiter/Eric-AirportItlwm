@@ -34,7 +34,8 @@ iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool 
 {
     auto &ic = sc->sc_ic;
     if (!chan || !iwx_awdl_go_channel_usable(sc, chan) ||
-        (iwx_awdl_channel_allows_ibss(sc, chan) && !iwx_awdl_want_ibss(sc)) ||
+        (iwx_awdl_channel_allows_ibss(sc, chan) && !iwx_awdl_want_ibss(sc) &&
+         !iwx_awdl_can_vsta(sc, chan)) ||
         sc->sc_mld_link_updates || sc->sc_mld_emlsr_active ||
         (sc->sc_mld_active_links & (sc->sc_mld_active_links - 1)))
         return false;
@@ -111,8 +112,7 @@ iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
 bool iwx_awdl_go_matches_channel(struct iwx_softc *sc, uint8_t chan)
 {
     return chan == sc->sc_listener_chan && sc->sc_listener_go &&
-        sc->sc_listener_ibss == iwx_awdl_channel_allows_ibss(sc, chan) &&
-        sc->sc_listener_vsta == iwx_awdl_can_vsta(sc, chan) &&
+        iwx_awdl_role_matches(sc, chan) &&
         iwx_awdl_go_channel_usable(sc, chan) &&
         iwx_awdl_mld_phy_matches(sc, chan);
 }
@@ -805,13 +805,13 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     bool associated = false, filtered = false, protectedLink = false;
     // Keep the broadcast management station for every standing role.
     // Only IBSS/GO need an additional AP multicast station.
-    const bool canIbss = iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
+    const bool vsta = iwx_awdl_can_vsta(sc, chan);
+    const bool canIbss = !vsta && iwx_awdl_want_ibss(sc) && iwx_awdl_channel_allows_ibss(sc, chan);
     const bool nonIbss = sc->sc_use_mld_api && itlAWDLStandingFlag() &&
-        !iwx_awdl_channel_allows_ibss(sc, chan) && iwx_awdl_go_channel_usable(sc, chan);
+        (vsta || !iwx_awdl_channel_allows_ibss(sc, chan)) && iwx_awdl_go_channel_usable(sc, chan);
     if (sc->sc_use_mld_api && itlAWDLStandingFlag() && !canIbss && !nonIbss)
         return EAGAIN;
     const bool go = itlAWDLStandingFlag() && (canIbss || nonIbss);
-    const bool vsta = nonIbss && iwx_awdl_can_vsta(sc, chan);
     const auto initialHome = iwx_awdl_station_channel(sc);
     const bool standalone = vsta && ic->ic_state != IEEE80211_S_RUN;
     const int listenerTid = vsta ? IWX_MGMT_TID : 0;
@@ -833,8 +833,9 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
 
     const auto assignmentChanged = [&] {
         return go && (!iwx_awdl_standing_ready(sc) || sc->sc_listener_stop_pending ||
+            !iwx_awdl_role_matches(sc, chan) ||
             (vsta && (iwx_awdl_station_channel(sc) != initialHome ||
-                standalone != (ic->ic_state != IEEE80211_S_RUN) || !iwx_awdl_can_vsta(sc, chan))) ||
+                standalone != (ic->ic_state != IEEE80211_S_RUN))) ||
             ic->ic_awdl_addr_gen != addrGen || !iwx_awdl_mld_phy_matches(sc, chan));
     };
 

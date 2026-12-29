@@ -40,7 +40,7 @@ Apple Wireless Direct Link (AWDL) carries peer traffic for AirDrop. With `-itlaw
 
 ### Choosing a standing listener
 
-Discovery uses broadcast synchronization frames. Sustained unicast also needs timely hardware acknowledgements. On MLD firmware, the driver keeps **IBSS** first on permitted channels. On 44 or 149 without IBSS permission, the [listener](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) can use a virtual **BSS_STA** if both the command set and the channel qualify. A failed virtual station can fall back to concurrent GO only where the infrastructure association permits it.
+Discovery uses broadcast synchronization frames. Sustained unicast also needs timely hardware acknowledgements. On MLD firmware the [listener](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) prefers a virtual **BSS_STA** on 44 or 149 when both the command set and channel qualify. Add `-itlawdlibssfirst` to prefer **IBSS** where both roles are available. `AWDLIBSSFirst` records the preference. Check `AWDLQueues` for the actual mode. A failed virtual station can fall back to permitted IBSS or, on a channel without IBSS permission, to an authorized concurrent GO. The preference cannot grant channel permission.
 
 The virtual listener cannot supply its own beacon hint. A station on 36 may provide the authorization needed on 44. Removing that station can invalidate the listener. Check the actual role in `AWDLQueues` and compare both directions on the same firmware, channel and peer before drawing conclusions about performance.
 

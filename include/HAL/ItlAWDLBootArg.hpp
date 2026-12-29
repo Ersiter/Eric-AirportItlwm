@@ -39,10 +39,16 @@ inline bool itlAWDLLlwFlag()
     return itlAWDLEnabled();
 }
 
-// On BE (MLD), the AWDL switch also enables the standing GO listener.
+// On BE (MLD), the AWDL switch also enables the standing listener.
 inline bool itlAWDLStandingFlag()
 {
     return itlAWDLEnabled();
+}
+
+inline bool itlAWDLIbssFirst()
+{
+    int value = 0;
+    return PE_parse_boot_argn("-itlawdlibssfirst", &value, sizeof(value));
 }
 
 inline bool itlAWDLLegacyBaFlag()
