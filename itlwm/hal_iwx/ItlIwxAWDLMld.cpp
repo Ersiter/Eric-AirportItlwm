@@ -326,6 +326,43 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
     return 0;
 }
 
+// Slot zero is the primary. Use the same numbering as the pending BA masks.
+bool iwx_awdl_peer_idle(const struct iwx_softc *sc, unsigned slot, uint64_t now)
+{
+    const auto *peer = slot ? &sc->sc_awdl_secondary[slot - 1] : nullptr;
+    const uint64_t last = peer ? peer->last_use_us : sc->sc_awdl_primary_use_us;
+    if (!last || now < last || now - last <= 10000000ULL)
+        return false;
+    const uint32_t pending = sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending;
+    for (unsigned i = slot; i < nitems(sc->sc_awdl_ba_requests); i += 1 + nitems(sc->sc_awdl_secondary))
+        if (pending & (1U << i))
+            return false;
+    const auto empty = [sc](int qid) { return qid < 0 || !sc->txq[qid].queued; };
+    return peer ? empty(peer->data_qid) && empty(peer->llw_qid) && empty(peer->mgmt_qid) :
+        empty(sc->sc_awdl_peer_qid) && empty(sc->sc_awdl_peer_llw_qid) &&
+        empty(sc->sc_awdl_peer_mgmt_qid);
+}
+
+bool iwx_awdl_reclaim_secondary(struct iwx_softc *sc, const struct iwx_awdl_secondary_peer *exclude)
+{
+    const uint64_t now = iwx_uptime_us();
+    iwx_awdl_secondary_peer *oldest = nullptr;
+    for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); ++i) {
+        auto &peer = sc->sc_awdl_secondary[i];
+        if (!peer.used || &peer == exclude)
+            continue;
+        if (peer.remove || peer.reclaim)
+            return true;
+        if (iwx_awdl_peer_idle(sc, i + 1, now) && (!oldest || peer.last_use_us < oldest->last_use_us))
+            oldest = &peer;
+    }
+    if (!oldest)
+        return false;
+    oldest->reclaim = true;
+    task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+    return true;
+}
+
 int ItlIwx::
 iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, bool lowLatency)
 {
@@ -351,12 +388,6 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, boo
                 return qid;
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             return -EINPROGRESS;
-        } else if (now - peer.last_use_us > 10000000 &&
-            (peer.data_qid < 0 || !sc->txq[peer.data_qid].queued) &&
-            (peer.llw_qid < 0 || !sc->txq[peer.llw_qid].queued) &&
-            (peer.mgmt_qid < 0 || !sc->txq[peer.mgmt_qid].queued)) {
-            peer.remove = true;
-            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         }
     }
     if (freePeer) {
@@ -368,7 +399,8 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, boo
         freePeer->last_use_us = now;
         IEEE80211_ADDR_COPY(freePeer->addr, addr);
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
-    }
+    } else if (!sc->sc_awdl_peer_busy)
+        iwx_awdl_reclaim_secondary(sc, nullptr);
     return -EINPROGRESS;
 }
 

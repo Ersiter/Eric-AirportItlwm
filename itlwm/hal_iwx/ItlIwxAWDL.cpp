@@ -2540,6 +2540,12 @@ iwx_awdl_peer_task(void *arg)
     sc->sc_awdl_peer_busy = true;
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
         auto &peer = sc->sc_awdl_secondary[i];
+        if (peer.used && peer.reclaim) {
+            // RX, TX or a new BA request can arrive before the worker runs.
+            peer.reclaim = false;
+            if (iwx_awdl_peer_idle(sc, i + 1, iwx_uptime_us()))
+                peer.remove = true;
+        }
         if (!peer.used || !peer.remove)
             continue;
         const int error = that->iwx_awdl_secondary_update(sc, i);
@@ -2767,6 +2773,7 @@ iwx_awdl_peer_task(void *arg)
         } else if (!sc->sc_awdl_peer_added) {
             // The firmware owns this STA until removal or recovery, even if filter sync fails.
             sc->sc_awdl_peer_added = 1;
+            sc->sc_awdl_primary_use_us = iwx_uptime_us();
             sc->sc_awdl_peer_paused = false;
             sc->sc_awdl_peer_tlc_configured = 0;
             sc->sc_awdl_peer_rate_ready = false;

@@ -104,6 +104,8 @@ bool iwx_awdl_mld_has_peer(const struct iwx_softc *sc);
 int iwx_awdl_mld_sync_promisc(struct iwx_softc *sc);
 void iwx_awdl_p2p_address(const struct ieee80211com *ic, bool handle, uint8_t *address);
 bool iwx_awdl_peer_addr_invalid(const struct iwx_softc *sc, const uint8_t *addr);
+bool iwx_awdl_peer_idle(const struct iwx_softc *, unsigned slot, uint64_t now);
+bool iwx_awdl_reclaim_secondary(struct iwx_softc *, const struct iwx_awdl_secondary_peer *exclude);
 bool iwx_awdl_peer_retry_pending(struct iwx_softc *sc);
 void iwx_awdl_peer_retry_schedule(struct iwx_softc *sc, uint64_t &retryUs, int error);
 void iwx_awdl_record_peer(struct ieee80211com *ic, uint8_t event, const uint8_t *addr, int err);

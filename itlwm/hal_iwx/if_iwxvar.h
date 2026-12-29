@@ -795,6 +795,7 @@ struct iwx_awdl_sequences {
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
+    bool reclaim;
     int data_qid, llw_qid, mgmt_qid;
     bool llw_requested;
     uint8_t tlc_configured;
