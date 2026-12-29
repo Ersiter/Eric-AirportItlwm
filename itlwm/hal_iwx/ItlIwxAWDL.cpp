@@ -1128,6 +1128,11 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             (ic->ic_channels[chan].ic_reg_flags & IEEE80211_CHAN_NO_HE))
             return EACCES;
     }
+    // A discovery timer may predate the first bulk RX. Decline its visit
+    // before disturbing ranging, leaving outstanding ROC ownership intact.
+    if (chan == 6 && sc->sc_use_mld_api && sc->sc_listener_go &&
+        iwx_awdl_listener_is_up(sc) && sc->sc_listener_chan != chan && ieee80211_awdl_priority(ic))
+        return EBUSY;
     if (sc->sc_ftm.commandPending()) return EBUSY;
     ItlFtm::RadioScope radio(sc->sc_ftm);
     const int ftmGeneration = sc->sc_generation;

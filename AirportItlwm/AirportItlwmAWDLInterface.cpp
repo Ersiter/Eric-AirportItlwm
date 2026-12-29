@@ -3371,7 +3371,12 @@ listenerTransfer(const ieee80211com *ic, uint64_t now) const
     // listener to home when the data was actually exchanged on an AUX visit.
     const bool auxiliary = ic->ic_awdl_aux_map ||
         (ic->ic_awdl_listener_rx_chan && ic->ic_awdl_listener_rx_chan != listener);
-    if (auxiliary && peer->lastDataRxChan != listener)
+    // IWX cannot carry data on its channel 6 discovery ROC. A sender
+    // need not wait for a return data frame to protect the standing link.
+    const bool discoveryOnly = ic->ic_awdl_iwx && ic->ic_awdl_listener_rx_chan == 6 &&
+        !ic->ic_awdl_aux_map;
+    if (auxiliary && peer->lastDataRxChan != listener &&
+        !(discoveryOnly && peer->transfer.active(now) && peer->lastDataTxUs))
         return nullptr;
     if (peer->transfer.active(now))
         return peer;
@@ -5330,11 +5335,19 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 fDataTx += sent;
                 if (!group) {
                     const uint64_t txNowUs = hostUs();
-                    size_t txLength;
-                    uint64_t queued;
-                    const uint8_t *packet = fTrackBulkRx ?
-                        fDataPlane->txFrameAt(i, txLength, queued) : nullptr;
-                    notePeerData(eh, txNowUs, length, false, 0, 0, packet);
+                    // i points to the last accepted subframe. Account for each
+                    // original packet with its own length before txFinishPass.
+                    if (fTrackBulkRx) {
+                        for (unsigned j = i + 1 - sent; j <= i; ++j) {
+                            size_t txLength = 0;
+                            uint64_t queued;
+                            const auto *packet = fDataPlane->txFrameAt(j, txLength, queued);
+                            if (packet)
+                                notePeerData(eh, txNowUs, txLength, false, 0, 0, packet);
+                        }
+                    } else {
+                        notePeerData(eh, txNowUs, length, false, 0, 0, nullptr);
+                    }
                     if (fNativePeerCache)
                         notePeerCacheData(eh, txNowUs);
                 }
