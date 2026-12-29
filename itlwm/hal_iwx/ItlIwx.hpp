@@ -162,6 +162,11 @@ public:
     void leaveNetwork() override;
     virtual struct ieee80211com *get80211Controller() override;
     bool supportsSoftAP() const override { return true; }
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0
+    bool supportsSoftAPChannel(uint8_t channel) override {
+        return iwx_sap_channel(&com, channel) == channel;
+    }
+#endif
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;
     IOReturn configureSoftAP(ItlSapAction, const void *) override;

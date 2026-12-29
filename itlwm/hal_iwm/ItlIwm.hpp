@@ -64,6 +64,11 @@ public:
     bool supportsSoftAP() const override {
         return isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT);
     }
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0
+    bool supportsSoftAPChannel(uint8_t channel) override {
+        return supportsSoftAP() && iwm_sap_channel(&com, channel) == channel;
+    }
+#endif
     IOReturn startSoftAP(const ItlSapConfig &) override;
     IOReturn stopSoftAP() override;
     IOReturn configureSoftAP(ItlSapAction, const void *) override;

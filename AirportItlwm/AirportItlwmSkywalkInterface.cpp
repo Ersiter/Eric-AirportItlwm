@@ -999,12 +999,23 @@ getSUPPORTED_CHANNELS(struct apple80211_sup_channel_data *ad)
     ad->version = APPLE80211_VERSION;
     ad->num_channels = 0;
     struct ieee80211com *ic = fHalService->get80211Controller();
-    for (int i = 0; i < IEEE80211_CHAN_MAX; i++) {
-        if (ic->ic_channels[i].ic_freq != 0) {
-            ad->supported_channels[ad->num_channels].channel = ieee80211_chan2number(ic, &ic->ic_channels[i]);
-            ad->supported_channels[ad->num_channels].flags = ieeeChanFlag2appleScanFlagVentura(ic->ic_channels[i].ic_flags);
-            ad->num_channels++;
-        }
+    for (int i = 0; i < IEEE80211_CHAN_MAX && ad->num_channels < nitems(ad->supported_channels); i++) {
+        auto *channel = &ic->ic_channels[i];
+        if (!channel->ic_freq)
+            continue;
+        auto &entry = ad->supported_channels[ad->num_channels++];
+        entry.version = APPLE80211_VERSION;
+        entry.channel = ieee80211_chan2number(ic, channel);
+        entry.flags = ieeeChanFlag2appleScanFlagVentura(channel->ic_flags);
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0
+        if (channel->ic_flags & IEEE80211_CHAN_PASSIVE)
+            entry.flags &= ~APPLE80211_C_FLAG_ACTIVE;
+        if (channel->ic_flags & IEEE80211_CHAN_DFS)
+            entry.flags |= APPLE80211_C_FLAG_DFS;
+        // The AP permission for 20 MHz does not grant active scanning.
+        if (i && !IEEE80211_IS_CHAN_6GHZ(channel) && fHalService->supportsSoftAPChannel((uint8_t)i))
+            entry.flags |= APPLE80211_C_FLAG_HOST_AP;
+#endif
     }
     return kIOReturnSuccess;
 }

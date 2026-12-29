@@ -75,6 +75,9 @@ public:
     // SoftAP resources are owned by the HAL because AP contexts, station IDs,
     // TSF timers, and TX queues are hardware-global.
     virtual bool supportsSoftAP() const { return false; }
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0
+    virtual bool supportsSoftAPChannel(uint8_t) { return false; }
+#endif
     virtual IOReturn startSoftAP(const ItlSapConfig &) { return kIOReturnNotReady; }
     virtual IOReturn stopSoftAP() { return kIOReturnNotReady; }
     virtual IOReturn configureSoftAP(ItlSapAction, const void *) {
