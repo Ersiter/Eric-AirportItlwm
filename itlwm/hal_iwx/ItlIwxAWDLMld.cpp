@@ -1059,6 +1059,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         }
         if (go) {
             const bool allowHe = !IEEE80211_IS_CHAN_2GHZ(&ic->ic_channels[chan]);
+            // Re-arm before MAC ADD so link, station and TLC agree. An idle
+            // listening tick cannot upgrade a link installed without HE.
+            if ((ibss || vsta) && allowHe && !ieee80211_awdl_priority(ic) &&
+                !iwx_awdl_mld_has_peer(sc) && iwx_awdl_he_rearm(sc, iwx_uptime_us()))
+                sc->sc_pcitag->setProperty("AWDLHeRearms", sc->sc_awdl_he_reattempts, 32);
             err = iwx_awdl_mld_go_filter(sc, IWX_FW_CTXT_ACTION_ADD,
                 !iwx_awdl_mld_has_peer(sc), allowHe);
             if (err)

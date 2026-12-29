@@ -1053,14 +1053,6 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     if (ic->ic_opmode == IEEE80211_M_MONITOR || (sc->sc_sap.stack && !sc->sc_sap.active))
         return EBUSY;
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
-    /*
-     * A transient HE error used to cost the rest of the session: HE stayed latched off and
-     * every later link came up VHT 20 MHz. Re-arm between transfers only, so a re-arm can
-     * never reconfigure HE in the middle of one, and only after the quiet period inside
-     * iwx_awdl_he_rearm(); a real HE fault still exhausts kAwdlHeRearmMax and stays off.
-     */
-    if (!sc->sc_awdl_peer_added && iwx_awdl_he_rearm(sc, iwx_uptime_us()) && sc->sc_pcitag)
-        sc->sc_pcitag->setProperty("AWDLHeRearms", sc->sc_awdl_he_reattempts, 32);
     iwx_awdl_record_listen(ic, chan, 1, 0, 0);
     const auto failStage = [ic](uint8_t stage, int code) {
         ic->ic_awdl_listener_stage = stage;
@@ -2354,9 +2346,8 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ)
             tlc.ht_rates[nss][IWX_TLC_MCS_PER_BW_160] = htole16(vhtRates);
     }
-    // 5 GHz MLD IBSS supports full 4-layer HE (MCS 0..11 with LDPC, unmasked 0x0fff as verified
-    // on BE200 FW92 at 52 MB/s in e78167bd). Unverified HE auto-demotes to VHT on repeated
-    // unacked TX failures or low-rate/narrow-BW TLC updates.
+    // A rejected HE command may fall back only on the same firmware instance.
+    const int generation = sc->sc_generation;
     const bool tryHe = sc->sc_use_mld_api && (sc->sc_listener_ibss || sc->sc_listener_vsta) && peerHe &&
         !sc->sc_awdl_he_disabled && peerVht &&
         (tlc.flags & htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK)) &&
@@ -2405,6 +2396,8 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
             recordTlcReq(4, &heTlc, sizeof(heTlc));
             const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
                 IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
+            if (generation != sc->sc_generation)
+                return ENXIO;
             if (heErr == 0 && !sc->sc_awdl_he_disabled) {
                 if (sc->sc_pcitag)
                     sc->sc_pcitag->setProperty("AWDLHeState", "active-v4");
@@ -2456,6 +2449,8 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         recordTlcReq(6, &heTlc, sizeof(heTlc));
         const int heErr = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
             IWX_TLC_MNG_CONFIG_CMD), 0, sizeof(heTlc), &heTlc);
+        if (generation != sc->sc_generation)
+            return ENXIO;
         if (heErr == 0 && !sc->sc_awdl_he_disabled) {
             if (sc->sc_pcitag)
                 sc->sc_pcitag->setProperty("AWDLHeState", "active-v6");
