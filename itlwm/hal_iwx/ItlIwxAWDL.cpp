@@ -560,6 +560,24 @@ uint8_t iwx_awdl_station_channel(const struct iwx_softc *sc)
     return ieee80211_mhz2ieee(ni->ni_chan->ic_freq, ni->ni_chan->ic_flags);
 }
 
+uint32_t iwx_awdl_he_retry_cycle(const struct iwx_softc *sc)
+{
+    const auto &ic = sc->sc_ic;
+    if (!sc->sc_listener_vsta || !sc->sc_awdl_he_active || !sc->sc_awdl_peer_tlc_configured ||
+        !sc->sc_awdl_peer_added || sc->sc_awdl_peer_sta_config_dirty || sc->sc_listener_stop_pending ||
+        !iwx_awdl_listener_is_up(sc) || sc->sc_awdl_peer_paused || ic.ic_awdl_shared_phy ||
+        sc->sc_listener_chan != sc->sc_awdl_peer_rate_chan ||
+        sc->sc_awdl_peer_rate_width != IEEE80211_CHAN_WIDTH_80 || !ic.ic_awdl_peer_cycle_tu ||
+        !sc->sc_awdl_peer_he || sc->sc_awdl_peer_vht.ie != IEEE80211_ELEMID_VHT_CAP ||
+        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, sc->sc_awdl_peer_ampdu_addr) ||
+        !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, sc->sc_awdl_peer_target) ||
+        !iwx_awdl_sta_authorized(ic) || ic.ic_bss->ni_chw != IEEE80211_CHAN_WIDTH_80 ||
+        (ic.ic_bss->ni_flags & (IEEE80211_NODE_VHT | IEEE80211_NODE_HE)) != IEEE80211_NODE_VHT)
+        return 0;
+    const uint8_t home = iwx_awdl_station_channel(sc);
+    return home > 14 && home != sc->sc_listener_chan ? uint32_t(ic.ic_awdl_peer_cycle_tu) * 1024 : 0;
+}
+
 uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
 {
     const uint8_t home = iwx_awdl_station_channel(sc);
@@ -2611,6 +2629,7 @@ iwx_awdl_peer_task(void *arg)
     sc->sc_awdl_peer_busy = 1;
     int err = 0;
     bool peerConfigFailed = false;
+    bool retryVht = false;
     auto queuesPending = [sc]() {
         return (sc->sc_awdl_peer_qid >= 0 && sc->txq[sc->sc_awdl_peer_qid].queued) ||
             (sc->sc_awdl_peer_llw_qid >= 0 && sc->txq[sc->sc_awdl_peer_llw_qid].queued) ||
@@ -2848,7 +2867,13 @@ retirePrimary:
                 goto failed;
         }
     }
-    if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
+    // Recheck after sleeping commands. Only change this peer's transmit
+    // rates at a natural queue boundary, without latching a firmware error.
+    retryVht = sc->sc_awdl_ba_sample.airtime.he.ready(iwx_uptime_us(),
+        iwx_awdl_he_retry_cycle(sc)) && !queuesPending() &&
+        IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr);
+    if ((!sc->sc_awdl_peer_tlc_configured || retryVht) && !sc->sc_awdl_peer_sta_config_dirty) {
+        sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_tlc_notif_count = 0;
         sc->sc_awdl_tlc_amsdu_valid = false;
         sc->sc_awdl_tlc_amsdu_size = 0;
@@ -2876,10 +2901,12 @@ retirePrimary:
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
-            static_cast<uint16_t>(mpdu), haveCaps && sc->sc_awdl_peer_he);
+            static_cast<uint16_t>(mpdu), haveCaps && sc->sc_awdl_peer_he && !retryVht);
         if (generation != sc->sc_generation)
             return;
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
+        if (retryVht && sc->sc_pcitag)
+            sc->sc_pcitag->setProperty("AWDLHeState", tlcErr ? "retry-vht-failed" : "retry-vht-ba-loss");
         if (tlcErr)
             iwx_awdl_record_peer(&sc->sc_ic, 3, target, tlcErr);
         else if (!sc->sc_awdl_peer_sta_config_dirty)

@@ -890,11 +890,50 @@ enum iwx_awdl_roc_kind : uint8_t {
 	IWX_AWDL_ROC_AUX_TE,
 };
 
+// Account only radio time reported by HE aggregates. A peer can be off
+// channel for most of a sequence without losing a single frame.
+struct iwx_awdl_he_delivery {
+    uint64_t last_us, sent, acked;
+    uint32_t cycle_us, medium_us, retried_us;
+
+    bool ready(uint64_t now, uint32_t cycle) const
+    {
+        return cycle && cycle == cycle_us && now - last_us < cycle && medium_us >= cycle &&
+            acked && acked < sent - acked && retried_us > medium_us - retried_us;
+    }
+
+    bool record(uint64_t now, uint32_t cycle, uint32_t duration, uint32_t txed,
+                uint32_t done, uint8_t retries)
+    {
+        if (!cycle || duration >= cycle) {
+            *this = {};
+            return false;
+        }
+        // Keep a confirmed loss episode through the last poor aggregates
+        // while the queue drains. New progress starts a fresh sample.
+        if (ready(now, cycle) && retries && done && done < txed - done) {
+            last_us = now;
+            return true;
+        }
+        if (cycle != cycle_us || now - last_us >= cycle || medium_us >= cycle)
+            *this = {};
+        last_us = now;
+        cycle_us = cycle;
+        sent += txed;
+        acked += done;
+        medium_us += duration;
+        if (retries)
+            retried_us += duration;
+        return ready(now, cycle);
+    }
+};
+
 // One continuous visit to the primary AWDL peer. BA wireless_time includes
 // medium overhead that the PHY bitrate alone cannot account for.
 struct iwx_awdl_airtime {
     uint64_t start_us, end_us;
     uint64_t bytes, medium_us;
+    iwx_awdl_he_delivery he;
 
     uint32_t budgetRate(uint64_t now, uint64_t end, uint32_t phyKbps)
     {
