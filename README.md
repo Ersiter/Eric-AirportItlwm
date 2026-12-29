@@ -164,6 +164,7 @@ Run from the repository root for Tahoe Debug. See [Golden Gate](AirportItlwm/WCL
 - [Linux iwlwifi and mac80211](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi): the behavioural reference for every firmware command
 - [hostap / wpa_supplicant](https://w1.fi/): SAE, RSNXE and handshake behaviour
 - [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm): AWDL on Intel cards; the AX listener and the AWDL table check follow it
+- [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop), a reference for AWDL channel scheduling and coexistence with infrastructure Wi-Fi on Intel adapters
 - [crazyhulk](https://github.com/crazyhulk): AWDL interface groundwork and the BlueToolFixup BLE patches
 - [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) contributors and Apple: Golden Gate 802.1X component inputs, [Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) source, and the Apple-signed awdl_d2d bundle from Tahoe 26.7.3.
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl): open AWDL implementation used as a protocol reference
