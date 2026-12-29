@@ -4,8 +4,10 @@
 
 ## Open the tool
 
-- **From the driver package** — Extract the [ZIP for your macOS version](https://github.com/Ersiter/Eric-AirportItlwm/releases). Double-click `EricWirelessTool.command` next to the kexts. The installer uses these local copies first. **Prefer this route when your macOS version has multiple builds.**
-- **Standalone** — [Download EricWirelessTool.command](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command) and double-click it. The installer looks for missing kexts on GitHub by macOS major version. You can collect logs without reinstalling anything.
+- **From the driver package** — Extract the [ZIP for your macOS version](https://github.com/Ersiter/Eric-AirportItlwm/releases). Double-click `EricWirelessTool.command` next to the kexts. The installer checks these local copies first. Keep only the intended builds beside the script.
+- **Standalone** — [Download EricWirelessTool.command](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command) and double-click it. You can collect logs without reinstalling anything.
+
+The health check and Wi-Fi download use the [macOS point-release ranges](Intel-Wi-Fi-7.md#macos-builds). The package changes at 14.4, 15.4 and 26.4. Sequoia support starts at 15.2. For example, Tahoe 26.3 and 26.4 require different builds. The older Fix31 names without a point-release range match only Sequoia 15.4–15.x and Tahoe 26.4–26.x.
 
 The script uses [Apple’s Python 3](https://docs.python.org/3/using/mac.html) at `/usr/bin/python3`. If macOS prompts you to install Command Line Tools, finish the installation and reopen the script. If Finder reports missing execute permission, type `/bin/bash` followed by a space in Terminal, drag the script into the window and press Return.
 
@@ -44,12 +46,13 @@ Choose **2) Quick pulse check** after a reboot, when Wi-Fi is missing or when Bl
 
 ## Install or update
 
-Choose **3) Install / update**. The tool compares loaded versions with GitHub Releases. If there is no matching Wi-Fi release, it may offer an ABI snapshot first. Press Return to create it or type `n` to continue to the installation menu.
+Choose **3) Install / update**. The tool compares the loaded driver, nearby kexts and matching releases. For AirportItlwm, check the build date and revision as well as the bundle version. Two builds can share a version number. If there is no matching Wi-Fi release, the tool may offer an ABI snapshot first. Press Return to create it or type `n` to continue to the installation menu.
 
 ### 1) Smart install / repair to EFI
 
 1. **Select your boot EFI.** Choose a listed OpenCore configuration, mount an EFI partition or enter the path to `EFI/OC/config.plist`. Keep a separate bootable EFI available.
 2. **Read EFI Inspection.** Check the four kexts, their load order, disabled entries and conflicts. If offered, choose whether to repair the configuration only, replace missing or broken files, or include available updates. Local copies beside the script take priority. Internet access is needed to fetch missing files.
+   If the tool reports **[MASKED]** and `ffff:ffff`, compare the Intel device path with the selected EFI. The tool can offer to disable a matching DNET entry only when it finds one unique enabled match. Review the ACPI change in the plan before applying it.
 3. **Choose a build when prompted.** Use **1) Release** for daily use or **2) Debug** for detailed logs. If you boot multiple macOS versions, compare [kernel bounds](Intel-Wi-Fi-7.md#macos-builds) before accepting a change that clears a version restriction.
 4. **Choose Boot Arguments.** Option **1** adds `-itlawdl`, **2** removes it and **3** keeps the current arguments. Return selects **3**.
 5. **Review Apply Plan.** Check the target path, files to write, entries to enable or disable, order, kernel bounds and boot arguments. In the example only AirportItlwm is being replaced.
