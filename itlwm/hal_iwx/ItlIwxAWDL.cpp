@@ -2511,6 +2511,8 @@ static bool iwx_awdl_promote_waiter(iwx_softc *sc, unsigned index)
         if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, sc->sc_awdl_peer_addr) ||
             !iwx_awdl_peer_idle(sc, 0, iwx_uptime_us()))
             return false;
+        // Moving a request for the same TID overwrites the old dialog.
+        iwx_awdl_note_dropped(sc, IWX_AWDL_PEER_STA_ID);
     } else if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, iwx_awdl_zero_addr)) {
         return false;
     }
@@ -2631,6 +2633,7 @@ iwx_awdl_peer_task(void *arg)
         sc->sc_awdl_ba_error = ECANCELED;
     }
 
+retirePrimary:
     if (sc->sc_awdl_peer_added &&
         !IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr)) {
         if (queuesPending()) {
@@ -2746,8 +2749,12 @@ iwx_awdl_peer_task(void *arg)
             iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
             if ((error == ENOMEM || error == ENOSPC) && !peer.remove &&
                 !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
-                !iwx_awdl_reclaim_secondary(sc, &peer) && iwx_awdl_promote_waiter(sc, i))
-                goto done;
+                !iwx_awdl_reclaim_secondary(sc, &peer) && iwx_awdl_promote_waiter(sc, i)) {
+                // Finish removal before ba_reply can see the old BA as
+                // still open. The new nonempty target prevents reentry.
+                IEEE80211_ADDR_COPY(target, sc->sc_awdl_peer_target);
+                goto retirePrimary;
+            }
             iwx_awdl_peer_retry_schedule(sc, peer.retry_us, error);
         }
         if (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_chan ||
