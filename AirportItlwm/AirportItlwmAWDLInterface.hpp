@@ -469,6 +469,8 @@ public:
     NdPeer fNdPeers[kNdPeers];
     void clearNeighborSeeds();
     void seedNeighbor(mbuf_t m);
+    void refreshNeighbor(const uint8_t *mac);
+    void seedNeighborAddress(const uint8_t *mac, const uint8_t *address, bool refresh);
     void recordRxIp(mbuf_t m);
     void publishDataState();
     void notePeerChannel(const uint8_t *address, uint8_t channel);

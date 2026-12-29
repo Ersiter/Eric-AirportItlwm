@@ -340,39 +340,54 @@ clearNeighborSeeds()
 void AirportItlwmAWDLInterface::
 seedNeighbor(mbuf_t m)
 {
-    ifnet_t ifp = getBSDInterface();
     uint8_t head[14 + 40 + 1];
-    if (!ifp || mbuf_pkthdr_len(m) < sizeof(head) || mbuf_copydata(m, 0, sizeof(head), head))
+    if (mbuf_pkthdr_len(m) < sizeof(head) || mbuf_copydata(m, 0, sizeof(head), head))
         return;
     if (head[12] != 0x86 || head[13] != 0xdd)
         return;
     const uint8_t *peerMac = head + 6, *ip6 = head + 14;
     const uint8_t *peerLL = ip6 + 8;
     // Neighbour discovery of the peer itself, or a source that is not link-local, teaches nothing.
-    if (IEEE80211_IS_MULTICAST(peerMac) || peerLL[0] != 0xfe || (peerLL[1] & 0xc0) != 0x80 ||
+    if ((ip6[0] >> 4) != 6 || IEEE80211_IS_MULTICAST(peerMac) || IEEE80211_ADDR_EQ(peerMac, &fMac) ||
+        peerLL[0] != 0xfe || (peerLL[1] & 0xc0) != 0x80 ||
         (ip6[6] == 58 && head[14 + 40] >= 133 && head[14 + 40] <= 137))
         return;
+    seedNeighborAddress(peerMac, peerLL, false);
+}
 
+void AirportItlwmAWDLInterface::
+refreshNeighbor(const uint8_t *mac)
+{
+    // The system can remove the /128 when a peer goes absent. Replay only
+    // a binding learned on this link, including non-EUI-64 IPv6 addresses.
+    for (const auto &entry : fNdPeers) {
+        if (entry.us && IEEE80211_ADDR_EQ(entry.mac, mac)) {
+            const NdPeer saved = entry;
+            seedNeighborAddress(saved.mac, saved.linkLocal, true);
+            return;
+        }
+    }
+}
+
+void AirportItlwmAWDLInterface::
+seedNeighborAddress(const uint8_t *peerMac, const uint8_t *peerLL, bool refresh)
+{
     const uint64_t now = hostUs();
     NdPeer *slot = nullptr, *oldest = &fNdPeers[0];
-    for (unsigned i = 0; i < kNdPeers; i++) {
-        if (fNdPeers[i].us && IEEE80211_ADDR_EQ(fNdPeers[i].mac, peerMac) &&
-            !memcmp(fNdPeers[i].linkLocal, peerLL, sizeof(fNdPeers[i].linkLocal))) {
-            slot = &fNdPeers[i];
-            break;
-        }
-        if (fNdPeers[i].us < oldest->us)
-            oldest = &fNdPeers[i];
+    for (auto &entry : fNdPeers) {
+        if (entry.us && IEEE80211_ADDR_EQ(entry.mac, peerMac))
+            slot = &entry;
+        if (entry.us < oldest->us)
+            oldest = &entry;
     }
-    if (slot && now - slot->us < kNdSeedIntervalUs) {
+    if (slot && !memcmp(slot->linkLocal, peerLL, sizeof(slot->linkLocal)) &&
+        now - slot->us < (refresh ? kPeerStaleUs : kNdSeedIntervalUs)) {
         this->fNdSeedSkipped++;
         return;
     }
-    if (!slot)
-        slot = oldest;
-    memcpy(slot->mac, peerMac, 6);
-    memcpy(slot->linkLocal, peerLL, sizeof(slot->linkLocal));
-    slot->us = now;
+    ifnet_t ifp = getBSDInterface();
+    if (!ifp || !dataPlaneActive())
+        return;
 
     // Our own link-local address, as the kernel holds it (it keeps the interface index inside the address).
     uint8_t ownLL[16] = {};
@@ -390,9 +405,8 @@ seedNeighbor(mbuf_t m)
         }
         ifnet_free_address_list(addresses);
     }
-    if (!haveOwn) {
+    if (!haveOwn || !memcmp(ownLL, peerLL, sizeof(ownLL))) {
         this->fNdSeedFailed++;
-        slot->us = 0;
         return;
     }
 
@@ -426,21 +440,36 @@ seedNeighbor(mbuf_t m)
     mbuf_t pkt = nullptr;
     if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &pkt) || !pkt) {
         this->fNdSeedFailed++;
-        slot->us = 0;
         return;
     }
     if (mbuf_copyback(pkt, 0, sizeof(ns), ns, MBUF_DONTWAIT)) {
         mbuf_freem(pkt);
         this->fNdSeedFailed++;
-        slot->us = 0;
         return;
     }
     mbuf_pkthdr_setlen(pkt, sizeof(ns));
     mbuf_pkthdr_setrcvif(pkt, ifp);
+    const bool delivered = fDataPlane->deliverRx(pkt);
+    mbuf_freem(pkt);
+    if (!delivered) {
+        this->fNdSeedFailed++;
+        return;
+    }
+    // Do not suppress the next attempt when Skywalk was full.
+    for (auto &entry : fNdPeers) {
+        if (entry.us && !memcmp(entry.linkLocal, peerLL, sizeof(entry.linkLocal))) {
+            entry.us = 0;
+            if (!slot)
+                slot = &entry;
+        }
+    }
+    if (!slot)
+        slot = oldest;
+    memcpy(slot->mac, peerMac, sizeof(slot->mac));
+    memcpy(slot->linkLocal, peerLL, sizeof(slot->linkLocal));
+    slot->us = now;
     this->fNdSeeded++;
     ifnet_stat_increment_in(ifp, 1, sizeof(ns), 0);
-    fDataPlane->deliverRx(pkt);
-    mbuf_freem(pkt);
     this->publishDataState();
 }
 
@@ -3317,6 +3346,8 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
     if (ic && peerScheduleFresh(peer, now)) {
         ic->ic_awdl_want_data = 1;
         updatePeerChannels(ic, now);
+        if (!fresh)
+            refreshNeighbor(src);
     }
     fPeerUpdates++;
     // The new plan can open a slot before a pending directed MI's old retry.
@@ -7567,9 +7598,16 @@ setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *d)
     } else if (!discovery && !sidecar && !matches("MPRemoteCamera")) {
         return kIOReturnSuccess;
     }
+    const bool startingDiscovery = discovery && active && !(fAwdlTrafficMask & kAwdlTrafficAirDrop);
     const IOReturn err = setAwdlTrafficReason(reason, active);
     if (err != kIOReturnSuccess)
         return err;
+    if (startingDiscovery && fAWRunning) {
+        const uint64_t now = hostUs();
+        for (const auto &peer : fPeers)
+            if (peerScheduleFresh(peer, now))
+                refreshNeighbor(peer.mac.octet);
+    }
     if (native && !discovery) {
         fRealTimePeers = peers;
         const unsigned count = peers.count(false) + peers.count(true);
