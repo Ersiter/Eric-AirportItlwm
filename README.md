@@ -78,9 +78,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | --- | --- |
 | **`-itlawdl`** | Enable experimental AirDrop and the LLW interface. |
 | `-itlawdlcoex` | With `-itlawdl`, pause ordinary Wi-Fi traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers. |
-| `-itlawdlibssfirst` | Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply. |
 | `-itlrangingrssi` | Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`). |
-| `-itlawdlindoor` | Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use. |
 
 <details>
 <summary>Testing and diagnostics</summary>
@@ -92,6 +90,8 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | `itlwm_he=0` | Disable HE and EHT on WCL targets. |
 | `-itlwpa2transition` | Prefer WPA2 on eligible transition networks. |
 | `itlrangingrssi=-60` | Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable. |
+| `-itlawdlibssfirst` | Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply. |
+| `-itlawdlindoor` | Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use. |
 
 </details>
 

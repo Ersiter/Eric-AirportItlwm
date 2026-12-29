@@ -78,9 +78,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | --- | --- |
 | **`-itlawdl`** | 启用实验性隔空投送和 LLW 接口。 |
 | `-itlawdlcoex` | 配合 `-itlawdl` 使用。检测到隔空投送开始传输后，暂停普通 Wi-Fi 业务和后台扫描。长时间投送时，路由器可能断开连接。 |
-| `-itlawdlibssfirst` | AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。 |
 | `-itlrangingrssi` | 实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。 |
-| `-itlawdlindoor` | 声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。 |
 
 <details>
 <summary>测试与排查参数</summary>
@@ -92,6 +90,8 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | `itlwm_he=0` | 在 WCL 系统上关闭 HE 和 EHT。 |
 | `-itlwpa2transition` | 在兼容的过渡网络上优先选择 WPA2。 |
 | `itlrangingrssi=-60` | 启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。 |
+| `-itlawdlibssfirst` | AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。 |
+| `-itlawdlindoor` | 声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。 |
 
 </details>
 

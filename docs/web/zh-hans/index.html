@@ -107,15 +107,15 @@
 <h3>启动参数</h3>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>启用实验性隔空投送和 LLW 接口。</td></tr>
 <tr><td><code>-itlawdlcoex</code></td><td>配合 <code>-itlawdl</code> 使用。检测到隔空投送开始传输后，暂停普通 <span class="nw">Wi-Fi</span> 业务和后台扫描。长时间投送时，路由器可能断开连接。</td></tr>
-<tr><td><code>-itlawdlibssfirst</code></td><td>AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。</td></tr>
-<tr><td><code>-itlrangingrssi</code></td><td>实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 <code>-itlawdl</code> 与蓝牙，默认阈值 <code>-60 dBm</code>）。</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。</td></tr></tbody></table></div>
+<tr><td><code>-itlrangingrssi</code></td><td>实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 <code>-itlawdl</code> 与蓝牙，默认阈值 <code>-60 dBm</code>）。</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>测试与排查参数</summary>
 <div class="table-wrap"><table><thead><tr><th>参数</th><th>作用</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>临时请求所设<a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">国家码</a>，日用留空自动识别。<br><small class="snote">部分 Intel <span class="nw">固件</span>在测试模式下约 2 小时后可能断连，随后约 15 分钟内可能搜不到网络。时长仅供参考。 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">时长与出处</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>详细日志，Debug 已开启。</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>在 WCL 系统上关闭 HE 和 EHT。</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>在兼容的过渡网络上优先选择 WPA2。</td></tr>
-<tr><td><code>itlrangingrssi=-60</code></td><td>启用 RSSI 模拟测距并指定阈值（<code>-90</code> 至 <code>-30</code> dBm），设为 <code>0</code> 关闭。</td></tr></tbody></table></div>
+<tr><td><code>itlrangingrssi=-60</code></td><td>启用 RSSI 模拟测距并指定阈值（<code>-90</code> 至 <code>-30</code> dBm），设为 <code>0</code> 关闭。</td></tr>
+<tr><td><code>-itlawdlibssfirst</code></td><td>AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。</td></tr>
+<tr><td><code>-itlawdlindoor</code></td><td>声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>接续互通</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></p>

@@ -108,15 +108,15 @@
 <h3>Boot arguments</h3>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>Enable experimental AirDrop and the LLW interface.</td></tr>
 <tr><td><code>-itlawdlcoex</code></td><td>With <code>-itlawdl</code>, pause ordinary <span class="nw">Wi-Fi</span> traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers.</td></tr>
-<tr><td><code>-itlawdlibssfirst</code></td><td>Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply.</td></tr>
-<tr><td><code>-itlrangingrssi</code></td><td>Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires <code>-itlawdl</code> and Bluetooth; default <code>-60 dBm</code>).</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use.</td></tr></tbody></table></div>
+<tr><td><code>-itlrangingrssi</code></td><td>Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires <code>-itlawdl</code> and Bluetooth; default <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Testing and diagnostics</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effect</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Temporarily request the specified <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">country code</a>. Leave unset for automatic detection.<br><small class="snote">Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Timing and sources</a></small></td></tr>
 <tr><td><code>itlwm_log=1</code></td><td>Verbose logs. Debug already includes them.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Disable HE and EHT on WCL targets.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Prefer WPA2 on eligible transition networks.</td></tr>
-<tr><td><code>itlrangingrssi=-60</code></td><td>Enable <span class="nw">RSSI-simulated</span> ranging with a custom threshold in dBm (<code>-90</code> to <code>-30</code>), or <code>0</code> to disable.</td></tr></tbody></table></div>
+<tr><td><code>itlrangingrssi=-60</code></td><td>Enable <span class="nw">RSSI-simulated</span> ranging with a custom threshold in dBm (<code>-90</code> to <code>-30</code>), or <code>0</code> to disable.</td></tr>
+<tr><td><code>-itlawdlibssfirst</code></td><td>Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply.</td></tr>
+<tr><td><code>-itlawdlindoor</code></td><td>Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Works</span></p>
