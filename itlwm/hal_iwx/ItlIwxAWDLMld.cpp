@@ -243,6 +243,7 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
 
     const int generation = sc->sc_generation;
     const int sta = IWX_AWDL_SECONDARY_STA_ID + slot;
+    const bool creating = !peer.added;
     if (!peer.added) {
         if (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_go || !sc->sc_listener_chan ||
             sc->sc_listener_stop_pending ||
@@ -319,6 +320,21 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         iwx_nic_unlock(sc);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (creating && tids[i] == 0 && (qid == -ENOMEM || qid == -ENOSPC) && !peer.remove) {
+            // STA ADD succeeded but no data queue exists. Drop only this
+            // incomplete station before trying an idle primary or retrying.
+            const auto waiting = peer;
+            peer.remove = true;
+            const int cleanup = iwx_awdl_secondary_remove(sc, slot);
+            if (generation != sc->sc_generation || cleanup)
+                return cleanup ? cleanup : ENXIO;
+            // Filter sync can sleep after REMOVE made the slot available.
+            if (peer.used)
+                return 0;
+            peer = waiting;
+            peer.added = false;
+            peer.tlc_configured = 0;
+        }
         if (qid < 0)
             return -qid;
         *queues[i] = qid;
@@ -386,7 +402,8 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, boo
             const int qid = data ? (lowLatency ? peer.llw_qid : peer.data_qid) : peer.mgmt_qid;
             if (qid >= 0)
                 return qid;
-            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+            if (!peer.retry_us || now >= peer.retry_us)
+                task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
             return -EINPROGRESS;
         }
     }

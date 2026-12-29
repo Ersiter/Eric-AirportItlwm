@@ -2499,6 +2499,45 @@ iwx_awdl_peer_retry_schedule(struct iwx_softc *sc, uint64_t &retryUs, int error)
 }
 
 
+// A failed reservation owns no firmware station. Move its unsubmitted BA
+// requests with it; the normal primary worker owns teardown and setup.
+static bool iwx_awdl_promote_waiter(iwx_softc *sc, unsigned index)
+{
+    auto &peer = sc->sc_awdl_secondary[index];
+    if (!peer.used || peer.remove || peer.added || sc->sc_listener_stop_pending ||
+        !iwx_awdl_listener_is_up(sc) || ieee80211_awdl_priority(&sc->sc_ic))
+        return false;
+    if (sc->sc_awdl_peer_added) {
+        if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, sc->sc_awdl_peer_addr) ||
+            !iwx_awdl_peer_idle(sc, 0, iwx_uptime_us()))
+            return false;
+    } else if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, iwx_awdl_zero_addr)) {
+        return false;
+    }
+
+    const unsigned stride = 1 + nitems(sc->sc_awdl_secondary);
+    for (unsigned dst = 0; dst < nitems(sc->sc_awdl_ba_requests); dst += stride) {
+        const unsigned src = dst + 1 + index;
+        const uint32_t from = 1U << src, to = 1U << dst;
+        if ((sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending) & from) {
+            sc->sc_awdl_ba_requests[dst] = sc->sc_awdl_ba_requests[src];
+            if (sc->sc_awdl_ba_pending & from)
+                sc->sc_awdl_ba_pending = (sc->sc_awdl_ba_pending & ~from) | to;
+            if (sc->sc_awdl_ba_reply_pending & from)
+                sc->sc_awdl_ba_reply_pending = (sc->sc_awdl_ba_reply_pending & ~from) | to;
+            sc->sc_awdl_delba_suppressed &= ~(from | to);
+        }
+    }
+    IEEE80211_ADDR_COPY(sc->sc_awdl_peer_target, peer.addr);
+    sc->sc_awdl_peer_rate_retry_us = 0;
+    sc->sc_awdl_peer_error = sc->sc_awdl_peer_llw_error = 0;
+    sc->sc_awdl_peer_llw_requested = peer.llw_requested;
+    if (peer.llw_requested)
+        IEEE80211_ADDR_COPY(sc->sc_awdl_peer_llw_target, peer.addr);
+    peer = {};
+    return true;
+}
+
 void
 ItlIwx::
 iwx_awdl_peer_task(void *arg)
@@ -2548,6 +2587,7 @@ iwx_awdl_peer_task(void *arg)
         }
         if (!peer.used || !peer.remove)
             continue;
+        peer.retry_us = 0;
         const int error = that->iwx_awdl_secondary_update(sc, i);
         if (generation != sc->sc_generation)
             return;
@@ -2691,11 +2731,23 @@ iwx_awdl_peer_task(void *arg)
             peer.data_qid >= 0 && peer.mgmt_qid >= 0 &&
             (!peer.llw_requested || peer.llw_qid >= 0)))
             continue;
+        const uint64_t now = iwx_uptime_us();
+        if (peer.retry_us && now < peer.retry_us)
+            continue;
+        if (peer.retry_us && !peer.added && iwx_awdl_peer_idle(sc, i + 1, now)) {
+            peer = {};
+            continue;
+        }
+        peer.retry_us = 0;
         const int error = that->iwx_awdl_secondary_update(sc, i);
         if (generation != sc->sc_generation)
             return;
-        if (error) {
+        if (error && peer.used) {
             iwx_awdl_record_peer(&sc->sc_ic, 3, peer.addr, error);
+            if ((error == ENOMEM || error == ENOSPC) && !peer.remove &&
+                !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) &&
+                !iwx_awdl_reclaim_secondary(sc, &peer) && iwx_awdl_promote_waiter(sc, i))
+                goto done;
             iwx_awdl_peer_retry_schedule(sc, peer.retry_us, error);
         }
         if (!iwx_awdl_listener_is_up(sc) || !sc->sc_listener_chan ||
