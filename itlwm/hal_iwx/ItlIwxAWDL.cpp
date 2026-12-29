@@ -181,6 +181,22 @@ static bool iwx_awdl_listener_enabled()
  * Transmit aggregation also requires the AX TVQM queue and compressed BA notification.
  */
 
+unsigned iwx_awdl_peer_mpdu(const struct iwx_softc *sc)
+{
+#ifdef AIRPORT_VTD
+    const auto &vht = sc->sc_awdl_peer_vht;
+    if (sc->sc_use_mld_api && sc->sc_listener_vsta && sc->sc_awdl_peer_added &&
+        vht.ie == IEEE80211_ELEMID_VHT_CAP &&
+        IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, sc->sc_awdl_peer_ampdu_addr)) {
+        const auto cap = le32toh(vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK;
+        if (cap == IEEE80211_VHTCAP_MAX_MPDU_LENGTH_7991 ||
+            cap == IEEE80211_VHTCAP_MAX_MPDU_LENGTH_11454)
+            return IEEE80211_AWDL_MPDU_BULK;
+    }
+#endif
+    return kAwdlAmsduMaxMpdu;
+}
+
 bool iwx_awdl_tx_amsdu_enabled()
 {
     return itlAWDLBootFlag("-itlawdlamsdutx");
@@ -2794,10 +2810,12 @@ iwx_awdl_peer_task(void *arg)
                 sc->sc_awdl_peer_ampdu_addr[4], sc->sc_awdl_peer_ampdu_addr[5]);
             sc->sc_pcitag->setProperty("AWDLPeerCapsState", state);
         }
+        const unsigned mpdu = that->iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 6 ?
+            iwx_awdl_peer_mpdu(sc) : kAwdlAmsduMaxMpdu;
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
-            kAwdlAmsduMaxMpdu, haveCaps && sc->sc_awdl_peer_he);
+            static_cast<uint16_t>(mpdu), haveCaps && sc->sc_awdl_peer_he);
         if (generation != sc->sc_generation)
             return;
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
@@ -2929,6 +2947,17 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
         if (sc->sc_awdl_tlc_amsdu_valid && (sc->sc_awdl_tlc_amsdu_enabled & tidBit) &&
             sc->sc_awdl_tlc_amsdu_size > overhead) {
             size_t limit = kAwdlAmsduMaxMpdu;
+#ifdef AIRPORT_VTD
+            // A queue may predate the capability update or have fallen back
+            // to one-page maps. Only the primary data TID can grow.
+            if (!tid && sc->sc_awdl_tlc_amsdu_size > limit &&
+                !sc->sc_awdl_peer_sta_config_dirty) {
+                const auto &ring = sc->txq[sc->sc_awdl_peer_qid];
+                const auto map = ring.ring_count ? ring.data[ring.cur & (ring.ring_count - 1)].map : nullptr;
+                if (map && map->dma.size >= IEEE80211_AWDL_MPDU_BULK)
+                    limit = iwx_awdl_peer_mpdu(sc);
+            }
+#endif
             if (sc->sc_awdl_tlc_amsdu_size < limit)
                 limit = sc->sc_awdl_tlc_amsdu_size;
             sc->sc_awdl_amsdu_gate_fw++;
@@ -3196,7 +3225,7 @@ iwx_awdl_window_full(const struct iwx_tx_ring *ring, uint64_t now, uint64_t end,
     if (!end || !kbps || !ring->queued)
         return false;
     const uint64_t bytes = end > now ? (end - now) * kbps / 8000 : 0;
-    if (bytes >= length + unsigned(ring->queued) * kAwdlAmsduMaxMpdu)
+    if (bytes >= length + unsigned(ring->queued) * IEEE80211_AWDL_MPDU_BULK)
         return false;
     // Near the end, account for actual short ACKs and packed A-MSDUs
     // rather than assuming the entire ring consists of full-size MPDUs.
@@ -3320,7 +3349,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         (secondaryPeer && !usePeerRate) ||
         IEEE80211_IS_MULTICAST(wh->i_addr1);
     const size_t qosExtra = qosData && subtype == IEEE80211_FC0_SUBTYPE_DATA ? 2 : 0;
-    if (len + qosExtra > (amsdu ? kAwdlAmsduMaxMpdu : MCLBYTES))
+    if (len + qosExtra > (amsdu ? IEEE80211_AWDL_MPDU_BULK : MCLBYTES))
         return EINVAL;
 
     if (amsdu) {
@@ -3329,7 +3358,7 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
             !m || mbuf_next(m) || mbuf_maxlen(m) < len) {
             if (m)
                 mbuf_freem(m);
-            return ENOMEM;
+            return len > kAwdlAmsduMaxMpdu ? ENOTSUP : ENOMEM;
         }
     } else {
         if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 || !m)

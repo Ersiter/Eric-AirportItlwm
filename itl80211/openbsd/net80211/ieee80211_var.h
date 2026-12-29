@@ -1069,6 +1069,8 @@ struct ieee80211com {
     uint64_t        ic_awdl_tx_window_end_us; /* current synchronous data submission only */
 };
 
+enum { IEEE80211_AWDL_MPDU_BASE = 3839, IEEE80211_AWDL_MPDU_BULK = 6600 };
+
 static inline bool ieee80211_awdl_priority(const struct ieee80211com *ic)
 {
     return __atomic_load_n(&ic->ic_awdl_priority, __ATOMIC_ACQUIRE);

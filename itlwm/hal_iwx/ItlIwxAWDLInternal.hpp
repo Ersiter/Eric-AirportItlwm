@@ -3,7 +3,8 @@
 
 #include "ItlIwx.hpp"
 
-constexpr unsigned kAwdlAmsduMaxMpdu = 3839;
+constexpr unsigned kAwdlAmsduMaxMpdu = IEEE80211_AWDL_MPDU_BASE;
+unsigned iwx_awdl_peer_mpdu(const struct iwx_softc *);
 constexpr uint8_t kIWXStationDisableTxCmd = 0x0d;
 
 #define DEVNAME(_s)    ((_s)->sc_dev.dv_xname)

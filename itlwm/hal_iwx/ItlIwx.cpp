@@ -683,8 +683,11 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     ring->qid = IWX_INVALID_QUEUE;
     const bool dataQueue = tid < IWX_MAX_TID_COUNT &&
         (sc->sc_use_mld_api || sta_id == IWX_STATION_ID);
-    const bus_size_t mapSize = (dataQueue || (owner && iwx_awdl_tx_amsdu_enabled())) ?
+    bus_size_t mapSize = (dataQueue || (owner && iwx_awdl_tx_amsdu_enabled())) ?
         kAwdlAmsduMaxMpdu : MCLBYTES;
+    if (sc->sc_use_mld_api && sta_id == IWX_AWDL_PEER_STA_ID && tid == 0 &&
+        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 6)
+        mapSize = iwx_awdl_peer_mpdu(sc);
 
     // As in iwl_txq_dyn_alloc, retry only DMA allocation, never a submitted ADD.
     for (;;) {
@@ -692,6 +695,10 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
         if (!err)
             break;
         iwx_free_tx_ring(sc, ring);
+        if (err == ENOMEM && mapSize == IEEE80211_AWDL_MPDU_BULK) {
+            mapSize = kAwdlAmsduMaxMpdu;
+            continue;
+        }
         if (err != ENOMEM || size == 16) {
             delete ring;
             return -err;

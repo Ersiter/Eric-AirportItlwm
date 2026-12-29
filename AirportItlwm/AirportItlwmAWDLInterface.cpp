@@ -5082,14 +5082,17 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         packedOut = 1;
         const auto *snap = frame + hdr + 2;
         const size_t limit = ic->ic_awdl_tx_amsdu_limit(ic, eh, lowLatency ? 6 : 0);
-        static uint8_t aggregate[3839]; // work loop only
+        static uint8_t aggregate[IEEE80211_AWDL_MPDU_BULK]; // work loop only
         const size_t maxLen = MIN(limit, sizeof(aggregate));
         const size_t outer = hdr + 2;
         const size_t firstBody = frameLength - outer;
         const size_t firstRaw = sizeof(eh) + firstBody;
         const size_t firstPadded = (firstRaw + 3) & ~size_t(3);
-        if (maxLen <= outer + firstPadded + sizeof(eh) + 16 || hostUs() >= fTxEndUs ||
-            fTxEndUs - hostUs() < 2048)
+        const uint64_t deadline = ic->ic_awdl_tx_window_end_us ?
+            MIN(ic->ic_awdl_tx_window_end_us, fTxEndUs) : fTxEndUs;
+        const uint64_t packUs = hostUs();
+        if (maxLen <= outer + firstPadded + sizeof(eh) + 16 || packUs >= deadline ||
+            deadline - packUs < 2048)
             return ENOTSUP;
 
         // Probe the second frame before touching the aggregate buffer.
@@ -5114,7 +5117,8 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
         size_t pos = outer + firstPadded;
         unsigned subCount = 1;
 
-        for (unsigned idx = startIndex; idx < totalCount && subCount < 2; ++idx) {
+        const unsigned maxFrames = ic->ic_awdl_iwx && maxLen > IEEE80211_AWDL_MPDU_BASE ? 4 : 2;
+        for (unsigned idx = startIndex; idx < totalCount && subCount < maxFrames; ++idx) {
             const size_t subLen = lengthAt(idx);
             const size_t subBody = subLen >= sizeof(eh) ? subLen - sizeof(eh) + 16 : 0;
             if (subLen < kAWDLBulkFrameMin || !subBody || now - queuedAt(idx) > kDataMaxAgeUs)
@@ -5127,11 +5131,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             if (idx != startIndex &&
                 (copyAt(idx, 0, sizeof(nextEh), nextEh) || !IEEE80211_ADDR_EQ(eh, nextEh)))
                 break;
-            if (prevPad) {
-                memset(aggregate + pos, 0, prevPad);
-                pos += prevPad;
-            }
-            uint8_t *sub = aggregate + pos;
+            uint8_t *sub = aggregate + pos + prevPad;
             memcpy(sub, nextEh, sizeof(eh) - 2);
             sub[12] = subBody >> 8;
             sub[13] = subBody & 0xff;
@@ -5143,10 +5143,12 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             sub[sizeof(eh) + 15] = nextEh[13];
             if (copyAt(idx, sizeof(eh), subLen - sizeof(eh), sub + sizeof(eh) + 16))
                 break;
-            pos += subRaw;
+            if (prevPad)
+                memset(aggregate + pos, 0, prevPad);
+            pos += prevPad + subRaw;
             ++subCount;
         }
-        if (subCount < 2)
+        if (subCount < 2 || hostUs() >= deadline)
             return ENOTSUP;
         packedOut = subCount;
         return transmit(ic, fTxChan, aggregate, pos);
