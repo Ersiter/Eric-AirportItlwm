@@ -332,7 +332,17 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
     }
     struct iwx_sap_beacon_cmd cmd = {};
     cmd.length = htole16((uint16_t)length);
-    cmd.link_id = htole32(sc->sc_sap.link_id);
+    const uint8_t version = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_BEACON_TEMPLATE_CMD);
+    const uint8_t bcnVer = version == IWX_FW_CMD_VER_UNKNOWN ? 0 : version;
+    const bool cck = sc->sc_sap.channel <= 14;
+    // From v11, rate index zero means 1 Mbps with CCK or 6 Mbps with OFDM.
+    if (bcnVer >= 11)
+        cmd.flags = htole16(cck ? (1U << 5) : 0);
+    else
+        cmd.flags = htole16(cck ? (IWX_RATE_1M_PLCP | (1U << 8)) : IWX_RATE_6M_PLCP);
+    cmd.link_id = htole32(sc->sc_use_mld_api && bcnVer > 12 ?
+        sc->sc_sap.link_id : sc->sc_sap.mac_id);
     if (mbuf_copydata(beacon, 0, length, cmd.frame) != 0) {
         mbuf_freem(beacon);
         return EIO;
@@ -343,9 +353,7 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
         return EINVAL;
     cmd.tim_offset = htole32(timOffset);
     /* v14+ repurposed offset 20 from tim_size to btwt_offset (0 = none). */
-    const uint8_t bcnVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
-        IWX_BEACON_TEMPLATE_CMD);
-    if (bcnVer == IWX_FW_CMD_VER_UNKNOWN || bcnVer < 14)
+    if (bcnVer < 14)
         cmd.tim_length = htole32(timSize);
     sc->sc_sap.sequence++;
     const int err = iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0,
@@ -772,6 +780,7 @@ ItlIwx::iwx_sap_setup_legacy(struct iwx_softc *sc)
             iwx_reciprocal(sap.config.beaconInterval));
         cmd.go.ap.dtim_interval = htole32(sap.config.beaconInterval);
         cmd.go.ap.dtim_reciprocal = cmd.go.ap.bi_reciprocal;
+        cmd.go.ap.beacon_template = htole32(sap.mac_id);
         err = iwx_send_cmd_pdu(sc, IWX_MAC_CONTEXT_CMD, 0,
             sizeof(cmd), &cmd);
     }

@@ -189,7 +189,8 @@ ItlSapFindTim(const uint8_t *frame, size_t length, uint32_t &offset, uint32_t &s
             return false;
         if (id == IEEE80211_ELEMID_TIM) {
             offset = (uint32_t)cursor;
-            size = (uint32_t)(2 + elementLength);
+            // Firmware indexes the IE header but counts only the TIM payload.
+            size = (uint32_t)elementLength;
             return true;
         }
         cursor += 2 + elementLength;

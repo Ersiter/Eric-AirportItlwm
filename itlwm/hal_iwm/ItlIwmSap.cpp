@@ -251,20 +251,59 @@ ItlIwm::iwm_sap_beacon(struct iwm_softc *sc)
         mbuf_freem(beacon);
         return EMSGSIZE;
     }
-    iwm_sap_beacon_cmd cmd = {};
-    cmd.length = htole16((uint16_t)length);
-    if (mbuf_copydata(beacon, 0, length, cmd.frame) != 0) {
+    // The extended v7 template includes a TX command. API bit 34 selects compact v9.
+    struct BeaconV7 {
+        iwm_mac_beacon_cmd base;
+        uint32_t ecsa_offset;
+        uint32_t csa_offset;
+        uint8_t frame[sizeof(iwm_sap_beacon_cmd::frame)];
+    };
+    static_assert(offsetof(BeaconV7, frame) == 76, "v7 beacon header");
+    union {
+        BeaconV7 v7;
+        iwm_sap_beacon_cmd v9;
+    } cmd = {};
+    const bool compact = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_NEW_BEACON_TEMPLATE);
+    uint8_t *frame = compact ? cmd.v9.frame : cmd.v7.frame;
+    if (mbuf_copydata(beacon, 0, length, frame) != 0) {
         mbuf_freem(beacon);
         return EIO;
     }
     mbuf_freem(beacon);
     uint32_t timOffset = 0, timSize = 0;
-    if (!ItlSapFindTim(cmd.frame, length, timOffset, timSize))
+    if (!ItlSapFindTim(frame, length, timOffset, timSize))
         return EINVAL;
-    cmd.tim_offset = htole32(timOffset);
-    cmd.tim_length = htole32(timSize);
-    err = iwm_send_cmd_pdu(sc, IWM_BEACON_TEMPLATE_CMD, 0,
-        offsetof(iwm_sap_beacon_cmd, frame) + length, &cmd);
+    const bool cck = sc->sc_sap.channel <= 14;
+    const uint32_t rate = cck ? IWL_RATE_1M_PLCP : IWL_RATE_6M_PLCP;
+    const uint32_t templateId = htole32(sc->sc_sap.mac_id);
+    if (compact) {
+        constexpr uint16_t beaconCckV1 = 1U << 8;
+        cmd.v9.length = htole16((uint16_t)length);
+        cmd.v9.flags = htole16((uint16_t)(rate | (cck ? beaconCckV1 : 0)));
+        cmd.v9.link_id = templateId;
+        cmd.v9.tim_offset = htole32(timOffset);
+        cmd.v9.tim_length = htole32(timSize);
+    } else {
+        auto &tx = cmd.v7.base.tx;
+        tx.len = htole16((uint16_t)length);
+        tx.sta_id = IWM_SAP_BCAST_STA_ID;
+        tx.life_time = htole32(IWM_TX_CMD_LIFE_TIME_INFINITE);
+        const uint32_t priority = iwm_coex_tx_prio(sc,
+            reinterpret_cast<ieee80211_frame *>(frame), EDCA_AC_BE, cck);
+        tx.tx_flags = htole32(IWM_TX_CMD_FLG_SEQ_CTL | IWM_TX_CMD_FLG_TSF |
+            (priority << IWM_TX_CMD_FLG_BT_PRIO_POS));
+        uint32_t rateFlags = rate | (cck ? RATE_MCS_CCK_MSK : 0);
+        if (!isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BEACON_ANT_SELECTION)) {
+            const uint32_t antennas = iwm_fw_valid_tx_ant(sc);
+            rateFlags |= (antennas & -antennas) << IWM_RATE_MCS_ANT_POS;
+        }
+        tx.rate_n_flags = htole32(rateFlags);
+        cmd.v7.base.template_id = templateId;
+        cmd.v7.base.tim_idx = htole32(timOffset);
+        cmd.v7.base.tim_size = htole32(timSize);
+    }
+    const size_t header = compact ? offsetof(iwm_sap_beacon_cmd, frame) : offsetof(BeaconV7, frame);
+    err = iwm_send_cmd_pdu(sc, IWM_BEACON_TEMPLATE_CMD, 0, header + length, &cmd);
     sc->sc_pcitag->setProperty("SoftAPBeaconTim", timOffset, 32);
     sc->sc_pcitag->setProperty("SoftAPBeaconTimSize", timSize, 32);
     return err;
@@ -339,6 +378,7 @@ ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
             iwm_reciprocal(sap.config.beaconInterval));
         cmd.go.ap.dtim_interval = htole32(sap.config.beaconInterval);
         cmd.go.ap.dtim_reciprocal = cmd.go.ap.bi_reciprocal;
+        cmd.go.ap.beacon_template = htole32(sap.mac_id);
         err = iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, 0,
             sizeof(cmd), &cmd);
     }
