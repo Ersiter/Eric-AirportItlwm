@@ -800,14 +800,15 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         return;
     }
 #ifdef AIRPORT_WCL
-    // Between automatic scans a cold listener gets one local sequence after scan settling.
+    // WCL clears its request after the completion callback. Reserve the gap
+    // before net80211 can synchronously queue the next SCAN transition.
     const uint64_t scanEnd = iwx_uptime_us();
     const bool cold = iwx_awdl_standalone_roc(sc) && !iwx_awdl_listener_is_up(sc);
     ic->ic_awdl_scan_end_us = cold ? scanEnd : 0;
     const uint16_t cycle = ic->ic_awdl_peer_cycle_tu ?: ic->ic_awdl_local_cycle_tu;
     if (cycle && iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
         ic->ic_awdl_want_data && !ic->ic_wcl_join_requested &&
-        !ic->ic_wcl_scan_requested) {
+        (!ic->ic_wcl_scan_requested || (sc->sc_use_mld_api && iwx_awdl_wildcard_scan(ic)))) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us,
             scanEnd + (cold ? IEEE80211_AWDL_SCAN_SETTLE_US : 0) + cycle * IEEE80211_DUR_TU, __ATOMIC_RELAXED);
         iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);

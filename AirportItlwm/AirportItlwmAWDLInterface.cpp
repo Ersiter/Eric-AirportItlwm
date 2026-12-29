@@ -2499,8 +2499,10 @@ maybeListen(uint32_t slotChannel, uint16_t seq)
         ic->ic_bss->ni_chan && ic->ic_bss->ni_chan != IEEE80211_CHAN_ANYC;
     if (!associated && !ic->ic_awdl_standalone_roc)
         return;
+    // As in listenTimerFired, IWX arbitrates a queued offline scan in the HAL.
     if (!ic->ic_awdl_listener_chan &&
-        (ic->ic_wcl_scan_requested || (ic->ic_flags & IEEE80211_F_BGSCAN)))
+        ((ic->ic_wcl_scan_requested && (associated || !ic->ic_awdl_iwx)) ||
+         (ic->ic_flags & IEEE80211_F_BGSCAN)))
         return;
     unsigned home = associated ? ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan) : 0;
     if (unsigned forced = awListenChannelOverride())

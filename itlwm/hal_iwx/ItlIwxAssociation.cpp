@@ -3,7 +3,7 @@
 #include "ItlIwxInternal.hpp"
 
 #ifdef AIRPORT_WCL
-static bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
+bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
 {
     if (ic->ic_wcl_scan_ssid_length)
         return false;
@@ -1154,7 +1154,8 @@ iwx_newstate_task(void *psc)
                     iwx_awdl_transfer_active(sc, scanNow);
                 const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
                 const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume &&
-                    (!ic->ic_wcl_scan_requested || ic->ic_awdl_peer_cycle_tu);
+                    (!ic->ic_wcl_scan_requested || (iwx_awdl_wildcard_scan(ic) &&
+                        (ic->ic_awdl_peer_cycle_tu || sc->sc_use_mld_api)));
                 if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
                     (transferHold || discoveryHold)) {
                     if (transferHold && !discoveryHold)
@@ -1309,15 +1310,15 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_join_requested) {
         __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
     } else if (ic->ic_wcl_scan_requested) {
-        // A wildcard request can yield one advertised sequence to a known peer.
-        // The initial hunt alone must not delay a user scan.
+        // An offline MLD hunt can use the remainder of a completed scan's
+        // window. Only a known peer may start one on an incoming request.
         const uint16_t peerCycle = ic->ic_awdl_peer_cycle_tu;
-        const bool protectPeer = peerCycle && ic->ic_state == IEEE80211_S_SCAN &&
+        const bool protect = ic->ic_state == IEEE80211_S_SCAN &&
             iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() && ic->ic_awdl_want_data &&
             iwx_awdl_wildcard_scan(ic);
-        if (!protectPeer) {
+        if (!protect || (!peerCycle && !sc->sc_use_mld_api)) {
             __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
-        } else {
+        } else if (peerCycle) {
             // A replacement can shorten a cold-search deadline, never extend it.
             const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
             const uint64_t peerEnd = iwx_uptime_us() + peerCycle * IEEE80211_DUR_TU;

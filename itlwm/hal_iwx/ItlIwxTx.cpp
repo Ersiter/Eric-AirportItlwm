@@ -1985,6 +1985,12 @@ iwx_watchdog(struct _ifnet *ifp)
                 if (!resume || iwx_uptime_us() < resume)
                     return kIOReturnSuccess;
                 __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+                // A completed WCL request may have gone away during the gap.
+                // Do not dismantle the listener for an unsolicited rescan.
+                const auto &ic = sc->sc_ic;
+                if (sc->sc_use_mld_api && ic.ic_event_handler && ic.ic_awdl_want_data &&
+                    !ic.ic_wcl_scan_requested && !ic.ic_wcl_join_requested)
+                    return kIOReturnSuccess;
                 if (sc->sc_ic.ic_state == IEEE80211_S_SCAN && sc->ns_nstate == IEEE80211_S_SCAN &&
                     !sc->sc_scan_active &&
                     !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SCAN_ABORTING |

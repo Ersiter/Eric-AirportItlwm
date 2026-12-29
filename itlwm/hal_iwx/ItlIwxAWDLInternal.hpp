@@ -58,6 +58,9 @@ uint8_t iwx_mvm_mac80211_ac_to_ucode_ac(enum ieee80211_edca_ac);
 bool iwx_awdl_legacy_ba_enabled();
 bool iwx_awdl_tx_amsdu_enabled();
 bool iwx_awdl_standalone_roc(const struct iwx_softc *);
+#ifdef AIRPORT_WCL
+bool iwx_awdl_wildcard_scan(const struct ieee80211com *);
+#endif
 void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
     const struct iwx_tx_resp *, uint16_t);
 uint8_t iwx_awdl_station_channel(const struct iwx_softc *);
