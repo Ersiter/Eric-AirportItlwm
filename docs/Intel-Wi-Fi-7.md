@@ -4,7 +4,7 @@
 
 On a BE200, a Mac can join a router on channel 149, discover an iPhone on channel 6 and still struggle to send a file on 44. Each step has a different requirement. The firmware must permit the local radio role, both devices must visit the same channel at the same time, and the transmit queue must drain while the peer is listening.
 
-[Device bring-up](#device-bring-up) · [Multi-link operation](#multi-link-operation) · [AWDL](#awdl) · [Country codes](#country-codes) · [macOS builds](#macos-builds)
+[Device bring-up](#device-bring-up) · [Multi-link operation](#multi-link-operation) · [AWDL](#awdl) · [Country codes](#country-codes) · [Internet Sharing](#internet-sharing) · [macOS builds](#macos-builds)
 
 ## Device bring-up
 
@@ -46,7 +46,7 @@ AWDL keeps its own AP beacon hints even with firmware-managed regulation. An eli
 
 ### Discovery, data and the station PHY
 
-1. **Check local permissions.** In some CN profiles, 149 is usable as a Wi-Fi client but lacks `IWX_NVM_CHANNEL_IBSS`. A successful router connection on that channel tells us little about whether it can host the AWDL listener.
+1. **Check local permissions.** In some CN profiles a station can join a router on 149 even when the firmware bars independent transmission there. With location-aware regulation (LAR), the driver checks the active permission in the current country profile. Without LAR, IBSS also needs the static IBSS bit. Check the listener role and the actual channel before interpreting a transfer log.
 2. **Find common channels.** The [channel selector](../include/HAL/AWDLChannels.hpp) intersects the local set with the peer’s Data Path State map when available. In `AWDLPeerSocialMap`, bits 0, 1 and 2 mean 6, 44 and 149. A zero map means unknown.
 3. **Follow the native data plan.** The [macOS interface](../include/HAL/ItlAWDLNativePlan.hpp) prefers the 5 GHz secondary master. Otherwise it counts the 12 AWDL slots in a full schedule, excluding the two infrastructure pairs at zero-based indices 6–7 and 14–15. The [data selector](../include/HAL/ItlAWDLHome.hpp) can use 36, 40, 48, 153, 157, 161 or 165 when permitted and visited by the selected peer outside those pairs. If the preferred channel is unavailable and the peer visits no permitted 5 GHz social channel, IWX checks whether both schedules name the station primary outside the infrastructure pairs. A recent unicast on the current channel can sustain it. The social map still describes only 6, 44 and 149. IWX uses channel 6 for discovery and management only. It can offer 44 if 149 is unavailable. With no permitted data candidate it waits for a new plan. A discovery visit is omitted from the data slots, following [Forbidden’s auxiliary-channel policy](https://github.com/retropineaple/ForbiddenItlwm/blob/3caa21bcb/itlwm/hal_iwx/ItlIwx.cpp#L694-L702). The supported-channel bitmap and the slots in which the receiver can acknowledge data are separate.
 4. **Choose the PHY.** A station on 36 and a listener on 44 can occupy the same 80 MHz block with different primaries. Only matching primaries allow sharing. [MLD](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) borrows the active station PHY on the eligible home channel, validates its identity and width across firmware commands and releases only the listener link. A second PHY on that channel caused an assertion on BE200 firmware 92. A parked MLO link can also retain a PHY. On a borrowed station PHY the listener remains available across local gaps, except during actual auxiliary visits. The peer still controls its own schedule.
@@ -55,6 +55,12 @@ AWDL keeps its own AP beacon hints even with firmware-managed regulation. An eli
 The [real-time policy](https://github.com/retropineaple/ForbiddenItlwm/blob/3caa21bcb/include/AWDLRtgShare.hpp) requires a registered real-time session and at least 7 of the 12 AWDL slots on the station channel. The driver checks peer visits when a schedule is available. It waits 300 ms to enter, 3 s to leave and at least 2 s between moves. Loss of the station or invalid PHY ownership takes priority. Ordinary AirDrop can put 11 of 12 slots on the router channel. [Migrating on that signal alone](https://github.com/retropineaple/ForbiddenItlwm/commit/12f07a317) can destroy the sender’s Block Ack session.
 
 Compare `AWDLNativePlan`, `AWDLRealtimeSessions`, `AWDLAdvertisedChanSeq`, `AWDLPeerChanSeq` and `AWDLQueues`. The queue snapshot separates the station primary (`sta`), actual listener (`chan`), candidate (`native`), real-time eligibility (`rtg`), held decision (`grant`) and actual sharing (`shared`). Compare the number of non-infrastructure entries on the station channel in the local and remote plans (`sta_slots` and `peer_home`). `home_ok` gives the eligible primary or zero. The new policy still needs bidirectional hardware tests on AX and BE.
+
+### Multiple peers and recovery
+
+MLD can keep more than one peer when the firmware has enough station and queue resources. When slots run out, the driver can reclaim an idle peer. It preserves active queues and Block Ack sessions. After a partial setup failure it releases the resources it just allocated before trying an idle primary slot. Check the peer address as well as the station ID when comparing two attempts.
+
+On a cross-channel virtual station, sustained HE retries and poor acknowledgements can trigger a retry at the negotiated VHT rate after the primary peer queue drains. A fresh listener setup can try HE again. Compare retries, acknowledgements and the selected rate across the change. The rate alone does not measure transfer speed.
 
 ### Sharing airtime with Wi-Fi
 
@@ -113,7 +119,33 @@ python3 scripts/analyze_awdl_diag.py --timeline first.zip second.zip
 python3 scripts/analyze_awdl_diag.py --window 14:28:55-14:29:30 first.zip
 ```
 
-Compare discovery, the first acknowledged unicast frame and the start of sustained traffic. For Internet Sharing on 26 or 27, verify `ap1` creation, association, DHCP and client traffic separately.
+Compare discovery, the first acknowledged unicast frame and the start of sustained traffic.
+
+## Internet Sharing
+
+On macOS 26 and 27, the Mac can share a USB or Ethernet connection over Wi-Fi. This path is experimental. It requires IWM with dynamic queue allocation (DQA) or IWX. IWN has no SoftAP backend. Instant Hotspot runs in the opposite direction, with the Mac joining an iPhone’s network.
+
+### Verify a hotspot
+
+1. Check that the Mac has internet access through the selected source. In **System Settings → General → Sharing → Internet Sharing**, select that source and share over Wi-Fi. Give the network a recognizable name.
+2. Start with channel 6 if offered. Search for the chosen name on a second device. macOS can create `ap1` and add it to `bridge100` while the access point is still idle. If the name never appears, check whether the [sharing interface](../AirportItlwm/AirportItlwmSapInterface.cpp) received the start request, selected a channel and stayed active. Then check beacon transmission and probe responses.
+3. Connect the second device, check that it receives an IP address, then open a web page. Separate discovery failures from authentication, DHCP and forwarding failures. Repeat with automatic selection and an available 5 GHz channel.
+
+### Which channels can be used?
+
+The [Skywalk supported-channel list](../AirportItlwm/AirportItlwmSkywalkInterface.cpp) asks each backend to apply its [hotspot selector](../include/HAL/ItlSapChannel.hpp). With LAR, 5 GHz also requires a confirmed country profile. A channel may allow a 20 MHz hotspot while still requiring passive scanning. DFS, indoor-only and 6 GHz channels are excluded by the current hotspot policy. The AWDL indoor argument and beacon hints do not grant hotspot permission.
+
+Automatic selection first tries an eligible Wi-Fi uplink channel, then 1, 6 and 11 before considering other eligible channels. A manually selected channel must qualify on its own. If only 2.4 GHz appears, record the menu, country profile and active Wi-Fi channel at the same time. The system menu can apply additional filters.
+
+### Beacon templates
+
+| Backend | Firmware contract |
+|---|---|
+| [IWM](../itlwm/hal_iwm/ItlIwmSap.cpp) | API bit 34 selects a compact v9 header. The other bundled IWM images use v7 with the TX command. The template ID matches the AP MAC context. |
+| [IWX Legacy](../itlwm/hal_iwx/ItlIwxSap.cpp) | The template uses the AP MAC context. From v11, rate index zero selects 1 Mbit/s with the CCK flag or 6 Mbit/s without it. |
+| [IWX MLD](../itlwm/hal_iwx/ItlIwxSap.cpp) | From v13 the template selects the firmware link ID. From v14 the field at offset 20 carries the broadcast TWT offset. |
+
+The [TIM parser](../include/HAL/ItlSap.hpp) reports the position of the information element and the length of its payload. Templates before v14 use that length without the two-byte element header. Host tests cover the command layout and error returns. Discovery and client access still need verification on the target adapter.
 
 ## macOS builds
 
@@ -144,6 +176,7 @@ The bundled microcode and external calibration files match the [Intel directory 
   firmware command and protocol behaviour.
 - [OpenBSD if_iwx](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwx.c) for
   BZ transport and MLD command reference.
+- [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) for AWDL scheduling and coexistence with infrastructure Wi-Fi on Intel adapters.
 - [OpenIntelWireless issue 955](https://github.com/OpenIntelWireless/itlwm/issues/955) for
   zxystd's experimental BE200 binaries.
 

@@ -2,7 +2,7 @@
 
 <h1 align="center">Eric-AirportItlwm</h1>
 
-<p align="center"><b>Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7</b><br>macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 以及 itlwm 支持的全部网卡</p>
+<p align="center"><b>Intel 无线网卡的 macOS 原生驱动，从 802.11n 到 Wi-Fi 7</b><br>macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201</p>
 
 <p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14--27-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>
 
@@ -12,7 +12,7 @@
 
 ---
 
-Eric-AirportItlwm 通过 macOS 原生 Wi-Fi 界面连接 Intel 无线网卡，在 itlwm 基础上提供 Wi-Fi 7、6 GHz、WPA3 个人级和企业级认证，以及实验性的隔空投送和即时热点支持。固件随 kext 内置。
+Eric-AirportItlwm 让 Intel 无线网卡使用 macOS 原生 Wi-Fi 菜单，固件随 kext 内置。Wi-Fi 7、6 GHz 和即时热点的支持取决于网卡型号。隔空投送、互联网共享和 WPA3 企业级认证仍处于实验阶段。
 
 <a id="works"></a>
 
@@ -29,9 +29,9 @@ Eric-AirportItlwm 通过 macOS 原生 Wi-Fi 界面连接 Intel 无线网卡，�
 | 802.11be / EHT · 320 MHz | BE | ✅ 可用 |
 | MLO / eMLSR | BE | ✅ 可用 |
 | 睡眠唤醒、固件出错自动恢复 | 全部 | ✅ 可用 |
-| 隔空投送 / AWDL | iwn（PAN）、iwm、AX、BE | 🧪 仍处于实验阶段 · BE200 已有双向传输记录 |
+| 隔空投送 / AWDL | iwn（PAN）、iwm（P2P + DQA）、AX、BE | 🧪 仍处于实验阶段 · BE200 已有双向传输记录 |
 | 即时热点 | 部分型号 | ✅ 可用 |
-| 互联网共享 | iwm / iwx | 🧪 仍处于实验阶段 · macOS 26 / 27 |
+| 互联网共享 | iwm (DQA) / iwx | 🧪 仍处于实验阶段 · macOS 26 / 27 |
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
@@ -77,7 +77,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 参数 | 作用 |
 | --- | --- |
 | **`-itlawdl`** | 启用实验性隔空投送和 LLW 接口。 |
-| `-itlawdlcoex` | 配合 `-itlawdl` 使用。检测到隔空投送开始传输后，暂停普通 Wi-Fi 业务和后台扫描。长时间投送时，路由器可能断开连接。 |
+| `-itlawdlcoex` | 配合 `-itlawdl` 使用。确认隔空投送进入传输阶段后，驱动暂缓普通 Wi-Fi 数据发送和后台扫描。长时间传输可能导致 Wi-Fi 断开。 |
 | `-itlrangingrssi` | 实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。 |
 
 <details>
@@ -110,11 +110,11 @@ Mac 通过蓝牙发现并唤醒 iPhone，再通过 Wi-Fi 定向扫描和认证�
 开启 Wi-Fi 和蓝牙，添加 `-itlawdl` 后重启。确认蓝牙 LE 广播与扫描正常，Intel 蓝牙可搭配 [Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases)。
 
 - **iwn** · 支持 PAN 和 P2P 的 6205、6235 等型号使用同信道模式，需先接入信道 6 的 Wi-Fi。
-- **iwm** · 7000、8000、9000 系列可共享许可的 Wi-Fi 主信道。部分 9000 固件还支持短时切换到其他信道。
+- **iwm** · 7000、8000、9000 系列需要 P2P 和 DQA 支持，可共享获准的 Wi-Fi 信道。部分 9000 型号还支持独立监听或短时访问其他信道。
 - **AX** · 非 MLD 固件沿用 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 的独立监听思路。具备空闲 PHY 时可在 6 上发现，同时保留 5 GHz 数据链路。
-- **BE / MLD** · 使用常驻 IBSS 接口，管理帧、组播和单播各有独立队列。默认优先在对端离开信道的时隙为普通 Wi-Fi 让时。
-- AX 和 BE 保留 6、44、149 用于发现。双方时隙匹配时，数据可使用 36 等获准的 5 GHz 信道。AX 在已登记的实时会话中还可共享 Wi-Fi 的物理层上下文。新策略待实机验证。
-- 在 CN 下，部分 BE 网卡的固件信道表允许普通 Wi-Fi 使用 149，却没有授予该信道建立 IBSS 的权限。驱动可先在 6 上发现对端，再通告 44。手机是否跟随取决于双方支持的信道和实际时隙。
+- **使用 MLD 固件的 AX 和 BE** · 在信道 44 或 149 上，条件允许时优先使用虚拟站点（BSS_STA）。若建立失败，可在许可范围内改用 IBSS。若信道不允许 IBSS，则需另行满足并发 GO 的授权条件。
+- **IWX 信道** · AX 和 BE 可在 6、44、149 上发现对端，信道 6 仅用于发现和管理。传输数据需要双方在同一时段使用获准的 5 GHz 信道，例如 36。 已登记实时会话的 AX 还可共享主网的物理层上下文。请在实际网卡上分方向测试。
+- 部分 CN 配置允许网卡在 149 上连接路由器，但限制在该信道发起 AWDL 连接。附近接入点的信标可辅助 AWDL 选择监听角色，不会授予互联网共享的开热点权限。
 
 ### iPhone 镜像 · 🧪 仍处于实验阶段
 
@@ -122,7 +122,7 @@ Mac 通过蓝牙发现并唤醒 iPhone，再通过 Wi-Fi 定向扫描和认证�
 
 ### 互联网共享
 
-在 macOS 26 或 27 的「互联网共享」中选好上行接口，通过 Wi-Fi 共享。开启后检查 `ap1`，再确认手机能否加入并取得 IP。
+在 macOS 26 或 27 上，可将 USB 或以太网连接通过 Wi-Fi 共享给其他设备。需要支持 DQA 的 iwm 网卡或 iwx 网卡。Mac 可能在开始广播前就已创建 `ap1`。请用另一台设备搜索你设置的热点名称，连接后确认能否上网。[检查热点广播和 5 GHz 信道](docs/Intel-Wi-Fi-7.md#internet-sharing)。
 
 <a id="report"></a>
 

@@ -137,7 +137,7 @@ def page(code, folder, native, hl):
     ok = '<span class="pill ok"><span aria-hidden="true">✅</span> %s</span>' % t['ok']
     dev = '<span class="pill dev"><span aria-hidden="true">🧪</span> %s</span>' % t['dev']
     cardtxt = {'awdl': t['cards_awdl'], 'all': t['cards_all'], 'ac': t['cards_ac'], 'axbe': t['cards_axbe'], 'ax210': t['cards_ax210'],
-               'be': t['cards_be'], 'sap': 'iwm / iwx', 'test': t['selected']}
+               'be': t['cards_be'], 'sap': 'iwm (DQA) / iwx', 'test': t['selected']}
     ids = ['works', 'cards', 'install', 'continuity', 'report', 'build', 'lineage', 'license']
     nav = '\n'.join('<a href="#%s">%s</a>' % (i, attr(n)) for i, n in zip(ids, t['nav']))
 
@@ -270,6 +270,7 @@ def page(code, folder, native, hl):
 <section id="build"><div class="wrap"><h2>{md_(t['build_h2'])}</h2>
 <div class="code"><button type="button" class="copy" data-copied="{attr(t['copied'])}" hidden>{t['copy']}</button><pre><code>{html.escape(BUILD_COMMANDS)}</code></pre></div>
 <p>{md_(t['build_p'])}</p>
+<p><a href="{URLS['maintenance']}">{md_(t['maintenance'])}</a></p>
 <p><a href="https://github.com/Ersiter/Eric-AirportItlwm/tree/main/docs/firmware">{md_(t['firmware'])}</a> · <a href="{'../../' if folder else '../'}firmware/index.html">{md_(t['explorer'])}</a></p></div></section>
 <section class="lineage" id="lineage"><div class="wrap">
 <h2>{md_(t['lin_h2'])}</h2>
@@ -303,6 +304,7 @@ def readme(code):
                'fwlicense': 'iwlwifi-firmware-license'}
     targets['recording'] = targets['tool'] + '#record-a-problem'
     targets['regulatory'] = targets['be'] + '#country-codes'
+    targets['sharing'] = targets['be'] + '#internet-sharing'
     def link(text):
         return re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
                       lambda m: '[' + m[1] + '](' + targets.get(m[2], URLS.get(m[2], m[2])) + ')', text)
@@ -321,7 +323,7 @@ def readme(code):
            '<p align="center"><a href="' + other + '">' + other_name + '</a></p>',
            link(t['star']), '---', t['lead']]
     cards = {k: t['cards_' + k] for k in ['all', 'ac', 'axbe', 'ax210', 'be', 'awdl']}
-    cards.update(sap='iwm / iwx', test=t['selected'])
+    cards.update(sap='iwm (DQA) / iwx', test=t['selected'])
     works = [(feature, cards[family], ('✅ ' + t['ok'] if status == 'ok' else '🧪 ' + t['dev']) +
               (' · ' + note if note else '')) for feature, family, status, note in t['works']]
     out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + link(t['note'])))
@@ -351,10 +353,8 @@ def readme(code):
                '\n\n### ' + t['mirror_h3'] + ' · 🧪 ' + t['dev'] + '\n\n' + link(t['mirror_p']) +
                '\n\n### ' + t['sap_h3'] + '\n\n' + link(t['sap_p'])))
     out.append(section('report', t['rep_h2'], link(t['record']) + '\n\n' + link(t['rep_p'])))
-    maintenance = ('Platform ABI matrix, HAL capabilities and state ownership' if code == 'en-US'
-                   else '平台 ABI、网卡能力与状态归属')
     out.append(section('build', t['build_h2'], '```sh\n' + BUILD_COMMANDS + '\n```\n\n' + link(t['build_p']) +
-               '\n\n[' + maintenance + '](docs/Maintenance.md)\n\n' +
+               '\n\n[' + t['maintenance'] + '](docs/Maintenance.md)\n\n' +
                f"[{t['firmware']}](docs/firmware/README.md) · [{t['explorer']}]({urljoin(BASE, '../firmware/')})"))
     out.append(section('lineage', t['lin_h2'], link(t['lin_flow']) + '\n\n### ' + t['cred_h3'] +
                '\n\n' + '\n'.join('- ' + link(item) for item in t['cred'])))

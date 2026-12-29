@@ -42,7 +42,11 @@ These are registration conditions. Record the adapter, firmware, system build, l
 | [IWN](../itlwm/hal_iwn/ItlIwn.cpp) | PAN SKU + PAN/P2P firmware, shared channel 6 · 共享信道 6 | No AWDL callback · 无回调 | No · 不支持 |
 | [IWM](../itlwm/hal_iwm/mac80211.cpp) | P2P + DQA | MQ RX | [DQA](../itlwm/hal_iwm/ItlIwm.hpp) |
 | [IWX Legacy](../itlwm/hal_iwx/ItlIwxAWDLLegacy.cpp) | AX listener · AX 监听 | iwx_awdl_legacy_ba_enabled | [IWX SAP](../itlwm/hal_iwx/ItlIwxSap.cpp) |
-| [IWX MLD](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) | GO / IBSS, ROC | MLD | [IWX SAP](../itlwm/hal_iwx/ItlIwxSap.cpp) |
+| [IWX MLD](../itlwm/hal_iwx/ItlIwxAWDLMld.cpp) | BSS_STA / IBSS / concurrent GO, ROC | MLD | [IWX SAP](../itlwm/hal_iwx/ItlIwxSap.cpp) |
+
+On macOS 26 and 27, the Skywalk supported-channel query and hotspot startup use the same [channel selector](../include/HAL/ItlSapChannel.hpp). Keep AP permission separate from active scanning. Test with a second device because an idle `ap1` can already appear on the Mac. See [Internet Sharing](Intel-Wi-Fi-7.md#internet-sharing) for channel restrictions and the IWM and IWX beacon formats.
+
+在 macOS 26 和 27 上，Skywalk 查询支持的信道与启动热点共用[选频逻辑](../include/HAL/ItlSapChannel.hpp)。分别判断开热点和主动扫描的许可。Mac 上的 `ap1` 空闲时也可能存在，需用另一台设备检查热点是否可见。信道限制及 IWM、IWX 的信标格式见[互联网共享](Intel-Wi-Fi-7.md#internet-sharing)。
 
 ## IWX ownership · IWX 职责
 
@@ -60,6 +64,10 @@ AWDL 接口管理控制器工作循环上的五个定时器。停止时间线时
 
 ### AWDL channel selection · AWDL 选频
 
+When the channel and firmware permit both roles on 44 or 149, MLD prefers a virtual station. `-itlawdlibssfirst` reverses that preference. A concurrent GO requires its own authorization. Check `AWDLQueues` for the role actually in use. The [listener rules](Intel-Wi-Fi-7.md#choosing-a-standing-listener) also explain the indoor declaration for channel 44.
+
+在信道 44 或 149 上，若信道和固件允许两种角色，MLD 默认优先使用虚拟站点。添加 `-itlawdlibssfirst` 可改为优先使用 IBSS。并发 GO 另需授权。实际角色以 `AWDLQueues` 为准。信道 44 的室内声明见[监听规则](Intel-Wi-Fi-7.md#choosing-a-standing-listener)。
+
 The interface keeps the [macOS plan and real-time peer registrations](../include/HAL/ItlAWDLNativePlan.hpp) separate from the three-bit social map. The [IWX policy](../include/HAL/ItlAWDLHome.hpp) compares the selected peer’s visits with the native preference. Keep infrastructure slots 6, 7, 14 and 15 out of the vote. Check the physical primary, the listener channel and the shared flag separately. [Channel and PHY transitions](Intel-Wi-Fi-7.md#discovery-data-and-the-station-phy) describes the hardware checks.
 
 上层分别维护 [macOS 计划与实时会话登记](../include/HAL/ItlAWDLNativePlan.hpp) 和三位社交信道图。[IWX 策略](../include/HAL/ItlAWDLHome.hpp) 比较选中对端访问的信道与本机偏好，排除主网保留槽 6、7、14、15。检查时分开读取主网主信道、监听信道和共享状态。硬件门槛见[信道与 PHY 切换](Intel-Wi-Fi-7.md#discovery-data-and-the-station-phy)。
@@ -67,6 +75,17 @@ The interface keeps the [macOS plan and real-time peer registrations](../include
 On IWX, channel 6 is reserved for discovery and management. A missing 5 GHz candidate cannot promote it to a data link. IWM also treats independent discovery and auxiliary visits on 6 as management only. Its existing associated home and IWN PAN remain distinct. Check `AWDLGoTxState` for the MLD data queue’s window budget.
 
 IWX 的信道 6 仅用于发现和管理，无可用 5 GHz 候选时等待新计划。IWM 独立发现和辅助访问 6 时也不承载数据。IWM 已关联的同信道模式与 IWN PAN 仍按原硬件条件运行。MLD 队列的剩余时间限制见 `AWDLGoTxState`。
+
+## README and website · README 与网站
+
+Edit [the six translations and shared links](../scripts/site/strings.py) for wording, credits and references. [The generator](../scripts/site/build.py) defines the shared tables and the Markdown and HTML layouts. Run the command below from the repository root and review both READMEs and all six pages together. The `-S` option keeps Chinese line wrapping independent of optional packages installed locally.
+
+文案、致谢和参考链接在[六种语言的词条](../scripts/site/strings.py)中维护。共用表格、Markdown 和 HTML 布局由[生成器](../scripts/site/build.py)维护。在仓库根目录执行以下命令，再一起核对两份 README 和六种语言的网页。使用 `-S` 可避免本机可选依赖改变中文断行。
+
+```sh
+python3 -S scripts/site/build.py
+git diff --check
+```
 
 ## Changes across branches · 跨分支维护
 

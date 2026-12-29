@@ -2,7 +2,7 @@
 
 <h1 align="center">Eric-AirportItlwm</h1>
 
-<p align="center"><b>Native macOS Wi-Fi for Intel cards, from 802.11n to Wi-Fi 7</b><br>macOS 14 Sonoma to 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 and every card itlwm supports</p>
+<p align="center"><b>Native macOS Wi-Fi for Intel cards, from 802.11n to Wi-Fi 7</b><br>macOS 14 Sonoma to 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201</p>
 
 <p align="center"><a href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest"><img src="https://img.shields.io/github/v/release/Ersiter/Eric-AirportItlwm?label=release"></a> <img src="https://img.shields.io/badge/macOS-14--27-blue"> <img src="https://img.shields.io/badge/arch-x86__64-lightgrey"> <img src="https://img.shields.io/badge/license-GPL--2.0-green"></p>
 
@@ -12,7 +12,7 @@ If it works for you, a ⭐ on [GitHub](https://github.com/Ersiter/Eric-AirportIt
 
 ---
 
-Eric-AirportItlwm connects Intel Wi-Fi cards through the native macOS Wi-Fi interface. It extends itlwm with Wi-Fi 7, 6 GHz, WPA3-Personal and WPA3-Enterprise, and experimental AirDrop and Instant Hotspot support. Firmware is included in the kext.
+Eric-AirportItlwm brings Intel Wi-Fi cards to the native macOS Wi-Fi menu. The kext includes firmware. Wi-Fi 7, 6 GHz and Instant Hotspot depend on the adapter. AirDrop, Internet Sharing and WPA3-Enterprise remain experimental.
 
 <a id="works"></a>
 
@@ -29,9 +29,9 @@ Eric-AirportItlwm connects Intel Wi-Fi cards through the native macOS Wi-Fi inte
 | 802.11be / EHT · 320 MHz | BE | ✅ Works |
 | MLO / eMLSR | BE | ✅ Works |
 | Sleep and wake, recovery from firmware errors | all | ✅ Works |
-| AirDrop / AWDL | iwn (PAN), iwm, AX, BE | 🧪 Experimental · BE200 transfers observed |
+| AirDrop / AWDL | iwn (PAN), iwm (P2P + DQA), AX, BE | 🧪 Experimental · BE200 transfers observed |
 | Instant Hotspot | selected cards | ✅ Works |
-| Internet Sharing | iwm / iwx | 🧪 Experimental · macOS 26 / 27 |
+| Internet Sharing | iwm (DQA) / iwx | 🧪 Experimental · macOS 26 / 27 |
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
@@ -77,7 +77,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | Argument | Effect |
 | --- | --- |
 | **`-itlawdl`** | Enable experimental AirDrop and the LLW interface. |
-| `-itlawdlcoex` | With `-itlawdl`, pause ordinary Wi-Fi traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers. |
+| `-itlawdlcoex` | With `-itlawdl`, give confirmed AirDrop transfers priority. Ordinary Wi-Fi traffic waits and background scans pause. A long transfer can interrupt your Wi-Fi connection. |
 | `-itlrangingrssi` | Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`). |
 
 <details>
@@ -110,11 +110,11 @@ Bluetooth discovers and wakes the iPhone. Wi-Fi then scans for the hotspot and a
 Enable Wi-Fi and Bluetooth, add `-itlawdl` and restart. BLE advertising and scanning must work. Intel Bluetooth users can use [Eric-BlueToolFixup](https://github.com/Ersiter/Eric-BlueToolFixup/releases).
 
 - **iwn** · PAN and P2P models such as 6205 and 6235 share the uplink channel. Join Wi-Fi on channel 6 first.
-- **iwm** · The 7000, 8000 and 9000 series can share an eligible Wi-Fi channel. Some 9000 firmware also supports short visits to other channels.
+- **iwm** · The 7000, 8000 and 9000 families require P2P and DQA. They can share an eligible Wi-Fi channel. Some 9000 models also support a separate listener or short visits to another channel.
 - **AX** · Pre-MLD firmware follows the [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) listener design. A spare PHY allows discovery on 6 alongside a 5 GHz data link.
-- **BE / MLD** · MLD uses a standing IBSS interface with separate management, multicast and unicast queues. By default it reserves Wi-Fi airtime when the peer is away.
-- AX and BE keep 6, 44 and 149 for discovery. Data can use another permitted 5 GHz channel, such as 36, when the schedules agree. AX can also share the Wi-Fi radio context during registered real-time sessions. Hardware testing is pending.
-- In CN, some BE firmware profiles allow channel 149 for a Wi-Fi client but omit the IBSS permission required to host the link. The driver can discover on 6 and advertise 44. The phone chooses its slots from the common channels.
+- **MLD firmware on AX and BE** · On 44 or 149, the driver prefers a virtual station (BSS_STA) when eligible. If setup fails, it can use IBSS where permitted or an authorized concurrent group owner (GO) where IBSS is unavailable.
+- **IWX channels** · AX and BE can discover peers on 6, 44 and 149. Channel 6 is for discovery and management only. Data needs a permitted 5 GHz channel, such as 36, and overlapping time slots with the peer. With a registered real-time session, AX can also share the Wi-Fi radio context. Test both transfer directions on your card.
+- In some CN profiles, joining a router on 149 does not grant permission to start an AWDL link there. An observed beacon from a nearby access point can help AWDL choose a listener. It does not authorize Internet Sharing on that channel.
 
 ### iPhone Mirroring · 🧪 Experimental
 
@@ -122,7 +122,7 @@ Enable `-itlawdl` and Bluetooth. On a Hackintosh, [Mirra](https://github.com/eiy
 
 ### Internet Sharing
 
-On macOS 26 or 27, share an uplink over Wi-Fi. Check for `ap1` after enabling sharing, then verify joining and DHCP.
+On macOS 26 or 27, share a USB or Ethernet connection over Wi-Fi. This requires iwm with DQA or iwx. Another device should see the network name you chose, join and get online. The Mac can create `ap1` before it starts broadcasting. [Check the hotspot and 5 GHz channels](docs/Intel-Wi-Fi-7.md#internet-sharing).
 
 <a id="report"></a>
 

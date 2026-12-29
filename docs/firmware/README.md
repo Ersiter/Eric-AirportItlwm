@@ -6,6 +6,8 @@ Use this reference to identify the interface a firmware image describes, find th
 
 The tables describe [driver revision d4a72a15d](https://github.com/Ersiter/Eric-AirportItlwm/tree/d4a72a15d3e257f078a93c816732f4ceb2c28c12). **Bundled** always refers to that revision. File locations, callback bindings and structure sizes refer to the x86_64 AirportItlwm Tahoe 26.4+ Debug target. A newer checkout can have different line numbers, images and selection rules.
 
+For the current driver, see [beacon templates for Internet Sharing](../Intel-Wi-Fi-7.md#beacon-templates) and [AWDL listener selection](../Intel-Wi-Fi-7.md#choosing-a-standing-listener). For example, the IWM API bitmap selects the beacon header layout even when the image has no version-table entry for that command. Use the revision linked in the explorer when following its recorded source locations.
+
 ## Find an interface
 
 For offline use, save [index.html](index.html) and open it in a browser with JavaScript enabled. On GitHub, choose **Download raw file**. The file contains all tables and runs without a server. Links to the driver and upstream sources require a network connection.

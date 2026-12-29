@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Eric-AirportItlwm：Intel 無線網卡的 macOS 原生驅動程式，從 802.11n 到 Wi-Fi 7</title>
-<meta name="description" content="macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201 以及 itlwm 支援的所有網卡">
+<meta name="description" content="macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · 802.11be · BE200 / BE201">
 <link rel="canonical" href="https://ersiter.github.io/Eric-AirportItlwm/web/zh-hant/">
 <link rel="alternate" hreflang="en" href="https://ersiter.github.io/Eric-AirportItlwm/web/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ersiter.github.io/Eric-AirportItlwm/web/zh-hans/">
@@ -51,8 +51,8 @@
 <div class="hero-text">
 <p class="eyebrow">開放原始碼 · <span class="nw">GPL-2</span>.0 · x86_64</p>
 <h1>Intel 無線網卡的 macOS 原生驅動程式，從 <span class="nw">802.11n</span> 到 <span class="nw">Wi-Fi 7</span></h1>
-<p class="sub">macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · <span class="nw">802.11be</span> · <span class="nw">BE200 / BE201</span> 以及 itlwm 支援的所有網卡</p>
-<p class="lead"><span class="nw">Eric-AirportItlwm</span> 透過 macOS 原生 <span class="nw">Wi-Fi</span> 介面連接 Intel 無線網卡，在 itlwm 基礎上提供 <span class="nw">Wi-Fi 7</span>、6 GHz、WPA3 個人級與企業級驗證，以及實驗性的 AirDrop 和即時熱點支援。<span class="nw">韌體</span>隨 kext 內建。</p>
+<p class="sub">macOS 14 Sonoma 至 27 Golden Gate · WPA3 · 6 GHz · <span class="nw">802.11be</span> · <span class="nw">BE200 / BE201</span></p>
+<p class="lead"><span class="nw">Eric-AirportItlwm</span> 讓 Intel 無線網卡使用 macOS 原生 <span class="nw">Wi-Fi</span> 選單，<span class="nw">韌體</span>內建於 kext。<span class="nw">Wi-Fi 7</span>、6 GHz 和即時熱點的支援取決於網卡型號。AirDrop、網際網路共享和 WPA3 企業級驗證仍在實驗階段。</p>
 <p class="cta"><a target="_blank" rel="noopener noreferrer" class="btn primary" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest">前往 Releases 下載</a><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm">GitHub 儲存庫</a><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">Issues</a></p>
 <p class="credit-line">基於 <a target="_blank" rel="noopener noreferrer" href="https://github.com/OpenIntelWireless/itlwm">itlwm</a> 與 <a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/itlwm">laobamac/itlwm</a>。請見<a href="#lineage">源流與致謝</a>。</p>
 <p class="star-line">如果覺得好用，歡迎在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm">GitHub</a> 上點個 ⭐ Star，讓更多使用 Intel 網卡的人看到。</p>
@@ -78,9 +78,9 @@
 <tr><td><span class="nw">802.11be</span> / EHT · 320 MHz</td><td>BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
 <tr><td>MLO / eMLSR</td><td>BE</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
 <tr><td>睡眠喚醒、<span class="nw">韌體</span>出錯自動恢復</td><td>全部</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
-<tr><td>AirDrop 隔空投送 / AWDL</td><td>iwn（PAN）、iwm、AX、BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">BE200 已有雙向傳輸紀錄</span></td></tr>
+<tr><td>AirDrop 隔空投送 / AWDL</td><td>iwn（PAN）、iwm（P2P + DQA）、AX、BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">BE200 已有雙向傳輸紀錄</span></td></tr>
 <tr><td>即時熱點</td><td>部分機型</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
-<tr><td>網際網路共享</td><td>iwm / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">macOS 26 / 27</span></td></tr>
+<tr><td>網際網路共享</td><td>iwm (DQA) / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">macOS 26 / 27</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>支援的網卡</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>世代</th><th>型號</th><th>PCI 裝置 ID（<code>8086:xxxx</code>）</th><th>驅動層 / <span class="nw">韌體</span></th></tr></thead><tbody>
@@ -106,7 +106,7 @@
 </ol>
 <h3>開機參數</h3>
 <div class="table-wrap"><table><thead><tr><th>參數</th><th>作用</th></tr></thead><tbody><tr><td><strong><code>-itlawdl</code></strong></td><td>啟用實驗性 AirDrop 與 LLW 介面。</td></tr>
-<tr><td><code>-itlawdlcoex</code></td><td>搭配 <code>-itlawdl</code> 使用。偵測到 AirDrop 開始傳輸後，暫停一般 <span class="nw">Wi-Fi</span> 流量與背景掃描。長時間傳輸時，路由器可能中斷連線。</td></tr>
+<tr><td><code>-itlawdlcoex</code></td><td>搭配 <code>-itlawdl</code> 使用。確認 AirDrop 進入傳輸階段後，驅動程式暫緩一般 <span class="nw">Wi-Fi</span> 資料傳送與背景掃描。長時間傳輸可能導致 <span class="nw">Wi-Fi</span> 斷線。</td></tr>
 <tr><td><code>-itlrangingrssi</code></td><td>實驗性 Apple Watch 解鎖：以 AWDL RSSI 模擬 FTM 測距（預設關閉，須搭配 <code>-itlawdl</code> 與藍牙，預設閾值 <code>-60 dBm</code>）。</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>測試與診斷參數</summary>
 <div class="table-wrap"><table><thead><tr><th>參數</th><th>作用</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>暫時要求所設的<a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">國碼</a>，平時留空自動偵測。<br><small class="snote">部分 Intel <span class="nw">韌體</span>在測試模式下約 2 小時後可能斷線，接著約 15 分鐘內可能搜尋不到網路。時間僅供參考。 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">時間與出處</a></small></td></tr>
@@ -122,13 +122,13 @@
 <h3>即時熱點</h3><p>Mac 透過藍牙探索並喚醒 iPhone，再經 <span class="nw">Wi-Fi</span> 定向掃描與認證連線。</p>
 <h3>AirDrop 隔空投送（AWDL）</h3><p>開啟 <span class="nw">Wi-Fi</span> 和藍牙，加入 <code>-itlawdl</code> 後重新開機。確認藍牙 LE 廣播和掃描正常，Intel 藍牙可搭配 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-BlueToolFixup/releases"><span class="nw">Eric-BlueToolFixup</span></a>。</p><ul>
 <li><strong>iwn</strong> · 支援 PAN 與 P2P 的 6205、6235 等型號須先連上頻道 6 的 <span class="nw">Wi-Fi</span>，使用同頻道模式。</li>
-<li><strong>iwm</strong> · 7000、8000、9000 系列可共用獲准的 <span class="nw">Wi-Fi</span> 主頻道。部分 9000 <span class="nw">韌體</span>也支援短暫切換到其他頻道。</li>
+<li><strong>iwm</strong> · 7000、8000、9000 系列需要支援 P2P 與 DQA，能共用獲准的 <span class="nw">Wi-Fi</span> 頻道。部分 9000 機型也支援獨立監聽或短暫切換至其他頻道。</li>
 <li><strong>AX</strong> · 非 MLD <span class="nw">韌體</span>參考 <a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">ForbiddenItlwm</a>。有備用 PHY 時可在 6 探索並保留 5 GHz 資料連線。</li>
-<li><strong>BE / MLD</strong> · 使用常駐 IBSS 介面，管理、群播與單播各有獨立佇列。預設在對端離開頻道的時段優先留給 <span class="nw">Wi-Fi</span>。</li>
-<li>AX 和 BE 保留 6、44、149 用於探索。雙方時段相符時，可用 36 等獲准的 5 GHz 頻道傳輸資料。AX 在已登記的即時連線中也可共用 <span class="nw">Wi-Fi</span> 實體層的設定。新策略仍待實機驗證。</li>
-<li>在 CN，部分 BE <span class="nw">韌體</span>允許一般 <span class="nw">Wi-Fi</span> 使用 149，卻未授予建立 IBSS 的權限。可先在 6 探索再通告 44，手機是否跟隨取決於共同頻道和時段。</li>
+<li><strong>採用 MLD <span class="nw">韌體</span>的 AX 與 BE</strong> · 在頻道 44 或 149 上，條件允許時優先使用虛擬站台（BSS_STA）。若建立失敗，可在許可範圍內改用 IBSS。若頻道不允許 IBSS，則須另行滿足並行 GO 的授權條件。</li>
+<li><strong>IWX 頻道</strong> · AX 與 BE 能在 6、44、149 上探索附近裝置。頻道 6 僅供探索與管理。雙方必須在相同時段使用獲准的 5 GHz 頻道，例如 36，才能傳送資料。 已登記即時工作階段的 AX 也能共用主網路的實體層資源。請在實際網卡上分別測試雙向傳輸。</li>
+<li>部分 CN 設定允許網卡在 149 上連接路由器，但限制在該頻道發起 AWDL 連線。附近基地台的信標能協助 AWDL 選擇監聽角色，不會授予網際網路共享的熱點權限。</li>
 </ul><h3>iPhone 鏡像輸出 · 🧪 仍處於實驗階段</h3><p>啟用 <code>-itlawdl</code> 並開啟藍牙。黑蘋果使用 <a target="_blank" rel="noopener noreferrer" href="https://github.com/eiyuumiru/Mirra">Mirra</a> 時，須另備一台已越獄的 iPhone 作為橋接裝置，被鏡像的 iPhone 無須越獄。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/tree/main/tools/eric-awdl-rtgd">選用的 AWDL 工具</a>會在連線後要求即時傳輸。</p>
-<h3>網際網路共享</h3><p>在 macOS 26 或 27 選擇上行介面並透過 <span class="nw">Wi-Fi</span> 共享。啟用後檢查 <code>ap1</code>，確認手機能加入並取得 IP。</p></div></section>
+<h3>網際網路共享</h3><p>在 macOS 26 或 27 上，可透過 <span class="nw">Wi-Fi</span> 分享 USB 或乙太網路連線。需要支援 DQA 的 iwm 網卡或 iwx 網卡。Mac 可能在開始廣播前就已建立 <code>ap1</code>。請用另一部裝置搜尋你設定的網路名稱，連線後確認能否上網。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#internet-sharing">檢查熱點廣播和 5 GHz 頻道</a>。</p></div></section>
 <section id="report"><div class="wrap"><h2>回報問題</h2><p>按兩下驅動程式套件解壓縮後的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">單獨下載指令稿</a>後執行。選擇 <strong>1) Grab bug logs</strong>，按 Return，依提示輸入管理員密碼。看到 <strong>Recording now.</strong> 後重現問題，再於空白行按 Return 結束。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md#record-a-problem">圖文指南</a></p><p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">GitHub Issues</a> 說明 macOS 版本、網卡型號、問題現象和重現步驟。若手機顯示錯誤，請附上提示內容。直接上傳指令稿所在資料夾中的 ZIP，若有分卷請全部附上。</p><p><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues/new">提交 Issue</a></p></div></section>
 <section id="build"><div class="wrap"><h2>編譯</h2>
 <div class="code"><button type="button" class="copy" data-copied="已複製" hidden>複製</button><pre><code>git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
@@ -136,6 +136,7 @@ git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py
 scripts/build.sh</code></pre></div>
 <p>在儲存庫<span class="nw">根目錄</span>建置 Tahoe Debug。另見 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/GoldenGate.md">Golden Gate</a> 與 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/WPA3-Enterprise.md">企業認證</a>。</p>
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Maintenance.md">平台 ABI、網卡能力與狀態管理（英文及簡體中文）</a></p>
 <p><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/tree/main/docs/firmware">IWN 至 <span class="nw">Wi-Fi 7</span> <span class="nw">韌體</span>介面參考（英文）</a> · <a href="../../firmware/index.html">查詢命令、通知與能力位元</a></p></div></section>
 <section class="lineage" id="lineage"><div class="wrap">
 <h2>源流與致謝</h2>
@@ -155,6 +156,7 @@ scripts/build.sh</code></pre></div>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/torvalds/linux/tree/master/drivers/net/wireless/intel/iwlwifi">Linux iwlwifi 與 mac80211</a>：每條<span class="nw">韌體</span>指令的行為參照</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://w1.fi/">hostap / wpa_supplicant</a>：SAE、RSNXE 與交握行為參照</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/retropineaple/ForbiddenItlwm">retropineaple/ForbiddenItlwm</a>：Intel 網卡上的 AWDL；AX 監聽器與 AWDL 介面表檢查參照它</li>
+<li><a target="_blank" rel="noopener noreferrer" href="https://github.com/zheznanohana/nekodrop">zheznanohana/nekodrop</a> 提供 Intel 網卡上 AWDL 頻道排程及 AWDL 與一般 <span class="nw">Wi-Fi</span> 同時運作的實作參考</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/crazyhulk">crazyhulk</a>：AWDL 介面的前期工作與 BlueToolFixup 的 BLE 修補</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0">SimpleBCM</a> 貢獻者與 Apple：Golden Gate 802.1X 元件輸入、<a target="_blank" rel="noopener noreferrer" href="https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f">Apple EAP8021X</a> 原始碼，以及 Tahoe 26.7.3 隨附的 Apple 簽署 awdl_d2d.bundle。</li>
 <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/seemoo-lab/owl"><span class="nw">seemoo-lab</span>/owl</a>：開源 AWDL 實作，作為協定參照</li>
