@@ -3389,6 +3389,11 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     case 12: size = offsetof(iwx_lari_config_change_cmd_v15, oem_11bn_allow_bitmap); break;
     case 14: size = offsetof(iwx_lari_config_change_cmd_v15, oem_supported_dsm_bitmap); break;
     case 15: size = sizeof(cmd); break;
+    case 7:
+    case 9: size = offsetof(iwx_lari_config_change_cmd_v15, oem_320mhz_allow_bitmap); break;
+    case 10: size = offsetof(iwx_lari_config_change_cmd_v15, oem_11be_allow_bitmap); break;
+    case 11: size = offsetof(iwx_lari_config_change_cmd_v15, oem_11bn_allow_bitmap); break;
+    case 13: size = offsetof(iwx_lari_config_change_cmd_v15, oem_uhb_allow_extension_bitmap); break;
     default: return ENOTSUP;
     }
     const int generation = sc->sc_generation;
@@ -3401,7 +3406,7 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     if (!raw) {
         unii4 &= 0x3f;
         active &= 0x7f;
-        if (ver < 12 && !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_5G9_FOR_CA))
+        if (ver < 9 && !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_5G9_FOR_CA))
             unii4 &= 0x0f;
         if (ver < 12 && !iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_BIOS_OVERRIDE_UNII4_US_CA))
             active &= 0x1f;
@@ -3419,9 +3424,11 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     cmd.oem_320mhz_allow_bitmap = htole32(tables.wbem);
     cmd.oem_11be_allow_bitmap = htole32(v[Enable11be]);
     const iwx_bios_config_hdr header = {tables.source, uint8_t(tables.source == Uefi ? 4 : 0), {}};
-    if (ver >= 14) {
+    if (ver >= 13) {
         cmd.oem_11bn_allow_bitmap = htole32(v[Enable11bn]);
         cmd.oem_unii9_enable = htole32(v[Unii9]);
+    }
+    if (ver >= 14) {
         cmd.oem_uhb_allow_extension_bitmap = htole32(v[Regulatory]);
         cmd.wcpe_bitmap = htole32(tables.puncturing);
     }
@@ -3461,8 +3468,9 @@ iwx_send_lari_config_cmd(struct iwx_softc *sc, const ItlLari::Tables &tables)
     sc->sc_pcitag->setProperty("AirportItlwm-LariRequest", skip ? "empty" : "platform");
     if (skip)
         return 0;
-    if (ver >= 14) {
+    if (ver >= 13)
         cmd.bios_hdr = header;
+    if (ver >= 14) {
         cmd.bios_wcpe_hdr.table_source = tables.puncturingSource;
         cmd.bios_wbem_hdr.table_source = tables.wbemSource;
     }
