@@ -344,15 +344,22 @@ int filesystemAttributes(mount_t mount, vfs_attr *attr, vfs_context_t)
 using KernelMount = int (*)(const char *, vnode_t, vnode_t, const char *,
                             void *, int, uint32_t, vfs_context_t);
 
+#include "GoldenGateLayout.hpp"
+
+extern "C" struct mach_header_64 _mh_execute_header;
+extern "C" void *getsectdatafromheader(struct mach_header_64 *, const char *, const char *, unsigned long *);
+
+GoldenGateText kernelText()
+{
+    unsigned long size = 0;
+    auto *text = getsectdatafromheader(&_mh_execute_header, "__TEXT", "__text", &size);
+    return {reinterpret_cast<uintptr_t>(text), size};
+}
+
 KernelMount validatedMountRoutine()
 {
-    const auto *wrapper = reinterpret_cast<const uint8_t *>(vfs_mount_at_path);
-    if (memcmp(wrapper, mountEntryBytes, sizeof(mountEntryBytes)) != 0)
-        return nullptr;
-    const auto *target = wrapper + kernelMountDelta;
-    if (memcmp(target, kernelMountBytes, sizeof(kernelMountBytes)) != 0)
-        return nullptr;
-    return reinterpret_cast<KernelMount>(const_cast<uint8_t *>(target));
+    return reinterpret_cast<KernelMount>(kernelText().mountRoutine(reinterpret_cast<uintptr_t>(vfs_mount_at_path),
+        reinterpret_cast<uintptr_t>(strcmp), reinterpret_cast<uintptr_t>(bzero)));
 }
 
 void mountBeforeLaunchd()
@@ -414,9 +421,11 @@ bool redirectInit(int32_t expected, int32_t replacement)
     return changed;
 }
 
+int32_t originalTarget;
+
 void loadInitWithComponents(proc_t process)
 {
-    if (redirectInit(ourTarget, initCallOriginal)) {
+    if (redirectInit(ourTarget, originalTarget)) {
         initTarget = nullptr;
         if (proc_pid(process) == 1)
             mountBeforeLaunchd();
@@ -433,20 +442,23 @@ void prepareComponents()
         printf("itlwm: GoldenGate overlay loaded after root mount\n");
         return;
     }
-    const auto call = reinterpret_cast<uintptr_t>(bsdinit_task) + initCallOffset;
-    const auto next = call + 5;
+    const auto load = reinterpret_cast<uintptr_t>(load_init_program);
+    const auto operand = kernelText().initOperand(reinterpret_cast<uintptr_t>(bsdinit_task), load);
+    if (!operand || !validatedMountRoutine()) {
+        printf("itlwm: GoldenGate overlay kernel ABI mismatch\n");
+        return;
+    }
+    const auto next = operand + sizeof(int32_t);
     const auto replacement = static_cast<intptr_t>(reinterpret_cast<uintptr_t>(loadInitWithComponents) - next);
-    if (!validatedMountRoutine() || (call + 1) % alignof(int32_t) ||
-        replacement != static_cast<int32_t>(replacement) ||
-        reinterpret_cast<uintptr_t>(load_init_program) != next + initCallOriginal ||
-        memcmp(reinterpret_cast<const void *>(call - 3), initCallBytes, sizeof(initCallBytes))) {
-        printf("itlwm: GoldenGate overlay ABI did not match 26B131\n");
+    if (replacement != static_cast<int32_t>(replacement)) {
+        printf("itlwm: GoldenGate overlay init call out of range\n");
         return;
     }
     // Replace just the aligned displacement of bsdinit_task's call to launchd.
-    initTarget = reinterpret_cast<int32_t *>(call + 1);
+    initTarget = reinterpret_cast<int32_t *>(operand);
+    originalTarget = static_cast<int32_t>(load - next);
     ourTarget = static_cast<int32_t>(replacement);
-    if (!redirectInit(initCallOriginal, ourTarget)) {
+    if (!redirectInit(originalTarget, ourTarget)) {
         initTarget = nullptr;
         printf("itlwm: GoldenGate overlay could not arm init call\n");
     }

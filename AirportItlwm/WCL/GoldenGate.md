@@ -24,10 +24,17 @@ The Xcode target can also compile without the payload directory for driver ABI
 checks. Such builds do not mount the two components. The generated data are
 local build inputs and are kept outside the source tree.
 
-With the payload present, the module start entry checks the 26B131 kernel
-instructions and arms a one-time callback before launchd. The callback restores
-the original call and mounts two read-only filesystems at the existing bundle
-paths. Check the boot log for both "GoldenGate ... overlay before launchd
+With the payload present, the module start entry requires Darwin 27.2 and
+runs before the root mount. It looks for one aligned call from `bsdinit_task`
+to `load_init_program` within the reviewed frame boundaries. It also resolves
+the mount routine from the call in `vfs_mount_at_path`. The 26B131 templates
+still define the required instruction and argument layout. Only the reviewed
+relative operands may vary. Missing, ambiguous or incompatible matches leave
+the overlay disabled.
+
+The one-time callback restores the original displacement for the running
+kernel and mounts two read-only filesystems at the existing bundle paths.
+Check the boot log for both "GoldenGate ... overlay before launchd
 mounted (0)" messages, then verify configd's authentication and AirDrop discovery
 and transfers on the target system. The overlay makes no changes to the system
 volume.
