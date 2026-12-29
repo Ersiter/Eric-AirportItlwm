@@ -315,7 +315,7 @@ struct ieee80211_channel {
 #define IEEE80211_CHAN_NO_PUNCTURE 0x40
 #define IEEE80211_CHAN_INDOOR_ONLY 0x80
 #define IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY 0x100
-#define IEEE80211_CHAN_NO_BEACON_HINTS 0x200
+#define IEEE80211_CHAN_AWDL_INDOOR 0x200
 #define IEEE80211_CHAN_NO_AP_40MHZ 0x400
 #define IEEE80211_CHAN_NO_AP_80MHZ 0x800
 
@@ -902,7 +902,7 @@ struct ieee80211com {
 	struct ieee80211_channel ic_channels[IEEE80211_CHAN_MAX+1];
 	u_char			ic_chan_avail[howmany(IEEE80211_CHAN_MAX,NBBY)];
 	u_char			ic_chan_active[howmany(IEEE80211_CHAN_MAX, NBBY)];
-	/* Channels an AP was heard beaconing on (see ieee80211_recv_probe_resp) */
+	/* AWDL listener hints only. Do not change passive scan or AP policy. */
 	u_char			ic_beacon_hint[howmany(IEEE80211_CHAN_MAX, NBBY)];
 	u_char			ic_chan_scan[howmany(IEEE80211_CHAN_MAX,NBBY)];
 	struct mbuf_queue	ic_mgtq;

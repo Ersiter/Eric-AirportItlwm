@@ -98,7 +98,7 @@ def attr(s):
     return html.escape(s, quote=True)
 
 
-BOOT_CODES = ('-itlawdl', '-itlawdlcoex', '-itlawdlibssfirst', '-itlrangingrssi')
+BOOT_CODES = ('-itlawdl', '-itlawdlcoex', '-itlawdlibssfirst', '-itlrangingrssi', '-itlawdlindoor')
 TEST_CODES = ('itlwm_cc=XX', 'itlwm_log=1', 'itlwm_he=0', '-itlwpa2transition',
               'itlrangingrssi=-60')
 BUILD_COMMANDS = """git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK

@@ -45,6 +45,13 @@ inline bool itlAWDLStandingFlag()
     return itlAWDLEnabled();
 }
 
+inline bool itlAWDLIndoor44(unsigned channel)
+{
+    int value = 0;
+    return channel == 44 && itlAWDLEnabled() &&
+        PE_parse_boot_argn("-itlawdlindoor", &value, sizeof(value));
+}
+
 inline bool itlAWDLIbssFirst()
 {
     int value = 0;

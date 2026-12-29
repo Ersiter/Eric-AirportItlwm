@@ -145,6 +145,7 @@ S['en-US'] = dict(
         'With `-itlawdl`, pause ordinary Wi-Fi traffic and background scans when the driver detects an AirDrop transfer. The access point may disconnect during long transfers.',
         'Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply.',
         'Experimental Apple Watch unlock: simulate FTM ranging from AWDL RSSI (off by default; requires `-itlawdl` and Bluetooth; default `-60 dBm`).',
+        'Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use.',
     ],
     test_h3='Testing and diagnostics',
     test_boot=[
@@ -272,6 +273,7 @@ S['zh-Hans'] = dict(
         '配合 `-itlawdl` 使用。检测到隔空投送开始传输后，暂停普通 Wi-Fi 业务和后台扫描。长时间投送时，路由器可能断开连接。',
         'AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。',
         '实验性 Apple Watch 解锁：用 AWDL RSSI 模拟 FTM 测距（默认关闭，需配合 `-itlawdl` 与蓝牙，默认阈值 `-60 dBm`）。',
+        '声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。',
     ],
     test_h3='测试与排查参数',
     test_boot=[
@@ -399,6 +401,7 @@ S['zh-Hant'] = dict(
         '搭配 `-itlawdl` 使用。偵測到 AirDrop 開始傳輸後，暫停一般 Wi-Fi 流量與背景掃描。長時間傳輸時，路由器可能中斷連線。',
         '兩種 AWDL 角色皆可用時，預設優先使用虛擬 BSS_STA。加上此參數可恢復 IBSS 優先，仍受頻道許可限制。',
         '實驗性 Apple Watch 解鎖：以 AWDL RSSI 模擬 FTM 測距（預設關閉，須搭配 `-itlawdl` 與藍牙，預設閾值 `-60 dBm`）。',
+        '宣告僅在室內使用 AWDL 頻道 44。獨立建立連線仍需 AP 信標，外出前請移除此參數。',
     ],
     test_h3='測試與診斷參數',
     test_boot=[
@@ -526,6 +529,7 @@ S['de'] = dict(
         'Mit `-itlawdl` pausiert der Treiber den normalen WLAN-Datenverkehr und die Netzwerksuche im Hintergrund, sobald er eine AirDrop-Übertragung erkennt. Bei langen Übertragungen kann der Router die Verbindung trennen.',
         'Wenn beide AWDL-Rollen verfügbar sind, IBSS anstelle der standardmäßig bevorzugten virtuellen BSS_STA verwenden. Kanalbeschränkungen gelten weiterhin.',
         'Experimentelles Entsperren per Apple Watch: FTM-Ranging über AWDL-RSSI simulieren (standardmäßig aus; erfordert `-itlawdl` und Bluetooth; Standard `-60 dBm`).',
+        'AWDL auf Kanal 44 nur in Innenräumen nutzen. Für eine eigenständige Verbindung ist ein AP-Beacon erforderlich. Vor dem Einsatz im Freien das Argument entfernen.',
     ],
     test_h3='Tests und Diagnose',
     test_boot=[
@@ -653,6 +657,7 @@ S['fr'] = dict(
         'Avec `-itlawdl`, suspendre le trafic Wi-Fi ordinaire et les recherches de réseaux en arrière-plan dès la détection d’un transfert AirDrop. Le point d’accès peut couper la connexion si le transfert dure longtemps.',
         'Si les deux rôles AWDL sont disponibles, privilégier IBSS au lieu de la station virtuelle BSS_STA choisie par défaut. Les restrictions de canal restent en vigueur.',
         'Déverrouillage expérimental avec l’Apple Watch : simuler le FTM à partir du RSSI AWDL (désactivé par défaut ; nécessite `-itlawdl` et le Bluetooth ; seuil par défaut `-60 dBm`).',
+        'Déclarer une utilisation en intérieur pour AWDL sur le canal 44. Une liaison autonome exige toujours une balise du point d’accès. Retirez ce paramètre avant toute utilisation en extérieur.',
     ],
     test_h3='Tests et diagnostic',
     test_boot=[
@@ -780,6 +785,7 @@ S['ru'] = dict(
         'Вместе с `-itlawdl` приостанавливает обычный трафик Wi-Fi и фоновый поиск сетей, когда драйвер обнаруживает передачу по AirDrop. При длительной передаче роутер может разорвать соединение.',
         'Если доступны обе роли AWDL, отдавать предпочтение IBSS вместо виртуальной BSS_STA, выбранной по умолчанию. Ограничения каналов сохраняются.',
         'Экспериментальная разблокировка с Apple Watch: имитация FTM по RSSI кадров AWDL (по умолчанию выкл.; требуются `-itlawdl` и Bluetooth; порог `-60 dBm`).',
+        'Использовать канал 44 для AWDL только в помещении. Для автономного соединения нужен маяк точки доступа. Перед выходом на улицу удалите этот параметр.',
     ],
     test_h3='Проверка и диагностика',
     test_boot=[

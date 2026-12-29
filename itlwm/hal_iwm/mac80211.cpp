@@ -243,8 +243,8 @@ iwm_init_channel_map(struct iwm_softc *sc, const uint16_t * const nvm_ch_flags,
         channel = &ic->ic_channels[hw_value];
         channel->ic_reg_flags = (ch_flags & IWM_NVM_CHANNEL_INDOOR_ONLY) ?
             IEEE80211_CHAN_INDOOR_ONLY : 0;
-        if (sc->sc_nvm.lar_enabled)
-            channel->ic_reg_flags |= IEEE80211_CHAN_NO_BEACON_HINTS;
+        if ((ch_flags & IWM_NVM_CHANNEL_INDOOR_ONLY) && itlAWDLIndoor44(hw_value))
+            channel->ic_reg_flags |= IEEE80211_CHAN_AWDL_INDOOR;
         
         is_5ghz = ch_idx >= IWM_NUM_2GHZ_CHANNELS;
         if (!is_5ghz) {
@@ -2597,12 +2597,14 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
 
     const auto *c = &ic->ic_channels[chan];
     const uint16_t flags = sc->sc_awdl_channel_flags[chan];
+    const bool hinted = !(c->ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY) &&
+        isset(ic->ic_beacon_hint, chan);
     return (flags & IWM_NVM_CHANNEL_VALID) && !(flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) &&
         c->ic_flags && isset(ic->ic_chan_active, chan) &&
         !(c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (!(c->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY) || chan == station_chan) &&
-        (!(c->ic_flags & IEEE80211_CHAN_PASSIVE) ||
-         (!sc->sc_nvm.lar_enabled && isset(ic->ic_beacon_hint, chan))) &&
+        (!(c->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY) || chan == station_chan ||
+         ((c->ic_reg_flags & IEEE80211_CHAN_AWDL_INDOOR) && hinted)) &&
+        (!(c->ic_flags & IEEE80211_CHAN_PASSIVE) || hinted) &&
         (!station_group || chan == station_chan || group160(chan) != station_group);
 }
 

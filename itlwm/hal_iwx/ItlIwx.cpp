@@ -1116,10 +1116,11 @@ uint32_t *channel_profile_v4, int nchan_profile, const char *source, const char 
 
         channel->ic_reg_flags = is_6ghz && (ch_flags & IWX_NVM_CHANNEL_320MHZ) ?
             0 : IEEE80211_CHAN_NO_320MHZ;
-        if (ch_flags & IWX_NVM_CHANNEL_INDOOR_ONLY)
+        if (ch_flags & IWX_NVM_CHANNEL_INDOOR_ONLY) {
             channel->ic_reg_flags |= IEEE80211_CHAN_INDOOR_ONLY;
-        if (sc->sc_nvm.lar_enabled)
-            channel->ic_reg_flags |= IEEE80211_CHAN_NO_BEACON_HINTS;
+            if (!is_6ghz && itlAWDLIndoor44(hw_value))
+                channel->ic_reg_flags |= IEEE80211_CHAN_AWDL_INDOOR;
+        }
         if (!hasPuncture)
             channel->ic_reg_flags |= IEEE80211_CHAN_NO_PUNCTURE;
         if (!(ch_flags & IWX_NVM_CHANNEL_40MHZ))
@@ -3143,6 +3144,10 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         const auto old149 = sc->sc_chan_nvm_flags[149];
         iwx_init_channel_map(sc, NULL,
             const_cast<uint32_t *>(response.channels), response.n_channels, "mcc", effectiveMcc);
+        if (old44 != sc->sc_chan_nvm_flags[44])
+            clrbit(ic->ic_beacon_hint, 44);
+        if (old149 != sc->sc_chan_nvm_flags[149])
+            clrbit(ic->ic_beacon_hint, 149);
         if (old44 != sc->sc_chan_nvm_flags[44] || old149 != sc->sc_chan_nvm_flags[149])
             sc->sc_listener_vsta_failed = 0;
         for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {

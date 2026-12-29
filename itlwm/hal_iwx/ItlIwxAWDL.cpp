@@ -632,9 +632,12 @@ static bool iwx_awdl_concurrent_go(const struct iwx_softc *sc, uint8_t chan)
 static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan)
 {
     const auto flags = sc->sc_chan_nvm_flags[chan];
-    return !(flags & IWX_NVM_CHANNEL_INDOOR_ONLY) &&
-        ((flags & IWX_NVM_CHANNEL_ACTIVE) ||
-         (!sc->sc_nvm.lar_enabled && isset(sc->sc_ic.ic_beacon_hint, chan)));
+    const auto reg = sc->sc_ic.ic_channels[chan].ic_reg_flags;
+    if (reg & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY)
+        return false;
+    if (flags & IWX_NVM_CHANNEL_INDOOR_ONLY)
+        return (reg & IEEE80211_CHAN_AWDL_INDOOR) && isset(sc->sc_ic.ic_beacon_hint, chan);
+    return (flags & IWX_NVM_CHANNEL_ACTIVE) || isset(sc->sc_ic.ic_beacon_hint, chan);
 }
 
 // The virtual AP is a listener resource. It cannot supply a beacon hint or
@@ -682,7 +685,9 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
     }
     const bool concurrent = iwx_awdl_concurrent_go(sc, chan);
     const auto &c = ic.ic_channels[chan];
-    if (!concurrent && (c.ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY))
+    const bool hinted = isset(ic.ic_beacon_hint, chan);
+    if (!concurrent && (c.ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY) &&
+        (!(c.ic_reg_flags & IEEE80211_CHAN_AWDL_INDOOR) || !hinted))
         return false;
     // A 20 MHz AP grant permits a dedicated GO, not a virtual STA or IBSS.
     const bool go20 = c.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
@@ -695,8 +700,7 @@ bool iwx_awdl_go_channel_usable(const struct iwx_softc *sc, uint8_t chan)
     return c.ic_freq && IEEE80211_IS_CHAN_5GHZ(&c) &&
         isset(ic.ic_chan_active, chan) &&
         !(c.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (concurrent || go20 || !(c.ic_flags & IEEE80211_CHAN_PASSIVE) ||
-         (!sc->sc_nvm.lar_enabled && isset(ic.ic_beacon_hint, chan)));
+        (concurrent || go20 || !(c.ic_flags & IEEE80211_CHAN_PASSIVE) || hinted);
 }
 
 // Candidate HT40 pair within a permitted 5 GHz data block. Both halves
