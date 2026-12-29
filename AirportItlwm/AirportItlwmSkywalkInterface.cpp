@@ -366,8 +366,8 @@ getSSID(struct apple80211_ssid_data *sd)
         sd->ssid_len = MIN(ic->ic_bss->ni_esslen, sizeof(sd->ssid_bytes));
         memcpy(sd->ssid_bytes, ic->ic_bss->ni_essid, sd->ssid_len);
 #else
-        memcpy(sd->ssid_bytes, ic->ic_des_essid, strlen((const char*)ic->ic_des_essid));
-        sd->ssid_len = (uint32_t)strlen((const char*)ic->ic_des_essid);
+        sd->ssid_len = MIN(ic->ic_des_esslen, APPLE80211_MAX_SSID_LEN);
+        memcpy(sd->ssid_bytes, ic->ic_des_essid, sd->ssid_len);
 #endif
         return kIOReturnSuccess;
     }
