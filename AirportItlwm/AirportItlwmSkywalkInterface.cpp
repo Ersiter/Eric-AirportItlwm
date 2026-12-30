@@ -9,6 +9,7 @@
 #ifdef ITL_AWDL_TARGET
 #include "AirportItlwmAWDLInterface.hpp"
 #endif
+#include <HAL/ItlWFDScan.hpp>
 #include <HAL/ItlAWDLBootArg.hpp>
 #include "AirportItlwmSkywalkInterface.hpp"
 #include "AirportMonitor.hpp"
@@ -1219,7 +1220,11 @@ setSCAN_REQ(struct apple80211_scan_data *sd)
         }
         return kIOReturnSuccess;
     }
+#ifdef AIRPORT_WCL
     int bgErr = ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+#else
+    int bgErr = itlWFDCacheScan(ic, sd->ssid, sd->ssid_len);
+#endif
     if (bgErr != 0)
         return bgErr == EBUSY ? kIOReturnBusy : kIOReturnError;
     if (scanSource) {

@@ -72,6 +72,7 @@
 #endif
 
 #include <net80211/ieee80211_var.h>
+#include <HAL/ItlWiFiDisplay.h>
 #include <net80211/ieee80211_priv.h>
 
 #include <crypto/sha1.h>
@@ -2127,6 +2128,9 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 	    (ic->ic_flags & IEEE80211_F_HTON);
 	int addhe = ieee80211_he_supported(ic, ni);
 	size_t rsne_space = 2 + IEEE80211_RSNIE_MAXLEN;
+    const int wfd = ic->ic_wfd_source && ic->ic_opmode == IEEE80211_M_STA &&
+        (ic->ic_flags & IEEE80211_F_RSNON) && (ni->ni_rsnprotos & IEEE80211_PROTO_RSN) &&
+        itlWFDSinkGroup(ni->ni_essid, ni->ni_esslen, ni->ni_rsnie_tlv, ni->ni_rsnie_tlv_len);
 #ifdef USE_APPLE_SUPPLICANT
 	if (ic->ic_rsn_ie_override[1] > 0)
 		rsne_space = 2 + ic->ic_rsn_ie_override[1];
@@ -2168,6 +2172,7 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
 #ifdef AIRPORT_WCL
         + ieee80211_mld_assoc_req_size(ic) + 4
 #endif
+        + (wfd ? ITL_WFD_ASSOC_BYTES : 0)
         + 9
         );
 	if (m == NULL)
@@ -2273,6 +2278,8 @@ ieee80211_get_assoc_req(struct ieee80211com *ic, struct ieee80211_node *ni,
         }
     }
 #endif
+    if (wfd)
+        frm += itlWFDWrite(frm, ITL_WFD_ASSOC_BYTES, ic->ic_myaddr);
     /*
      * Append the Apple Device IE (OUI 00:17:f2, type 0x0a, TLV 0x00 len 1 val 0x04),
      * matching WCLWnmAgent::addAppleDeviceIE. iOS Personal Hotspot in hidden Instant

@@ -1408,6 +1408,16 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
         struct ieee80211_tx_info *info = &txd->info;
         bool flushed = false;
         if (txd->m != NULL) {
+#ifdef ITL_WFD_IWM
+            if (displayRadio && txd->in == displayNode && txd->sta_id == IWM_WFD_STA_ID &&
+                wfdCompletion(qid, ring->tail, (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS)) {
+                iwm_reset_sched(sc, qid, ring->tail, IWM_WFD_STA_ID);
+                iwm_txd_done(sc, txd);
+                ring->queued--;
+                ring->tail = (ring->tail + 1) % IWM_TX_RING_COUNT;
+                continue;
+            }
+#endif
             skb_freed++;
 
             memset(&info->status, 0, sizeof(info->status));
@@ -1723,7 +1733,7 @@ iwm_tx_fill_cmd(struct iwm_softc *sc, struct iwm_node *in,
     else
         tx->data_retry_limit = IWM_DEFAULT_TX_RETRY;
     
-    if (in->in_sta_id == IWM_AWDL_STA_ID) {
+    if (in->in_sta_id == IWM_AWDL_STA_ID || in->in_sta_id == IWM_WFD_STA_ID) {
         // A-MSDU requires HT. Short packets and discovery keep their OFDM rates.
         if (awdlAmsdu) {
             tx->rate_n_flags = htole32((IWM_ANT_AB << RATE_MCS_ANT_POS) | RATE_MCS_HT_MSK | 15U);
@@ -1798,6 +1808,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     int rtsthres = ic->ic_rtsthreshold;
     int qid;
     const int awdl = ic == &sc->sc_ic && in->in_sta_id == IWM_AWDL_STA_ID;
+    const bool wfd = ic == &sc->sc_ic && in->in_sta_id == IWM_WFD_STA_ID;
     const bool sap = ic == sc->sc_sap.stack;
     uint16_t len, tb1_len;
     
@@ -1836,6 +1847,8 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         qid = static_cast<ItlIwm *>(sc->sc_dev.hal)->iwm_sap_queue(sc, wh);
     else if (rocChan)
         qid = IWM_DQA_AUX_QUEUE;
+    else if (wfd)
+        qid = type == IEEE80211_FC0_TYPE_DATA ? IWM_AWDL_DATA_QUEUE : IWM_AWDL_MGMT_QUEUE;
     else if (awdl && type == IEEE80211_FC0_TYPE_DATA && hasqos &&
         (ieee80211_get_qos(wh) & IEEE80211_QOS_TID) == sc->sc_awdl_agg.tid &&
         sc->sc_awdl_agg.state == IwmAwdlTxBa::Active &&
@@ -1924,6 +1937,16 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         rinfo = nullptr;
     } else
         rinfo = iwm_tx_fill_cmd(sc, in, wh, tx, awdlAmsdu);
+#ifdef ITL_WFD_IWM
+    if (wfd && type == IEEE80211_FC0_TYPE_DATA && (wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
+        int mcs = wfdMcs();
+        if (mcs >= 0) {
+            tx->tx_flags &= ~htole32(IWM_TX_CMD_FLG_STA_RATE);
+            tx->rate_n_flags = (tx->rate_n_flags & htole32(IWM_RATE_MCS_ANT_MSK)) |
+                htole32(RATE_MCS_HT_MSK | mcs);
+        }
+    }
+#endif
     
 #if NBPFILTER > 0
     if (sc->sc_drvbpf != NULL) {
@@ -1964,7 +1987,7 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
         }
         wh = mtod(m, struct ieee80211_frame *);
     } else if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
-        k = ieee80211_get_txkey(ic, wh, ni);
+        k = wfd ? &ni->ni_pairwise_key : ieee80211_get_txkey(ic, wh, ni);
         if ((!sap && (k->k_flags & IEEE80211_KEY_GROUP)) ||
             (k->k_cipher != IEEE80211_CIPHER_CCMP &&
              (k->k_cipher != IEEE80211_CIPHER_GCMP_256 ||
@@ -2155,6 +2178,9 @@ iwm_tx(struct iwm_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac,
     
     // AWDL drains on its own reclaim callback. Never throttle the STA queue for it.
     ++ring->queued;
+    // Dedicated display queues have their own backpressure and completion path.
+    if (wfd)
+        return 0;
     if (!awdl && ring->queued > IWM_TX_RING_HIMARK)
         sc->qfullmsk |= 1 << ring->qid;
     
@@ -2430,6 +2456,13 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (sc->sc_awdl_listener_up)
             n_ifs[id] = 1;
     }
+#ifdef ITL_WFD_IWM
+    if (displayNode && displayNode->in_phyctxt) {
+        id = displayNode->in_phyctxt->id;
+        colors[id] = displayNode->in_phyctxt->color;
+        n_ifs[id] = 1;
+    }
+#endif
     if (sc->sc_sap.phy) {
         id = sc->sc_sap.phy->id;
         colors[id] = sc->sc_sap.phy->color;
@@ -3487,6 +3520,10 @@ iwm_awdl_listener_reset(struct iwm_softc *sc)
 int ItlIwm::
 iwm_awdl_listener_setup(struct iwm_softc *sc, uint8_t chan)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio && (wfdReserved(&sc->sc_ic) || wfdYield()))
+        return EBUSY;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *bss = (struct iwm_node *)ic->ic_bss;
     struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[IWM_AWDL_PHY];
@@ -3709,6 +3746,10 @@ iwm_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
     struct iwm_softc *sc = (struct iwm_softc *)IC2IFP(ic)->if_softc;
     ItlIwm *that = static_cast<ItlIwm *>(sc->sc_dev.hal);
+#ifdef ITL_WFD_IWM
+    if (that->wfdReserved(ic))
+        return EBUSY;
+#endif
     if (sc->sc_awdl_stopping || sc->sc_awdl_setting_up ||
         (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN |
                          IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
@@ -4109,6 +4150,10 @@ iwm_awdl_clear_keys(struct iwm_softc *sc)
 int ItlIwm::
 iwm_auth(struct iwm_softc *sc)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     sc->sc_noise = 0;
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
@@ -4205,6 +4250,10 @@ rm_mac_ctxt:
 int ItlIwm::
 iwm_deauth(struct iwm_softc *sc)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
@@ -4290,6 +4339,10 @@ iwm_deauth(struct iwm_softc *sc)
 int ItlIwm::
 iwm_run(struct iwm_softc *sc)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwm_node *in = (struct iwm_node *)ic->ic_bss;
@@ -5763,6 +5816,12 @@ iwm_stop(struct _ifnet *ifp)
     ic->ic_wcl_scan_ssid_length = 0;
     if (ic->ic_event_handler)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
+#else
+    if (ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+        ic->ic_wcl_scan_requested = false;
+        ic->ic_wcl_scan_ssid_length = 0;
+    }
 #endif
     ifq_flush(&ifp->if_snd);
     ifq_clr_oactive(&ifp->if_snd);

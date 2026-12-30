@@ -31,6 +31,9 @@ bool ItlIwm::init()
 void ItlIwm::
 detach(IOPCIDevice *device)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio) wfdDetach();
+#endif
 #ifdef AIRPORT_VTD
     getMainCommandGate()->runAction(
         [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
@@ -89,6 +92,13 @@ detach(IOPCIDevice *device)
         com.sc_nswq = NULL;
     }
 #endif
+#ifdef ITL_WFD_IWM
+    if (displayNode) {
+        explicit_bzero(displayNode, sizeof(*displayNode));
+        ::free(displayNode);
+        displayNode = nullptr;
+    }
+#endif
     releaseAll();
 }
 
@@ -119,6 +129,11 @@ attach(IOPCIDevice *device)
         }
         return false;
     }
+#ifdef ITL_WFD_IWM
+    if (com.sc_ic.ic_wfd_source && (com.sc_capaflags & IWM_UCODE_TLV_FLAGS_P2P) &&
+        isset(com.sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))
+        wfdAttach(device);
+#endif
     return true;
 }
 

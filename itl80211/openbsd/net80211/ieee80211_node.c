@@ -1551,6 +1551,10 @@ void
 ieee80211_end_scan(struct _ifnet *ifp)
 {
     struct ieee80211com *ic = (struct ieee80211com *)ifp;
+#ifndef AIRPORT_WCL
+    ic->ic_wcl_scan_requested = false;
+    ic->ic_wcl_scan_ssid_length = 0;
+#endif
     struct ieee80211_node *ni, *selbs = NULL, *curbs = NULL;
     int bgscan = ((ic->ic_flags & IEEE80211_F_BGSCAN) &&
                   ic->ic_opmode == IEEE80211_M_STA &&

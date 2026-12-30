@@ -965,6 +965,10 @@ ItlIwx::iwx_sap_teardown_legacy(struct iwx_softc *sc)
 int
 ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && (wfdReserved() || wfdYield()))
+        return EBUSY;
+#endif
     auto &sap = sc->sc_sap;
     struct iwx_mld_mac_config_cmd mac = {};
     struct iwx_mld_mac_config_cmd removeMac = {};
@@ -1185,6 +1189,10 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
 IOReturn
 ItlIwx::startSoftAP(const ItlSapConfig &config)
 {
+#ifdef ITL_WFD_IWX
+    if (wfdReserved())
+        return kIOReturnBusy;
+#endif
     if (com.sc_sap.stack || com.sc_monitor_switching || com.sc_ic.ic_opmode == IEEE80211_M_MONITOR)
         return kIOReturnBusy;
     if (!config.receiveFrame || !config.linkChanged || !config.stationChanged ||

@@ -397,6 +397,13 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_setdata(m, ((uint8_t*)pktdata + sizeof(*rx_res)), len);
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
+#ifdef ITL_WFD_IWM
+    if (that->displayRadio && that->wfdReceive((const uint8_t *)mbuf_data(m), mbuf_len(m),
+            rx_pkt_status, le16toh(phy_info->channel))) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
     const bool sapFrame = that->iwm_rx_ic(sc,
         mtod(m, const struct ieee80211_frame *)) == sc->sc_sap.stack;
     if (sapFrame)
@@ -958,6 +965,13 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
      * And we must allow the same CCMP PN for subframes following the
      * first subframe. Otherwise they would be discarded as replays.
      */
+#ifdef ITL_WFD_IWM
+    if (that->displayRadio && that->wfdReceive((const uint8_t *)mbuf_data(m), mbuf_len(m),
+            le16toh(desc->status), desc->v1.channel)) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
     if (desc->mac_flags2 & IWM_RX_MPDU_MFLG2_AMSDU) {
         struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
         uint8_t subframe_idx = (desc->amsdu_info &

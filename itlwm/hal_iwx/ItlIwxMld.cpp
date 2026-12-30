@@ -2694,6 +2694,10 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
 int ItlIwx::
 iwx_mld_auth(struct iwx_softc *sc, bool reuseMac)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     int err, cleanup_err;
@@ -3164,6 +3168,10 @@ iwx_mld_start_monitor(iwx_softc *sc)
 int ItlIwx::
 iwx_mld_run(struct iwx_softc *sc)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     if (sc->sc_monitor.active)
         return 0;
 
@@ -3263,6 +3271,10 @@ iwx_mld_run(struct iwx_softc *sc)
 int ItlIwx::
 iwx_mld_run_stop(struct iwx_softc *sc)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     struct iwx_node *in = (struct iwx_node *)sc->sc_ic.ic_bss;
 
     // End the off-channel activity before reconfiguring the home station.
@@ -3305,6 +3317,10 @@ iwx_mld_run_stop(struct iwx_softc *sc)
 int ItlIwx::
 iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     struct iwx_node *in = (struct iwx_node *)sc->sc_ic.ic_bss;
     int err;
     int generation = sc->sc_generation;

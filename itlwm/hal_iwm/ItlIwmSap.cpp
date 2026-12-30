@@ -312,6 +312,10 @@ ItlIwm::iwm_sap_beacon(struct iwm_softc *sc)
 int
 ItlIwm::iwm_sap_setup(struct iwm_softc *sc)
 {
+#ifdef ITL_WFD_IWM
+    if (displayRadio && (wfdReserved() || wfdYield()))
+        return EBUSY;
+#endif
     auto &sap = sc->sc_sap;
     const size_t staSize = isset(sc->sc_ucode_api,
         IWM_UCODE_TLV_API_STA_TYPE) ? sizeof(struct iwm_add_sta_cmd) :
@@ -785,6 +789,10 @@ ItlIwm::iwm_rx_ic(struct iwm_softc *sc, const struct ieee80211_frame *wh)
 IOReturn
 ItlIwm::startSoftAP(const ItlSapConfig &config)
 {
+#ifdef ITL_WFD_IWM
+    if (wfdReserved())
+        return kIOReturnBusy;
+#endif
     if (com.sc_sap.stack)
         return kIOReturnBusy;
     if (!config.receiveFrame || !config.linkChanged || !config.stationChanged ||

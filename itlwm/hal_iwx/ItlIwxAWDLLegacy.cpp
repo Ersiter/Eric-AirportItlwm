@@ -1498,6 +1498,10 @@ iwx_legacy_listener_release(struct iwx_softc *sc, LegacyRelease mode)
 int ItlIwx::
 iwx_legacy_listener_setup(struct iwx_softc *sc)
 {
+#ifdef ITL_WFD_IWX
+    if (!sc->sc_use_mld_api && displayRadio && (wfdReserved(&sc->sc_ic) || wfdYield()))
+        return EBUSY;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     struct iwx_phy_ctxt *phy = &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];

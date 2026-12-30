@@ -407,6 +407,11 @@ bool AirportItlwm::start(IOService *provider)
     if (PE_parse_boot_argn("-noht40", &boot_value, sizeof(boot_value)))
         fHalService->get80211Controller()->ic_userflags |= IEEE80211_F_NOHT40;
     
+#if __IO80211_TARGET >= __MAC_14_0
+    int wfdArg = 0;
+    fHalService->get80211Controller()->ic_wfd_source =
+        !PE_parse_boot_argn("-noitlwfd", &wfdArg, sizeof(wfdArg));
+#endif
     if (!fHalService->attach(pciNub)) {
         XYLogE("attach fail\n");
         super::stop(pciNub);
@@ -414,6 +419,10 @@ bool AirportItlwm::start(IOService *provider)
         return false;
     }
     fHalAttached = true;
+#if __IO80211_TARGET >= __MAC_14_0
+    if (fHalService->get80211Controller()->ic_wfd_source)
+        pciNub->setProperty("AirportItlwm-WFDSource", true);
+#endif
     if (!attachInterface((IONetworkInterface **)&fNetIf, true)) {
         XYLogE("attach to interface fail\n");
         fHalAttached = false;
