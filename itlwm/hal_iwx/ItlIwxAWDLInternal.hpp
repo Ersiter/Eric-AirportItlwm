@@ -52,6 +52,12 @@ uint8_t iwx_awdl_peer_station(const struct iwx_softc *, const uint8_t *);
 void iwx_awdl_note_dropped(struct iwx_softc *, int onlySta = -1);
 void iwx_awdl_missing_ba(struct iwx_softc *, const uint8_t *, uint8_t);
 bool iwx_awdl_tid_matches(bool, uint8_t, uint8_t);
+inline uint8_t iwx_awdl_aux_tid(const struct iwx_softc *sc)
+{
+    // MVM translates the internal management slot to firmware TID 15.
+    return sc->sc_use_mld_api && sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ ?
+        IWX_MAX_TID_COUNT : IWX_MGMT_TID;
+}
 void iwx_awdl_queue_identity(const struct iwx_softc *, int, uint8_t *, uint8_t *);
 uint8_t iwx_phy_context_width(struct ieee80211com *, struct iwx_phy_ctxt *);
 uint8_t iwx_mvm_mac80211_ac_to_ucode_ac(enum ieee80211_edca_ac);

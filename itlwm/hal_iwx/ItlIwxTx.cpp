@@ -183,16 +183,15 @@ iwx_awdl_queue_identity(const struct iwx_softc *sc, int qid, uint8_t *sta, uint8
     }
     if (qid == sc->sc_awdl_ch6_qid) {
         *sta = sc->sc_use_mld_api ? IWX_AUX_STA_ID : IWX_AWDL_CH6_STA_ID;
-        *tid = sc->sc_use_mld_api ? IWX_MAX_TID_COUNT : IWX_MGMT_TID;
+        *tid = iwx_awdl_aux_tid(sc);
     } else if (qid == sc->sc_aux_roc_qid) {
         if (iwx_awdl_listener_is_up(sc)) {
             *sta = sc->sc_use_mld_api && sc->sc_listener_go ?
                 IWX_AWDL_BCAST_STA_ID : IWX_LISTENER_STA_ID;
-            *tid = sc->sc_use_mld_api && !sc->sc_listener_go ?
-                IWX_MAX_TID_COUNT : IWX_MGMT_TID;
+            *tid = sc->sc_listener_go ? IWX_MGMT_TID : iwx_awdl_aux_tid(sc);
         } else {
             *sta = sc->sc_use_mld_api ? IWX_AUX_STA_ID : IWX_P2P_STA_ID;
-            *tid = sc->sc_use_mld_api ? IWX_MAX_TID_COUNT : IWX_MGMT_TID;
+            *tid = iwx_awdl_aux_tid(sc);
         }
     } else if (qid == sc->sc_awdl_listener_data_qid) {
         *sta = IWX_LISTENER_STA_ID;

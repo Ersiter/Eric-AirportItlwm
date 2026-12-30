@@ -701,7 +701,7 @@ iwx_mld_aux_sta_add(struct iwx_softc *sc, bool discovery)
     }
     if (!iwx_nic_lock(sc))
         return EBUSY;
-    queue = iwx_tvqm_enable_txq(sc, IWX_MAX_TID_COUNT, 0, IWX_DEFAULT_QUEUE_SIZE,
+    queue = iwx_tvqm_enable_txq(sc, iwx_awdl_aux_tid(sc), 0, IWX_DEFAULT_QUEUE_SIZE,
         IWX_AUX_STA_ID);
     iwx_nic_unlock(sc);
     if (generation != sc->sc_generation)
@@ -922,7 +922,7 @@ enum class ListenerSta : unsigned {
     Multicast = IWX_AWDL_MCAST_STA_ID, Peer = IWX_AWDL_PEER_STA_ID, Aux = IWX_AUX_STA_ID,
 };
 enum class ListenerTid : int {
-    Data = 0, LowLatency = 6, Management = IWX_MGMT_TID, Aux = IWX_MAX_TID_COUNT,
+    Data = 0, LowLatency = 6, Management = IWX_MGMT_TID,
 };
 
 static_assert(IWX_LISTENER_STA_ID < 32 && IWX_AWDL_BCAST_STA_ID < 32 &&
@@ -1036,7 +1036,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     const auto initialHome = iwx_awdl_station_channel(sc);
     const bool standalone = vsta && ic->ic_state != IEEE80211_S_RUN;
     const ListenerQueue management { go ? ListenerSta::Broadcast : ListenerSta::Primary,
-        go ? ListenerTid::Management : ListenerTid::Aux, queue };
+        go ? ListenerTid::Management : static_cast<ListenerTid>(iwx_awdl_aux_tid(sc)), queue };
     const ListenerQueue data { ListenerSta::Primary,
         vsta ? ListenerTid::Management : ListenerTid::Data, dataQueue };
     const ListenerQueue multicast { ListenerSta::Multicast, ListenerTid::Data, mcastQueue };
@@ -1679,7 +1679,8 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
                 return ENXIO;
             if (err)
                 return err;
-            if ((err = tx.remove({ListenerSta::Aux, ListenerTid::Aux, sc->sc_awdl_ch6_qid})) ||
+            if ((err = tx.remove({ListenerSta::Aux, static_cast<ListenerTid>(iwx_awdl_aux_tid(sc)),
+                                  sc->sc_awdl_ch6_qid})) ||
                 (err = tx.removeStation(ListenerSta::Aux)))
                 return err;
             if (generation != sc->sc_generation)
@@ -1873,7 +1874,7 @@ iwx_mld_p2p_stop(struct iwx_softc *sc)
             return err;
         if (sc->txq[qid].queued)
             return EBUSY;
-        err = iwx_mld_queue_cmd(sc, 1U << IWX_AUX_STA_ID, IWX_MAX_TID_COUNT,
+        err = iwx_mld_queue_cmd(sc, 1U << IWX_AUX_STA_ID, iwx_awdl_aux_tid(sc),
             1, 0, 0, 0, nullptr, nullptr);
         if (generation != sc->sc_generation)
             return ENXIO;
