@@ -170,6 +170,7 @@ scripts/build.sh
 - [hostap / wpa_supplicant](https://w1.fi/)：SAE、RSNXE 与握手行为参照
 - [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm)：Intel 网卡上的 AWDL；AX 监听器与 AWDL 接口表检查参照它
 - [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) 为 Intel 网卡上的 AWDL 信道调度及 AWDL 与普通 Wi-Fi 的并发运行提供了参考
+- 感谢 [yuanshuai2017](https://github.com/yuanshuai2017) 在 BE200 上实现 AWDL 虚拟站点、对端调度及 HE 异常时自动切换至 VHT
 - [crazyhulk](https://github.com/crazyhulk)：AWDL 接口的前期工作和 BlueToolFixup 的 BLE 补丁
 - [SimpleBCM](https://github.com/laobamac/SimpleBCM/tree/fcec84c2afb00d28ff85d33e241afd826dfb5ae0) 贡献者与 Apple：Golden Gate 802.1X 组件输入、[Apple EAP8021X](https://github.com/apple-oss-distributions/eap8021x/tree/89340102f408cbac3d6703fb56e0c5ee8755b01f) 源码，以及 Tahoe 26.7.3 附带的 Apple 签名 awdl_d2d.bundle。
 - [seemoo-lab/owl](https://github.com/seemoo-lab/owl)：开源 AWDL 实现，用作协议参照
