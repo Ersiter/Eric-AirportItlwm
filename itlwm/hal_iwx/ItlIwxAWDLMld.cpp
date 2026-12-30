@@ -1339,11 +1339,19 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             protectedLink = false;
         }
         setupStage(57);
-        iwx_mac_power_cmd_v3 pm = {};
-        pm.id_and_color = htole32(IWX_LISTENER_MAC_ID);
-        pm.keep_alive_seconds = htole16(25);
-        pm.rx_data_timeout = pm.tx_data_timeout = htole32(50000);
-        err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0, sizeof(pm), &pm);
+        const auto sendPower = [&](auto &pm) {
+            pm.id_and_color = htole32(IWX_LISTENER_MAC_ID);
+            pm.keep_alive_seconds = htole16(25);
+            pm.rx_data_timeout = pm.tx_data_timeout = htole32(50000);
+            return iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0, sizeof(pm), &pm);
+        };
+        if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3) {
+            iwx_mac_power_cmd_v3 pm = {};
+            err = sendPower(pm);
+        } else {
+            iwx_mac_power_cmd pm = {};
+            err = sendPower(pm);
+        }
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
