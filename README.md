@@ -86,7 +86,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | Argument | Effect |
 | --- | --- |
 | `itlwm_cc=XX` | Temporarily request the specified [country code](https://www.iban.com/country-codes). Leave unset for automatic detection.<br><sub>Some Intel firmware may disconnect after about 2 hours in test mode. Allow roughly 15 minutes for recovery. Timing varies. [Timing and sources](docs/Intel-Wi-Fi-7.md#country-codes)</sub> |
-| `itlwm_log=1` | Verbose logs. Debug already includes them. |
+| `itlwm_log=1` | Verbose logs from boot. Debug enables them by default. EricWirelessTool temporarily enables them during Wi-Fi recording on supported Release builds. |
 | `itlwm_he=0` | Disable HE and EHT on WCL targets. |
 | `-itlwpa2transition` | Prefer WPA2 on eligible transition networks. |
 | `itlrangingrssi=-60` | Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable. |

@@ -110,7 +110,7 @@
 <tr><td><code>-itlrangingrssi</code></td><td>實驗性 Apple Watch 解鎖：以 AWDL RSSI 模擬 FTM 測距（預設關閉，須搭配 <code>-itlawdl</code> 與藍牙，預設閾值 <code>-60 dBm</code>）。</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>測試與診斷參數</summary>
 <div class="table-wrap"><table><thead><tr><th>參數</th><th>作用</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>暫時要求所設的<a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">國碼</a>，平時留空自動偵測。<br><small class="snote">部分 Intel <span class="nw">韌體</span>在測試模式下約 2 小時後可能斷線，接著約 15 分鐘內可能搜尋不到網路。時間僅供參考。 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">時間與出處</a></small></td></tr>
-<tr><td><code>itlwm_log=1</code></td><td>詳細記錄，Debug 已開啟。</td></tr>
+<tr><td><code>itlwm_log=1</code></td><td>從開機起記錄詳細日誌。Debug 預設開啟，支援連動的 Release 在 EricWirelessTool 收集 <span class="nw">Wi-Fi</span> 日誌期間自動開啟。</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>在 WCL 上關閉 HE 和 EHT。</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>過渡網路優先使用 WPA2。</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>啟用 RSSI 模擬測距並指定閾值（<code>-90</code> 至 <code>-30</code> dBm），設為 <code>0</code> 關閉。</td></tr>

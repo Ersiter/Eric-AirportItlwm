@@ -110,7 +110,7 @@
 <tr><td><code>-itlrangingrssi</code></td><td>Déverrouillage expérimental avec l’Apple Watch : simuler le FTM à partir du RSSI AWDL (désactivé par défaut ; nécessite <code>-itlawdl</code> et le Bluetooth ; seuil par défaut <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Tests et diagnostic</summary>
 <div class="table-wrap"><table><thead><tr><th>Argument</th><th>Effet</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Demander temporairement le <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">code pays</a> choisi. Laisser vide pour la détection automatique.<br><small class="snote">En mode test, certains micrologiciels Intel peuvent couper la connexion après environ 2 heures. Le retour à la normale peut prendre une quinzaine de minutes. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Durées et sources</a></small></td></tr>
-<tr><td><code>itlwm_log=1</code></td><td>Journaux détaillés, déjà actifs en Debug.</td></tr>
+<tr><td><code>itlwm_log=1</code></td><td>Journaux détaillés dès le démarrage. Actifs par défaut en Debug. En Release compatible, EricWirelessTool les active pendant la collecte <span class="nw">Wi-Fi</span>.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Désactiver HE et EHT avec WCL.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Préférer WPA2 sur les réseaux mixtes compatibles.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>Activer la simulation RSSI avec un seuil personnalisé en dBm (<code>-90</code> à <code>-30</code>), ou <code>0</code> pour désactiver.</td></tr>

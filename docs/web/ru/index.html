@@ -110,7 +110,7 @@
 <tr><td><code>-itlrangingrssi</code></td><td>Экспериментальная разблокировка с Apple Watch: имитация FTM по RSSI кадров AWDL (по умолчанию выкл.; требуются <code>-itlawdl</code> и Bluetooth; порог <code>-60 dBm</code>).</td></tr></tbody></table></div>
 <details class="boot-extra"><summary>Проверка и диагностика</summary>
 <div class="table-wrap"><table><thead><tr><th>Аргумент</th><th>Действие</th></tr></thead><tbody><tr><td><code>itlwm_cc=XX</code></td><td>Временно запросить указанный <a target="_blank" rel="noopener noreferrer" href="https://www.iban.com/country-codes">код страны</a>. По умолчанию определяется автоматически.<br><small class="snote">В тестовом режиме некоторые прошивки Intel могут отключать сеть примерно через 2 часа. Восстановление может занять около 15 минут. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#country-codes">Время и источники</a></small></td></tr>
-<tr><td><code>itlwm_log=1</code></td><td>Подробные журналы. В Debug уже включены.</td></tr>
+<tr><td><code>itlwm_log=1</code></td><td>Подробные журналы с момента загрузки. В Debug включены по умолчанию. В совместимых сборках Release утилита EricWirelessTool включает их на время записи <span class="nw">Wi-Fi</span>.</td></tr>
 <tr><td><code>itlwm_he=0</code></td><td>Отключить HE и EHT на WCL.</td></tr>
 <tr><td><code>-itlwpa2transition</code></td><td>Предпочитать WPA2 в совместимых смешанных сетях.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>Включить имитацию FTM по RSSI с порогом в dBm (<code>-90</code>..<code>-30</code>) или <code>0</code> для отключения.</td></tr>

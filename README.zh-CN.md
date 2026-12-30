@@ -86,7 +86,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | 参数 | 作用 |
 | --- | --- |
 | `itlwm_cc=XX` | 临时请求所设[国家码](https://www.iban.com/country-codes)，日用留空自动识别。<br><sub>部分 Intel 固件在测试模式下约 2 小时后可能断连，随后约 15 分钟内可能搜不到网络。时长仅供参考。 [时长与出处](docs/Intel-Wi-Fi-7.md#country-codes)</sub> |
-| `itlwm_log=1` | 详细日志，Debug 已开启。 |
+| `itlwm_log=1` | 从开机起记录详细日志。Debug 默认开启，支持联动的 Release 在 EricWirelessTool 采集 Wi-Fi 日志期间自动开启。 |
 | `itlwm_he=0` | 在 WCL 系统上关闭 HE 和 EHT。 |
 | `-itlwpa2transition` | 在兼容的过渡网络上优先选择 WPA2。 |
 | `itlrangingrssi=-60` | 启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。 |

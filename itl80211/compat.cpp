@@ -22,6 +22,10 @@
 #include <sys/random.h>
 #include <sys/param.h>
 #include <sys/proc.h>
+#ifdef AIRPORT
+#include <sys/sysctl.h>
+#include <kern/clock.h>
+#endif
 
 OSDefineMetaClassAndStructors(pci_intr_handle, OSObject)
 
@@ -32,12 +36,70 @@ int itlwm_log_level = 1;
 int itlwm_log_level = 0;
 #endif
 
+#ifdef AIRPORT
+// Keep the owner and deadline together so stale cleanup cannot cancel a newer recording.
+uint64_t itlwm_log_capture;
+
+static uint32_t captureSeconds()
+{
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
+    return (uint32_t)(ns / 1000000000ULL);
+}
+
+static uint64_t currentCapture()
+{
+    uint64_t state = __atomic_load_n(&itlwm_log_capture, __ATOMIC_RELAXED);
+    while (state && (uint32_t)(state >> 32) <= captureSeconds()) {
+        if (__atomic_compare_exchange_n(&itlwm_log_capture, &state, 0, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return 0;
+    }
+    return state;
+}
+
+int itlwm_capture_active(void)
+{
+    return currentCapture() != 0;
+}
+
+static int captureLogControl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    int value = (int)currentCapture();
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr)
+        return error;
+
+    uint64_t state = currentCapture();
+    if (!value || value == INT_MIN)
+        return EINVAL;
+    if (value < 0 && (int)state != -value)
+        return ENOENT;
+    if (value > 0 && state)
+        return EBUSY;
+    uint64_t next = value > 0 ? ((uint64_t)(captureSeconds() + 240) << 32) | (uint32_t)value : 0;
+    return __atomic_compare_exchange_n(&itlwm_log_capture, &state, next, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED) ? 0 : EBUSY;
+}
+
+SYSCTL_PROC(_debug, OID_AUTO, itlwm_log_capture, CTLTYPE_INT | CTLFLAG_RW,
+            NULL, 0, captureLogControl, "I", "Temporary verbose logging for EricWirelessTool");
+#endif
+
 static struct ItlwmLogBootArg {
     ItlwmLogBootArg() {
         int v;
         if (PE_parse_boot_argn("itlwm_log", &v, sizeof(v)))
             itlwm_log_level = v > 0;
+#ifdef AIRPORT
+        sysctl_register_oid(&sysctl__debug_itlwm_log_capture);
+#endif
     }
+#ifdef AIRPORT
+    ~ItlwmLogBootArg() {
+        sysctl_unregister_oid(&sysctl__debug_itlwm_log_capture);
+    }
+#endif
 } itlwm_log_boot_arg;
 
 int pci_get_capability(pci_chipset_tag_t chipsettag, pcitag_t pcitag, int capid, int *offsetp, pcireg_t *valuep) {

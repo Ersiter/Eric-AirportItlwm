@@ -152,7 +152,7 @@ S['en-US'] = dict(
     test_h3='Testing and diagnostics',
     test_boot=[
         'Temporarily request the specified [country code](country). Leave unset for automatic detection.',
-        'Verbose logs. Debug already includes them.',
+        'Verbose logs from boot. Debug enables them by default. EricWirelessTool temporarily enables them during Wi-Fi recording on supported Release builds.',
         'Disable HE and EHT on WCL targets.',
         'Prefer WPA2 on eligible transition networks.',
         'Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable.',
@@ -282,7 +282,7 @@ S['zh-Hans'] = dict(
     test_h3='测试与排查参数',
     test_boot=[
         '临时请求所设[国家码](country)，日用留空自动识别。',
-        '详细日志，Debug 已开启。',
+        '从开机起记录详细日志。Debug 默认开启，支持联动的 Release 在 EricWirelessTool 采集 Wi-Fi 日志期间自动开启。',
         '在 WCL 系统上关闭 HE 和 EHT。',
         '在兼容的过渡网络上优先选择 WPA2。',
         '启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。',
@@ -412,7 +412,7 @@ S['zh-Hant'] = dict(
     test_h3='測試與診斷參數',
     test_boot=[
         '暫時要求所設的[國碼](country)，平時留空自動偵測。',
-        '詳細記錄，Debug 已開啟。',
+        '從開機起記錄詳細日誌。Debug 預設開啟，支援連動的 Release 在 EricWirelessTool 收集 Wi-Fi 日誌期間自動開啟。',
         '在 WCL 上關閉 HE 和 EHT。',
         '過渡網路優先使用 WPA2。',
         '啟用 RSSI 模擬測距並指定閾值（`-90` 至 `-30` dBm），設為 `0` 關閉。',
@@ -542,7 +542,7 @@ S['de'] = dict(
     test_h3='Tests und Diagnose',
     test_boot=[
         'Den gewählten [Ländercode](country) vorübergehend anfordern. Für Automatik leer lassen.',
-        'Ausführliche Protokolle. Bei Debug bereits aktiv.',
+        'Ausführliche Protokolle ab Systemstart. Bei Debug standardmäßig aktiv. In unterstützten Release-Versionen aktiviert EricWirelessTool sie während der WLAN-Aufzeichnung.',
         'HE und EHT bei WCL abschalten.',
         'WPA2 in kompatiblen Übergangsnetzen bevorzugen.',
         'RSSI-simuliertes Ranging mit eigenem Schwellenwert in dBm aktivieren (`-90` bis `-30`), `0` schaltet es aus.',
@@ -672,7 +672,7 @@ S['fr'] = dict(
     test_h3='Tests et diagnostic',
     test_boot=[
         'Demander temporairement le [code pays](country) choisi. Laisser vide pour la détection automatique.',
-        'Journaux détaillés, déjà actifs en Debug.',
+        'Journaux détaillés dès le démarrage. Actifs par défaut en Debug. En Release compatible, EricWirelessTool les active pendant la collecte Wi-Fi.',
         'Désactiver HE et EHT avec WCL.',
         'Préférer WPA2 sur les réseaux mixtes compatibles.',
         'Activer la simulation RSSI avec un seuil personnalisé en dBm (`-90` à `-30`), ou `0` pour désactiver.',
@@ -802,7 +802,7 @@ S['ru'] = dict(
     test_h3='Проверка и диагностика',
     test_boot=[
         'Временно запросить указанный [код страны](country). По умолчанию определяется автоматически.',
-        'Подробные журналы. В Debug уже включены.',
+        'Подробные журналы с момента загрузки. В Debug включены по умолчанию. В совместимых сборках Release утилита EricWirelessTool включает их на время записи Wi-Fi.',
         'Отключить HE и EHT на WCL.',
         'Предпочитать WPA2 в совместимых смешанных сетях.',
         'Включить имитацию FTM по RSSI с порогом в dBm (`-90`..`-30`) или `0` для отключения.',

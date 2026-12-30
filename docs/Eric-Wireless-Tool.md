@@ -7,6 +7,10 @@
 - **From the driver package** — Extract the [ZIP for your macOS version](https://github.com/Ersiter/Eric-AirportItlwm/releases). Double-click `EricWirelessTool.command` next to the kexts. The installer checks these local copies first. Keep only the intended builds beside the script.
 - **Standalone** — [Download EricWirelessTool.command](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command) and double-click it. You can collect logs without reinstalling anything.
 
+When recording Wi-Fi or all diagnostics, the tool temporarily enables verbose Wi-Fi logs on supported Release drivers. Check the message before **Recording now** or in `attempt.txt`. Bluetooth-only recording leaves Wi-Fi logging alone. Ending the recording restores the original setting. If the tool is killed, the temporary setting expires four minutes after activation.
+
+Older drivers keep their current log level. For those drivers or for events before recording starts, use `itlwm_log=1` at boot or a Debug build. The tool leaves boot arguments unchanged.
+
 The health check and Wi-Fi download use the [macOS point-release ranges](Intel-Wi-Fi-7.md#macos-builds). The package changes at 14.4, 15.4 and 26.4. Sequoia support starts at 15.2. For example, Tahoe 26.3 and 26.4 require different builds. The older Fix31 names without a point-release range match only Sequoia 15.4–15.x and Tahoe 26.4–26.x.
 
 The script uses [Apple’s Python 3](https://docs.python.org/3/using/mac.html) at `/usr/bin/python3`. If macOS prompts you to install Command Line Tools, finish the installation and reopen the script. If Finder reports missing execute permission, type `/bin/bash` followed by a space in Terminal, drag the script into the window and press Return.

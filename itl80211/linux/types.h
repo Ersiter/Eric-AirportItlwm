@@ -112,11 +112,18 @@
 
 // Two log tiers. XYLogE is always written: errors, firmware error dumps and the lines that say what the device is doing
 // (firmware loaded, state changes, roaming, link changes). XYLog is the verbose tier: Debug builds write it, Release
-// builds only with the boot argument itlwm_log=1.
+// builds during a diagnostic capture or with the boot argument itlwm_log=1.
 #ifdef __cplusplus
 extern "C" {
 #endif
 extern int itlwm_log_level;
+#ifdef AIRPORT
+extern uint64_t itlwm_log_capture;
+int itlwm_capture_active(void);
+#define ITLWM_VERBOSE (itlwm_log_level || (__atomic_load_n(&itlwm_log_capture, __ATOMIC_RELAXED) && itlwm_capture_active()))
+#else
+#define ITLWM_VERBOSE itlwm_log_level
+#endif
 #ifdef __cplusplus
 }
 #endif
@@ -130,7 +137,7 @@ kprintf("%s: " fmt, "itlwm", ##x);\
 #define XYLog(fmt, x...)\
 do\
 {\
-if (__builtin_expect(itlwm_log_level > 0, 0))\
+if (__builtin_expect(!!ITLWM_VERBOSE, 0))\
     XYLogE(fmt, ##x);\
 }while(0)
 

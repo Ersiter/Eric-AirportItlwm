@@ -1572,7 +1572,33 @@ mdns_drop_pid=
 awdl_transport_pid=
 hotspot_pids=()
 
+wifi_log_owner=
+start_wifi_log() {
+    [ "$focus" != bluetooth ] || return 0
+    local key=debug.itlwm_log_capture note
+    if ! /usr/sbin/sysctl -n "$key" >/dev/null 2>&1; then
+        note="Runtime Wi-Fi logging unavailable on this driver. Recording at its current level."
+    else
+        wifi_log_owner=$$
+        if /usr/sbin/sysctl -w "$key=$wifi_log_owner" >/dev/null 2>&1 &&
+           [ "$(/usr/sbin/sysctl -n "$key" 2>/dev/null)" = "$wifi_log_owner" ]; then
+            note="Verbose Wi-Fi logging enabled for this recording."
+        else
+            note="Could not confirm temporary Wi-Fi logging. Recording at the current level."
+        fi
+    fi
+    printf '%s\n' "$note" >> "$work/attempt.txt"
+    printf '  %s[INFO]%s %s\n' "$C_INF" "$C_RST" "$note"
+}
+
+stop_wifi_log() {
+    [ -n "$wifi_log_owner" ] || return 0
+    /usr/sbin/sysctl -w "debug.itlwm_log_capture=-$wifi_log_owner" >/dev/null 2>&1 || :
+    wifi_log_owner=
+}
+
 stop_recording() {
+    stop_wifi_log
     local pid
     local pids=()
     for pid in "${hotspot_pids[@]}"; do
@@ -1602,7 +1628,7 @@ stop_recording() {
     hotspot_pids=()
 }
 trap 'stop_recording; /bin/rm -r -- "$work"' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 bounded() {
     (ulimit -f 512; "$@")
@@ -1770,6 +1796,7 @@ printf 'Start: %s\n' "$(stamp)" >> "$work/attempt.txt"
 /usr/bin/log stream --level "$stream_level" --style compact --predicate "$predicate" \
     > "$work/live.txt" 2>&1 &
 stream_pid=$!
+start_wifi_log
 (
     while :; do
         stamp
@@ -1895,6 +1922,7 @@ else
         printf '  %s[MARK]%s %s\n' "$C_PRI" "$C_RST" "$marker"
     done
 fi
+stop_wifi_log
 printf '  %s[INFO]%s Recording finished. Saving final snapshot, anonymizing & zipping ...\n' "$C_INF" "$C_RST"
 if /bin/kill -0 "$stream_pid" 2>/dev/null; then
     printf 'Unified log stream (%s) remained active through the recording window.\n' "$stream_level" >> "$work/attempt.txt"
