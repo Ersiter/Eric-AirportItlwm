@@ -1425,6 +1425,9 @@ ieee80211_node_join_bss(struct ieee80211com *ic, struct ieee80211_node *selbs, i
                 error = ieee80211_sae_derive_password_elem(ic->ic_sae_pwe,
                     ic->ic_sae_pt, ic->ic_sae_auth.ownaddr, ic->ic_sae_auth.peeraddr);
 #ifdef IEEE80211_SAE_HNP_COMPAT
+            else if (!ic->ic_sae_password_len || !ni->ni_chan ||
+                !ieee80211_sae_hnp_compat_allowed(0, ni->ni_chan->ic_freq))
+                error = EINVAL;
             else
                 error = ieee80211_sae_derive_password_elem_hnp(
                     ic->ic_sae_pwe, ic->ic_sae_password,
@@ -1479,6 +1482,23 @@ ieee80211_node_choose_bss(struct ieee80211com *ic, int bgscan,
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211_node *ni, *nextbs, *selbs = NULL,
     *selbs2 = NULL, *selbsHigh = NULL;
+
+#ifdef AIRPORT_WCL
+    auto reportFailure = [ic](const struct ieee80211_node *ap, int mask) {
+        if (!ic->ic_wcl_join_requested || !(ic->ic_flags & IEEE80211_F_DESBSSID) ||
+            ic->ic_wcl_join_failure_logged ||
+            (ap && !IEEE80211_ADDR_EQ(ap->ni_bssid, ic->ic_des_bssid)))
+            return;
+        ic->ic_wcl_join_failure_logged = true;
+        XYLog("WCLJoinFirstFail found=%u fails=%u match=0x%x proto=0x%x akm=0x%x "
+              "caps=0x%x rsnxe=0x%x groupmgmt=0x%x icProto=0x%x icAkm=0x%x "
+              "icCaps=0x%x rxDrop=%u\n", !!ap, ap ? ap->ni_fails : 0, mask,
+              ap ? ap->ni_rsnprotos : 0, ap ? ap->ni_rsnakms : 0,
+              ap ? ap->ni_rsncaps : 0, ap ? ap->ni_rsnxecaps : 0,
+              ap ? ap->ni_rsngroupmgmtcipher : 0, ic->ic_rsnprotos,
+              ic->ic_rsnakms, ic->ic_caps, ic->ic_wcl_join_rx_drop);
+    };
+#endif
     
     ni = RB_MIN(ieee80211_tree, &ic->ic_tree);
     
@@ -1490,9 +1510,12 @@ ieee80211_node_choose_bss(struct ieee80211com *ic, int bgscan,
              * during my scan.  So delete the entry for the AP
              * and retry to associate if there is another beacon.
              */
+#ifdef AIRPORT_WCL
+            reportFailure(ni, -1);
+#endif
+            DPRINTF(("%s %s ni->ni_fails=%d\n", __FUNCTION__, ni->ni_essid, ni->ni_fails));
             if (ni->ni_fails++ > 2)
                 ieee80211_free_node(ic, ni);
-            DPRINTF(("%s %s ni->ni_fails=%d\n", __FUNCTION__, ni->ni_essid, ni->ni_fails));
             continue;
         }
         
@@ -1501,6 +1524,9 @@ ieee80211_node_choose_bss(struct ieee80211com *ic, int bgscan,
         
         int fail = ieee80211_match_bss(ic, ni, bgscan);
         if (fail != 0) {
+#ifdef AIRPORT_WCL
+            reportFailure(ni, fail);
+#endif
             DPRINTF(("%s ieee80211_match_bss==FALSE, ssid=%s, bssid=%s, %d\n", __FUNCTION__, ni->ni_essid, ether_sprintf(ni->ni_bssid), fail));
             continue;
         }
@@ -1541,6 +1567,10 @@ ieee80211_node_choose_bss(struct ieee80211com *ic, int bgscan,
     else if (selbsHigh)
         selbs = selbsHigh;
     
+#ifdef AIRPORT_WCL
+    if (!selbs)
+        reportFailure(NULL, -1);
+#endif
     return selbs;
 }
 

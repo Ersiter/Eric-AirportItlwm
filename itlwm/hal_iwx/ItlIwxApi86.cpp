@@ -82,6 +82,9 @@ iwx_umac_scan_v17_fill_general(struct iwx_softc *sc,
     gen_flags |= IWX_UMAC_SCAN_GEN_FLAGS_V2_PASS_ALL |
         IWX_UMAC_SCAN_GEN_FLAGS_V2_ADAPTIVE_DWELL;
 #ifdef AIRPORT_WCL
+    if (ic->ic_wcl_join_requested && !bgscan && scanActive && directed &&
+        ic->ic_des_esslen > 0)
+        gen_flags |= IWX_UMAC_SCAN_GEN_FLAGS_V2_USE_ALL_RX_CHAINS;
     if (timing.fragmented) {
         gen_flags |= IWX_UMAC_SCAN_GEN_FLAGS_V2_FRAGMENTED_LMAC1;
         general_params->num_of_fragments[IWX_SCAN_LB_LMAC_IDX] = IWL_SCAN_NUM_OF_FRAGS;

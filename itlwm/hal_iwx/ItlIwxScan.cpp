@@ -830,6 +830,13 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
         IC2IFP(ic)->if_timer = 1;
     }
 #endif
+#ifdef AIRPORT_WCL
+    if (ic->ic_wcl_join_requested && (ic->ic_flags & IEEE80211_F_DESBSSID) &&
+        !ic->ic_wcl_join_failure_logged) {
+        for (auto drops : sc->sc_scan_rx_drop)
+            ic->ic_wcl_join_rx_drop += drops;
+    }
+#endif
     ieee80211_end_scan(&ic->ic_if);
     if (ic->ic_bmiss_probe == 1)
         ieee80211_beacon_miss(ic);

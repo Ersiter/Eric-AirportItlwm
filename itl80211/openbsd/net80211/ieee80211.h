@@ -835,16 +835,12 @@ ieee80211_rsnxe_matches(const u_int8_t *expected, size_t expected_len,
 	return 1;
 }
 
+#define IEEE80211_SAE_HNP_COMPAT 1
+
 static inline int
 ieee80211_sae_hnp_compat_allowed(int h2e, u_int16_t frequency)
 {
-#ifdef IEEE80211_SAE_HNP_COMPAT
 	return !h2e && frequency != 0 && frequency < 5925;
-#else
-	(void)h2e;
-	(void)frequency;
-	return 0;
-#endif
 }
 
 /*

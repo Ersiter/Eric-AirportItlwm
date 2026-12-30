@@ -1519,13 +1519,6 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
                     join.ssid, join.ssidLength, join.key, join.keyLength,
                     ic->ic_sae_pt, sizeof(ic->ic_sae_pt));
             }
-#ifdef IEEE80211_SAE_HNP_COMPAT
-            memcpy(ic->ic_sae_password, join.key, join.keyLength);
-            ic->ic_sae_password_len = join.keyLength;
-#else
-            explicit_bzero(ic->ic_sae_password, sizeof(ic->ic_sae_password));
-            ic->ic_sae_password_len = 0;
-#endif
             ic->ic_sae_pt_valid = 1;
         }
         if (personal) {
@@ -1602,6 +1595,12 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     ic->ic_wcl_scan_restricted = true;
     memcpy(ic->ic_wcl_scan_channels, joinChannels, sizeof(joinChannels));
     memcpy(ic->ic_wcl_scan_channels6GHz, joinChannels6GHz, sizeof(joinChannels6GHz));
+    if (sae && join.keyLength <= sizeof(ic->ic_sae_password)) {
+        memcpy(ic->ic_sae_password, join.key, join.keyLength);
+        ic->ic_sae_password_len = join.keyLength;
+    }
+    ic->ic_wcl_join_failure_logged = false;
+    ic->ic_wcl_join_rx_drop = 0;
     ic->ic_wcl_join_requested = true;
     ic->ic_wcl_scan_requested = false;
     current_authtype_lower = join.lowerAuth;
