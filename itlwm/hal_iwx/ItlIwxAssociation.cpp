@@ -339,6 +339,10 @@ iwx_leave_bss(struct iwx_softc *sc)
 int ItlIwx::
 iwx_auth(struct iwx_softc *sc, bool reuseMac)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     sc->sc_noise_next_us = 0;
     struct iwx_node *rx_in = (struct iwx_node *)sc->sc_ic.ic_bss;
     for (auto &dup : rx_in->dup_data) {
@@ -467,6 +471,10 @@ rm_mac_ctxt:
 int ItlIwx::
 iwx_deauth(struct iwx_softc *sc, bool retainMac)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     if (sc->sc_monitor.active)
         return 0;
     if (sc->sc_use_mld_api)
@@ -537,6 +545,10 @@ iwx_run(struct iwx_softc *sc)
 {
     if (sc->sc_use_mld_api)
         return iwx_mld_run(sc);
+#ifdef ITL_WFD_IWX
+    if (displayRadio && wfdYield())
+        return EBUSY;
+#endif
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;

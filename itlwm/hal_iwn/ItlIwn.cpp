@@ -38,6 +38,7 @@
 #include "../../AirportItlwm/WCL/WCL.hpp"
 #endif
 #include "ItlIwn.hpp"
+#include <HAL/ItlWiFiDisplay.h>
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLRx.hpp>
 #include <HAL/ItlCountryBootArg.hpp>
@@ -155,12 +156,19 @@ bool ItlIwn::attach(IOPCIDevice *device)
             "itlwm_cc=%s not applied: IWN uses its onboard channel table", overrideMcc);
         device->setProperty("AirportItlwm-CountryOverride", status);
     }
+#ifdef AIRPORT_WCL
+    if (com.sc_ic.ic_wfd_source && com.cmdqid == IWN_PAN_CMD_QUEUE && com.pan_sku)
+        wfdAttach(device);
+#endif
     return true;
 }
 
 void ItlIwn::
 detach(IOPCIDevice *device)
 {
+#ifdef AIRPORT_WCL
+    if (displayRadio) wfdDetach();
+#endif
 #ifdef AIRPORT_VTD
     getMainCommandGate()->runAction(
         [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
@@ -2076,7 +2084,7 @@ iwn_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
     if (nstate == IEEE80211_S_INIT) {
         sc->pan_infra_pending = false;
     } else if (nstate != IEEE80211_S_RUN && ic->ic_awdl_stop &&
-        (sc->pan_configured || sc->pan_task_pending || sc->pan_infra_pending)) {
+        (that->displayPAN || sc->pan_configured || sc->pan_task_pending || sc->pan_infra_pending)) {
         // RX notifications can enter here. Resume from the PAN worker after firmware deactivation.
         sc->pan_infra_pending = true;
         sc->pan_infra_state = nstate;
@@ -2441,6 +2449,12 @@ iwn_rx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
         mbuf_freem(m);
         return;
     }
+#ifdef AIRPORT_WCL
+    if (displayPAN && displayRadio && wfdReceive((const uint8_t *)wh, len, stat->chan)) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
     ni = ieee80211_find_rxnode(ic, wh);
 
     memset(&rxi, 0, sizeof(rxi));
@@ -3148,6 +3162,16 @@ iwn_tx_done(struct iwn_softc *sc, struct iwn_rx_desc *desc,
     struct iwn_tx_ring *ring = &sc->txq[qid];
     struct iwn_tx_data *data = &ring->data[desc->idx];
     struct iwn_node *wn = (struct iwn_node *)data->ni;
+#ifdef AIRPORT_WCL
+    if (displayPAN && displayRadio && wfdCompletion(qid, desc->idx, !txfail)) {
+        iwn_tx_done_free_txdata(sc, data);
+        if (ring->queued && --ring->queued == 0)
+            getMainCommandGate()->commandWakeup(&ring->queued);
+        iwn_clear_oactive(sc, ring);
+        return;
+    }
+#endif
+
 
     if (data->ni == NULL) {
         DPRINTFN(1, ("%s: null node qid=%d idx=%u\n", __FUNCTION__, qid, desc->idx));
@@ -3861,8 +3885,8 @@ iwn_tx(struct iwn_softc *sc, mbuf_t m, struct ieee80211_node *ni, bool awdl)
     }
 #endif
 
-    /* Encrypt the frame if need be. */
-    if (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) {
+    /* PAN frames arrive with their own protection already applied. */
+    if (!awdl && (wh->i_fc[1] & IEEE80211_FC1_PROTECTED)) {
         k = ieee80211_get_txkey(ic, wh, ni);
         if (k->k_cipher != IEEE80211_CIPHER_CCMP) {
             if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
@@ -4625,6 +4649,8 @@ iwn_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t)
 {
     /* Standing home-channel listener ignores dwell_tu; stopped via ic_awdl_stop. */
     auto *sc = (struct iwn_softc *)IC2IFP(ic)->if_softc;
+    if (static_cast<ItlIwn *>(sc->sc_dev.hal)->wfdReserved(ic))
+        return EBUSY;
     if (ic->ic_state != IEEE80211_S_RUN || ic->ic_opmode != IEEE80211_M_STA ||
         !ic->ic_awdl_addr_gen || chan != ic->ic_awdl_home_chan ||
         sc->rxon.chan != chan || !(ic->ic_if.if_flags & IFF_RUNNING) ||
@@ -4735,6 +4761,20 @@ iwn_awdl_pan_task(void *arg)
             auto *sc = static_cast<iwn_softc *>(state);
             auto *that = static_cast<ItlIwn *>(target);
             const auto epoch = that->dmaEpoch;
+            if (that->displayPAN && that->displayRadio) {
+                // A queued listener request can outlive the handoff to WFD.
+                if (!sc->pan_infra_pending &&
+                    (!sc->pan_requested || that->wfdReserved(&sc->sc_ic))) {
+                    sc->pan_requested = false;
+                    sc->pan_task_pending = false;
+                    return kIOReturnSuccess;
+                }
+                int err = that->wfdYield();
+                if (epoch != that->dmaEpoch)
+                    return kIOReturnSuccess;
+                if (err)
+                    sc->pan_cleanup_failed = true;
+            }
             that->iwn_awdl_pan_update(sc);
             if (epoch != that->dmaEpoch)
                 return kIOReturnSuccess;
@@ -4795,6 +4835,72 @@ iwn_awdl_pan_slots(struct iwn_softc *sc, uint16_t beaconInterval)
         cmd.slots[1].width = htole16(beaconInterval - beaconInterval / 2);
     }
     return iwn_cmd(sc, IWN_CMD_WIPAN_PARAMS, &cmd, sizeof(cmd), 0, true);
+}
+
+int ItlIwn::panStop()
+{
+    auto sc = &com;
+    const auto epoch = dmaEpoch;
+    int err = 0;
+    if (sc->txq[IWN_PAN_DATA_QUEUE].queued) {
+        const struct iwn_txfifo_flush_cmd flush = {
+            htole32(1U << IWN_PAN_DATA_QUEUE),
+            htole16(IWN_TXFIFO_DROP_ALL),
+            0,
+        };
+        err = iwn_cmd(sc, IWN_CMD_TXFIFO_FLUSH, &flush, sizeof(flush), 0, true);
+        // The flush response can precede the final PAN TX completion.
+        auto &queued = sc->txq[IWN_PAN_DATA_QUEUE].queued;
+        uint64_t deadline;
+        clock_interval_to_deadline(1, kSecondScale, &deadline);
+        while (!err && epoch == dmaEpoch && queued) {
+            auto result = getMainCommandGate()->commandSleep(&queued, deadline, THREAD_UNINT);
+            if (result != THREAD_AWAKENED && queued)
+                err = result == THREAD_TIMED_OUT ? ETIMEDOUT : EINTR;
+        }
+    }
+    if (epoch != dmaEpoch) return ENXIO;
+    if (!err)
+        err = iwn_awdl_pan_disable(sc);
+    if (epoch != dmaEpoch) return ENXIO;
+    if (!err)
+        err = iwn_awdl_pan_slots(sc, 0);
+    return epoch == dmaEpoch ? err : ENXIO;
+}
+
+int ItlIwn::panStart(const uint8_t *address, const uint8_t *bssid)
+{
+    auto sc = &com;
+    auto ic = &sc->sc_ic;
+    const auto epoch = dmaEpoch;
+    displayPAN = true;
+    sc->pan_rxon = sc->rxon;
+    sc->pan_rxon.mode = IWN_MODE_PAN_STA;
+    sc->pan_rxon.associd = 0;
+    sc->pan_rxon.filter = htole32(IWN_FILTER_PROMISC | IWN_FILTER_MULTICAST |
+        IWN_FILTER_CTL | IWN_FILTER_NODECRYPT | IWN_FILTER_NOGRPDECRYPT | IWN_FILTER_BEACON);
+    IEEE80211_ADDR_COPY(sc->pan_rxon.myaddr, address);
+    IEEE80211_ADDR_COPY(sc->pan_rxon.wlap, address);
+    IEEE80211_ADDR_COPY(sc->pan_rxon.bssid, bssid);
+    const auto bss = ic->ic_bss;
+    const uint16_t interval = bss->ni_intval ? bss->ni_intval : 100;
+    const uint32_t period = interval * IEEE80211_DUR_TU;
+    iwn_cmd_timing timing = {};
+    memcpy(&timing.tstamp, bss->ni_tstamp, sizeof(timing.tstamp));
+    timing.bintval = htole16(interval);
+    timing.lintval = htole16(1);
+    timing.binitval = htole32(period - letoh64(timing.tstamp) % period);
+    timing.dtim_period = bss->ni_dtimperiod ? bss->ni_dtimperiod : 1;
+    int err = iwn_awdl_pan_disable(sc);
+    if (!err && epoch == dmaEpoch)
+        err = iwn_cmd(sc, IWN_CMD_WIPAN_TIMING, &timing, sizeof(timing), 0, true);
+    if (!err && epoch == dmaEpoch)
+        err = iwn_cmd(sc, IWN_CMD_WIPAN_RXON, &sc->pan_rxon, sc->rxonsz, 0, true);
+    if (!err && epoch == dmaEpoch)
+        err = iwn_add_broadcast_node(sc, 0, IWN_RIDX_OFDM, true);
+    if (!err && epoch == dmaEpoch)
+        err = iwn_awdl_pan_slots(sc, interval);
+    return epoch == dmaEpoch ? err : ENXIO;
 }
 
 void ItlIwn::
@@ -6103,7 +6209,14 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
     }
+#else
+    if (bgscan && ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        scanActive = true;
+        scanSSIDLength = ic->ic_wcl_scan_ssid_length;
+        scanSSID = ic->ic_wcl_scan_ssid;
+    }
 #endif
+    const bool wfd = itlWFDProbe(ic, scanActive, scanSSID, scanSSIDLength);
     struct iwn_scan_hdr *hdr;
     struct iwn_cmd_data *tx;
     struct iwn_scan_essid *essid;
@@ -6170,8 +6283,8 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
         rs = &ic->ic_sup_rates[IEEE80211_MODE_11A];
     } else {
         hdr->flags = htole32(IWN_RXON_24GHZ | IWN_RXON_AUTO);
-        if (bgscan && sc->hw_type == IWN_HW_REV_TYPE_4965 &&
-            sc->rxon.chan > 14) {
+        if (wfd || (bgscan && sc->hw_type == IWN_HW_REV_TYPE_4965 &&
+            sc->rxon.chan > 14)) {
             /*
              * 4965 firmware can crash when sending probe requests
              * with CCK rates while associated to a 5GHz AP.
@@ -6183,7 +6296,7 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
             tx->plcp = iwn_rates[IWN_RATE_1M_INDEX].plcp;
             tx->rflags = IWN_RFLAG_CCK;
         }
-        rs = &ic->ic_sup_rates[IEEE80211_MODE_11G];
+        rs = &ic->ic_sup_rates[wfd ? IEEE80211_MODE_11A : IEEE80211_MODE_11G];
     }
     /* Use the first valid TX antenna. */
     txant = IWN_LSB(sc->txchainmask);
@@ -6228,6 +6341,14 @@ iwn_scan(struct iwn_softc *sc, uint16_t flags, int bgscan)
     if (ic->ic_flags & IEEE80211_F_HTON)
         frm = ieee80211_add_htcaps(frm, ic);
 
+    if (wfd) {
+        const size_t added = itlWFDWrite(frm, IWN_SCAN_MAXSZ - (frm - buf), nullptr);
+        if (!added) {
+            ::free(buf);
+            return ENOBUFS;
+        }
+        frm += added;
+    }
     /* Set length of probe request. */
     if (frm - (uint8_t *)wh > sc->max_probe_len) {
         ::free(buf);
@@ -8162,6 +8283,10 @@ iwn_hw_stop(struct iwn_softc *sc)
             }, this, sc);
         return;
     }
+#ifdef AIRPORT_WCL
+    if (displayRadio) wfdReset();
+    displayPAN = false;
+#endif
     dmaEpoch++;
 #endif
 #ifdef AIRPORT_WCL
@@ -8339,6 +8464,12 @@ iwn_stop(struct _ifnet *ifp)
     ic->ic_wcl_scan_ssid_length = 0;
     if (ic->ic_event_handler)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
+#else
+    if (ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+        ic->ic_wcl_scan_requested = false;
+        ic->ic_wcl_scan_ssid_length = 0;
+    }
 #endif
 
     sc->sc_flags &= ~(IWN_FLAG_SCANNING | IWN_FLAG_BGSCAN);

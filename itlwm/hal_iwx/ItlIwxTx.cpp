@@ -650,6 +650,12 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         const auto &status_frame = ring->data[status_slot];
         const bool m4_acked = (le16toh(tx_resp->status.status) & IWX_TX_STATUS_MSK) ==
             IWX_TX_STATUS_SUCCESS;
+#ifdef ITL_WFD_IWX
+        if (displayRadio && wfdCompletion(qid, status_slot, m4_acked)) {
+            iwx_ampdu_txq_advance(sc, ring, idx);
+            return;
+        }
+#endif
         if (sc->sc_use_mld_api) {
             // Only the first reclaimed frame takes the explicit status.
             iwx_mld_m4_complete_reclaimed(&sc->sc_ic, ring, idx, m4_acked);

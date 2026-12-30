@@ -1,3 +1,4 @@
+#include <HAL/ItlWiFiDisplay.h>
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
@@ -89,7 +90,7 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
 }
 
 int ItlIwx::
-iwx_fill_probe_req(struct iwx_softc *sc, struct iwx_scan_probe_req *preq)
+iwx_fill_probe_req(struct iwx_softc *sc, struct iwx_scan_probe_req *preq, bool wfd)
 {
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
@@ -203,6 +204,12 @@ iwx_fill_probe_req(struct iwx_softc *sc, struct iwx_scan_probe_req *preq)
     }
 #endif
 
+    if (wfd) {
+        const size_t added = itlWFDWrite(frm, sizeof(preq->buf) - (frm - preq->buf), nullptr);
+        if (!added)
+            return ENOBUFS;
+        frm += added;
+    }
     preq->common_data.len = htole16(frm - pos);
 
 
@@ -318,7 +325,15 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
     }
+#else
+    if (bgscan && ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        scanActive = true;
+        scanSSIDLength = ic->ic_wcl_scan_ssid_length;
+        scanSSID = ic->ic_wcl_scan_ssid;
+    }
 #endif
+    const bool wfd = !sc->sc_sap.active && !sc->sc_scan_mlo &&
+        itlWFDProbe(ic, scanActive, scanSSID, scanSSIDLength);
     int err = 0, async = bgscan;
     struct iwx_scan_req_umac_v14 *req;
     size_t req_len;
@@ -408,7 +423,7 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     req->scan_params.periodic_params.schedule[0].interval = 0;
     req->scan_params.periodic_params.schedule[0].iter_count = 1;
 
-    err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq);
+    err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq, wfd);
     if (err)
         return err;
     if (scanActive) {

@@ -425,6 +425,11 @@ int ItlIwx::
 iwx_mld_p2p_mac_cmd(struct iwx_softc *sc, uint32_t action, bool promisc,
     bool extendedDiscoverability, bool handleAddr)
 {
+#ifdef ITL_WFD_IWX
+    if (action == IWX_FW_CTXT_ACTION_ADD && displayRadio &&
+        (wfdReserved(&sc->sc_ic) || wfdYield()))
+        return EBUSY;
+#endif
     static_assert(offsetof(iwx_mld_mac_config_cmd, p2p_dev) == 36,
         "MLD P2P Device data offset");
     struct ieee80211com *ic = &sc->sc_ic;
@@ -989,6 +994,10 @@ struct ListenerTx {
 int ItlIwx::
 iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio && (wfdReserved(&sc->sc_ic) || wfdYield()))
+        return EBUSY;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
     if (sc->sc_sap.active && itlAWDLStandingFlag()) {
         if (!sc->sc_sap.awdl_demoted)

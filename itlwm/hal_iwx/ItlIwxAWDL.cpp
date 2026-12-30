@@ -1068,6 +1068,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
     ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
 
+#ifdef ITL_WFD_IWX
+    if (that->wfdReserved(ic))
+        return EBUSY;
+#endif
     if (ic->ic_opmode == IEEE80211_M_MONITOR || (sc->sc_sap.stack && !sc->sc_sap.active))
         return EBUSY;
     const uint64_t deadline = iwx_uptime_us() + uint64_t(dwell_tu) * IEEE80211_DUR_TU;
@@ -3634,6 +3638,10 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
 int ItlIwx::
 iwx_p2p_setup(struct iwx_softc *sc, uint8_t chan, enum iwx_awdl_roc_kind kind)
 {
+#ifdef ITL_WFD_IWX
+    if (!sc->sc_use_mld_api && displayRadio && (wfdReserved(&sc->sc_ic) || wfdYield()))
+        return EBUSY;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     uint32_t stage = 0;

@@ -81,6 +81,8 @@
 <tr><td>AirDrop 隔空投送 / AWDL</td><td>iwn（PAN）、iwm（P2P + DQA）、AX、BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">BE200 已有雙向傳輸紀錄</span></td></tr>
 <tr><td>即時熱點</td><td>部分機型</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
 <tr><td>網際網路共享</td><td>iwm (DQA) / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">macOS 26 / 27</span></td></tr>
+<tr><td>使用 Apple Watch 解鎖</td><td>部分機型</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 已實作</span> <span class="snote"><code>-itlrangingrssi</code></span></td></tr>
+<tr><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">無線顯示（Miracast）</a></td><td>iwn (PAN) / iwm (DQA) / iwx (AX, BE)</td><td><span class="pill dev"><span aria-hidden="true">🚧</span> 開發中</span> <span class="snote">需另行安裝 App</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>支援的網卡</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>世代</th><th>型號</th><th>PCI 裝置 ID（<code>8086:xxxx</code>）</th><th>驅動層 / <span class="nw">韌體</span></th></tr></thead><tbody>
@@ -95,8 +97,9 @@
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>請見 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p>請核對 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">PCI ID</a>。BE201 啟用及 SC / SC2 實機相容性仍待驗證。<span class="nw">韌體</span>也須依射頻型號選擇。QnJ（2720）和 SnJ（2726）有 PCI 匹配項，但此版本未包含對應<span class="nw">韌體</span>。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> 技術筆記 · <span class="nw">韌體</span>、MLO 與 AWDL</a></p></div></section>
 <section id="install"><div class="wrap"><h2>安裝</h2>
+<p>使用 Miracast 投放畫面，請<a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-WiFiDisplay/download/">下載 Eric <span class="nw">Wi-Fi</span> Display（ZIP）</a> 並另行安裝。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">投放指南（英文）</a></p>
 <h3>建議使用指令稿安裝</h3>
-<p>解壓縮驅動程式套件，按兩下其中的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">單獨下載指令稿</a>後執行。需要 Xcode 或命令列工具提供的 Python 3。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">圖文指南</a></p><p>依序選擇 <strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong>。確認目標 EFI 與變更清單，輸入 <code>y</code>，完成後重新開機。</p>
+<p>解壓縮驅動程式套件，按兩下其中的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/">單獨下載指令稿</a>後執行。需要 Xcode 或命令列工具提供的 Python 3。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">圖文指南</a></p><p>依序選擇 <strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong>。確認目標 EFI 與變更清單，輸入 <code>y</code>，完成後重新開機。</p>
 <h3>手動安裝</h3>
 <ol class="steps">
 <li>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases">Releases</a> 依系統小版本選擇套件。14.4、15.4、26.4 前後分包，Sequoia 從 15.2 起支援。</li>
@@ -115,7 +118,8 @@
 <tr><td><code>-itlwpa2transition</code></td><td>過渡網路優先使用 WPA2。</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>啟用 RSSI 模擬測距並指定閾值（<code>-90</code> 至 <code>-30</code> dBm），設為 <code>0</code> 關閉。</td></tr>
 <tr><td><code>-itlawdlibssfirst</code></td><td>兩種 AWDL 角色皆可用時，預設優先使用虛擬 BSS_STA。加上此參數可恢復 IBSS 優先，仍受頻道許可限制。</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>宣告僅在室內使用 AWDL 頻道 44。獨立建立連線仍需 AP 信標，外出前請移除此參數。</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlindoor</code></td><td>宣告僅在室內使用 AWDL 頻道 44。獨立建立連線仍需 AP 信標，外出前請移除此參數。</td></tr>
+<tr><td><code>-noitlwfd</code></td><td>關閉無線顯示傳送端通告與按鍵配對。</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>連續互通</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></p>
@@ -129,7 +133,7 @@
 <li>部分 CN 設定允許網卡在 149 上連接路由器，但限制在該頻道發起 AWDL 連線。附近基地台的信標能協助 AWDL 選擇監聽角色，不會授予網際網路共享的熱點權限。</li>
 </ul><h3>iPhone 鏡像輸出 · 🧪 仍處於實驗階段</h3><p>啟用 <code>-itlawdl</code> 並開啟藍牙。黑蘋果使用 <a target="_blank" rel="noopener noreferrer" href="https://github.com/eiyuumiru/Mirra">Mirra</a> 時，須另備一台已越獄的 iPhone 作為橋接裝置，被鏡像的 iPhone 無須越獄。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/tree/main/tools/eric-awdl-rtgd">選用的 AWDL 工具</a>會在連線後要求即時傳輸。</p>
 <h3>網際網路共享</h3><p>在 macOS 26 或 27 上，可透過 <span class="nw">Wi-Fi</span> 分享 USB 或乙太網路連線。需要支援 DQA 的 iwm 網卡或 iwx 網卡。Mac 可能在開始廣播前就已建立 <code>ap1</code>。請用另一部裝置搜尋你設定的網路名稱，連線後確認能否上網。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md#internet-sharing">檢查熱點廣播和 5 GHz 頻道</a>。</p></div></section>
-<section id="report"><div class="wrap"><h2>回報問題</h2><p>按兩下驅動程式套件解壓縮後的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">單獨下載指令稿</a>後執行。選擇 <strong>1) Grab bug logs</strong>，按 Return，依提示輸入管理員密碼。看到 <strong>Recording now.</strong> 後重現問題，再於空白行按 Return 結束。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md#record-a-problem">圖文指南</a></p><p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">GitHub Issues</a> 說明 macOS 版本、網卡型號、問題現象和重現步驟。若手機顯示錯誤，請附上提示內容。直接上傳指令稿所在資料夾中的 ZIP，若有分卷請全部附上。</p><p><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues/new">提交 Issue</a></p></div></section>
+<section id="report"><div class="wrap"><h2>回報問題</h2><p>按兩下驅動程式套件解壓縮後的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/">單獨下載指令稿</a>後執行。選擇 <strong>1) Grab bug logs</strong>，按 Return，依提示輸入管理員密碼。看到 <strong>Recording now.</strong> 後重現問題，再於空白行按 Return 結束。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md#record-a-problem">圖文指南</a></p><p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/issues">GitHub Issues</a> 說明 macOS 版本、網卡型號、問題現象和重現步驟。若手機顯示錯誤，請附上提示內容。直接上傳指令稿所在資料夾中的 ZIP，若有分卷請全部附上。</p><p><a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/Ersiter/Eric-AirportItlwm/issues/new">提交 Issue</a></p></div></section>
 <section id="build"><div class="wrap"><h2>編譯</h2>
 <div class="code"><button type="button" class="copy" data-copied="已複製" hidden>複製</button><pre><code>git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164

@@ -5,7 +5,7 @@
 ## Open the tool
 
 - **From the driver package** — Extract the [ZIP for your macOS version](https://github.com/Ersiter/Eric-AirportItlwm/releases). Double-click `EricWirelessTool.command` next to the kexts. The installer checks these local copies first. Keep only the intended builds beside the script.
-- **Standalone** — [Download EricWirelessTool.command](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command) and double-click it. You can collect logs without reinstalling anything.
+- **Standalone** — [Download EricWirelessTool.command](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/) directly from the [main branch](https://github.com/Ersiter/Eric-AirportItlwm/blob/main/scripts/EricWirelessTool.command). You can collect logs without reinstalling anything. If the browser saves the file without execute permission, run `chmod +x ~/Downloads/EricWirelessTool.command` in Terminal, then double-click the file.
 
 When recording Wi-Fi or all diagnostics, the tool temporarily enables verbose Wi-Fi logs on supported Release drivers. Check the message before **Recording now** or in `attempt.txt`. Bluetooth-only recording leaves Wi-Fi logging alone. Ending the recording restores the original setting. If the tool is killed, the temporary setting expires four minutes after activation.
 

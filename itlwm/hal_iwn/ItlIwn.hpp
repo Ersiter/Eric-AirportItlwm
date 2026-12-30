@@ -331,6 +331,19 @@ public:
     IOInterruptEventSource* fInterrupt;
     struct pci_attach_args pci;
     struct iwn_softc com;
+#ifdef AIRPORT_WCL
+    class ItlDisplayRadio *displayRadio = nullptr;
+    bool displayPAN = false;
+    void wfdAttach(IOPCIDevice *);
+    void wfdDetach();
+    int wfdYield();
+    bool wfdReserved(const struct ieee80211com *awdl = nullptr) const;
+    void wfdReset();
+    bool wfdReceive(const uint8_t *, size_t, uint8_t);
+    bool wfdCompletion(int, int, bool);
+    int panStart(const uint8_t *, const uint8_t *);
+    int panStop();
+#endif
 };
 
 #endif

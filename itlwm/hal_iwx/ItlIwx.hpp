@@ -518,7 +518,7 @@ public:
     int    iwx_rm_sta(struct iwx_softc *, struct iwx_node *);
     uint8_t iwx_umac_scan_fill_channels(struct iwx_softc *sc,
                                 struct iwx_scan_channel_cfg_umac *chan, int n_ssids, int bgscan);
-    int    iwx_fill_probe_req(struct iwx_softc *, struct iwx_scan_probe_req *);
+    int    iwx_fill_probe_req(struct iwx_softc *, struct iwx_scan_probe_req *, bool wfd = false);
     int    iwx_config_umac_scan(struct iwx_softc *);
     int    iwx_umac_scan(struct iwx_softc *, int);
     int    iwx_umac_scan_v14(struct iwx_softc *, int);
@@ -827,6 +827,17 @@ public:
     IOInterruptEventSource* fInterrupt;
     struct pci_attach_args pci;
     struct iwx_softc com;
+#if __IO80211_TARGET >= __MAC_14_0
+#define ITL_WFD_IWX 1
+    class ItlDisplayRadio *displayRadio = nullptr;
+    void wfdAttach(IOPCIDevice *);
+    void wfdDetach();
+    void wfdReset();
+    int wfdYield();
+    bool wfdReserved(const struct ieee80211com *awdl = nullptr) const;
+    bool wfdReceive(const uint8_t *, size_t, uint32_t, uint8_t);
+    bool wfdCompletion(int, int, bool);
+#endif
 };
 
 #endif

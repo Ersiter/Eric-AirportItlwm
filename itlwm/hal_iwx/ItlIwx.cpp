@@ -227,12 +227,21 @@ bool ItlIwx::attach(IOPCIDevice *device)
         }
         return false;
     }
+#ifdef ITL_WFD_IWX
+    if (com.sc_ic.ic_wfd_source && (com.sc_capaflags & IWX_UCODE_TLV_FLAGS_P2P) &&
+        (com.sc_use_mld_api ||
+        com.sc_device_family == IWX_DEVICE_FAMILY_22000 || com.sc_device_family == IWX_DEVICE_FAMILY_AX210))
+        wfdAttach(device);
+#endif
     return true;
 }
 
 void ItlIwx::
 detach(IOPCIDevice *device)
 {
+#ifdef ITL_WFD_IWX
+    if (displayRadio) wfdDetach();
+#endif
 #ifdef AIRPORT_VTD
     getMainCommandGate()->runAction(
         [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
@@ -4186,6 +4195,12 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_wcl_scan_ssid_length = 0;
     if (ic->ic_event_handler)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
+#else
+    if (ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+        ic->ic_wcl_scan_requested = false;
+        ic->ic_wcl_scan_ssid_length = 0;
+    }
 #endif
 
     ifq_clr_oactive(&ifp->if_snd);

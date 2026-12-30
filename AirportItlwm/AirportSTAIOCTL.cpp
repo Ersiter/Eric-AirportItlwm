@@ -8,6 +8,7 @@
 
 #include "AirportItlwm.hpp"
 #include "AirportMonitor.hpp"
+#include <HAL/ItlWFDScan.hpp>
 #include "WCL/WCL.hpp"
 #include <sys/_netstat.h>
 
@@ -1477,7 +1478,7 @@ setSCAN_REQ(OSObject *object,
         }
         return kIOReturnSuccess;
     }
-    ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+    itlWFDCacheScan(ic, sd->ssid, sd->ssid_len);
     if (scanSource) {
         scanSource->setTimeoutMS(100);
         scanSource->enable();
@@ -1508,7 +1509,11 @@ setSCAN_REQ_MULTIPLE(OSObject *object, struct apple80211_scan_multiple_data *sd)
         return 22;
     if (ic->ic_state <= IEEE80211_S_INIT)
         return 22;
-    ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
+    if (sd->ssid_count == 1 && sd->scan_type != APPLE80211_SCAN_TYPE_PASSIVE &&
+        sd->scan_type != APPLE80211_SCAN_TYPE_FAST)
+        itlWFDCacheScan(ic, sd->ssids[0].ssid_bytes, sd->ssids[0].ssid_len);
+    else
+        ieee80211_begin_cache_bgscan(&ic->ic_ac.ac_if);
     if (scanSource) {
         scanSource->setTimeoutMS(100);
         scanSource->enable();

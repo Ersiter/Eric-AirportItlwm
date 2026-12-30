@@ -17,6 +17,7 @@
 #endif
 #include "ItlIwx.hpp"
 #include "if_iwxapi86.h"
+#include <HAL/ItlWiFiDisplay.h>
 #include <net80211/ieee80211_priv.h>
 
 static constexpr uint8_t IWL_SCAN_DWELL_ACTIVE = 10;
@@ -138,6 +139,12 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
     }
+#else
+    if (bgscan && ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        scanActive = true;
+        scanSSIDLength = ic->ic_wcl_scan_ssid_length;
+        scanSSID = ic->ic_wcl_scan_ssid;
+    }
 #endif
     if (sc->sc_scan_noise) {
         scanActive = false;
@@ -173,11 +180,6 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
     req->scan_params.periodic_params.schedule[0].interval = 0;
     req->scan_params.periodic_params.schedule[0].iter_count = 1;
     
-    err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq);
-    if (err) {
-        ::free(req);
-        return err;
-    }
     auto *cp = &req->scan_params.channel_params;
     cp->flags = IWX_SCAN_CHANNEL_FLAG_ENABLE_CHAN_ORDER;
     if (!sc->sc_scan_noise && iwx_awdl_scan_p2p_go_concurrent(sc) &&
@@ -264,6 +266,7 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         if (sc->sc_scan_mlo && !isset(sc->sc_scan_mlo_chans, channelIndex))
             continue;
         bool is6GHz = IEEE80211_IS_CHAN_6GHZ(c);
+
         bool is2GHz = IEEE80211_IS_CHAN_2GHZ(c);
         bool is5GHz = IEEE80211_IS_CHAN_5GHZ(c);
         uint8_t channelNumber = ieee80211_chan2number(ic, c);
@@ -379,6 +382,13 @@ iwx_umac_scan_v17(struct iwx_softc *sc, int bgscan)
         }
         ::free(req);
         return 0;
+    }
+    const bool wfd = hasLegacyChannel && !sc->sc_sap.active && !sc->sc_scan_mlo &&
+        itlWFDProbe(ic, scanActive, scanSSID, scanSSIDLength);
+    err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq, wfd);
+    if (err) {
+        ::free(req);
+        return err;
     }
     if (batchBand == 1 && iwx_fw_has_capa(sc, IWX_UCODE_TLV_CAPA_SCAN_DONT_TOGGLE_ANT))
         req->scan_params.general_params.flags2 |= IWX_UMAC_SCAN_GEN_PARAMS_FLAGS2_DONT_TOGGLE_ANT;

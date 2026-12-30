@@ -455,6 +455,11 @@ bool AirportItlwm::start(IOService *provider)
     }
 #endif
 
+#if __IO80211_TARGET >= __MAC_14_0
+    int wfdArg = 0;
+    fHalService->get80211Controller()->ic_wfd_source =
+        !PE_parse_boot_argn("-noitlwfd", &wfdArg, sizeof(wfdArg));
+#endif
     if (!fHalService->attach(pciNub)) {
         XYLogF("attach fail\n");
         super::stop(pciNub);
@@ -463,6 +468,10 @@ bool AirportItlwm::start(IOService *provider)
         return false;
     }
     fHalAttached = true;
+#if __IO80211_TARGET >= __MAC_14_0
+    if (fHalService->get80211Controller()->ic_wfd_source)
+        pciNub->setProperty("AirportItlwm-WFDSource", true);
+#endif
 #ifdef ITL_AWDL_TARGET
     if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
         // Register awdl0 only when this firmware and HAL installed a listener.

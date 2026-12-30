@@ -438,8 +438,8 @@ public:
     uint32_t iwm_scan_rate_n_flags(struct iwm_softc *, int, int);
     uint8_t    iwm_lmac_scan_fill_channels(struct iwm_softc *,
                                            struct iwm_scan_channel_cfg_lmac *, int, int);
-    int iwm_fill_probe_req_v1(struct iwm_softc *, struct iwm_scan_probe_req_v1 *);
-    int    iwm_fill_probe_req(struct iwm_softc *, struct iwm_scan_probe_req *);
+    int iwm_fill_probe_req_v1(struct iwm_softc *, struct iwm_scan_probe_req_v1 *, bool wfd);
+    int    iwm_fill_probe_req(struct iwm_softc *, struct iwm_scan_probe_req *, bool wfd);
     int    iwm_lmac_scan(struct iwm_softc *, int);
     int    iwm_config_umac_scan(struct iwm_softc *);
     int    iwm_umac_scan_size(struct iwm_softc *sc);
@@ -530,6 +530,7 @@ public:
     static int    iwm_intr(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwm_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count);
     static int    iwm_match(IOPCIDevice *);
+    int wfdMcs() const;
     int    iwm_preinit(struct iwm_softc *);
     void   iwm_record_attach_failure(const char *stage, int error);
     void    iwm_attach_hook(struct device *);
@@ -545,6 +546,18 @@ public:
     IOPCIDevice *pciNub;
     struct pci_attach_args pci;
     struct iwm_softc com;
+#if __IO80211_TARGET >= __MAC_14_0
+#define ITL_WFD_IWM 1
+    class ItlDisplayRadio *displayRadio = nullptr;
+    struct iwm_node *displayNode = nullptr;
+    void wfdAttach(IOPCIDevice *);
+    void wfdDetach();
+    void wfdReset();
+    int wfdYield();
+    bool wfdReserved(const struct ieee80211com *awdl = nullptr) const;
+    bool wfdReceive(const uint8_t *, size_t, uint32_t, uint8_t);
+    bool wfdCompletion(int, int, bool);
+#endif
 };
 
 #endif /* ItlIwm_hpp */

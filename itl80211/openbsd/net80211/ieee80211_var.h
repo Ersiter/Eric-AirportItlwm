@@ -687,6 +687,7 @@ struct ieee80211com {
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];
     bool ic_mld_emlsr_supported;
+    bool ic_wfd_source;
     void            (*ic_event_handler)(struct ieee80211com *, int, void *);
     /*
      * Vendor-specific (category 127) action frames, e.g. Apple AWDL. Returns

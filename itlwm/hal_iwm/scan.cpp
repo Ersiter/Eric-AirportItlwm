@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <HAL/ItlWiFiDisplay.h>
 #include "rs.h"
 #ifdef AIRPORT_WCL
 #include "../../AirportItlwm/WCL/WCL.hpp"
@@ -249,12 +250,12 @@ iwm_umac_scan_fill_channels(struct iwm_softc *sc,
 }
 
 int ItlIwm::
-iwm_fill_probe_req_v1(struct iwm_softc *sc, struct iwm_scan_probe_req_v1 *preq1)
+iwm_fill_probe_req_v1(struct iwm_softc *sc, struct iwm_scan_probe_req_v1 *preq1, bool wfd)
 {
     struct iwm_scan_probe_req preq2;
     int err, i;
     
-    err = iwm_fill_probe_req(sc, &preq2);
+    err = iwm_fill_probe_req(sc, &preq2, wfd);
     if (err)
         return err;
     
@@ -267,7 +268,7 @@ iwm_fill_probe_req_v1(struct iwm_softc *sc, struct iwm_scan_probe_req_v1 *preq1)
 }
 
 int ItlIwm::
-iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq)
+iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq, bool wfd)
 {
     struct ieee80211com *ic = &sc->sc_ic;
     struct ieee80211_frame *wh = (struct ieee80211_frame *)preq->buf;
@@ -304,7 +305,7 @@ iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq)
     remain -= frm - (uint8_t *)wh;
     
     /* Fill in 2GHz IEs and tell firmware where they are. */
-    rs = &ic->ic_sup_rates[IEEE80211_MODE_11G];
+    rs = &ic->ic_sup_rates[wfd ? IEEE80211_MODE_11A : IEEE80211_MODE_11G];
     if (rs->rs_nrates > IEEE80211_RATE_SIZE) {
         if (remain < 4 + rs->rs_nrates)
             return ENOBUFS;
@@ -360,6 +361,12 @@ iwm_fill_probe_req(struct iwm_softc *sc, struct iwm_scan_probe_req *preq)
         /* XXX add WME info? */
     }
 
+    if (wfd) {
+        const size_t added = itlWFDWrite(frm, sizeof(preq->buf) - (frm - preq->buf), nullptr);
+        if (!added)
+            return ENOBUFS;
+        frm += added;
+    }
     preq->common_data.len = htole16(frm - pos);
     
     return 0;
@@ -379,7 +386,15 @@ iwm_lmac_scan(struct iwm_softc *sc, int bgscan)
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
     }
+#else
+    if (bgscan && ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        scanActive = true;
+        scanSSIDLength = ic->ic_wcl_scan_ssid_length;
+        scanSSID = ic->ic_wcl_scan_ssid;
+    }
 #endif
+    const bool wfd = !sc->sc_sap.active &&
+        itlWFDProbe(ic, scanActive, scanSSID, scanSSIDLength);
 
     struct iwm_host_cmd hcmd = {
         .data = { NULL, },
@@ -458,7 +473,7 @@ iwm_lmac_scan(struct iwm_softc *sc, int bgscan)
     req->tx_cmd[0].tx_flags = htole32(IWM_TX_CMD_FLG_SEQ_CTL |
                                       IWM_TX_CMD_FLG_BT_DIS);
     req->tx_cmd[0].rate_n_flags =
-    iwm_scan_rate_n_flags(sc, IEEE80211_CHAN_2GHZ, 0);
+    iwm_scan_rate_n_flags(sc, IEEE80211_CHAN_2GHZ, wfd);
     req->tx_cmd[0].sta_id = IWM_AUX_STA_ID;
     
     /* Tx flags 5 GHz. */
@@ -489,7 +504,7 @@ iwm_lmac_scan(struct iwm_softc *sc, int bgscan)
     preq = (struct iwm_scan_probe_req_v1 *)(req->data +
                                             (sizeof(struct iwm_scan_channel_cfg_lmac) *
                                              sc->sc_capa_n_scan_channels));
-    err = iwm_fill_probe_req_v1(sc, preq);
+    err = iwm_fill_probe_req_v1(sc, preq, wfd);
     if (err) {
         ::free(req);
         return err;
@@ -677,7 +692,15 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
     }
+#else
+    if (bgscan && ic->ic_wfd_source && ic->ic_wcl_scan_requested) {
+        scanActive = true;
+        scanSSIDLength = ic->ic_wcl_scan_ssid_length;
+        scanSSID = ic->ic_wcl_scan_ssid;
+    }
 #endif
+    const bool wfd = !sc->sc_sap.active &&
+        itlWFDProbe(ic, scanActive, scanSSID, scanSSIDLength);
 
     struct iwm_host_cmd hcmd = {
         .data = { NULL, },
@@ -836,9 +859,9 @@ iwm_umac_scan(struct iwm_softc *sc, int bgscan)
 #endif
 
     if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_SCAN_EXT_CHAN_VER))
-        err = iwm_fill_probe_req(sc, &tail->preq);
+        err = iwm_fill_probe_req(sc, &tail->preq, wfd);
     else
-        err = iwm_fill_probe_req_v1(sc, &tailv1->preq);
+        err = iwm_fill_probe_req_v1(sc, &tailv1->preq, wfd);
     if (err) {
         ::free(req);
         return err;

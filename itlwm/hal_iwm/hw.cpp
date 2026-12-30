@@ -664,6 +664,9 @@ iwm_stop_device(struct iwm_softc *sc)
     }
     dmaEpoch++;
 #endif
+#ifdef ITL_WFD_IWM
+    if (displayRadio) wfdReset();
+#endif
     XYLog("%s\n", __FUNCTION__);
     int chnl, ntries;
     int qid;

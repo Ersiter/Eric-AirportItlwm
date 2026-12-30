@@ -1412,6 +1412,9 @@ iwx_stop_device(struct iwx_softc *sc)
             }, this, sc);
         return;
     }
+#ifdef ITL_WFD_IWX
+    if (displayRadio) wfdReset();
+#endif
 
 #ifdef AIRPORT_VTD
     dmaEpoch++;

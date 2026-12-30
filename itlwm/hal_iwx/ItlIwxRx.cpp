@@ -1516,6 +1516,14 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         mbuf_adj(m, 2);
     }
 
+#ifdef ITL_WFD_IWX
+    if (displayRadio && !sapFrame && wfdReceive((const uint8_t *)mbuf_data(m), mbuf_len(m),
+            le32toh(desc->status), sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
+            desc->v3.channel : desc->v1.channel)) {
+        mbuf_freem(m);
+        return;
+    }
+#endif
     if (sc->sc_timing.active && !sapFrame) {
         const auto *frame = static_cast<const uint8_t *>(mbuf_data(m));
         if (frame[0] == IEEE80211_FC0_SUBTYPE_ACTION) {

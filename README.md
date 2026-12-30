@@ -32,6 +32,8 @@ Eric-AirportItlwm brings Intel Wi-Fi cards to the native macOS Wi-Fi menu. The k
 | AirDrop / AWDL | iwn (PAN), iwm (P2P + DQA), AX, BE | 🧪 Experimental · BE200 transfers observed |
 | Instant Hotspot | selected cards | ✅ Works |
 | Internet Sharing | iwm (DQA) / iwx | 🧪 Experimental · macOS 26 / 27 |
+| Unlock with Apple Watch | selected cards | ✅ Implemented · `-itlrangingrssi` |
+| [Wi-Fi Display (Miracast)](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md) | iwn (PAN) / iwm (DQA) / iwx (AX, BE) | 🚧 In development · Separate app required |
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
@@ -59,9 +61,11 @@ Check the [PCI IDs](AirportItlwm/WCL/Info.plist). BE201 startup and SC / SC2 har
 
 ## Install
 
+For Miracast, [download Eric Wi-Fi Display (ZIP)](https://ersiter.github.io/Eric-WiFiDisplay/download/) and install it separately. [Setup guide](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
+
 ### Install with the script (recommended)
 
-Double-click `EricWirelessTool.command` in the extracted driver package or [download and run it separately](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command). The script requires Python 3 from Xcode or Command Line Tools. [Illustrated guide](docs/Eric-Wireless-Tool.md)
+Double-click `EricWirelessTool.command` in the extracted driver package or [download and run it separately](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/). The script requires Python 3 from Xcode or Command Line Tools. [Illustrated guide](docs/Eric-Wireless-Tool.md)
 
 Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check the target EFI and proposed changes, confirm with `y`, then restart.
 
@@ -92,6 +96,7 @@ Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check t
 | `itlrangingrssi=-60` | Enable RSSI-simulated ranging with a custom threshold in dBm (`-90` to `-30`), or `0` to disable. |
 | `-itlawdlibssfirst` | Prefer IBSS over the default virtual BSS_STA for AWDL when both are available. Channel restrictions still apply. |
 | `-itlawdlindoor` | Declare indoor use for AWDL on channel 44. An AP beacon is still required for independent use. Remove this argument before outdoor use. |
+| `-noitlwfd` | Disable Wi-Fi Display source advertising and push-button pairing. |
 
 </details>
 
@@ -128,7 +133,7 @@ On macOS 26 or 27, share a USB or Ethernet connection over Wi-Fi. This requires 
 
 ## Reporting a problem
 
-Open `EricWirelessTool.command` from the extracted driver package or [download it separately](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command). Choose **1) Grab bug logs**, press Enter and authenticate if prompted. Wait for **Recording now.**, reproduce the issue, then press Enter on an empty line. [Illustrated guide](docs/Eric-Wireless-Tool.md#record-a-problem)
+Open `EricWirelessTool.command` from the extracted driver package or [download it separately](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/). Choose **1) Grab bug logs**, press Enter and authenticate if prompted. Wait for **Recording now.**, reproduce the issue, then press Enter on an empty line. [Illustrated guide](docs/Eric-Wireless-Tool.md#record-a-problem)
 
 In [GitHub Issues](https://github.com/Ersiter/Eric-AirportItlwm/issues), include your macOS version, card model, symptoms, steps to reproduce and any error shown only on the other device. Attach the ZIP saved next to the script, including all parts if split.
 
