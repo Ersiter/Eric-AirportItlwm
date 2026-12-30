@@ -360,7 +360,7 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         const bool primary = mld && qid == sc->sc_awdl_peer_qid &&
             ba_res->sta_id == IWX_AWDL_PEER_STA_ID && ba_tfd->tid == 0;
         const bool measure = primary && le16toh(ba_res->tfd_cnt) == 1 && txed > 1 &&
-            done <= txed && le32toh(ba_res->flags) == IWX_BA_RESP_TX_AGG &&
+            done == txed && le32toh(ba_res->flags) == IWX_BA_RESP_TX_AGG &&
             le32toh(ba_res->wireless_time) != 0;
         iwx_ampdu_txq_advance(sc, ring, next, measure ? ba_res : nullptr);
         if (awdl && ring->queued < queued) {
@@ -379,6 +379,8 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 if (primary) {
                     primaryBa = true;
                     auto &sample = sc->sc_awdl_ba_sample;
+                    if (done)
+                        sample.he.blockAck();
                     sample.peak = MAX(sample.peak, uint32_t(queued));
                     sample.empty += ring->queued == 0;
                 }
@@ -456,7 +458,6 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
     struct iwx_tx_data *txd;
 
     auto &air = sc->sc_awdl_ba_sample.airtime;
-    const bool held = ba && sc->sc_awdl_he_active && iwx_txq_held(sc, ring->qid);
     uint32_t bytes = 0;
     while (ring->tail != idx) {
         txd = &ring->data[ring->tail];
@@ -476,24 +477,8 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
         ring->tail = (ring->tail + 1) % ring->ring_count;
     }
     if (ba && queued - ring->queued == le16toh(ba->txed) && bytes) {
-        const uint32_t duration = le32toh(ba->wireless_time);
-        const uint32_t txed = le16toh(ba->txed), done = le16toh(ba->done);
-        if (txed == done) {
-            air.bytes += bytes;
-            air.medium_us += duration;
-        }
-        const uint64_t now = iwx_uptime_us();
-        const uint32_t rate = iwx_rate_from_fw(ba->tx_rate, sc->sc_rate_v3);
-        if (!held && now < air.end_us && duration <= now - air.start_us && !le16toh(ba->ra_tid_cnt) &&
-            (rate & (IWX_RATE_MCS_MOD_TYPE_MSK | IWX_RATE_MCS_CHAN_WIDTH_MSK)) ==
-                (IWX_RATE_MCS_HE_MSK | IWX_RATE_MCS_CHAN_WIDTH_80)) {
-            if (air.he.record(now, iwx_awdl_he_retry_cycle(sc), duration, txed, done, ba->retry_cnt) &&
-                !ring->queued && !sc->sc_awdl_peer_busy)
-                task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
-        } else
-            air.he = {};
-    } else if (sc->sc_use_mld_api && ring->qid == sc->sc_awdl_peer_qid && ring->queued != queued) {
-        air.he = {};
+        air.bytes += bytes;
+        air.medium_us += le32toh(ba->wireless_time);
     }
     if (ring->queued != queued) {
         if (!ring->queued)
@@ -509,7 +494,7 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
         if (!ring->queued && !sc->sc_awdl_peer_busy &&
             (ring->qid == sc->sc_awdl_peer_qid || ring->qid == sc->sc_awdl_peer_llw_qid ||
              ring->qid == sc->sc_awdl_peer_mgmt_qid) &&
-            (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending ||
+            (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_sample.he.pending() ||
              !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, sc->sc_awdl_peer_addr)))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }
@@ -806,8 +791,19 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                 if (mld && IEEE80211_IS_MULTICAST(wh->i_addr1))
                     continue;
                 if (completed.type == IEEE80211_FC0_TYPE_DATA &&
-                    !IEEE80211_IS_MULTICAST(wh->i_addr1))
+                    !IEEE80211_IS_MULTICAST(wh->i_addr1)) {
                     sc->sc_ic.ic_awdl_tx_uc_data++;
+                    if (mld && primaryDataQueue && currentChannel &&
+                        completed.awdl_sta_id == IWX_AWDL_PEER_STA_ID && completed.awdl_tid == 0 &&
+                        IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr) &&
+                        iwx_awdl_he_stuck_legacy(sc)) {
+                        // The Gen3 command retains the full MPDU length after mbuf_adj.
+                        const auto *cmd = iwx_tx_cmd_slot(ring, slot);
+                        const auto *tx = reinterpret_cast<const iwx_tx_cmd_gen3 *>(cmd->data);
+                        if (sc->sc_awdl_ba_sample.he.singleAck(le16toh(tx->len)))
+                            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
+                    }
+                }
                 if (completed.type == IEEE80211_FC0_TYPE_MGT)
                     ieee80211_awdl_report_umi_ack(&sc->sc_ic, wh, completed.m);
                 if (!currentChannel)

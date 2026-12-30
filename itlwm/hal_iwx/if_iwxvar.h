@@ -890,41 +890,30 @@ enum iwx_awdl_roc_kind : uint8_t {
 	IWX_AWDL_ROC_AUX_TE,
 };
 
-// Account only radio time reported by HE aggregates. A peer can be off
-// channel for most of a sequence without losing a single frame.
+// STA 10 lifetime, independent of the per-visit airtime budget. A single
+// successful TX BA rules out the Legacy-only startup failure (AWDLFix68).
 struct iwx_awdl_he_delivery {
-    uint64_t last_us, sent, acked;
-    uint32_t cycle_us, medium_us, retried_us;
+    static constexpr uint8_t limit = 96;
+    uint8_t legacy_acks;
+    bool ba_seen, vht;
 
-    bool ready(uint64_t now, uint32_t cycle) const
+    bool pending() const { return legacy_acks == limit; }
+
+    void blockAck()
     {
-        return cycle && cycle == cycle_us && now - last_us < cycle && medium_us >= cycle &&
-            acked && acked < sent - acked && retried_us > medium_us - retried_us;
+        ba_seen = true;
+        legacy_acks = 0;
     }
 
-    bool record(uint64_t now, uint32_t cycle, uint32_t duration, uint32_t txed,
-                uint32_t done, uint8_t retries)
+    void rate(uint32_t value)
     {
-        if (!cycle || duration >= cycle) {
-            *this = {};
-            return false;
-        }
-        // Keep a confirmed loss episode through the last poor aggregates
-        // while the queue drains. New progress starts a fresh sample.
-        if (ready(now, cycle) && retries && done && done < txed - done) {
-            last_us = now;
-            return true;
-        }
-        if (cycle != cycle_us || now - last_us >= cycle || medium_us >= cycle)
-            *this = {};
-        last_us = now;
-        cycle_us = cycle;
-        sent += txed;
-        acked += done;
-        medium_us += duration;
-        if (retries)
-            retried_us += duration;
-        return ready(now, cycle);
+        if (!value || (value & IWX_RATE_MCS_MOD_TYPE_MSK) >= IWX_RATE_MCS_HT_MSK)
+            legacy_acks = 0;
+    }
+
+    bool singleAck(uint16_t len)
+    {
+        return !ba_seen && !vht && len >= 600 && !pending() && ++legacy_acks == limit;
     }
 };
 
@@ -933,7 +922,6 @@ struct iwx_awdl_he_delivery {
 struct iwx_awdl_airtime {
     uint64_t start_us, end_us;
     uint64_t bytes, medium_us;
-    iwx_awdl_he_delivery he;
 
     uint32_t budgetRate(uint64_t now, uint64_t end, uint32_t phyKbps)
     {
@@ -957,6 +945,7 @@ struct iwx_awdl_ba_sample {
     uint32_t reports, sent, acked, retries, rate, peak, empty;
     uint32_t rx_data, rx_ampdu, rx_baid, rx_rate;
     iwx_awdl_airtime airtime;
+    iwx_awdl_he_delivery he;
 };
 
 // Count PPDUs, not the MPDUs of a received aggregate. The firmware reports
