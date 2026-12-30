@@ -29,7 +29,7 @@ Eric-AirportItlwm 让 Intel 无线网卡使用 macOS 原生 Wi-Fi 菜单，固�
 | 802.11be / EHT · 320 MHz | BE | ✅ 可用 |
 | MLO / eMLSR | BE | ✅ 可用 |
 | 睡眠唤醒、固件出错自动恢复 | 全部 | ✅ 可用 |
-| 隔空投送 / AWDL | iwn（PAN）、iwm（P2P + DQA）、AX、BE | 🧪 仍处于实验阶段 · BE200 已有双向传输记录 |
+| 隔空投送 / AWDL | iwn（PAN）、iwm（P2P + DQA）、AX、BE | 🧪 仍处于实验阶段 |
 | 即时热点 | 部分型号 | ✅ 可用 |
 | 互联网共享 | iwm (DQA) / iwx | 🧪 仍处于实验阶段 · macOS 26 / 27 |
 | Apple Watch 解锁 | 部分型号 | ✅ 已实现 · `-itlrangingrssi` |

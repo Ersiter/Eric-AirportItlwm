@@ -29,7 +29,7 @@ Eric-AirportItlwm brings Intel Wi-Fi cards to the native macOS Wi-Fi menu. The k
 | 802.11be / EHT · 320 MHz | BE | ✅ Works |
 | MLO / eMLSR | BE | ✅ Works |
 | Sleep and wake, recovery from firmware errors | all | ✅ Works |
-| AirDrop / AWDL | iwn (PAN), iwm (P2P + DQA), AX, BE | 🧪 Experimental · BE200 transfers observed |
+| AirDrop / AWDL | iwn (PAN), iwm (P2P + DQA), AX, BE | 🧪 Experimental |
 | Instant Hotspot | selected cards | ✅ Works |
 | Internet Sharing | iwm (DQA) / iwx | 🧪 Experimental · macOS 26 / 27 |
 | Unlock with Apple Watch | selected cards | ✅ Implemented · `-itlrangingrssi` |
