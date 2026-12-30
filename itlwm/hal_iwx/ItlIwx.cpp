@@ -3150,7 +3150,15 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     applyProfile = iwx_mcc_profile_needs_apply(sc, response);
     // Revoke old hints and publish the new domain before a deferred scan
     // or disconnect can observe this response.
-    if (!sc->sc_mcc_profile_synced || memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
+    sc->sc_ic.ic_awdl_mld_profile = sc->sc_use_mld_api;
+    if (sc->sc_ic.ic_awdl_mld_woke) {
+        memset(sc->sc_beacon_hint_mcc, 0, sizeof(sc->sc_beacon_hint_mcc));
+        sc->sc_ic.ic_awdl_mld_woke = false;
+    }
+    if (!sc->sc_mcc_profile_synced)
+        sc->sc_listener_vsta_failed = 0;
+    if ((!sc->sc_use_mld_api && !sc->sc_mcc_profile_synced) ||
+        !sc->sc_beacon_hint_mcc[0] || memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
         memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
         sc->sc_listener_vsta_failed = 0;
         memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
@@ -3161,17 +3169,16 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     iwx_mcc_update(sc, &notif);
     if (applyProfile) {
         struct ieee80211com *ic = &sc->sc_ic;
-        const auto old44 = sc->sc_chan_nvm_flags[44];
-        const auto old149 = sc->sc_chan_nvm_flags[149];
+        decltype(sc->sc_chan_nvm_flags) oldFlags;
+        memcpy(oldFlags, sc->sc_chan_nvm_flags, sizeof(oldFlags));
         iwx_init_channel_map(sc, NULL,
             const_cast<uint32_t *>(response.channels), response.n_channels, "mcc", effectiveMcc);
-        if (old44 != sc->sc_chan_nvm_flags[44])
-            clrbit(ic->ic_beacon_hint, 44);
-        if (old149 != sc->sc_chan_nvm_flags[149])
-            clrbit(ic->ic_beacon_hint, 149);
-        if (old44 != sc->sc_chan_nvm_flags[44] || old149 != sc->sc_chan_nvm_flags[149])
-            sc->sc_listener_vsta_failed = 0;
         for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {
+            if ((sc->sc_use_mld_api || i == 44 || i == 149) && oldFlags[i] != sc->sc_chan_nvm_flags[i]) {
+                clrbit(ic->ic_beacon_hint, i);
+                if (i == 44 || i == 149)
+                    sc->sc_listener_vsta_failed = 0;
+            }
             auto channel = &ic->ic_channels[i];
             if (!channel->ic_freq)
                 continue;

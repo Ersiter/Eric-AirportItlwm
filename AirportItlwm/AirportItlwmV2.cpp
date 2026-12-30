@@ -2400,6 +2400,15 @@ void AirportItlwm::setPowerStateOn()
 {
     XYLog("%s\n", __FUNCTION__);
     bool wowRestart = false;
+#ifdef AIRPORT_WCL
+    if (fHalService && (wowSession || lidRadioWasUp)) {
+        auto *ic = fHalService->get80211Controller();
+        if (ic && ic->ic_awdl_mld_profile) {
+            memset(ic->ic_beacon_hint, 0, sizeof(ic->ic_beacon_hint));
+            ic->ic_awdl_mld_woke = true;
+        }
+    }
+#endif
     if (wowSession) {
         wowSession = false;
         if (pciNub) {

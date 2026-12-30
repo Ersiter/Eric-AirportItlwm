@@ -831,6 +831,9 @@ struct ieee80211com {
     bool            ic_awdl_sta_link_suspended; /* confirmed firmware state, not the request */
     uint8_t         ic_awdl_peer_social_map; /* TLV 12 of the selected peer, zero if unknown */
     uint8_t         ic_awdl_peer_5g_visits; /* raw 44/149 mask including station slots */
+    bool            ic_awdl_mld_profile;
+    bool            ic_awdl_mld_woke;
+    uint16_t        ic_awdl_mld_admission[2]; /* 149, 44 */
     void            (*ic_awdl_tx_reclaim)(struct ieee80211com *);
     int             (*ic_awdl_tx_ready)(struct ieee80211com *, uint8_t);
     int             (*ic_awdl_ba_tx_ready)(struct ieee80211com *, const uint8_t *, uint8_t);

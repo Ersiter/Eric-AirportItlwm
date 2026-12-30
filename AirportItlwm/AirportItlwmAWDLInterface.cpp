@@ -5748,6 +5748,13 @@ publishTxState()
             ic->ic_awdl_fw_mc_awdl[0], ic->ic_awdl_fw_mc_mgmt[0], ic->ic_awdl_fw_mc_awdl[1], ic->ic_awdl_fw_mc_mgmt[1],
             ic->ic_awdl_fw_mc_awdl[2], ic->ic_awdl_fw_mc_mgmt[2], ic->ic_awdl_fw_mc_awdl[3], ic->ic_awdl_fw_mc_mgmt[3]);
         setProperty("AWDLFwMcAwdlOverMgmt", mc);
+        if (ic->ic_awdl_mld_profile) {
+            char admission[160];
+            snprintf(admission, sizeof(admission),
+                "149=0x%x 44=0x%x bits=hint,vstaFail,phyBusy,indoorOnly,indoor,passive,vsta,vstaSup,mccSynced,active,go20",
+                ic->ic_awdl_mld_admission[0], ic->ic_awdl_mld_admission[1]);
+            setProperty("AWDLMLDAdmission", admission);
+        }
         if (ic->ic_awdl_ty89) {
             char ty[160];
             snprintf(ty, sizeof(ty), "admit=0x%x hint149=%u hint44=%u rawAction=%u foreignDrop=%u first=%u err=%u",

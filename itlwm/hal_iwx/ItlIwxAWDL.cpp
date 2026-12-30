@@ -631,8 +631,9 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
         const unsigned mask = ((1U << (candidate.mhz / 20)) - 1) << ((start - first) / 20);
         if (in->in_ni.ni_eht_puncture & mask)
             continue;
+        const auto primaryChan = ieee80211_mhz2ieee(primary->ic_freq, IEEE80211_CHAN_5GHZ);
         const bool station80 = sc->sc_use_mld_api && vsta && candidate.mhz == 80 &&
-            ieee80211_mhz2ieee(primary->ic_freq, IEEE80211_CHAN_5GHZ) == 149;
+            (primaryChan == 149 || primaryChan == 44);
         if (station80 && !(primary->ic_flags & IEEE80211_CHAN_VHT80))
             continue;
         bool usable = true;
@@ -795,7 +796,7 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
     static constexpr uint8_t kBlock149[] = {149, 153, 157, 161};
     static constexpr uint8_t kBlock44[] = {36, 40, 44, 48};
     const auto &block = chan >= 149 ? kBlock149 : kBlock44;
-    const bool station80 = sc->sc_use_mld_api && vsta && chan == 149;
+    const bool station80 = sc->sc_use_mld_api && vsta && (chan == 149 || chan == 44);
     for (const uint8_t c : block) {
         const auto &entry = ic.ic_channels[c];
         if (!entry.ic_freq || !entry.ic_flags || (entry.ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
@@ -1266,6 +1267,23 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             ic->ic_awdl_listener_why[i] = !standing ? 0x40 :
                 (c == 6 ? 0 : sc->sc_listener_failed_chan == c ? 0x80 :
                  !iwx_awdl_go_channel_usable(sc, c) ? 0x20 : 0);
+            if (c == 149 || c == 44) {
+                const auto &ch = ic->ic_channels[c];
+                bool phyBusy = false;
+                for (unsigned p = 1; p < IWX_NUM_PHY_CTX; ++p)
+                    if ((sc->sc_mld_phy_active & (1U << p)) && sc->sc_phyctxt[p].channel == &ch)
+                        phyBusy = true;
+                const bool failed = (sc->sc_listener_vsta_failed & ItlAWDL::socialBit(c)) &&
+                    sc->sc_listener_vsta_home == iwx_awdl_station_channel(sc);
+                ic->ic_awdl_mld_admission[c == 44] =
+                    (!!isset(ic->ic_beacon_hint, c)) | (failed << 1) | (phyBusy << 2) |
+                    (!!(ch.ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY) << 3) |
+                    (!!(ch.ic_reg_flags & IEEE80211_CHAN_AWDL_INDOOR) << 4) |
+                    (!!(ch.ic_flags & IEEE80211_CHAN_PASSIVE) << 5) |
+                    (iwx_awdl_can_vsta(sc, c) << 6) | (sc->sc_awdl_vsta_supported << 7) |
+                    (sc->sc_mcc_profile_synced << 8) | (!!isset(ic->ic_chan_active, c) << 9) |
+                    (!!(ch.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY) << 10);
+            }
         }
         ic->ic_awdl_listener_station = ic->ic_state == IEEE80211_S_RUN && ic->ic_bss ?
             ieee80211_chan2number(ic, ic->ic_bss->ni_chan) : 0;
