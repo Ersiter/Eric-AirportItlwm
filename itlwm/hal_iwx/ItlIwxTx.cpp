@@ -495,6 +495,7 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
             (ring->qid == sc->sc_awdl_peer_qid || ring->qid == sc->sc_awdl_peer_llw_qid ||
              ring->qid == sc->sc_awdl_peer_mgmt_qid) &&
             (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_sample.he.pending() ||
+             sc->sc_awdl_peer_sta_config_dirty || !sc->sc_awdl_peer_tlc_configured ||
              !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, sc->sc_awdl_peer_addr)))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }

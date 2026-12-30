@@ -1057,6 +1057,29 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
     return (int)used;
 }
 
+static bool iwx_awdl_primary_queued(const iwx_softc *sc)
+{
+    const auto queued = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
+    return queued(sc->sc_awdl_peer_qid) || queued(sc->sc_awdl_peer_llw_qid) ||
+        queued(sc->sc_awdl_peer_mgmt_qid);
+}
+
+// A third-channel ROC must not overlap live vSTA queues or station updates.
+static bool iwx_awdl_vsta_busy(const iwx_softc *sc)
+{
+    const auto queued = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
+    if (iwx_awdl_primary_queued(sc) || queued(sc->sc_aux_roc_qid) ||
+        queued(sc->sc_awdl_listener_data_qid) || queued(sc->sc_awdl_mcast_qid) ||
+        sc->sc_awdl_peer_sta_config_dirty || sc->sc_awdl_ba_pending ||
+        sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending())
+        return true;
+    for (const auto &p : sc->sc_awdl_secondary)
+        if (p.used && (queued(p.data_qid) || queued(p.llw_qid) || queued(p.mgmt_qid)))
+            return true;
+    return (sc->sc_ic.ic_awdl_tx_pending && (sc->sc_awdl_peer_added ||
+        sc->sc_ic.ic_state == IEEE80211_S_RUN)) || iwx_awdl_transfer_active(sc, iwx_uptime_us());
+}
+
 int ItlIwx::
 iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
 {
@@ -1184,6 +1207,7 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         chan != sc->sc_listener_chan && auxChan) {
         if (iwx_awdl_listener_refitting(sc) || iwx_awdl_ch6_roc_preparing(sc) || sc->sc_listener_stop_pending ||
             sc->sc_awdl_peer_busy || sc->sc_awdl_ba_sample.he.pending() ||
+            (chan == 6 && sc->sc_listener_vsta && sc->sc_listener_phy_owned && iwx_awdl_vsta_busy(sc)) ||
             !iwx_awdl_standing_ready(sc))
             return EBUSY;
         if (!iwx_awdl_roc_is_ch6(sc))
@@ -2598,6 +2622,20 @@ iwx_awdl_peer_task(void *arg)
     }
 
     sc->sc_awdl_peer_busy = true;
+    if (sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty)
+        sc->sc_awdl_peer_rate_retry_us = 0;
+    if (sc->sc_listener_vsta && sc->sc_listener_phy_owned && iwx_awdl_roc_is_ch6(sc)) {
+        const int cancel = that->iwx_mld_roc_cancel(sc);
+        if (generation != sc->sc_generation)
+            return;
+        if (cancel || !iwx_awdl_listener_is_up(sc) || sc->sc_listener_stop_pending ||
+            !sc->sc_listener_chan || (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL))) {
+            sc->sc_awdl_peer_busy = false;
+            if (cancel)
+                iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, cancel);
+            return;
+        }
+    }
     for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++) {
         auto &peer = sc->sc_awdl_secondary[i];
         if (peer.used && peer.reclaim) {
@@ -2630,13 +2668,9 @@ iwx_awdl_peer_task(void *arg)
     sc->sc_awdl_peer_busy = 1;
     int err = 0;
     bool peerConfigFailed = false;
+    bool draining = false;
     auto &he = sc->sc_awdl_ba_sample.he;
     bool retryVht = false;
-    auto queuesPending = [sc]() {
-        return (sc->sc_awdl_peer_qid >= 0 && sc->txq[sc->sc_awdl_peer_qid].queued) ||
-            (sc->sc_awdl_peer_llw_qid >= 0 && sc->txq[sc->sc_awdl_peer_llw_qid].queued) ||
-            (sc->sc_awdl_peer_mgmt_qid >= 0 && sc->txq[sc->sc_awdl_peer_mgmt_qid].queued);
-    };
 
     for (uint32_t mask = sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending; mask; mask &= mask - 1) {
         const unsigned i = __builtin_ctz(mask);
@@ -2658,28 +2692,16 @@ retirePrimary:
     // A late BA or a recovered TLC rate can cancel the request during drain.
     retryVht = he.pending() && iwx_awdl_he_stuck_legacy(sc) &&
         IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr);
-    if (retryVht) {
-        if (queuesPending())
-            goto done;
-        if (iwx_awdl_roc_is_ch6(sc)) {
-            iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, EBUSY);
-            goto done;
-        }
+    if (retryVht && iwx_awdl_roc_is_ch6(sc)) {
+        iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, EBUSY);
+        goto done;
     }
     if (sc->sc_awdl_peer_added &&
         (retryVht || !IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr))) {
-        if (queuesPending()) {
-            err = that->iwx_flush_sta_tids(sc, IWX_AWDL_PEER_STA_ID, 0xffff);
-            if (generation != sc->sc_generation)
-                return;
-            if (err || queuesPending()) {
-                sc->sc_awdl_peer_error = err ? err : EBUSY;
-                iwx_awdl_record_peer(&sc->sc_ic, 3, target, sc->sc_awdl_peer_error);
-                goto done;
-            }
+        if (iwx_awdl_primary_queued(sc)) {
+            draining = true;
+            goto done;
         }
-        // The old queues are drained. A previous transient flush result no
-        // longer blocks the frames waiting for this peer.
         sc->sc_awdl_peer_error = 0;
         iwx_awdl_note_dropped(sc, IWX_AWDL_PEER_STA_ID);
         for (int i = 0; i < nitems(sc->sc_rxba_data); i++) {
@@ -2812,6 +2834,11 @@ retirePrimary:
     for (const auto &other : sc->sc_awdl_secondary) {
         if (other.used && other.added && IEEE80211_ADDR_EQ(other.addr, target))
             goto done;
+    }
+    if (sc->sc_awdl_peer_added && (sc->sc_awdl_peer_sta_config_dirty ||
+        !sc->sc_awdl_peer_tlc_configured) && iwx_awdl_primary_queued(sc)) {
+        draining = true;
+        goto done;
     }
     if (!sc->sc_awdl_peer_added || sc->sc_awdl_peer_sta_config_dirty) {
         if (retryVht) {
@@ -3009,9 +3036,9 @@ done:
         return;
     iwx_awdl_peer_retry_pending(sc);
     that->iwx_awdl_ba_reply(sc);
-    if ((sc->sc_awdl_peer_sta_config_dirty && !peerConfigFailed &&
+    if (!iwx_awdl_primary_queued(sc) && (draining || (sc->sc_awdl_peer_sta_config_dirty && !peerConfigFailed &&
          IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, sc->sc_awdl_peer_addr)) ||
-        (!IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_target) && !queuesPending()))
+        !IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_target)))
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     return;
 
@@ -3193,9 +3220,12 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 }
                 if (unicastData && matchesPrimaryAdded)
                     sc->sc_awdl_primary_use_us = sc->sc_awdl_uc_tx_attempt_us;
-                if (matchesPrimaryAdded && sc->sc_awdl_ba_sample.he.pending() &&
-                    iwx_awdl_he_stuck_legacy(sc)) {
-                    if (!sc->sc_awdl_peer_busy && !iwx_awdl_roc_is_ch6(sc))
+                if (matchesPrimaryAdded && (sc->sc_awdl_peer_sta_config_dirty ||
+                    (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_rate_retry_us) ||
+                    !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_target) ||
+                    (sc->sc_awdl_ba_sample.he.pending() && iwx_awdl_he_stuck_legacy(sc)))) {
+                    if (!sc->sc_awdl_peer_busy && !iwx_awdl_primary_queued(sc) &&
+                        !sc->sc_awdl_peer_rate_retry_us)
                         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
                     return EINPROGRESS;
                 }
