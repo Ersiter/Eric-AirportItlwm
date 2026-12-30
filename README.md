@@ -61,7 +61,7 @@ Check the [PCI IDs](AirportItlwm/WCL/Info.plist). BE201 startup and SC / SC2 har
 
 ## Install
 
-For Miracast, [download Eric Wi-Fi Display (ZIP)](https://ersiter.github.io/Eric-WiFiDisplay/download/) and install it separately. [Setup guide](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
+For Miracast, [download Eric Wi-Fi Display (DMG)](https://ersiter.github.io/Eric-WiFiDisplay/download/) and install it separately. [Setup guide](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
 
 ### Install with the script (recommended)
 

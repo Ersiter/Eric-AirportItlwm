@@ -60,7 +60,7 @@ LANGS = [
 ]
 
 URLS['wfd'] = 'https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md'
-URLS['wfdzip'] = 'https://ersiter.github.io/Eric-WiFiDisplay/download/'
+URLS['wfd_download'] = 'https://ersiter.github.io/Eric-WiFiDisplay/download/'
 
 S = {}
 
@@ -133,7 +133,7 @@ S['en-US'] = dict(
         ('[Wi-Fi Display (Miracast)](wfd)', 'wfd', 'developing', 'Separate app required'),
     ],
     implemented='Implemented', developing='In development',
-    wfd_install='For Miracast, [download Eric Wi-Fi Display (ZIP)](wfdzip) and install it separately. [Setup guide](wfd)',
+    wfd_install='For Miracast, [download Eric Wi-Fi Display (DMG)](wfd_download) and install it separately. [Setup guide](wfd)',
     cards_h2='Supported cards',
     th_cards=['Generation', 'Cards', 'PCI device IDs (`8086:xxxx`)', 'HAL / firmware'],
     see_plist='see [Info.plist](plist)',
@@ -268,7 +268,7 @@ S['zh-Hans'] = dict(
         ('[无线显示（Miracast）](wfd)', 'wfd', 'developing', '需单独安装应用'),
     ],
     implemented='已实现', developing='正在开发',
-    wfd_install='使用 Miracast 投屏，请[下载 Eric Wi-Fi Display（ZIP）](wfdzip) 并单独安装。[投屏指南（英文）](wfd)',
+    wfd_install='使用 Miracast 投屏，请[下载 Eric Wi-Fi Display（DMG）](wfd_download) 并单独安装。[投屏指南（英文）](wfd)',
     cards_h2='支持的网卡',
     th_cards=['代际', '型号', 'PCI 设备 ID（`8086:xxxx`）', '驱动层 / 固件'],
     see_plist='见 [Info.plist](plist)',
@@ -403,7 +403,7 @@ S['zh-Hant'] = dict(
         ('[無線顯示（Miracast）](wfd)', 'wfd', 'developing', '需另行安裝 App'),
     ],
     implemented='已實作', developing='開發中',
-    wfd_install='使用 Miracast 投放畫面，請[下載 Eric Wi-Fi Display（ZIP）](wfdzip) 並另行安裝。[投放指南（英文）](wfd)',
+    wfd_install='使用 Miracast 投放畫面，請[下載 Eric Wi-Fi Display（DMG）](wfd_download) 並另行安裝。[投放指南（英文）](wfd)',
     cards_h2='支援的網卡',
     th_cards=['世代', '型號', 'PCI 裝置 ID（`8086:xxxx`）', '驅動層 / 韌體'],
     see_plist='請見 [Info.plist](plist)',
@@ -538,7 +538,7 @@ S['de'] = dict(
         ('[Drahtlose Anzeige (Miracast)](wfd)', 'wfd', 'developing', 'Separate App erforderlich'),
     ],
     implemented='Implementiert', developing='In Entwicklung',
-    wfd_install='Für Miracast [Eric Wi-Fi Display herunterladen (ZIP)](wfdzip) und separat installieren. [Anleitung auf Englisch](wfd)',
+    wfd_install='Für Miracast [Eric Wi-Fi Display herunterladen (DMG)](wfd_download) und separat installieren. [Anleitung auf Englisch](wfd)',
     cards_h2='Unterstützte Karten',
     th_cards=['Generation', 'Karten', 'PCI-Geräte-IDs (`8086:xxxx`)', 'HAL / Firmware'],
     see_plist='siehe [Info.plist](plist)',
@@ -673,7 +673,7 @@ S['fr'] = dict(
         ('[Affichage sans fil (Miracast)](wfd)', 'wfd', 'developing', 'App distincte requise'),
     ],
     implemented='Implémenté', developing='En développement',
-    wfd_install='Pour Miracast, [téléchargez Eric Wi-Fi Display (ZIP)](wfdzip) et installez l’application séparément. [Guide en anglais](wfd)',
+    wfd_install='Pour Miracast, [téléchargez Eric Wi-Fi Display (DMG)](wfd_download) et installez l’application séparément. [Guide en anglais](wfd)',
     cards_h2='Cartes prises en charge',
     th_cards=['Génération', 'Cartes', 'ID de périphérique PCI (`8086:xxxx`)', 'HAL / micrologiciel'],
     see_plist='voir [Info.plist](plist)',
@@ -808,7 +808,7 @@ S['ru'] = dict(
         ('[Беспроводной дисплей (Miracast)](wfd)', 'wfd', 'developing', 'Нужно отдельное приложение'),
     ],
     implemented='Реализовано', developing='В разработке',
-    wfd_install='Для Miracast [скачайте Eric Wi-Fi Display (ZIP)](wfdzip) и установите приложение отдельно. [Инструкция на английском](wfd)',
+    wfd_install='Для Miracast [скачайте Eric Wi-Fi Display (DMG)](wfd_download) и установите приложение отдельно. [Инструкция на английском](wfd)',
     cards_h2='Поддерживаемые карты',
     th_cards=['Поколение', 'Карты', 'PCI-идентификаторы (`8086:xxxx`)', 'HAL / прошивка'],
     see_plist='см. [Info.plist](plist)',

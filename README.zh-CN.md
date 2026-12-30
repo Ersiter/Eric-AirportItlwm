@@ -61,7 +61,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 
 ## 安装
 
-使用 Miracast 投屏，请[下载 Eric Wi-Fi Display（ZIP）](https://ersiter.github.io/Eric-WiFiDisplay/download/) 并单独安装。[投屏指南（英文）](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
+使用 Miracast 投屏，请[下载 Eric Wi-Fi Display（DMG）](https://ersiter.github.io/Eric-WiFiDisplay/download/) 并单独安装。[投屏指南（英文）](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
 
 ### 推荐使用脚本安装
 
