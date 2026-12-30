@@ -32,6 +32,8 @@ Eric-AirportItlwm 让 Intel 无线网卡使用 macOS 原生 Wi-Fi 菜单，固�
 | 隔空投送 / AWDL | iwn（PAN）、iwm（P2P + DQA）、AX、BE | 🧪 仍处于实验阶段 · BE200 已有双向传输记录 |
 | 即时热点 | 部分型号 | ✅ 可用 |
 | 互联网共享 | iwm (DQA) / iwx | 🧪 仍处于实验阶段 · macOS 26 / 27 |
+| Apple Watch 解锁 | 部分型号 | ✅ 已实现 · `-itlrangingrssi` |
+| [无线显示（Miracast）](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md) | iwn (PAN) / iwm (DQA) / iwx (AX, BE) | 🚧 正在开发 · 需单独安装应用 |
 
 2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s
 
@@ -58,6 +60,8 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 <a id="install"></a>
 
 ## 安装
+
+使用 Miracast 投屏，请[下载 Eric Wi-Fi Display（ZIP）](https://ersiter.github.io/Eric-WiFiDisplay/download/) 并单独安装。[投屏指南（英文）](https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md)
 
 ### 推荐使用脚本安装
 
@@ -92,6 +96,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 | `itlrangingrssi=-60` | 启用 RSSI 模拟测距并指定阈值（`-90` 至 `-30` dBm），设为 `0` 关闭。 |
 | `-itlawdlibssfirst` | AWDL 的两种角色均可用时，默认优先虚拟 BSS_STA。加此参数恢复 IBSS 优先，仍受信道许可限制。 |
 | `-itlawdlindoor` | 声明仅在室内使用 AWDL 信道 44。独立建链仍需 AP 信标，外出前请移除此参数。 |
+| `-noitlwfd` | 关闭无线显示发送端通告和按键配对。 |
 
 </details>
 

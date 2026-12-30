@@ -81,6 +81,8 @@
 <tr><td>AirDrop 隔空投送 / AWDL</td><td>iwn（PAN）、iwm（P2P + DQA）、AX、BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">BE200 已有雙向傳輸紀錄</span></td></tr>
 <tr><td>即時熱點</td><td>部分機型</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></td></tr>
 <tr><td>網際網路共享</td><td>iwm (DQA) / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> 仍處於實驗階段</span> <span class="snote">macOS 26 / 27</span></td></tr>
+<tr><td>使用 Apple Watch 解鎖</td><td>部分機型</td><td><span class="pill ok"><span aria-hidden="true">✅</span> 已實作</span> <span class="snote"><code>-itlrangingrssi</code></span></td></tr>
+<tr><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">無線顯示（Miracast）</a></td><td>iwn (PAN) / iwm (DQA) / iwx (AX, BE)</td><td><span class="pill dev"><span aria-hidden="true">🚧</span> 開發中</span> <span class="snote">需另行安裝 App</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>支援的網卡</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>世代</th><th>型號</th><th>PCI 裝置 ID（<code>8086:xxxx</code>）</th><th>驅動層 / <span class="nw">韌體</span></th></tr></thead><tbody>
@@ -95,6 +97,7 @@
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>請見 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p>請核對 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">PCI ID</a>。BE201 啟用及 SC / SC2 實機相容性仍待驗證。<span class="nw">韌體</span>也須依射頻型號選擇。QnJ（2720）和 SnJ（2726）有 PCI 匹配項，但此版本未包含對應<span class="nw">韌體</span>。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> 技術筆記 · <span class="nw">韌體</span>、MLO 與 AWDL</a></p></div></section>
 <section id="install"><div class="wrap"><h2>安裝</h2>
+<p>使用 Miracast 投放畫面，請<a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-WiFiDisplay/download/">下載 Eric <span class="nw">Wi-Fi</span> Display（ZIP）</a> 並另行安裝。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">投放指南（英文）</a></p>
 <h3>建議使用指令稿安裝</h3>
 <p>解壓縮驅動程式套件，按兩下其中的 <code>EricWirelessTool.command</code>，或<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">單獨下載指令稿</a>後執行。需要 Xcode 或命令列工具提供的 Python 3。<a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">圖文指南</a></p><p>依序選擇 <strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong>。確認目標 EFI 與變更清單，輸入 <code>y</code>，完成後重新開機。</p>
 <h3>手動安裝</h3>
@@ -115,7 +118,8 @@
 <tr><td><code>-itlwpa2transition</code></td><td>過渡網路優先使用 WPA2。</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>啟用 RSSI 模擬測距並指定閾值（<code>-90</code> 至 <code>-30</code> dBm），設為 <code>0</code> 關閉。</td></tr>
 <tr><td><code>-itlawdlibssfirst</code></td><td>兩種 AWDL 角色皆可用時，預設優先使用虛擬 BSS_STA。加上此參數可恢復 IBSS 優先，仍受頻道許可限制。</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>宣告僅在室內使用 AWDL 頻道 44。獨立建立連線仍需 AP 信標，外出前請移除此參數。</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlindoor</code></td><td>宣告僅在室內使用 AWDL 頻道 44。獨立建立連線仍需 AP 信標，外出前請移除此參數。</td></tr>
+<tr><td><code>-noitlwfd</code></td><td>關閉無線顯示傳送端通告與按鍵配對。</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>連續互通</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> 可用</span></p>

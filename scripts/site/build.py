@@ -99,8 +99,13 @@ def attr(s):
 
 
 BOOT_CODES = ('-itlawdl', '-itlawdlcoex', '-itlrangingrssi')
+BADGES = {
+    'ok': ('ok', '✅'), 'dev': ('dev', '🧪'),
+    'implemented': ('ok', '✅'), 'developing': ('dev', '🚧'),
+}
+WFD_CARDS = 'iwn (PAN) / iwm (DQA) / iwx (AX, BE)'
 TEST_CODES = ('itlwm_cc=XX', 'itlwm_log=1', 'itlwm_he=0', '-itlwpa2transition',
-              'itlrangingrssi=-60', '-itlawdlibssfirst', '-itlawdlindoor')
+              'itlrangingrssi=-60', '-itlawdlibssfirst', '-itlawdlindoor', '-noitlwfd')
 BUILD_COMMANDS = """git clone https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 git -C MacKernelSDK checkout 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 python3 scripts/prepare_tahoe_sdk.py
@@ -134,10 +139,14 @@ def page(code, folder, native, hl):
     t = S[code]
     md_ = lambda x: md(x, code)           # noqa: E731
     up = '' if not folder else '../'
-    ok = '<span class="pill ok"><span aria-hidden="true">✅</span> %s</span>' % t['ok']
-    dev = '<span class="pill dev"><span aria-hidden="true">🧪</span> %s</span>' % t['dev']
+    def badge(status):
+        style, icon = BADGES[status]
+        return '<span class="pill %s"><span aria-hidden="true">%s</span> %s</span>' % (style, icon, t[status])
+
+    ok = badge('ok')
     cardtxt = {'awdl': t['cards_awdl'], 'all': t['cards_all'], 'ac': t['cards_ac'], 'axbe': t['cards_axbe'], 'ax210': t['cards_ax210'],
-               'be': t['cards_be'], 'sap': 'iwm (DQA) / iwx', 'test': t['selected']}
+               'be': t['cards_be'], 'sap': 'iwm (DQA) / iwx', 'test': t['selected'],
+               'wfd': WFD_CARDS}
     ids = ['works', 'cards', 'install', 'continuity', 'report', 'build', 'lineage', 'license']
     nav = '\n'.join('<a href="#%s">%s</a>' % (i, attr(n)) for i, n in zip(ids, t['nav']))
 
@@ -155,7 +164,7 @@ def page(code, folder, native, hl):
 
     works_rows = []
     for feat, cards, status, note in t['works']:
-        cell = ok if status == 'ok' else dev
+        cell = badge(status)
         if note:
             cell += ' <span class="snote">%s</span>' % md_(note)
         works_rows.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (md_(feat), cardtxt[cards], cell))
@@ -248,6 +257,7 @@ def page(code, folder, native, hl):
 {cards_html}
 </tbody></table></div><p>{md_(t['cards_p'])}</p></div></section>
 <section id="install"><div class="wrap"><h2>{md_(t['install_h2'])}</h2>
+<p>{md_(t['wfd_install'])}</p>
 <h3>{md_(t['auto_h3'])}</h3>
 <p>{md_(t['tool_p'])}</p><p>{md_(t['guide'])}</p>
 <h3>{md_(t['manual_h3'])}</h3>
@@ -323,8 +333,8 @@ def readme(code):
            '<p align="center"><a href="' + other + '">' + other_name + '</a></p>',
            link(t['star']), '---', t['lead']]
     cards = {k: t['cards_' + k] for k in ['all', 'ac', 'axbe', 'ax210', 'be', 'awdl']}
-    cards.update(sap='iwm (DQA) / iwx', test=t['selected'])
-    works = [(feature, cards[family], ('✅ ' + t['ok'] if status == 'ok' else '🧪 ' + t['dev']) +
+    cards.update(sap='iwm (DQA) / iwx', test=t['selected'], wfd=WFD_CARDS)
+    works = [(feature, cards[family], BADGES[status][1] + ' ' + t[status] +
               (' · ' + note if note else '')) for feature, family, status, note in t['works']]
     out.append(section('works', t['works_h2'], table(t['th_works'], works) + '\n\n2882 Mbit/s · TX 2.55 Gbit/s · RX 1.84 Gbit/s\n\n' + link(t['note'])))
     rows = hardware_rows(t, link)
@@ -340,10 +350,11 @@ def readme(code):
             rows.append((label, link(desc) + note))
         return table(t['th_boot'], rows)
 
-    out.append(section('install', t['install_h2'], '### ' + t['auto_h3'] + '\n\n' +
+    out.append(section('install', t['install_h2'], link(t['wfd_install']) + '\n\n### ' + t['auto_h3'] + '\n\n' +
                link(t['tool_p']) + '\n\n' + link(t['guide']) + '\n\n### ' + t['manual_h3'] + '\n\n' +
                '\n'.join(str(i) + '. ' + link(step)
-               for i, step in enumerate(t['steps'], 1)) + '\n\n### ' + t['boot_h3'] + '\n\n' +
+               for i, step in enumerate(t['steps'], 1)) +
+               '\n\n### ' + t['boot_h3'] + '\n\n' +
                boot_table(BOOT_CODES, t['boot']) +
                '\n\n<details>\n<summary>' + t['test_h3'] + '</summary>\n\n' +
                boot_table(TEST_CODES, t['test_boot']) + '\n\n</details>'))

@@ -81,6 +81,8 @@
 <tr><td>AirDrop / AWDL</td><td>iwn (PAN), iwm (P2P + DQA), AX, BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Experimentell</span> <span class="snote">Übertragung mit BE200 in beide Richtungen beobachtet</span></td></tr>
 <tr><td>Instant Hotspot</td><td>ausgewählte Modelle</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Funktioniert</span></td></tr>
 <tr><td>Internetfreigabe</td><td>iwm (DQA) / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Experimentell</span> <span class="snote">macOS 26 / 27</span></td></tr>
+<tr><td>Mit der Apple Watch entsperren</td><td>ausgewählte Modelle</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Implementiert</span> <span class="snote"><code>-itlrangingrssi</code></span></td></tr>
+<tr><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">Drahtlose Anzeige (Miracast)</a></td><td>iwn (PAN) / iwm (DQA) / iwx (AX, BE)</td><td><span class="pill dev"><span aria-hidden="true">🚧</span> In Entwicklung</span> <span class="snote">Separate App erforderlich</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>Unterstützte Karten</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>Generation</th><th>Karten</th><th><span class="nw">PCI-Geräte-IDs</span> (<code>8086:xxxx</code>)</th><th>HAL / Firmware</th></tr></thead><tbody>
@@ -95,6 +97,7 @@
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>siehe <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist"><span class="nw">PCI-ID</span></a> prüfen. Der Start der BE201 und der Betrieb von SC / SC2 müssen noch bestätigt werden. Die Firmware hängt auch vom Funkmodul ab. Für QnJ (2720) und SnJ (2726) gibt es <span class="nw">PCI-Einträge</span>, aber keine passende Firmware in dieser Version. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> · Firmware, MLO und AWDL</a></p></div></section>
 <section id="install"><div class="wrap"><h2>Installation</h2>
+<p>Für Miracast <a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-WiFiDisplay/download/">Eric <span class="nw">Wi-Fi</span> Display herunterladen (ZIP)</a> und separat installieren. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">Anleitung auf Englisch</a></p>
 <h3>Empfohlene Installation per Skript</h3>
 <p><code>EricWirelessTool.command</code> im entpackten Treiberpaket per Doppelklick öffnen oder <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">separat herunterladen</a> und starten. Erfordert Python 3 aus Xcode oder den Command Line Tools. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">Bildanleitung</a></p><p><strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong> wählen. <span class="nw">Ziel-EFI</span> und Änderungen prüfen, mit <code>y</code> bestätigen und danach neu starten.</p>
 <h3>Manuelle Installation</h3>
@@ -115,7 +118,8 @@
 <tr><td><code>-itlwpa2transition</code></td><td>WPA2 in kompatiblen Übergangsnetzen bevorzugen.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td><span class="nw">RSSI-simuliertes</span> Ranging mit eigenem Schwellenwert in dBm aktivieren (<code>-90</code> bis <code>-30</code>), <code>0</code> schaltet es aus.</td></tr>
 <tr><td><code>-itlawdlibssfirst</code></td><td>Wenn beide <span class="nw">AWDL-Rollen</span> verfügbar sind, IBSS anstelle der standardmäßig bevorzugten virtuellen BSS_STA verwenden. Kanalbeschränkungen gelten weiterhin.</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>AWDL auf Kanal 44 nur in Innenräumen nutzen. Für eine eigenständige Verbindung ist ein <span class="nw">AP-Beacon</span> erforderlich. Vor dem Einsatz im Freien das Argument entfernen.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlindoor</code></td><td>AWDL auf Kanal 44 nur in Innenräumen nutzen. Für eine eigenständige Verbindung ist ein <span class="nw">AP-Beacon</span> erforderlich. Vor dem Einsatz im Freien das Argument entfernen.</td></tr>
+<tr><td><code>-noitlwfd</code></td><td><span class="nw">Wi-Fi-Display-Ankündigungen</span> und Kopplung per Tastendruck deaktivieren.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Funktioniert</span></p>

@@ -81,6 +81,8 @@
 <tr><td>AirDrop / AWDL</td><td>iwn (PAN), iwm (P2P + DQA), AX, BE</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Экспериментально</span> <span class="snote">На BE200 файлы передавались в обе стороны</span></td></tr>
 <tr><td>Instant Hotspot</td><td>отдельные модели</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Работает</span></td></tr>
 <tr><td>Общий интернет</td><td>iwm (DQA) / iwx</td><td><span class="pill dev"><span aria-hidden="true">🧪</span> Экспериментально</span> <span class="snote">macOS 26 / 27</span></td></tr>
+<tr><td>Разблокировка с Apple Watch</td><td>отдельные модели</td><td><span class="pill ok"><span aria-hidden="true">✅</span> Реализовано</span> <span class="snote"><code>-itlrangingrssi</code></span></td></tr>
+<tr><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">Беспроводной дисплей (Miracast)</a></td><td>iwn (PAN) / iwm (DQA) / iwx (AX, BE)</td><td><span class="pill dev"><span aria-hidden="true">🚧</span> В разработке</span> <span class="snote">Нужно отдельное приложение</span></td></tr>
 </tbody></table></div></div></section>
 <section id="cards"><div class="wrap"><h2>Поддерживаемые карты</h2>
 <div class="table-wrap"><table class="cards"><thead><tr><th>Поколение</th><th>Карты</th><th><span class="nw">PCI-идентификаторы</span> (<code>8086:xxxx</code>)</th><th>HAL / прошивка</th></tr></thead><tbody>
@@ -95,6 +97,7 @@
 <tr><td><span class="nw">Wi-Fi 4</span></td><td>6xxx, 5xxx, 4965, 2200, 2230, 1000, 1030, 100, 105, 130, 135</td><td>см. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">Info.plist</a></td><td>iwn</td></tr>
 </tbody></table></div><p>Сверьте <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/AirportItlwm/WCL/Info.plist">PCI ID</a>. Запуск BE201 и работа SC / SC2 требуют проверки. Выбор прошивки зависит и от радиомодуля. Для QnJ (2720) и SnJ (2726) есть записи PCI, но подходящих прошивок в сборке нет. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Intel-Wi-Fi-7.md">Intel <span class="nw">Wi-Fi 7</span> · Прошивки, MLO и AWDL</a></p></div></section>
 <section id="install"><div class="wrap"><h2>Установка</h2>
+<p>Для Miracast <a target="_blank" rel="noopener noreferrer" href="https://ersiter.github.io/Eric-WiFiDisplay/download/">скачайте Eric <span class="nw">Wi-Fi</span> Display (ZIP)</a> и установите приложение отдельно. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-WiFiDisplay/blob/main/docs/Wi-Fi-Display.md">Инструкция на английском</a></p>
 <h3>Установка с помощью скрипта (рекомендуется)</h3>
 <p>Дважды щёлкните <code>EricWirelessTool.command</code> в распакованном пакете драйвера или <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command">скачайте скрипт отдельно</a> и запустите его. Нужен Python 3 из Xcode или Command Line Tools. <a target="_blank" rel="noopener noreferrer" href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">Инструкция с иллюстрациями</a></p><p>Выберите <strong>3) Install / update</strong> → <strong>1) Smart install / repair to EFI</strong>. Проверьте целевой EFI и список изменений, подтвердите вводом <code>y</code> и после установки перезагрузите компьютер.</p>
 <h3>Установка вручную</h3>
@@ -115,7 +118,8 @@
 <tr><td><code>-itlwpa2transition</code></td><td>Предпочитать WPA2 в совместимых смешанных сетях.</td></tr>
 <tr><td><code>itlrangingrssi=-60</code></td><td>Включить имитацию FTM по RSSI с порогом в dBm (<code>-90</code>..<code>-30</code>) или <code>0</code> для отключения.</td></tr>
 <tr><td><code>-itlawdlibssfirst</code></td><td>Если доступны обе роли AWDL, отдавать предпочтение IBSS вместо виртуальной BSS_STA, выбранной по умолчанию. Ограничения каналов сохраняются.</td></tr>
-<tr><td><code>-itlawdlindoor</code></td><td>Использовать канал 44 для AWDL только в помещении. Для автономного соединения нужен маяк точки доступа. Перед выходом на улицу удалите этот параметр.</td></tr></tbody></table></div>
+<tr><td><code>-itlawdlindoor</code></td><td>Использовать канал 44 для AWDL только в помещении. Для автономного соединения нужен маяк точки доступа. Перед выходом на улицу удалите этот параметр.</td></tr>
+<tr><td><code>-noitlwfd</code></td><td>Отключить объявления источника <span class="nw">Wi-Fi</span> Display и сопряжение кнопкой.</td></tr></tbody></table></div>
 </details></div></section>
 <section id="continuity"><div class="wrap"><h2>Continuity</h2>
 <p><span class="pill ok"><span aria-hidden="true">✅</span> Работает</span></p>
