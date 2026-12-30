@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Download EricWirelessTool.command</title>
+<style>
+  body { margin: 14vh auto; max-width: 36rem; padding: 0 1.5rem; font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere }
+  h1 { font-size: 1.5rem }
+</style>
+<main>
+  <h1>EricWirelessTool.command</h1>
+  <p role="status" id="status">Download the current script from the main branch.</p>
+  <p><a id="file" download="EricWirelessTool.command" href="https://raw.githubusercontent.com/Ersiter/Eric-AirportItlwm/refs/heads/main/scripts/EricWirelessTool.command">Download EricWirelessTool.command</a></p>
+  <p><a href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/scripts/EricWirelessTool.command">View source</a> · <a href="https://github.com/Ersiter/Eric-AirportItlwm/blob/main/docs/Eric-Wireless-Tool.md">Illustrated guide</a></p>
+</main>
+<script type="module">
+  const file = document.querySelector('#file')
+  const status = document.querySelector('#status')
+  status.textContent = 'Getting the script from GitHub…'
+  try {
+    const response = await fetch(file.href, { signal: AbortSignal.timeout(15000) })
+    if (!response.ok) throw new Error(response.statusText)
+    const script = await response.blob()
+    if (await script.slice(0, 2).text() !== '#!') throw new Error('Invalid script')
+    // GitHub serves the script as plain text. A blob URL lets the browser honor the download filename.
+    file.href = URL.createObjectURL(script)
+    status.textContent = 'If the download does not start, use the link below.'
+    file.click()
+  } catch {
+    status.textContent = 'Could not start the download. Open the source and choose Download raw file.'
+    file.hidden = true
+  }
+</script>
+</html>

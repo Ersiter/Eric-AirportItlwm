@@ -65,7 +65,7 @@ For Miracast, [download Eric Wi-Fi Display (ZIP)](https://ersiter.github.io/Eric
 
 ### Install with the script (recommended)
 
-Double-click `EricWirelessTool.command` in the extracted driver package or [download and run it separately](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command). The script requires Python 3 from Xcode or Command Line Tools. [Illustrated guide](docs/Eric-Wireless-Tool.md)
+Double-click `EricWirelessTool.command` in the extracted driver package or [download and run it separately](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/). The script requires Python 3 from Xcode or Command Line Tools. [Illustrated guide](docs/Eric-Wireless-Tool.md)
 
 Choose **3) Install / update** → **1) Smart install / repair to EFI**. Check the target EFI and proposed changes, confirm with `y`, then restart.
 
@@ -133,7 +133,7 @@ On macOS 26 or 27, share a USB or Ethernet connection over Wi-Fi. This requires 
 
 ## Reporting a problem
 
-Open `EricWirelessTool.command` from the extracted driver package or [download it separately](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command). Choose **1) Grab bug logs**, press Enter and authenticate if prompted. Wait for **Recording now.**, reproduce the issue, then press Enter on an empty line. [Illustrated guide](docs/Eric-Wireless-Tool.md#record-a-problem)
+Open `EricWirelessTool.command` from the extracted driver package or [download it separately](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/). Choose **1) Grab bug logs**, press Enter and authenticate if prompted. Wait for **Recording now.**, reproduce the issue, then press Enter on an empty line. [Illustrated guide](docs/Eric-Wireless-Tool.md#record-a-problem)
 
 In [GitHub Issues](https://github.com/Ersiter/Eric-AirportItlwm/issues), include your macOS version, card model, symptoms, steps to reproduce and any error shown only on the other device. Attach the ZIP saved next to the script, including all parts if split.
 

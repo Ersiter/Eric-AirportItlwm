@@ -7,7 +7,7 @@ BASE = 'https://ersiter.github.io/Eric-AirportItlwm/web/'
 URLS = {
     'mirra': 'https://github.com/eiyuumiru/Mirra',
     'rtgd': 'https://github.com/Ersiter/Eric-AirportItlwm/tree/main/tools/eric-awdl-rtgd',
-    'installer': 'https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command',
+    'installer': 'https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/',
     'country': 'https://www.iban.com/country-codes',
     'itlwm': 'https://github.com/OpenIntelWireless/itlwm',
     'zxystd': 'https://github.com/zxystd',

@@ -5,7 +5,7 @@
 ## Open the tool
 
 - **From the driver package** — Extract the [ZIP for your macOS version](https://github.com/Ersiter/Eric-AirportItlwm/releases). Double-click `EricWirelessTool.command` next to the kexts. The installer checks these local copies first. Keep only the intended builds beside the script.
-- **Standalone** — [Download EricWirelessTool.command](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command) and double-click it. You can collect logs without reinstalling anything.
+- **Standalone** — [Download EricWirelessTool.command](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/) directly from the [main branch](https://github.com/Ersiter/Eric-AirportItlwm/blob/main/scripts/EricWirelessTool.command). You can collect logs without reinstalling anything. If the browser saves the file without execute permission, run `chmod +x ~/Downloads/EricWirelessTool.command` in Terminal, then double-click the file.
 
 The health check and Wi-Fi download use the [macOS point-release ranges](Intel-Wi-Fi-7.md#macos-builds). The package changes at 14.4, 15.4 and 26.4. Sequoia support starts at 15.2. For example, Tahoe 26.3 and 26.4 require different builds. The older Fix31 names without a point-release range match only Sequoia 15.4–15.x and Tahoe 26.4–26.x.
 

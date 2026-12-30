@@ -65,7 +65,7 @@ BE200 使用 TP-Link Archer BE550 Pro 和本项目[Fix31版本](https://github.c
 
 ### 推荐使用脚本安装
 
-解压驱动包，双击其中的 `EricWirelessTool.command`，也可[单独下载脚本](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command)后运行。脚本需要 Python 3，由 Xcode 或命令行工具提供。[图文指南](docs/Eric-Wireless-Tool.md)
+解压驱动包，双击其中的 `EricWirelessTool.command`，也可[单独下载脚本](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/)后运行。脚本需要 Python 3，由 Xcode 或命令行工具提供。[图文指南](docs/Eric-Wireless-Tool.md)
 
 依次选择 **3) Install / update** → **1) Smart install / repair to EFI**。核对目标 EFI 和改动清单，输入 `y` 确认，完成后重启。
 
@@ -133,7 +133,7 @@ Mac 通过蓝牙发现并唤醒 iPhone，再通过 Wi-Fi 定向扫描和认证�
 
 ## 反馈问题
 
-双击驱动包解压目录中的 `EricWirelessTool.command`，或[单独下载脚本](https://github.com/Ersiter/Eric-AirportItlwm/releases/latest/download/EricWirelessTool.command)后运行。选择 **1) Grab bug logs**，回车开始，若提示验证则输入管理员密码。看到 **Recording now.** 后复现问题，在空行按回车结束。[图文指南](docs/Eric-Wireless-Tool.md#record-a-problem)
+双击驱动包解压目录中的 `EricWirelessTool.command`，或[单独下载脚本](https://ersiter.github.io/Eric-AirportItlwm/wireless-tool/)后运行。选择 **1) Grab bug logs**，回车开始，若提示验证则输入管理员密码。看到 **Recording now.** 后复现问题，在空行按回车结束。[图文指南](docs/Eric-Wireless-Tool.md#record-a-problem)
 
 在 [GitHub Issues](https://github.com/Ersiter/Eric-AirportItlwm/issues) 写明 macOS 版本、网卡型号、现象和复现步骤。若手机端有报错，请附上提示内容。直接上传脚本同目录下生成的 ZIP，如有分卷请全部附上。
 
