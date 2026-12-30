@@ -694,9 +694,14 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
         (sc->sc_use_mld_api || sta_id == IWX_STATION_ID);
     bus_size_t mapSize = (dataQueue || (owner && iwx_awdl_tx_amsdu_enabled())) ?
         kAwdlAmsduMaxMpdu : MCLBYTES;
-    if (sc->sc_use_mld_api && sta_id == IWX_AWDL_PEER_STA_ID && tid == 0 &&
-        iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 6)
-        mapSize = iwx_awdl_peer_mpdu(sc);
+#ifdef AIRPORT_VTD
+    if (sc->sc_use_mld_api && sc->sc_listener_vsta && sta_id == IWX_AWDL_PEER_STA_ID &&
+        tid == 0 && iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 6) {
+        // The primary vSTA queue can outlive the first (incomplete) peer caps.
+        // Reserve space here. The TX path still requires a peer and TLC grant.
+        mapSize = IEEE80211_AWDL_MPDU_BULK;
+    }
+#endif
 
     // As in iwl_txq_dyn_alloc, retry only DMA allocation, never a submitted ADD.
     for (;;) {

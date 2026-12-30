@@ -583,7 +583,20 @@ uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
 }
 
 /* A GO can use the home primary or a contiguous block inside the station PHY. */
-void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center)
+static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan);
+
+static bool iwx_awdl_vsta_subchannel(const struct iwx_softc *sc, uint8_t chan, bool shared)
+{
+    const auto flags = sc->sc_chan_nvm_flags[chan];
+    if (!(flags & IWX_NVM_CHANNEL_VALID) ||
+        (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
+        return false;
+    // Only the authorized home PHY can supply a concurrent station grant.
+    return (shared && !(flags & IWX_NVM_CHANNEL_INDOOR_ONLY)) ||
+        iwx_awdl_vsta_independent(sc, chan);
+}
+
+void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, bool vsta)
 {
     const auto *in = reinterpret_cast<const struct iwx_node *>(sc->sc_ic.ic_bss);
     const auto *home = in->in_phyctxt;
@@ -618,14 +631,20 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center)
         const unsigned mask = ((1U << (candidate.mhz / 20)) - 1) << ((start - first) / 20);
         if (in->in_ni.ni_eht_puncture & mask)
             continue;
+        const bool station80 = sc->sc_use_mld_api && vsta && candidate.mhz == 80 &&
+            ieee80211_mhz2ieee(primary->ic_freq, IEEE80211_CHAN_5GHZ) == 149;
+        if (station80 && !(primary->ic_flags & IEEE80211_CHAN_VHT80))
+            continue;
         bool usable = true;
         for (int freq = start; freq < start + candidate.mhz; freq += 20) {
             const unsigned number = ieee80211_mhz2ieee(freq, IEEE80211_CHAN_5GHZ);
             const unsigned index = ieee80211_ieee2chanidx(&ic, number, IEEE80211_CHAN_5GHZ);
             if (!index || !isset(ic.ic_chan_active, index) ||
-                !iwx_awdl_channel_allows_ibss(sc, number) ||
+                (station80 ? !iwx_awdl_vsta_subchannel(sc, number, true) :
+                    (!iwx_awdl_channel_allows_ibss(sc, number) ||
+                     (ic.ic_channels[index].ic_flags & IEEE80211_CHAN_NOADHOC))) ||
                 !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, number) ||
-                (ic.ic_channels[index].ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
+                (ic.ic_channels[index].ic_flags & IEEE80211_CHAN_DFS) ||
                 ((ic.ic_channels[index].ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic.ic_beacon_hint, index)) ||
                 (ic.ic_channels[index].ic_reg_flags & candidate.prohibited)) {
                 usable = false;
@@ -757,7 +776,7 @@ uint16_t iwx_awdl_pair_center(const struct iwx_softc *sc, uint8_t chan)
 }
 
 void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
-    uint8_t &width, uint16_t &center)
+    uint8_t &width, uint16_t &center, bool vsta)
 {
     auto &ic = sc->sc_ic;
     width = IEEE80211_CHAN_WIDTH_20;
@@ -769,13 +788,16 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
     static constexpr uint8_t kBlock149[] = {149, 153, 157, 161};
     static constexpr uint8_t kBlock44[] = {36, 40, 44, 48};
     const auto &block = chan >= 149 ? kBlock149 : kBlock44;
+    const bool station80 = sc->sc_use_mld_api && vsta && chan == 149;
     for (const uint8_t c : block) {
         const auto &entry = ic.ic_channels[c];
         if (!entry.ic_freq || !entry.ic_flags || (entry.ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
             return;
         if (!isset(ic.ic_chan_active, c) || !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c) ||
-            (sc->sc_use_mld_api && !iwx_awdl_channel_allows_ibss(sc, c)) ||
-            (entry.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
+            (station80 ? !iwx_awdl_vsta_subchannel(sc, c, false) :
+                ((sc->sc_use_mld_api && !iwx_awdl_channel_allows_ibss(sc, c)) ||
+                 (entry.ic_flags & IEEE80211_CHAN_NOADHOC))) ||
+            (entry.ic_flags & IEEE80211_CHAN_DFS) ||
             ((entry.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic.ic_beacon_hint, c)))
             return;
     }
@@ -3091,15 +3113,16 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
             sc->sc_awdl_amsdu_gate_notready++;
             return 0;
         }
-        /*
-         * FW92 reports amsdu_enabled as a per-TID bitmap. Honour it only when the
-         * notification actually enables this TID and carries a size above the
-         * per-frame overhead; anything else (no AMSDU-flagged notification since
-         * the last TLC config, a stale value, or the 1500 B "no aggregation"
-         * sentinel) falls back to the host 2-subframe 3839 B A-MSDU verified at
-         * 46 MB/s average / 52 MB/s peak on this firmware in e78167bd.
-         */
         const uint32_t tidBit = 1U << (tid & 0x1f);
+        if (sc->sc_listener_vsta && !tid) {
+            const auto rate = sc->sc_awdl_tlc_rate;
+            if (sc->sc_awdl_tlc_amsdu_valid &&
+                (!(sc->sc_awdl_tlc_amsdu_enabled & tidBit) || sc->sc_awdl_tlc_amsdu_size <= overhead))
+                return 0;
+            if (rate && ((rate & IWX_RATE_MCS_MOD_TYPE_MSK) < IWX_RATE_MCS_HT_MSK ||
+                !(rate & IWX_RATE_MCS_CODE_MSK)))
+                return 0;
+        }
         if (sc->sc_awdl_tlc_amsdu_valid && (sc->sc_awdl_tlc_amsdu_enabled & tidBit) &&
             sc->sc_awdl_tlc_amsdu_size > overhead) {
             size_t limit = kAwdlAmsduMaxMpdu;

@@ -30,7 +30,7 @@
 // BE200 FW92 asserts 0x200014fc if a second PHY is activated on the
 // station's 5 GHz channel. Recompute the same assignment after sleeping commands.
 static bool
-iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool &owned)
+iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool &owned, bool vsta)
 {
     auto &ic = sc->sc_ic;
     if (!chan || !iwx_awdl_go_channel_usable(sc, chan) ||
@@ -48,7 +48,7 @@ iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool 
             ((sc->sc_mld_phy_active & 1) && sc->sc_phyctxt[0].channel == phy.channel))
             return false;
         phy.id = IWX_NUM_PHY_CTX - 1;
-        iwx_awdl_go_standalone_width(sc, chan, phy.mld_width, phy.mld_center_freq);
+        iwx_awdl_go_standalone_width(sc, chan, phy.mld_width, phy.mld_center_freq, vsta);
         return true;
     }
     const auto *in = reinterpret_cast<const iwx_node *>(ic.ic_bss);
@@ -61,7 +61,7 @@ iwx_awdl_mld_go_phy(struct iwx_softc *sc, uint8_t chan, iwx_phy_ctxt &phy, bool 
         return false;
     phy.id = home.id;
     phy.color = home.color;
-    iwx_awdl_go_width(sc, phy.mld_width, phy.mld_center_freq);
+    iwx_awdl_go_width(sc, phy.mld_width, phy.mld_center_freq, vsta);
     return true;
 }
 
@@ -84,7 +84,7 @@ iwx_awdl_mld_phy_matches(struct iwx_softc *sc, uint8_t chan)
     iwx_phy_ctxt desired;
     bool owned;
     const auto &live = sc->sc_listener_phy;
-    const bool same = iwx_awdl_mld_go_phy(sc, chan, desired, owned) &&
+    const bool same = iwx_awdl_mld_go_phy(sc, chan, desired, owned, sc->sc_listener_vsta) &&
         owned == sc->sc_listener_phy_owned && live.channel == desired.channel &&
         live.id == desired.id && live.color == desired.color;
     const bool widening = same && owned && iwx_awdl_listener_is_up(sc) &&
@@ -1169,7 +1169,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     }
     {
         if (go) {
-            if (!iwx_awdl_mld_go_phy(sc, chan, sc->sc_listener_phy, sc->sc_listener_phy_owned)) {
+            if (!iwx_awdl_mld_go_phy(sc, chan, sc->sc_listener_phy, sc->sc_listener_phy_owned, vsta)) {
                 activationDeferred = true;
                 err = EAGAIN;
                 goto fail;
