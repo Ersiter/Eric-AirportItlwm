@@ -494,6 +494,12 @@ iwx_nic_error(struct iwx_softc *sc)
               sc->sc_flags, table.valid);
     }
 
+    if (sc->sc_listener_vsta && sc->sc_listener_phy_owned &&
+        (table.error_id & ~IWX_FW_SYSASSERT_CPU_MASK) == 0x0970) {
+        auto &fault = sc->sc_awdl_vsta_faults[sc->sc_ic.ic_state == IEEE80211_S_RUN];
+        if (fault.note(sc->sc_listener_chan, sc->sc_generation, iwx_uptime_us()))
+            sc->sc_pcitag->setProperty("AWDLVstaAsserts", ++sc->sc_awdl_vsta_asserts, 32);
+    }
     XYLogE("%s: 0x%08X | %-28s\n", DEVNAME(sc), table.error_id,
           iwx_desc_lookup(table.error_id));
     XYLogE("%s: %08X | trm_hw_status0\n", DEVNAME(sc),

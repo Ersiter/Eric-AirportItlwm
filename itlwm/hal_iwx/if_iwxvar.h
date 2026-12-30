@@ -792,6 +792,26 @@ struct iwx_awdl_sequences {
     int generation;
 };
 
+// Survives firmware restarts. Count a fault once per generation, separately
+// for standalone and off-home operation on the affected social channel.
+struct iwx_awdl_vsta_fault {
+    uint64_t last_us;
+    int generation;
+    uint8_t channel;
+    bool repeated;
+
+    bool note(uint8_t chan, int gen, uint64_t now)
+    {
+        if (last_us && generation == gen)
+            return false;
+        repeated = channel == chan && (repeated || (last_us && now - last_us < 120000000ULL));
+        last_us = now;
+        generation = gen;
+        channel = chan;
+        return true;
+    }
+};
+
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
@@ -1351,6 +1371,8 @@ struct iwx_softc {
 	bool sc_listener_phy_owned;
 	bool sc_listener_vsta;
 	uint8_t sc_listener_vsta_failed; /* rejected social channels for this home */
+    iwx_awdl_vsta_fault sc_awdl_vsta_faults[2];
+    uint32_t sc_awdl_vsta_asserts;
 	struct iwx_legacy_share sc_awdl_legacy_share;
 	int sc_awdl_legacy_sched_gen;
 	uint64_t sc_awdl_legacy_sched_us;

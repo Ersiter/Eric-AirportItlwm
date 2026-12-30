@@ -1535,7 +1535,7 @@ fail:
     sc->sc_listener_phy_owned = false;
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
-    if (vsta && (err == EBUSY || err == EAGAIN || err == ENOMEM || err == ENOBUFS ||
+    if (vsta && (err == EBUSY || err == EAGAIN || err == ENXIO || err == ENOMEM || err == ENOBUFS ||
         sc->sc_listener_stop_pending || iwx_awdl_station_channel(sc) != initialHome))
         activationDeferred = true;
     if (go && err && generation == sc->sc_generation && !activationDeferred && !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {

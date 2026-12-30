@@ -684,7 +684,11 @@ bool iwx_awdl_can_vsta(const struct iwx_softc *sc, uint8_t chan)
     if (!(flags & IWX_NVM_CHANNEL_VALID) ||
         (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
-    if (sc->sc_awdl_ibss_first && iwx_awdl_channel_allows_ibss(sc, chan) && iwx_awdl_want_ibss(sc))
+    const auto &fault = sc->sc_awdl_vsta_faults[sc->sc_ic.ic_state == IEEE80211_S_RUN];
+    const bool avoidDedicated = fault.repeated && fault.channel == chan &&
+        chan != iwx_awdl_station_channel(sc);
+    if ((sc->sc_awdl_ibss_first || avoidDedicated) &&
+        iwx_awdl_channel_allows_ibss(sc, chan) && iwx_awdl_want_ibss(sc))
         return false;
     return iwx_awdl_concurrent_go(sc, chan) || iwx_awdl_vsta_independent(sc, chan);
 }
