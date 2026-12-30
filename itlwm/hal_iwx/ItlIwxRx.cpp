@@ -1309,6 +1309,8 @@ iwx_awdl_rx_mpdu(struct iwx_softc *sc, const void *pktdata, size_t packet_len)
     const struct ieee80211_frame *awh =
         (const struct ieee80211_frame *)((const uint8_t *)pktdata + desc_size);
     const unsigned padding = (desc->mac_flags2 & IWX_RX_MPDU_MFLG2_PAD) ? 2 : 0;
+    if (ic->ic_awdl_ty89 && awh->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION)
+        __sync_fetch_and_add(&ic->ic_awdl_ty_action, 1);
     const auto group = itlAWDLClassifyGroupRx(ic, awh, mpdu_len, padding);
     const uint8_t channel = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210 ?
         desc->v3.channel : desc->v1.channel;
@@ -1571,6 +1573,9 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     if (!sapFrame && !awdlUc && !awdlGroup &&
         !(awdl_flags & IWX_AWDL_RX_CLEAR_GROUP_SYNC) &&
         ieee80211_sta_rx_is_foreign_promisc(ic, mtod(m, const struct ieee80211_frame *), len)) {
+        if (ic->ic_awdl_ty89 && ic->ic_awdl_addr_gen &&
+            mtod(m, const struct ieee80211_frame *)->i_fc[0] == IEEE80211_FC0_SUBTYPE_ACTION)
+            __sync_fetch_and_add(&ic->ic_awdl_ty_foreign_action, 1);
         ic->ic_stats.is_rx_mgtdiscard++;
         mbuf_freem(m);
         return;

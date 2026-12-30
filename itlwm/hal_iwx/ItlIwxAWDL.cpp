@@ -775,6 +775,13 @@ uint16_t iwx_awdl_pair_center(const struct iwx_softc *sc, uint8_t chan)
     return (primary.ic_freq + extension.ic_freq) / 2;
 }
 
+static void iwx_awdl_ty_failure(struct iwx_softc *sc, unsigned stage, int err)
+{
+    auto &ic = sc->sc_ic;
+    if (ic.ic_awdl_ty89 && err)
+        __sync_bool_compare_and_swap(&ic.ic_awdl_ty_first_failure, 0, (stage << 16) | (err & 0xffff));
+}
+
 void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
     uint8_t &width, uint16_t &center, bool vsta)
 {
@@ -1289,6 +1296,10 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             if (!sc->sc_use_mld_api && chan == 6 && !iwx_awdl_listener_pick(sc))
                 goto roc;
             if (sc->sc_use_mld_api) {
+                if (ic->ic_awdl_ty89)
+                    ic->ic_awdl_ty_admission = sc->sc_awdl_vsta_supported |
+                        (iwx_awdl_can_vsta(sc, 149) << 1) | (iwx_awdl_can_vsta(sc, 44) << 2) |
+                        (iwx_awdl_go_channel_usable(sc, 149) << 3) | (iwx_awdl_go_channel_usable(sc, 44) << 4);
                 target = that->iwx_awdl_standing_channel(sc, chan);
                 const bool offHome = target != iwx_awdl_go_home_channel(sc);
                 if (!target && (chan == 44 || chan == 149) && iwx_awdl_ctrl_chan(sc, chan) &&
@@ -2937,7 +2948,8 @@ retirePrimary:
         if (err) {
             if (!sc->sc_awdl_peer_added)
                 goto failed;
-            iwx_awdl_record_peer(&sc->sc_ic, 3, target, err);
+                iwx_awdl_ty_failure(sc, 101, err);
+                iwx_awdl_record_peer(&sc->sc_ic, 3, target, err);
             iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, err);
             sc->sc_awdl_peer_sta_config_dirty = true;
             peerConfigFailed = true;
@@ -2995,6 +3007,7 @@ retirePrimary:
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, tlcErr);
         if (he.vht && sc->sc_pcitag)
             sc->sc_pcitag->setProperty("AWDLHeState", tlcErr ? "retry-vht-failed" : "vht-auto-fallback");
+        iwx_awdl_ty_failure(sc, 102, tlcErr);
         if (tlcErr)
             iwx_awdl_record_peer(&sc->sc_ic, 3, target, tlcErr);
         else if (!sc->sc_awdl_peer_sta_config_dirty)
@@ -3064,6 +3077,7 @@ done:
         const uint32_t revision = r.revision;
         const uint8_t dialog = r.start ? r.reply[sizeof(struct ieee80211_frame) + 2] : 0;
         err = that->iwx_awdl_ba_apply(sc, sta, tid, r.ssn, r.winsize, r.start, dialog);
+            iwx_awdl_ty_failure(sc, 103, err);
         if (generation != sc->sc_generation)
             return;
         if (!(sc->sc_awdl_ba_pending & bit) || revision != r.revision)
@@ -3091,6 +3105,7 @@ done:
     return;
 
 failed:
+    iwx_awdl_ty_failure(sc, 101, err);
     iwx_awdl_record_peer(&sc->sc_ic, 3, target, err);
     sc->sc_awdl_peer_error = err;
     sc->sc_awdl_ba_error = err;

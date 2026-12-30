@@ -1548,6 +1548,8 @@ fail:
     sc->sc_listener_phy_owned = false;
     ic->ic_awdl_listener_stage = (uint8_t)stage;
     ic->ic_awdl_listener_code = err;
+    if (ic->ic_awdl_ty89 && vsta && err)
+        __sync_bool_compare_and_swap(&ic->ic_awdl_ty_first_failure, 0, (stage << 16) | (err & 0xffff));
     if (vsta && (err == EBUSY || err == EAGAIN || err == ENXIO || err == ENOMEM || err == ENOBUFS ||
         sc->sc_listener_stop_pending || iwx_awdl_station_channel(sc) != initialHome))
         activationDeferred = true;

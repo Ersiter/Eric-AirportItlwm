@@ -5748,6 +5748,14 @@ publishTxState()
             ic->ic_awdl_fw_mc_awdl[0], ic->ic_awdl_fw_mc_mgmt[0], ic->ic_awdl_fw_mc_awdl[1], ic->ic_awdl_fw_mc_mgmt[1],
             ic->ic_awdl_fw_mc_awdl[2], ic->ic_awdl_fw_mc_mgmt[2], ic->ic_awdl_fw_mc_awdl[3], ic->ic_awdl_fw_mc_mgmt[3]);
         setProperty("AWDLFwMcAwdlOverMgmt", mc);
+        if (ic->ic_awdl_ty89) {
+            char ty[160];
+            snprintf(ty, sizeof(ty), "admit=0x%x hint149=%u hint44=%u rawAction=%u foreignDrop=%u first=%u err=%u",
+                ic->ic_awdl_ty_admission, !!isset(ic->ic_beacon_hint, 149), !!isset(ic->ic_beacon_hint, 44),
+                ic->ic_awdl_ty_action, ic->ic_awdl_ty_foreign_action,
+                ic->ic_awdl_ty_first_failure >> 16, ic->ic_awdl_ty_first_failure & 0xffff);
+            setProperty("AWDLTyDiscovery", ty);
+        }
         snprintf(mc, sizeof(mc), "v1:%u v2:%u v3:%u", ic->ic_awdl_mc_variant_roc[1], ic->ic_awdl_mc_variant_roc[2], ic->ic_awdl_mc_variant_roc[3]);
         setProperty("AWDLMcVariantListens", mc);
     }

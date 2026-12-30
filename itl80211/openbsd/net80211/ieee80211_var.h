@@ -744,6 +744,9 @@ struct ieee80211com {
     uint32_t        ic_awdl_roc_rx_home;     /* on the station channel */
     uint32_t        ic_awdl_roc_rx_other;
     uint8_t         ic_awdl_roc_rx_last_chan;
+    bool            ic_awdl_ty89;
+    uint8_t         ic_awdl_ty_admission;
+    uint32_t        ic_awdl_ty_action;
     /*
      * Send a complete AWDL frame on chan during an active listen dwell.
      * EAGAIN means TX is unavailable. EINPROGRESS defers unicast data
@@ -756,10 +759,12 @@ struct ieee80211com {
     int             (*ic_awdl_peer_pause)(struct ieee80211com *,
                         const uint8_t (*)[IEEE80211_ADDR_LEN], unsigned);
     uint32_t        ic_awdl_peer_pauses;
+    uint32_t        ic_awdl_ty_foreign_action;
     size_t          (*ic_awdl_tx_amsdu_limit)(struct ieee80211com *, const uint8_t *,
                         uint8_t tid);
     uint8_t         ic_awdl_tx_qos;    /* backend has a peer TID 0 aggregation queue */
     uint8_t         ic_awdl_llw_qos;    /* the firmware uses a dedicated LLW TID */
+    uint32_t        ic_awdl_ty_first_failure;
     void            (*ic_awdl_peer_cache)(struct ieee80211com *, uint32_t,
                         const uint8_t *, int);
 #define IEEE80211_AWDL_KEY_GROUP 0x01

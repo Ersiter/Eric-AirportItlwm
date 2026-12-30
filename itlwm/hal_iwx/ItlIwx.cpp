@@ -3768,9 +3768,18 @@ iwx_init_hw(struct iwx_softc *sc)
     if (sc->sc_use_mld_api) {
         const auto link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
         const auto sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
+        const auto mac = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
+        sc->sc_ic.ic_awdl_ty89 = sc->sc_device_family == IWX_DEVICE_FAMILY_AX210 &&
+            CSR_HW_REV_TYPE(sc->sc_hw_rev) == CSR_HW_REV_TYPE(CSR_HW_REV_TYPE_TY) &&
+            sc->sc_fw_api == 89;
+        const bool ty = sc->sc_ic.ic_awdl_ty89 && mac == 2 && link == 2 &&
+            (sta == 1 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
+            sc->sc_capa_num_links > IWX_LISTENER_LINK_ID &&
+            sc->sc_capa_num_stations > IWX_AWDL_MCAST_STA_ID &&
+            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 4 &&
+            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) == 2;
         sc->sc_awdl_vsta_supported =
-            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD) == 4 &&
-            ((link == 8 && sta == 3) || (link == 9 && sta == 4)) &&
+            (ty || (mac == 4 && ((link == 8 && sta == 3) || (link == 9 && sta == 4)))) &&
             iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD) == 3 &&
             iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3 &&
             iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MCAST_FILTER_CMD) == 1 &&
