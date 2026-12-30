@@ -831,6 +831,7 @@ struct iwx_awdl_secondary_peer {
     uint8_t llw_rate_ready;
     uint64_t retry_us;
     uint64_t last_use_us;
+    uint64_t real_us;
 };
 
 #define IWX_SAP_BCAST_STA_ID 11
@@ -1487,6 +1488,7 @@ struct iwx_softc {
     uint32_t sc_awdl_delba_suppressed;
     uint32_t sc_awdl_delba_addr_gen;
     uint64_t sc_awdl_primary_use_us;
+    uint64_t sc_awdl_primary_real_us;
     int sc_awdl_ba_error;
 	uint8_t sc_awdl_rate_step;     /* data-frame rate ladder on the legacy listener, 0 = 24 Mbit/s OFDM */
 	uint16_t sc_awdl_rate_ok, sc_awdl_rate_fail;

@@ -388,8 +388,10 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 const bool unicastSta = sta == IWX_AWDL_PEER_STA_ID ||
                     (sta >= IWX_AWDL_SECONDARY_STA_ID &&
                      sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary));
-                if ((tid == 0 || tid == 6) && acked && unicastSta)
+                if ((tid == 0 || tid == 6) && acked && unicastSta) {
                     sc->sc_ic.ic_awdl_tx_uc_data += acked;
+                    iwx_awdl_peer_activity(sc, sta, iwx_uptime_us(), false);
+                }
                 if (done) {
                     const bool onRateChannel = sc->sc_listener_chan &&
                         sc->sc_listener_chan == sc->sc_awdl_peer_rate_chan;

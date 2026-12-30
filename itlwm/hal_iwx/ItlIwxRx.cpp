@@ -1709,10 +1709,8 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
         const auto *frame = mtod(m, const struct ieee80211_frame *);
         if ((frame->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA) {
             const uint8_t sta = iwx_awdl_peer_station(sc, frame->i_addr2);
-            if (sta == IWX_AWDL_PEER_STA_ID)
-                sc->sc_awdl_primary_use_us = iwx_uptime_us();
-            else if (sta != 0xff)
-                sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID].last_use_us = iwx_uptime_us();
+            if (sta != 0xff)
+                iwx_awdl_peer_activity(sc, sta, iwx_uptime_us(), iwx_awdl_neighbor(frame, mbuf_len(m)));
         }
     }
     if (ic == &sc->sc_ic && !sc->sc_use_mld_api && awdlUc && iwx_awdl_listener_is_up(sc))

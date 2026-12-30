@@ -105,7 +105,37 @@ bool iwx_awdl_mld_has_peer(const struct iwx_softc *sc);
 int iwx_awdl_mld_sync_promisc(struct iwx_softc *sc);
 void iwx_awdl_p2p_address(const struct ieee80211com *ic, bool handle, uint8_t *address);
 bool iwx_awdl_peer_addr_invalid(const struct iwx_softc *sc, const uint8_t *addr);
-bool iwx_awdl_peer_idle(const struct iwx_softc *, unsigned slot, uint64_t now);
+bool iwx_awdl_peer_idle(const struct iwx_softc *, unsigned slot, uint64_t now, bool neighbor = false);
+
+// Ordinary AWDL data carries Apple SNAP and an eight-byte AWDL header.
+// Treat encrypted, truncated or unrecognised payloads as foreground traffic.
+inline bool iwx_awdl_neighbor(const ieee80211_frame *wh, size_t len)
+{
+    if (len < sizeof(*wh) + 16 + 40 + 24)
+        return false;
+    const size_t header = ieee80211_get_hdrlen(wh);
+    if (len < header + 16 + 40 + 24)
+        return false;
+    static const uint8_t snap[] = {0xaa, 0xaa, 3, 0, 0x17, 0xf2, 8, 0, 3, 4};
+    const auto *p = reinterpret_cast<const uint8_t *>(wh) + header;
+    return !memcmp(p, snap, sizeof(snap)) && p[14] == 0x86 && p[15] == 0xdd &&
+        (p[16] >> 4) == 6 && p[22] == 58 && (p[56] == 135 || p[56] == 136);
+}
+
+inline void iwx_awdl_peer_activity(iwx_softc *sc, uint8_t sta, uint64_t now, bool neighbor)
+{
+    if (sta == IWX_AWDL_PEER_STA_ID) {
+        sc->sc_awdl_primary_use_us = now;
+        if (!neighbor)
+            sc->sc_awdl_primary_real_us = now;
+    } else if (sta >= IWX_AWDL_SECONDARY_STA_ID &&
+               sta < IWX_AWDL_SECONDARY_STA_ID + nitems(sc->sc_awdl_secondary)) {
+        auto &peer = sc->sc_awdl_secondary[sta - IWX_AWDL_SECONDARY_STA_ID];
+        peer.last_use_us = now;
+        if (!neighbor)
+            peer.real_us = now;
+    }
+}
 bool iwx_awdl_reclaim_secondary(struct iwx_softc *, const struct iwx_awdl_secondary_peer *exclude);
 bool iwx_awdl_peer_retry_pending(struct iwx_softc *sc);
 void iwx_awdl_peer_retry_schedule(struct iwx_softc *sc, uint64_t &retryUs, int error);

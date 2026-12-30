@@ -4318,6 +4318,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_awdl_ba_reply_pending = 0;
     sc->sc_awdl_delba_suppressed = 0;
     sc->sc_awdl_primary_use_us = 0;
+    sc->sc_awdl_primary_real_us = 0;
     sc->sc_awdl_ba_error = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));

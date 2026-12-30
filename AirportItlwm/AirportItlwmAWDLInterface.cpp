@@ -5351,6 +5351,10 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 queue[slot(i)] = nullptr;
             continue;
         }
+        // txFinishPass releases a cancelled neighbour probe. It was
+        // neither transmitted nor a hardware failure.
+        if (sky && !group && ic->ic_awdl_iwx && err == ECANCELED)
+            continue;
         if (err) {
             if (sky && group && err == ETIMEDOUT)
                 fGroupExpired++;

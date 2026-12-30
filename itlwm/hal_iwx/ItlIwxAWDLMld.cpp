@@ -343,11 +343,13 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
 }
 
 // Slot zero is the primary. Use the same numbering as the pending BA masks.
-bool iwx_awdl_peer_idle(const struct iwx_softc *sc, unsigned slot, uint64_t now)
+bool iwx_awdl_peer_idle(const struct iwx_softc *sc, unsigned slot, uint64_t now, bool neighbor)
 {
     const auto *peer = slot ? &sc->sc_awdl_secondary[slot - 1] : nullptr;
     const uint64_t last = peer ? peer->last_use_us : sc->sc_awdl_primary_use_us;
-    if (!last || now < last || now - last <= 10000000ULL)
+    const uint64_t real = peer ? peer->real_us : sc->sc_awdl_primary_real_us;
+    if (!last || now < last || now - last < (neighbor ? 5000000ULL : 500000ULL) ||
+        (real && (now < real || now - real < (neighbor ? 30000000ULL : 5000000ULL))))
         return false;
     const uint32_t pending = sc->sc_awdl_ba_pending | sc->sc_awdl_ba_reply_pending;
     for (unsigned i = slot; i < nitems(sc->sc_awdl_ba_requests); i += 1 + nitems(sc->sc_awdl_secondary))
@@ -369,7 +371,8 @@ bool iwx_awdl_reclaim_secondary(struct iwx_softc *sc, const struct iwx_awdl_seco
             continue;
         if (peer.remove || peer.reclaim)
             return true;
-        if (iwx_awdl_peer_idle(sc, i + 1, now) && (!oldest || peer.last_use_us < oldest->last_use_us))
+        if (iwx_awdl_peer_idle(sc, i + 1, now, exclude && !exclude->real_us) &&
+            (!oldest || peer.last_use_us < oldest->last_use_us))
             oldest = &peer;
     }
     if (!oldest)
@@ -380,7 +383,7 @@ bool iwx_awdl_reclaim_secondary(struct iwx_softc *sc, const struct iwx_awdl_seco
 }
 
 int ItlIwx::
-iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, bool lowLatency)
+iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, bool lowLatency, bool neighbor)
 {
     if (iwx_awdl_peer_addr_invalid(sc, addr) ||
         (sc->sc_awdl_peer_added && IEEE80211_ADDR_EQ(addr, sc->sc_awdl_peer_addr)) ||
@@ -395,7 +398,11 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, boo
             if (!freePeer)
                 freePeer = &peer;
         } else if (IEEE80211_ADDR_EQ(peer.addr, addr)) {
+            if (neighbor && !peer.added && peer.retry_us)
+                return -ECANCELED;
             peer.last_use_us = now;
+            if (!neighbor)
+                peer.real_us = now;
             if (peer.paused || peer.remove)
                 return -EINPROGRESS;
             peer.llw_requested |= lowLatency;
@@ -414,10 +421,16 @@ iwx_awdl_secondary_txq(struct iwx_softc *sc, const uint8_t *addr, bool data, boo
         freePeer->tlc_configured = freePeer->rate_ready = freePeer->llw_rate_ready = 0;
         freePeer->retry_us = 0;
         freePeer->last_use_us = now;
+        freePeer->real_us = neighbor ? 0 : now;
         IEEE80211_ADDR_COPY(freePeer->addr, addr);
         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
-    } else if (!sc->sc_awdl_peer_busy)
+    } else if (neighbor) {
+        // Do not evict another station or hold up this peer's transport
+        // for a background solicitation when all slots are occupied.
+        return -ECANCELED;
+    } else if (!sc->sc_awdl_peer_busy) {
         iwx_awdl_reclaim_secondary(sc, nullptr);
+    }
     return -EINPROGRESS;
 }
 
@@ -1776,6 +1789,11 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_listener_chan = 0;
     sc->sc_awdl_widen_since_us = 0;
     sc->sc_listener_state = IWX_AWDL_LISTENER_DOWN;
+    if (sc->sc_listener_addr_gen != sc->sc_ic.ic_awdl_addr_gen) {
+        memset(sc->sc_awdl_peer_caps, 0, sizeof(sc->sc_awdl_peer_caps));
+        memset(sc->sc_awdl_peer_ampdu_addr, 0, sizeof(sc->sc_awdl_peer_ampdu_addr));
+    }
+    sc->sc_awdl_peer_sta_config_dirty = false;
     sc->sc_listener_addr_gen = 0;
     sc->sc_awdl_go_low_latency = false;
     sc->sc_awdl_peer_rate_chan = 0;
@@ -1812,6 +1830,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     sc->sc_awdl_peer_llw_requested = false;
     sc->sc_awdl_ba_pending = sc->sc_awdl_ba_reply_pending = 0;
     sc->sc_awdl_primary_use_us = 0;
+    sc->sc_awdl_primary_real_us = 0;
     memset(sc->sc_awdl_peer_addr, 0, sizeof(sc->sc_awdl_peer_addr));
     memset(sc->sc_awdl_peer_target, 0, sizeof(sc->sc_awdl_peer_target));
     return 0;
