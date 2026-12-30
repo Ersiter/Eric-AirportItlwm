@@ -4238,6 +4238,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_listener_phy_owned = false;
     sc->sc_awdl_he_active = false;
     sc->sc_awdl_peer_he = false;
+    memset(sc->sc_awdl_peer_caps, 0, sizeof(sc->sc_awdl_peer_caps));
     sc->sc_awdl_peer_sta_config_dirty = false;
     memset(sc->sc_awdl_peer_ampdu_addr, 0, sizeof(sc->sc_awdl_peer_ampdu_addr));
     sc->sc_awdl_tlc_notif_count = 0;

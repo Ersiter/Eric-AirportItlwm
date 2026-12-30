@@ -812,6 +812,14 @@ struct iwx_awdl_vsta_fault {
     }
 };
 
+struct iwx_awdl_cached_caps {
+    uint64_t use_us;
+    uint8_t addr[IEEE80211_ADDR_LEN];
+    bool he;
+    ieee80211_ie_htcap ht;
+    ieee80211_ie_vhtcap vht;
+};
+
 struct iwx_awdl_secondary_peer {
     uint8_t addr[IEEE80211_ADDR_LEN];
     bool used, added, remove, paused;
@@ -1426,6 +1434,7 @@ struct iwx_softc {
 	uint8_t sc_awdl_peer_addr[IEEE80211_ADDR_LEN];
 	uint8_t sc_awdl_peer_target[IEEE80211_ADDR_LEN];
 	uint8_t sc_awdl_peer_ampdu_addr[IEEE80211_ADDR_LEN];
+    iwx_awdl_cached_caps sc_awdl_peer_caps[8];
 	bool sc_awdl_peer_sta_config_dirty;
 	struct ieee80211_ie_htcap sc_awdl_peer_ht;
 	struct ieee80211_ie_vhtcap sc_awdl_peer_vht;

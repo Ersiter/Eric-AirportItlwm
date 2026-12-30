@@ -1071,16 +1071,8 @@ static bool iwx_awdl_primary_queued(const iwx_softc *sc)
 // A third-channel ROC must not overlap live vSTA queues or station updates.
 static bool iwx_awdl_vsta_busy(const iwx_softc *sc)
 {
-    const auto queued = [sc](int qid) { return qid >= 0 && sc->txq[qid].queued; };
-    if (iwx_awdl_primary_queued(sc) || queued(sc->sc_aux_roc_qid) ||
-        queued(sc->sc_awdl_listener_data_qid) || queued(sc->sc_awdl_mcast_qid) ||
-        sc->sc_awdl_peer_sta_config_dirty || sc->sc_awdl_ba_pending ||
-        sc->sc_awdl_ba_reply_pending || sc->sc_awdl_dropped.pending())
-        return true;
-    for (const auto &p : sc->sc_awdl_secondary)
-        if (p.used && (queued(p.data_qid) || queued(p.llw_qid) || queued(p.mgmt_qid)))
-            return true;
-    return (sc->sc_ic.ic_awdl_tx_pending && (sc->sc_awdl_peer_added ||
+    return iwx_awdl_mld_queues_busy(sc) || sc->sc_awdl_peer_sta_config_dirty ||
+        sc->sc_awdl_dropped.pending() || (sc->sc_ic.ic_awdl_tx_pending && (sc->sc_awdl_peer_added ||
         sc->sc_ic.ic_state == IEEE80211_S_RUN)) || iwx_awdl_transfer_active(sc, iwx_uptime_us());
 }
 
@@ -1952,12 +1944,44 @@ iwx_awdl_peer_addr_invalid(const struct iwx_softc *sc, const uint8_t *addr)
     return false;
 }
 
+// A WCL capability announcement is not a request to replace STA 10.
+static iwx_awdl_cached_caps *iwx_awdl_caps(iwx_softc *sc, const uint8_t *addr, bool reserve)
+{
+    auto *oldest = &sc->sc_awdl_peer_caps[0];
+    for (auto &entry : sc->sc_awdl_peer_caps) {
+        if (IEEE80211_ADDR_EQ(entry.addr, addr))
+            return &entry;
+        if (entry.use_us < oldest->use_us)
+            oldest = &entry;
+    }
+    return reserve ? oldest : nullptr;
+}
+
+static bool iwx_awdl_load_caps(iwx_softc *sc, const uint8_t *addr)
+{
+    auto *caps = iwx_awdl_caps(sc, addr, false);
+    if (!caps)
+        return false;
+    caps->use_us = iwx_uptime_us();
+    if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, addr) &&
+        !memcmp(&sc->sc_awdl_peer_ht, &caps->ht, sizeof(caps->ht)) &&
+        !memcmp(&sc->sc_awdl_peer_vht, &caps->vht, sizeof(caps->vht)) &&
+        sc->sc_awdl_peer_he == caps->he)
+        return false;
+    IEEE80211_ADDR_COPY(sc->sc_awdl_peer_ampdu_addr, addr);
+    sc->sc_awdl_peer_ht = caps->ht;
+    sc->sc_awdl_peer_vht = caps->vht;
+    sc->sc_awdl_peer_he = caps->he;
+    sc->sc_awdl_peer_sta_config_dirty = true;
+    sc->sc_awdl_peer_tlc_configured = 0;
+    return true;
+}
+
 void ItlIwx::
 iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
     int ampduParam)
 {
     struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
-    static const uint8_t zero[IEEE80211_ADDR_LEN] = {};
     if (iwx_awdl_peer_addr_invalid(sc, peer))
         return;
     if (!sc->sc_use_mld_api) {
@@ -2012,6 +2036,8 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
         }
         if (primaryActive)
             return;
+        if (auto *caps = iwx_awdl_caps(sc, peer, false))
+            *caps = {};
         if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer)) {
             memset(sc->sc_awdl_peer_ampdu_addr, 0, IEEE80211_ADDR_LEN);
             sc->sc_awdl_peer_cache_wipes++;
@@ -2026,41 +2052,18 @@ iwx_awdl_peer_cache(struct ieee80211com *ic, uint32_t op, const uint8_t *peer,
         if (iwx_awdl_listener_is_up(sc) && (sc->sc_awdl_peer_busy ||
             (sc->sc_awdl_peer_added && IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, peer))))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
-    } else if (op == 0 || op == 6) {
-        if (sc->sc_listener_go && iwx_awdl_multipeer_enabled() &&
-            sc->sc_capa_num_stations > IWX_AWDL_SECONDARY_STA_ID) {
-            if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, zero) &&
-                !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, peer))
-                return;
-            for (const auto &other : sc->sc_awdl_secondary)
-                if (other.used && IEEE80211_ADDR_EQ(other.addr, peer))
-                    return;
-        }
-        if (ampduParam >= 0) {
-            struct ieee80211_ie_htcap ht;
-            memcpy(&ht, peer + 8, sizeof(ht));
-            // WCL peer cache: the VHT IE follows the HT IE and VHT-present byte.
-            const auto *vht = reinterpret_cast<const struct ieee80211_ie_vhtcap *>(peer + 38);
-            struct ieee80211_ie_vhtcap vhtCaps = {};
-            if (peer[37] && vht->ie == IEEE80211_ELEMID_VHT_CAP && vht->len == sizeof(*vht) - 2)
-                vhtCaps = *vht;
-            const bool hePresent = peer[52] != 0;
-            if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, peer) ||
-                memcmp(&sc->sc_awdl_peer_ht, &ht, sizeof(ht)) ||
-                memcmp(&sc->sc_awdl_peer_vht, &vhtCaps, sizeof(vhtCaps)) ||
-                sc->sc_awdl_peer_he != hePresent) {
-                sc->sc_awdl_peer_sta_config_dirty = true;
-                sc->sc_awdl_peer_tlc_configured = 0;
-                IEEE80211_ADDR_COPY(sc->sc_awdl_peer_ampdu_addr, peer);
-                sc->sc_awdl_peer_ht = ht;
-                sc->sc_awdl_peer_vht = vhtCaps;
-                sc->sc_awdl_peer_he = hePresent;
-            }
-        }
-        if (!IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, peer))
-            IEEE80211_ADDR_COPY(sc->sc_awdl_peer_target, peer);
-        sc->sc_awdl_peer_error = 0;
-        if (iwx_awdl_listener_is_up(sc))
+    } else if ((op == 0 || op == 6) && ampduParam >= 0) {
+        auto *caps = iwx_awdl_caps(sc, peer, true);
+        IEEE80211_ADDR_COPY(caps->addr, peer);
+        caps->use_us = iwx_uptime_us();
+        memcpy(&caps->ht, peer + 8, sizeof(caps->ht));
+        const auto *vht = reinterpret_cast<const ieee80211_ie_vhtcap *>(peer + 38);
+        caps->vht = {};
+        if (peer[37] && vht->ie == IEEE80211_ELEMID_VHT_CAP && vht->len == sizeof(*vht) - 2)
+            caps->vht = *vht;
+        caps->he = peer[52] != 0;
+        if (IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, peer) &&
+            iwx_awdl_load_caps(sc, peer) && iwx_awdl_listener_is_up(sc))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
     }
 }
@@ -2839,6 +2842,8 @@ retirePrimary:
         if (other.used && other.added && IEEE80211_ADDR_EQ(other.addr, target))
             goto done;
     }
+    if (!sc->sc_awdl_peer_added)
+        iwx_awdl_load_caps(sc, target);
     if (sc->sc_awdl_peer_added && (sc->sc_awdl_peer_sta_config_dirty ||
         !sc->sc_awdl_peer_tlc_configured) && iwx_awdl_primary_queued(sc)) {
         draining = true;
