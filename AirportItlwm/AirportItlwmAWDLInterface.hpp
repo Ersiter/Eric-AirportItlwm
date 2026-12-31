@@ -340,6 +340,7 @@ private:
         uint64_t observedUs;
         uint64_t cacheDataUs, cacheAskedUs;
         uint64_t lastDataRxUs, lastDataTxUs;
+        uint64_t lastBulkTxUs;
         uint64_t cacheRxGivenUs, cacheTxGivenUs;
         ItlAWDL::PeerPauseState pauseState;
         ItlAWDL::PeerPauseState gateHoldState;
@@ -500,6 +501,12 @@ public:
     uint16_t fLowLatencySeq;
     AirportItlwmAWDLPlane *fDataPlane;
 private:
+    bool drainDataNow(uint64_t now);
+    void flushDataPass(ieee80211com *ic, uint64_t now);
+    bool peerBulkTxActive(const uint8_t *destination, uint64_t now) const;
+    uint64_t dataFrameGateMarginUs(const uint8_t *destination, size_t length,
+        bool lowLatency, unsigned queueCount, uint64_t now) const;
+    bool fInFlushData = false;
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
     uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs, fTxBackoffUntilUs;

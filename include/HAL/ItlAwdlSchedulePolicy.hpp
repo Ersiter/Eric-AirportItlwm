@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace ItlAWDL {
@@ -8,6 +9,27 @@ constexpr uint64_t kNoPauseBulkTailDrainUs = 14 * 1024;
 constexpr uint64_t kNoPauseCoexBulkTailDrainUs = 38 * 1024;
 constexpr uint64_t kNoPauseCoexShortTailDrainUs = 8 * 1024;
 constexpr uint64_t kBulkTxActiveUs = 1000000;
+constexpr uint64_t kBulkTxStallProbeUs = 300000;
+constexpr size_t kBulkShortProbeMaxLen = 300;
+constexpr size_t kColdStartShortMaxLen = 600;
+constexpr size_t kColdStartLoneInitialMaxLen = 1350;
+
+inline uint64_t dataFrameGateMarginUs(bool lowLatency, bool multicast,
+    size_t length, unsigned queueCount, bool bulkTxActive, bool peerStalled300ms,
+    uint64_t dataMarginUs, uint64_t shortMarginUs)
+{
+    if (lowLatency || multicast)
+        return dataMarginUs;
+    if (bulkTxActive) {
+        if (queueCount <= 2 && length < kBulkShortProbeMaxLen && peerStalled300ms)
+            return shortMarginUs;
+        return dataMarginUs;
+    }
+    if (length < kColdStartShortMaxLen ||
+        (queueCount == 1 && length <= kColdStartLoneInitialMaxLen))
+        return shortMarginUs;
+    return dataMarginUs;
+}
 
 inline uint64_t bulkTailDrainUs(bool peerPauseSupported, bool bulk,
     bool unicastShort, bool offHomeSta, bool mldVstaOffHome)

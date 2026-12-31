@@ -2625,10 +2625,38 @@ static const uint64_t kDataMarginUs = 6 * 1024;
 static const uint64_t kPeerLeadUs = 2 * 1024;
 static const uint64_t kShortDataMarginUs = 3 * 1024;
 
-static uint64_t dataFrameMarginUs(const uint8_t *destination, size_t length, bool lowLatency)
+bool AirportItlwmAWDLInterface::
+peerBulkTxActive(const uint8_t *destination, uint64_t now) const
 {
-    return !lowLatency && length < kAWDLBulkFrameMin && !IEEE80211_IS_MULTICAST(destination) ?
-        kShortDataMarginUs : kDataMarginUs;
+    if (!destination || IEEE80211_IS_MULTICAST(destination) ||
+        !ItlAWDL::isBulkTxActive(fLastBulkTxUs, now))
+        return false;
+    if (IEEE80211_ADDR_EQ(&fTxPeer, destination))
+        return true;
+    for (const auto &peer : fPeers) {
+        if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, destination))
+            return ItlAWDL::isBulkTxActive(peer.lastBulkTxUs, now);
+    }
+    return false;
+}
+
+uint64_t AirportItlwmAWDLInterface::
+dataFrameGateMarginUs(const uint8_t *destination, size_t length, bool lowLatency,
+                      unsigned queueCount, uint64_t now) const
+{
+    const bool bulk = peerBulkTxActive(destination, now);
+    bool stalled = false;
+    if (bulk && queueCount <= 2 && length < ItlAWDL::kBulkShortProbeMaxLen) {
+        for (const auto &peer : fPeers) {
+            if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, destination)) {
+                stalled = peer.lastDataTxUs && now >= peer.lastDataTxUs &&
+                    now - peer.lastDataTxUs > ItlAWDL::kBulkTxStallProbeUs;
+                break;
+            }
+        }
+    }
+    return ItlAWDL::dataFrameGateMarginUs(lowLatency, IEEE80211_IS_MULTICAST(destination),
+        length, queueCount, bulk, stalled, kDataMarginUs, kShortDataMarginUs);
 }
 
 static int64_t floorDiv(int64_t a, int64_t b)
@@ -4143,8 +4171,7 @@ setTxReclaimHook(bool enabled)
             auto *controller = OSDynamicCast(AirportItlwm, IC2IFP(ic)->controller);
             auto *that = controller ? controller->fAWDLIf : nullptr;
             // Completion callbacks run on the controller workloop that owns fTxTimer.
-            // Clearing the backoff coalesces later completions until another stall.
-            if (!that || !that->fAWRunning ||
+            if (!that || that->fInFlushData || !that->fAWRunning ||
                 ieee80211_awdl_management_only(ic, that->fTxChan) ||
                 ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount))
                 return;
@@ -4153,7 +4180,14 @@ setTxReclaimHook(bool enabled)
                 return;
             if (!IwmAwdlAgg::wake(ic, that->fTxChan, that->fTxSlotUs, that->fTxBackoffUntilUs != 0))
                 return;
+            const bool wasBackpressure = that->fTxBackoffUntilUs != 0;
+            const bool dataDueNow = (that->fTxPending & kTxPendingData) &&
+                now >= that->fTxSlotUs + that->fTxDataUs;
+            if (!wasBackpressure && !dataDueNow)
+                return;
             that->fTxBackoffUntilUs = 0;
+            if (that->drainDataNow(now))
+                return;
             that->fTxPending |= kTxPendingData;
             that->fTxDataUs = MAX(now - that->fTxSlotUs, kTxDataAtUs);
             that->fTxPollUs = 0;
@@ -4565,28 +4599,13 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
     if (!miFirst)
         announce();
     if ((that->fTxPending & kTxPendingData) && elapsed >= that->fTxDataUs &&
-        now >= that->fTxBackoffUntilUs) {
-        that->fTxBackoffUntilUs = 0;
-        uint64_t retryAt = that->fTxEndUs;
-        if (awDataAllowed()) {
-            if (that->fRangingKeys)
-                that->sendRangingKeys(ic, now, retryAt);
-            IwmAwdlAgg::beginPass(ic, that->fTxSlotUs);
-            that->flushData(ic, true, now, retryAt);
-            that->flushData(ic, false, now, retryAt);
-            IwmAwdlAgg::endPass(ic);
-            if ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount) {
-                for (auto &peer : that->fPeers) {
-                    if (peer.gateHoldState.paused)
-                        peer.gateHoldState.step(false, now);
-                }
-            }
-            that->updatePeerChannels(ic, now);
-        }
-        if (retryAt < that->fTxEndUs)
-            that->fTxDataUs = retryAt - that->fTxSlotUs;
-        else
+        now >= that->fTxBackoffUntilUs && !that->fInFlushData) {
+        if (awDataAllowed())
+            that->flushDataPass(ic, now);
+        else {
+            that->fTxBackoffUntilUs = 0;
             that->fTxPending &= ~kTxPendingData;
+        }
     }
     that->scheduleTxTimer();
     const auto currentMgmt = that->fTxPSF + that->fTxMI + that->fTxRefused;
@@ -4958,6 +4977,55 @@ dataStartUs(const uint8_t *destination, uint64_t now, uint64_t marginUs) const
 }
 
 void AirportItlwmAWDLInterface::
+flushDataPass(ieee80211com *ic, uint64_t now)
+{
+    fInFlushData = true;
+    fTxBackoffUntilUs = 0;
+    uint64_t retryAt = fTxEndUs;
+    if (fRangingKeys)
+        sendRangingKeys(ic, now, retryAt);
+    IwmAwdlAgg::beginPass(ic, fTxSlotUs);
+    flushData(ic, true, now, retryAt);
+    flushData(ic, false, now, retryAt);
+    IwmAwdlAgg::endPass(ic);
+    if ((!fDataPlane || !fDataPlane->txCount()) && !fLowLatencyDataQCount) {
+        for (auto &peer : fPeers) {
+            if (peer.gateHoldState.paused)
+                peer.gateHoldState.step(false, now);
+        }
+    }
+    updatePeerChannels(ic, now);
+    if (retryAt < fTxEndUs) {
+        fTxPending |= kTxPendingData;
+        fTxDataUs = retryAt > fTxSlotUs ? retryAt - fTxSlotUs : kTxDataAtUs;
+    } else {
+        fTxPending &= ~kTxPendingData;
+    }
+    fInFlushData = false;
+}
+
+bool AirportItlwmAWDLInterface::
+drainDataNow(uint64_t now)
+{
+    if (fInFlushData || !fAWRunning || !fTxTimer || !awDataAllowed())
+        return false;
+    auto *loop = fTxTimer->getWorkLoop();
+    if (!loop || !loop->inGate() || now < fTxSlotUs + kTxDataAtUs || now >= fTxEndUs)
+        return false;
+    auto *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
+    if (!ic || ieee80211_awdl_management_only(ic, fTxChan))
+        return false;
+    if (ic->ic_awdl_tx_ready && !ic->ic_awdl_tx_ready(ic, fTxChan))
+        return false;
+    if ((!fDataPlane || !fDataPlane->txCount()) && !fLowLatencyDataQCount)
+        return false;
+    flushDataPass(ic, now);
+    fTxPollUs = 0;
+    scheduleTxTimer();
+    return true;
+}
+
+void AirportItlwmAWDLInterface::
 kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLatency)
 {
     if (!fAWRunning || !fTxTimer || now < fTxSlotUs || now >= fTxEndUs)
@@ -4965,15 +5033,20 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
     const ieee80211com *ic = fController ? fController->fHalService->get80211Controller() : nullptr;
     if (ic && ieee80211_awdl_management_only(ic, fTxChan))
         return;
+    const unsigned skyCount = fDataPlane ? fDataPlane->txCount() : 0;
+    const unsigned qCount = lowLatency ? fLowLatencyDataQCount : skyCount;
     const uint64_t margin = destination && minLen ?
-        dataFrameMarginUs(destination, minLen, lowLatency) : kDataMarginUs;
+        dataFrameGateMarginUs(destination, minLen, lowLatency, qCount, now) : kDataMarginUs;
     const uint64_t earliest = dataStartUs(destination, now, margin);
     const uint64_t start = MAX(earliest, fTxBackoffUntilUs);
     if (start >= fTxEndUs)
         return;
     const uint64_t scheduled = (fTxPending & kTxPendingData) ? fTxSlotUs + fTxDataUs : fTxEndUs;
-    if (scheduled <= start)
+    if (scheduled <= start) {
+        if (start == now)
+            drainDataNow(now);
         return;
+    }
     uint64_t next = scheduled;
     if (destination && minLen) {
         next = dataTxTime(destination, fTxChan, start, fTxEndUs, false, nullptr, margin);
@@ -4989,7 +5062,7 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
                 const auto *frame = fDataPlane->txFrameAt(i, len, queuedUs);
                 if (!frame || (destination && !IEEE80211_ADDR_EQ(destination, frame)) || queuedUs >= next)
                     continue;
-                const uint64_t frameMargin = dataFrameMarginUs(frame, len, false);
+                const uint64_t frameMargin = dataFrameGateMarginUs(frame, len, false, skyCount, now);
                 if (onePeer && queuedUs <= start) {
                     const bool small = frameMargin == kShortDataMarginUs;
                     if (checked[small])
@@ -5015,6 +5088,8 @@ kickDataTx(uint64_t now, const uint8_t *destination, size_t minLen, bool lowLate
         }
     }
     if (next >= scheduled || next >= fTxEndUs)
+        return;
+    if (next == now && drainDataNow(now))
         return;
     fTxPending |= kTxPendingData;
     fTxDataUs = next - fTxSlotUs;
@@ -5229,8 +5304,9 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             // backend's existing aggregation queue; LLW keeps its TID 6.
             qos = !group && (lowLatency ? ic->ic_awdl_llw_qos : ic->ic_awdl_tx_qos);
             const size_t overhead = header + (qos ? 2 : 0);
-            const uint64_t marginUs = dataFrameMarginUs(eh, length, lowLatency);
-            const bool shortFrame = marginUs == kShortDataMarginUs;
+            const uint64_t marginUs = dataFrameGateMarginUs(eh, length, lowLatency, count, now);
+            const bool shortMargin = marginUs == kShortDataMarginUs;
+            const bool shortFrame = !group && !lowLatency && length < kAWDLBulkFrameMin;
             WaitingPeer *peerWait = nullptr;
             for (unsigned j = 0; !group && j < waitingCount; j++) {
                 if (IEEE80211_ADDR_EQ(waiting[j].address, eh)) {
@@ -5239,7 +5315,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                 }
             }
             const uint64_t peerRetryAt = peerWait ?
-                MAX(peerWait->hardwareRetryAt, peerWait->scheduleRetryAt[shortFrame]) : 0;
+                MAX(peerWait->hardwareRetryAt, peerWait->scheduleRetryAt[shortMargin]) : 0;
             const auto rememberPeer = [&]() {
                 if (!peerWait && !group && waitingCount < nitems(waiting)) {
                     peerWait = &waiting[waitingCount++];
@@ -5323,7 +5399,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
                     else
                         ++fCoexGateAway;
                     if (auto *entry = rememberPeer())
-                        entry->scheduleRetryAt[shortFrame] = frameRetryAt;
+                        entry->scheduleRetryAt[shortMargin] = frameRetryAt;
                 }
                 return EAGAIN;
             }
@@ -5342,7 +5418,7 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             const uint64_t amsduLookaheadUs = MAX(kDataMarginUs,
                 awdlBulkTailDrainUs(ic, fTxChan, !group && !shortFrame && length >= kAWDLBulkFrameMin, false));
             const bool peerHere = runEnd >= txUs + amsduLookaheadUs;
-            if (peerHere && !shortFrame && sky && ic->ic_awdl_iwx)
+            if (peerHere && !shortFrame && length >= kAWDLBulkFrameMin && sky && ic->ic_awdl_iwx)
                 ic->ic_awdl_tx_window_end_us = runEnd > ItlAWDL::kPeerPauseEarlyUs ?
                     runEnd - ItlAWDL::kPeerPauseEarlyUs : runEnd;
             // Aggregate only while the peer is on our slot and the frame is not
@@ -5362,8 +5438,15 @@ flushData(ieee80211com *ic, bool lowLatency, uint64_t now, uint64_t &retryAt)
             }
             if (!result && sent == 1)
                 result = transmit(ic, fTxChan, frame, frameLength);
-            if (!result && !group && length >= kAWDLBulkFrameMin)
+            if (!result && !group && length >= kAWDLBulkFrameMin) {
                 fLastBulkTxUs = txUs;
+                for (auto &peer : fPeers) {
+                    if ((peer.seenUs || peer.observedUs) && IEEE80211_ADDR_EQ(&peer.mac, eh)) {
+                        peer.lastBulkTxUs = txUs;
+                        break;
+                    }
+                }
+            }
             ic->ic_awdl_tx_window_end_us = 0;
             const bool waitForDataWindow = result == EINPROGRESS && ieee80211_awdl_management_only(ic, fTxChan);
             frameRetryAt = waitForDataWindow ? fTxEndUs : txUs + 1024;
@@ -6237,6 +6320,7 @@ void AirportItlwmAWDLInterface::
 stop(IOService *provider)
 {
     fLastBulkTxUs = 0;
+    fInFlushData = false;
     stopAWTimeline();
 #ifndef AIRPORT_WCL
     endDataPlane();
@@ -6296,6 +6380,7 @@ bool AirportItlwmAWDLInterface::
 init(IO80211Controller *controller, ether_addr *mac, unsigned int role, char const *prefix)
 {
     fLastBulkTxUs = 0;
+    fInFlushData = false;
     if (!IO80211AWDLProtocol::init(controller, mac, role, prefix)) {
         AWDL_LOG("super::init failed");
         return false;
