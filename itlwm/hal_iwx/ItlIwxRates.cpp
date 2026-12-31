@@ -842,7 +842,7 @@ iwx_rs_init(struct iwx_softc *sc, struct iwx_node *in, bool update, bool awdlPee
         }
     }
     cmd_id = iwx_cmd_id(IWX_TLC_MNG_CONFIG_CMD, IWX_DATA_PATH_GROUP, 0);
-    cmdver = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+    cmdver = iwx_tlc_config_version(sc);
     XYLog("%s cmdver %d\n", __FUNCTION__, cmdver);
     if (!awdlPeer && (ni->ni_flags & IEEE80211_NODE_EHT) && !iwx_fw_supports_eht(sc))
         return ENOTSUP;

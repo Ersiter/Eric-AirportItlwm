@@ -1205,21 +1205,8 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
      */
     if (go && phyOwnership == PhyOwnership::Owned &&
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) == 2) {
-        struct {
-            uint32_t phy_id;
-            uint32_t rx_chain_info;
-            uint32_t rlc_reserved;
-            uint32_t sad[4];
-            uint8_t flags;
-            uint8_t reserved[3];
-        } __packed rlc = {};
-        static_assert(sizeof(rlc) == 32, "MLD RLC v2 command size");
         const unsigned chains = iwx_num_of_ant(iwx_fw_valid_rx_ant(sc)) > 1 ? 2 : 1;
-        rlc.phy_id = htole32(sc->sc_listener_phy.id);
-        rlc.rx_chain_info = htole32((iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS) |
-            (chains << IWX_PHY_RX_CHAIN_CNT_POS) | (chains << IWX_PHY_RX_CHAIN_MIMO_CNT_POS));
-        err = iwx_send_cmd_pdu(sc, iwx_cmd_id(IWX_MLD_RLC_CONFIG_CMD, IWX_DATA_PATH_GROUP, 2),
-            0, sizeof(rlc), &rlc);
+        err = iwx_send_rlc_v2(sc, sc->sc_listener_phy.id, chains, chains);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)
@@ -1339,19 +1326,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             protectedLink = false;
         }
         setupStage(57);
-        const auto sendPower = [&](auto &pm) {
-            pm.id_and_color = htole32(IWX_LISTENER_MAC_ID);
-            pm.keep_alive_seconds = htole16(25);
-            pm.rx_data_timeout = pm.tx_data_timeout = htole32(50000);
-            return iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0, sizeof(pm), &pm);
-        };
-        if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3) {
-            iwx_mac_power_cmd_v3 pm = {};
-            err = sendPower(pm);
-        } else {
-            iwx_mac_power_cmd pm = {};
-            err = sendPower(pm);
-        }
+        iwx_mac_power_cmd pm = {};
+        pm.id_and_color = htole32(IWX_LISTENER_MAC_ID);
+        pm.keep_alive_seconds = htole16(25);
+        pm.rx_data_timeout = pm.tx_data_timeout = htole32(50000);
+        err = iwx_send_mac_power(sc, pm);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err)

@@ -1115,16 +1115,8 @@ iwx_power_build_cmd(struct iwx_softc *sc, struct iwx_node *in,
 }
 
 int ItlIwx::
-iwx_power_mac_update_mode(struct iwx_softc *sc, struct iwx_node *in)
+iwx_send_mac_power(struct iwx_softc *sc, struct iwx_mac_power_cmd &cmd)
 {
-    int err;
-    int ba_enable;
-    struct iwx_mac_power_cmd cmd;
-
-    memset(&cmd, 0, sizeof(cmd));
-
-    iwx_power_build_cmd(sc, in, &cmd);
-
     const uint8_t pm_ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
         IWX_MAC_PM_POWER_TABLE);
     if (pm_ver != IWX_FW_CMD_VER_UNKNOWN && pm_ver >= 3) {
@@ -1138,12 +1130,19 @@ iwx_power_mac_update_mode(struct iwx_softc *sc, struct iwx_node *in)
         cmd_v3.skip_dtim_periods = cmd.skip_dtim_periods;
         cmd_v3.qndp_tid = cmd.qndp_tid;
         cmd_v3.uapsd_ac_flags = cmd.uapsd_ac_flags;
-        err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
-                               sizeof(cmd_v3), &cmd_v3);
-    } else {
-        err = iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
-                               sizeof(cmd), &cmd);
+        return iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0,
+                                sizeof(cmd_v3), &cmd_v3);
     }
+    return iwx_send_cmd_pdu(sc, IWX_MAC_PM_POWER_TABLE, 0, sizeof(cmd), &cmd);
+}
+
+int ItlIwx::
+iwx_power_mac_update_mode(struct iwx_softc *sc, struct iwx_node *in)
+{
+    int ba_enable;
+    struct iwx_mac_power_cmd cmd = {};
+    iwx_power_build_cmd(sc, in, &cmd);
+    const int err = iwx_send_mac_power(sc, cmd);
     if (err != 0)
         return err;
 

@@ -508,6 +508,12 @@ public:
     int    iwx_update_beacon_abort(struct iwx_softc *, struct iwx_node *, int);
     void    iwx_power_build_cmd(struct iwx_softc *, struct iwx_node *,
             struct iwx_mac_power_cmd *);
+    uint8_t iwx_tlc_config_version(struct iwx_softc *sc)
+    {
+        return iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+    }
+    int    iwx_send_mac_power(struct iwx_softc *, struct iwx_mac_power_cmd &);
+    int    iwx_send_rlc_v2(struct iwx_softc *, uint32_t, unsigned, unsigned);
     int    iwx_power_mac_update_mode(struct iwx_softc *, struct iwx_node *);
     int    iwx_power_update_device(struct iwx_softc *);
     int    iwx_enable_beacon_filter(struct iwx_softc *, struct iwx_node *);

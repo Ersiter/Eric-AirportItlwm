@@ -2385,7 +2385,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     const struct ieee80211_ie_htcap *ht, const struct ieee80211_ie_vhtcap *vht, uint16_t maxMpduLen,
     bool peerHe)
 {
-    const int version = iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+    const int version = iwx_tlc_config_version(sc);
 
     struct iwx_tlc_config_cmd_v4 tlc = {};
     tlc.sta_id = staId;

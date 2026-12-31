@@ -2160,6 +2160,12 @@ iwx_phy_ctxt_cmd_v3(struct iwx_softc *sc, struct iwx_phy_ctxt *ctxt,
     if (err || action == IWX_FW_CTXT_ACTION_REMOVE ||
         iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RLC_CONFIG_CMD) != 2)
         return err;
+    return iwx_send_rlc_v2(sc, ctxt->id, idle_cnt, active_cnt);
+}
+
+int ItlIwx::
+iwx_send_rlc_v2(struct iwx_softc *sc, uint32_t phy_id, unsigned idle_cnt, unsigned active_cnt)
+{
     struct {
         uint32_t phy_id;
         uint32_t rx_chain_info;
