@@ -13,6 +13,7 @@
 #include "AirportItlwmSkywalkInterface.hpp"
 #include "AirportItlwmSapInterface.hpp"
 #include <HAL/ItlAWDLBootArg.hpp>
+#include <HAL/ItlAwdlOpClass.hpp>
 #include <HAL/ItlAWDLLegacyPolicy.hpp>
 #include <HAL/ItlAwdlSchedulePolicy.hpp>
 #include <HAL/ItlAWDLWindow.hpp>
@@ -4741,22 +4742,20 @@ buildAWDLFrame(uint8_t *buf, size_t cap, bool mi, uint8_t chan, uint64_t nowUs,
         return channel;
     };
     auto opClass = [ic](uint8_t c) -> uint8_t {
-        if (ic && c && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[c])) return 131;
-        if (!c) return 0;
-        if (c <= 13) return 81;
-        if (ic && ic->ic_awdl_listener_chan == c &&
-            ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_80 &&
-            ItlAWDL::data5GHz(c) && c != 165)
-            return 128;
-        if (ic && ic->ic_awdl_listener_chan == c &&
-            ic->ic_awdl_listener_width == IEEE80211_CHAN_WIDTH_40 && ItlAWDL::data5GHz(c) && c != 165) {
-            const unsigned first = c < 149 ? 36 : 149;
-            return (c < 149 ? 116 : 126) + (((c - first) / 4) & 1);
+        // net80211 inserts 80+80 before contiguous 160 MHz.
+        uint8_t width = 0;
+        if (ic) {
+            switch (ic->ic_awdl_listener_width) {
+            case IEEE80211_CHAN_WIDTH_40:  width = 1; break;
+            case IEEE80211_CHAN_WIDTH_80:  width = 2; break;
+            case IEEE80211_CHAN_WIDTH_160: width = 3; break;
+            default: break;
+            }
         }
-        if (c <= 48) return 115;
-        if (c <= 64) return 118;
-        if (c <= 144) return 121;
-        return ic && (ic->ic_awdl_shared_phy || ic->ic_awdl_iwx) && c > 161 ? 125 : 124;
+        return ItlAWDL::awdlOperatingClass(c, ic && c && IEEE80211_IS_CHAN_6GHZ(&ic->ic_channels[c]),
+                                           ic ? ic->ic_awdl_listener_chan : 0, width,
+                                           ic && (ic->ic_awdl_shared_phy || ic->ic_awdl_iwx),
+                                           ItlAWDL::data5GHz(c));
     };
     auto fillVal = [&]() -> uint8_t {
         uint8_t fill = fChanSeqValid ? fChanSeq[9] : 255;
