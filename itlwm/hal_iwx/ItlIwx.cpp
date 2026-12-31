@@ -2174,7 +2174,8 @@ iwx_send_rlc_v2(struct iwx_softc *sc, uint32_t phy_id, unsigned idle_cnt, unsign
         uint8_t flags;
         uint8_t reserved[3];
     } __packed rlc = {};
-    rlc.phy_id = htole32(ctxt->id);
+    static_assert(sizeof(rlc) == 32, "MLD RLC v2 command size");
+    rlc.phy_id = htole32(phy_id);
     rlc.rx_chain_info = htole32((iwx_fw_valid_rx_ant(sc) << IWX_PHY_RX_CHAIN_VALID_POS) |
         (idle_cnt << IWX_PHY_RX_CHAIN_CNT_POS) |
         (active_cnt << IWX_PHY_RX_CHAIN_MIMO_CNT_POS));
@@ -3779,25 +3780,27 @@ iwx_init_hw(struct iwx_softc *sc)
 
     // Check the listener command set once per firmware load, outside TX readiness.
     if (sc->sc_use_mld_api) {
-        const auto link = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
-        const auto sta = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_CONFIG_CMD);
-        const auto mac = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_MAC_CONFIG_CMD);
-        const auto pm = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE);
         sc->sc_ic.ic_awdl_ty89 = sc->sc_device_family == IWX_DEVICE_FAMILY_AX210 &&
             CSR_HW_REV_TYPE(sc->sc_hw_rev) == CSR_HW_REV_TYPE(CSR_HW_REV_TYPE_TY) &&
             sc->sc_fw_api == 89;
-        const bool ty = sc->sc_ic.ic_awdl_ty89 && mac == 2 && link == 2 &&
-            (sta == 1 || sta == IWX_FW_CMD_VER_UNKNOWN) &&
-            sc->sc_capa_num_links > IWX_LISTENER_LINK_ID &&
-            sc->sc_capa_num_stations > IWX_AWDL_MCAST_STA_ID &&
-            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 4 &&
-            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) == 2;
-        sc->sc_awdl_vsta_supported =
-            (ty || (mac == 4 && ((link == 8 && sta == 3) || (link == 9 && sta == 4)))) &&
-            iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD) == 3 &&
-            pm == (ty ? 1 : 3) &&
-            iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_MCAST_FILTER_CMD) == 1 &&
-            iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD) == 2;
+        static constexpr struct {
+            uint8_t group, command, versions[5];
+        } required[] = {
+#define REQUIRED(name, group, command, ...) {group, command, {__VA_ARGS__}},
+#define OPTIONAL(...)
+#include "iwx_awdl_fw.def"
+#undef OPTIONAL
+#undef REQUIRED
+        };
+        sc->sc_awdl_vsta_supported = sc->sc_capa_num_links > IWX_LISTENER_LINK_ID &&
+            sc->sc_capa_num_stations > IWX_AWDL_MCAST_STA_ID;
+        for (const auto &rule : required) {
+            const auto version = iwx_lookup_cmd_ver(sc, rule.group, rule.command);
+            if (!version || !memchr(rule.versions, version, sizeof(rule.versions))) {
+                sc->sc_awdl_vsta_supported = false;
+                break;
+            }
+        }
     }
 
     if (sc->sc_nvm.lar_enabled) {
