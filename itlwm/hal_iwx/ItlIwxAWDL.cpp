@@ -1267,17 +1267,23 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
         ic->ic_awdl_passive_chan = 0;
     const bool passive = chan == ic->ic_awdl_passive_chan;
     const bool second = ic->ic_awdl_second_roc && chan == ic->ic_awdl_second_chan;
+    const bool vsta = sc->sc_use_mld_api && sc->sc_listener_go && sc->sc_listener_vsta &&
+        iwx_awdl_listener_is_up(sc) && chan != sc->sc_listener_chan;
     if (second && (!ic->ic_awdl_dual_plan || !iwx_awdl_go_channel_usable(sc, chan) || chan == iwx_awdl_go_home_channel(sc) ||
-        iwx_awdl_transfer_active(sc, iwx_uptime_us())))
+        (!vsta && iwx_awdl_transfer_active(sc, iwx_uptime_us()))))
         return EBUSY;
     const bool auxChan = chan == ic->ic_awdl_listener_tx_chan || passive || second ||
         (itlAWDL149RocFlag() && iwx_awdl_ctrl_chan(sc, chan));
     if (sc->sc_use_mld_api && sc->sc_listener_go && iwx_awdl_listener_is_up(sc) &&
         chan != sc->sc_listener_chan && auxChan) {
         if (iwx_awdl_listener_refitting(sc) || iwx_awdl_ch6_roc_preparing(sc) || sc->sc_listener_stop_pending ||
-            sc->sc_awdl_peer_busy || sc->sc_awdl_ba_sample.he.pending() ||
-            (chan == 6 && sc->sc_listener_vsta && sc->sc_listener_phy_owned && iwx_awdl_vsta_busy(sc)) ||
-            !iwx_awdl_standing_ready(sc))
+            sc->sc_awdl_peer_busy || sc->sc_awdl_ba_sample.he.pending() || !iwx_awdl_standing_ready(sc))
+            return EBUSY;
+        const bool recent = vsta && iwx_awdl_recent_data(sc, iwx_uptime_us());
+        if (iwx_airtime::deferAuxRoc(vsta,
+            sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending ||
+                sc->sc_awdl_peer_sta_config_dirty || sc->sc_awdl_dropped.pending(),
+            vsta && !recent && iwx_awdl_mld_queues_busy(sc), recent && iwx_awdl_vsta_busy(sc), recent))
             return EBUSY;
         if (!iwx_awdl_roc_is_ch6(sc))
             sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
@@ -1880,7 +1886,9 @@ iwx_awdl_tx_ready(struct ieee80211com *ic, uint8_t chan)
         return 0;
     const bool protectedWindow = !ch6Roc && context;
     const bool secondaryChannel = ieee80211_awdl_management_only(ic, chan);
-    if (ch6Busy && !secondaryChannel)
+    if (!secondaryChannel && (ch6Busy || iwx_airtime::yieldHomeTx(
+        sc->sc_use_mld_api && sc->sc_listener_vsta, iwx_awdl_roc_busy(sc),
+        sc->sc_p2p_roc_chan, chan)))
         return 0;
     const bool standingWindow = iwx_awdl_listener_tx_window(sc, chan);
     const bool rocWindow = iwx_awdl_roc_running(sc) && chan == sc->sc_p2p_roc_chan;

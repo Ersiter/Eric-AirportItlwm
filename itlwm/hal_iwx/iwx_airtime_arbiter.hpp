@@ -2,6 +2,18 @@
 #include <stdint.h>
 
 namespace iwx_airtime {
+// Low latency and first attempts protect scans, but alone must not block discovery.
+inline bool deferAuxRoc(bool vsta, bool setupPending, bool queued,
+                        bool transferActive, bool recentData)
+{
+    return vsta && (setupPending || queued || (transferActive && recentData));
+}
+
+inline bool yieldHomeTx(bool vsta, bool rocBusy, uint8_t rocChannel, uint8_t target)
+{
+    return vsta && rocBusy && rocChannel != target;
+}
+
 enum class ScanPhase { Idle, WclPendingDeferred, FwActive, Aborting };
 enum class Work { Cleanup, Join, Beacon, Transfer, UserScan, Listen, Background, Survey };
 enum class Action { Allow, DeferUntil, AbortExisting, Resume, RejectBusy };
