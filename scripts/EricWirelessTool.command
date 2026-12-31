@@ -212,22 +212,53 @@ run_health_check() {
     fi
 
     bt_info="$(/usr/sbin/ioreg -r -c IOUSBHostDevice -d 1 -w 0 2>/dev/null | /usr/bin/awk '
-        /\+\-o / {
-            if (is_intel) printf "0x8087:0x%04x port=%s\n", pid+0, (port=="" ? "unknown" : port)
-            is_intel=0; pid=0; port=""
+        function emit() {
+            if (is_intel) printf "0x8087:0x%04x %s\n", pid+0, (loc=="" ? "none" : loc)
         }
+        /\+\-o / { emit(); is_intel=0; pid=0; loc="" }
         /"idVendor" = 32903/ { is_intel=1 }
-        /"idProduct" = / { gsub(/.*= /, "", $0); pid=$0 }
-        /"UsbConnector" = / { gsub(/.*= /, "", $0); port=$0 }
-        END {
-            if (is_intel) printf "0x8087:0x%04x port=%s\n", pid+0, (port=="" ? "unknown" : port)
-        }
+        /"idProduct" = / { v=$0; gsub(/.*= /, "", v); pid=v }
+        /"locationID" = / { v=$0; gsub(/.*= /, "", v); loc=v }
+        END { emit() }
     ' | /usr/bin/head -n 1)"
     if [ -n "$bt_info" ]; then
-        printf '  %s Intel Bluetooth USB: %s\n' "$ok" "$bt_info"
-        case "$bt_info" in
-            *port=255*) printf '  %s Bluetooth USB port is mapped as internal (Type 255)\n' "$ok" ;;
-            *port=unknown*) printf '  %s Could not read UsbConnector; verify USB port is Type 255\n' "$warn" ;;
+        bt_id="${bt_info%% *}"
+        bt_loc="${bt_info#* }"
+        bt_port="unknown"
+        bt_port_name=""
+        if [ -n "$bt_loc" ] && [ "$bt_loc" != "none" ]; then
+            bt_port_hit="$(for cls in AppleUSB20XHCIPort AppleUSBXHCIPort AppleUSB30XHCIPort; do
+                /usr/sbin/ioreg -r -c "$cls" -d 1 -w 0 2>/dev/null
+            done | /usr/bin/awk -v target="$bt_loc" '
+                function emit() {
+                    if (loc == target) {
+                        val = (conn != "" ? conn : ptype)
+                        print name "|" (val == "" ? "unknown" : val)
+                    }
+                }
+                /\+\-o / {
+                    emit()
+                    name=$2; sub(/@.*/, "", name)
+                    loc=""; conn=""; ptype=""
+                }
+                /"locationID" = / { v=$0; gsub(/.*= /, "", v); loc=v }
+                /"UsbConnector" = / { v=$0; gsub(/.*= /, "", v); conn=v }
+                /"usb-port-type" = / { v=$0; gsub(/.*= /, "", v); ptype=v }
+                END { emit() }
+            ' | /usr/bin/head -n 1)"
+            if [ -n "$bt_port_hit" ]; then
+                bt_port_name="${bt_port_hit%%|*}"
+                bt_port="${bt_port_hit#*|}"
+            fi
+        fi
+        if [ -n "$bt_port_name" ]; then
+            printf '  %s Intel Bluetooth USB: %s %s port=%s\n' "$ok" "$bt_id" "$bt_port_name" "$bt_port"
+        else
+            printf '  %s Intel Bluetooth USB: %s port=%s\n' "$ok" "$bt_id" "$bt_port"
+        fi
+        case "$bt_port" in
+            255) printf '  %s Bluetooth USB port is mapped as internal (Type 255)\n' "$ok" ;;
+            unknown) printf '  %s Could not read UsbConnector from parent USB port; verify Type 255\n' "$warn" ;;
             *) printf '  %s Bluetooth USB port is NOT Type 255 (internal) — fix USBMap/UTBMap\n' "$warn" ;;
         esac
     else
@@ -420,7 +451,22 @@ def extract_kext_from_zip(zip_path, kext_name, tmp_root):
 def find_local_kext(kext_name):
     return find_kext(base_dir, kext_name)
 
-# 1. Check versions against GitHub Releases
+def read_bundle_meta(kdir):
+    try:
+        with open(os.path.join(kdir, "Contents", "Info.plist"), "rb") as f:
+            ipd = plistlib.load(f)
+    except Exception:
+        return "", ""
+    ver = str(ipd.get("CFBundleShortVersionString") or ipd.get("CFBundleVersion") or "")
+    build = str(ipd.get("AirportItlwmBuild") or "").lstrip("_")
+    return ver, build
+
+# 1. Check versions against bundled package & GitHub Releases
+bundled_paths = {
+    "AirportItlwm":  find_local_kext("AirportItlwm.kext"),
+    "BlueToolFixup": find_local_kext("BlueToolFixup.kext"),
+}
+
 wifi_range = sys.argv[10]
 wifi_pattern = rf"macOS{re.escape(wifi_range)}-(?:.*-)?{{flavor}}\.zip$"
 if wifi_range in ("15.4-15.x", "26.4-26.x"):
@@ -435,6 +481,7 @@ items = [
 
 releases = {}
 need_map = {}
+preferred_source = {}
 wifi_os_unsupported = False
 
 print(f"  {C_BOLD}{'Kext':<15} {'Local':<21}    {'Latest':<16} {'Status'}{C_RST}")
@@ -442,20 +489,66 @@ print(f"  {C_INF}{'-' * 68}{C_RST}")
 
 for label, repo, lver, lbuild, pat in items:
     local_disp = show_version(lver, lbuild)
+    bpath = bundled_paths.get(label)
+    bver, bbuild = read_bundle_meta(bpath) if bpath else ("", "")
+    rel = None
+    tag = ""
+    fetch_err = None
+    os_missing = False
     try:
         rel = fetch_latest(repo)
+        releases[label] = (rel, pat)
+        tag = rel.get("tag_name", "?")
+        if label == "AirportItlwm":
+            assets = rel.get("assets", [])
+            if not any(re.search(wifi_pattern.format(flavor="(?:Release|Debug)"), a["name"], re.I) for a in assets):
+                os_missing = True
     except Exception as e:
-        print(f"  {label:<15} {local_disp:<21} -> {'?':<16} {C_ERR}[ERR]{C_RST} {C_DIM}{e}{C_RST}")
+        fetch_err = e
+
+    use_pkg = False
+    pkg_newer_than_gh = False
+    if bpath:
+        if rel is None or os_missing:
+            use_pkg = True
+        else:
+            b_vs_gh, _ = compare_versions(bver, bbuild, tag)
+            if b_vs_gh == "LOCAL NEWER":
+                use_pkg = True
+                pkg_newer_than_gh = True
+            elif b_vs_gh in ("UP TO DATE", "CHECK MANUALLY"):
+                use_pkg = True
+
+    if use_pkg:
+        preferred_source[label] = "package"
+        pkg_target = bbuild or bver
+        status, _ = compare_versions(lver, lbuild, pkg_target)
+        need_map[label] = False
+        latest_disp = show_version(bver, bbuild)
+        if status == "UP TO DATE":
+            badge = f"{C_PRI}[UP TO DATE]{C_RST} {C_DIM}package{C_RST}"
+        elif status == "LOCAL NEWER":
+            badge = f"{C_PRI}[LOCAL NEWER]{C_RST} {C_DIM}skip{C_RST}"
+        elif status == "CHECK MANUALLY":
+            badge = f"{C_WRN}[{status}]{C_RST} {C_DIM}package{C_RST}"
+        elif pkg_newer_than_gh:
+            badge = f"{C_PRI}[PACKAGE NEWER]{C_RST} {C_INF}ready{C_RST}"
+        else:
+            src_note = "offline pkg" if fetch_err else "package"
+            badge = f"{C_PRI}[{status}]{C_RST} {C_INF}{src_note}{C_RST}"
+        print(f"  {label:<15} {local_disp:<21} {C_INF}->{C_RST} {latest_disp:<16} {badge}")
         continue
-    releases[label] = (rel, pat)
-    tag = rel.get("tag_name", "?")
+
+    if fetch_err is not None:
+        print(f"  {label:<15} {local_disp:<21} -> {'?':<16} {C_ERR}[ERR]{C_RST} {C_DIM}{fetch_err}{C_RST}")
+        continue
+
+    preferred_source[label] = "github"
     status, need = compare_versions(lver, lbuild, tag)
-    if label == "AirportItlwm":
-        assets = rel.get("assets", [])
-        if not any(re.search(wifi_pattern.format(flavor="(?:Release|Debug)"), a["name"], re.I) for a in assets):
-            wifi_os_unsupported = True
-            status = "NEW MACOS"
-            need = False
+    if os_missing:
+        wifi_os_unsupported = True
+        status = "NEW MACOS"
+        need = False
     need_map[label] = need
     if status in ("UP TO DATE", "LOCAL NEWER"):
         badge = f"{C_PRI}[{status}]{C_RST} {C_DIM}skip{C_RST}"
@@ -848,19 +941,25 @@ for k in REQUIRED:
         if not cfg_exe or not os.path.isfile(os.path.join(kexts_dir, bp, cfg_exe)):
             bad_exec_in_cfg.append(bp)
 
-# Compare on-disk wireless kexts against GitHub Releases (do not blindly assume "not loaded" == missing!)
-adjacent_wifi = find_local_kext("AirportItlwm.kext")
+# Compare on-disk wireless kexts against whichever source is newer (bundled package vs GitHub Releases)
+adjacent_wifi = bundled_paths.get("AirportItlwm") if preferred_source.get("AirportItlwm") == "package" else None
+adjacent_bt = bundled_paths.get("BlueToolFixup") if preferred_source.get("BlueToolFixup") == "package" else None
+adjacent = None
 disk_update_status = {}
 for k, label in (("BlueToolFixup.kext", "BlueToolFixup"), ("AirportItlwm.kext", "AirportItlwm")):
     di = disk_info[k]
     if not di["valid"]:
         disk_update_status[k] = ("MUST_INSTALL", di["problem"])
     elif k == "AirportItlwm.kext" and adjacent_wifi:
-        # Staging prefers the adjacent bundle. Compare that same file for the plan.
         adjacent = inspect_efi_kext(k, adjacent_wifi)
-        candidate = adjacent["build"] or "unknown build"
+        candidate = adjacent["build"] or adjacent["ver"] or "unknown build"
         status, _ = compare_versions(di["ver"], di["build"], candidate)
         disk_update_status[k] = (status if adjacent["valid"] else "CHECK MANUALLY", candidate)
+    elif k == "BlueToolFixup.kext" and adjacent_bt:
+        bt_adj = inspect_efi_kext(k, adjacent_bt)
+        candidate = bt_adj["ver"] or "unknown"
+        status, _ = compare_versions(di["ver"], di["build"], candidate)
+        disk_update_status[k] = (status if bt_adj["valid"] else "CHECK MANUALLY", candidate)
     elif label in releases:
         rel, _pat = releases[label]
         tag = rel.get("tag_name", "?")
@@ -951,7 +1050,7 @@ for k in REQUIRED:
         must_install.append(k)
     elif k in ("BlueToolFixup.kext", "AirportItlwm.kext"):
         st, tag = disk_update_status[k]
-        if st in ("UPDATE", "INSTALL") or (k == "BlueToolFixup.kext" and find_local_kext(k)):
+        if st in ("UPDATE", "INSTALL") or (k == "BlueToolFixup.kext" and adjacent_bt):
             optional_updates.append(k)
         elif k == "AirportItlwm.kext" and st == "CHECK MANUALLY" and adjacent_wifi and adjacent["valid"]:
             if prompt_line(f"  Cannot order these builds. Replace with adjacent {tag}? [y/N]: ").lower() in ("y", "yes"):
@@ -1022,7 +1121,7 @@ elif not must_install and not optional_updates and not has_cfg_fixes:
         to_install.append("BlueToolFixup.kext")
 
 flavor = "Release"
-if any(k in to_install for k in ("AirportItlwm.kext", "BlueToolFixup.kext")) and not all(find_local_kext(k) for k in to_install if k in ("AirportItlwm.kext", "BlueToolFixup.kext")):
+if any(k in to_install for k in ("AirportItlwm.kext", "BlueToolFixup.kext")) and not all((preferred_source.get(k[:-5]) == "package" and find_local_kext(k)) for k in to_install if k in ("AirportItlwm.kext", "BlueToolFixup.kext")):
     print(f"\n  {C_PRI}1){C_RST} Release {C_DIM}(daily use){C_RST}    {C_PRI}2){C_RST} Debug {C_DIM}(diagnostic logs){C_RST}    {C_DIM}0) Cancel{C_RST}")
     fc = prompt_choice(f"  {C_INF}Build flavor for wireless kexts [0-2, default 1]:{C_RST} ", ["0", "1", "2"], default="1")
     if fc == "0":
@@ -1098,7 +1197,7 @@ tmp_root = tempfile.mkdtemp(prefix="EricWirelessInstall.")
 staged = {}
 try:
     for k in to_install:
-        loc = find_local_kext(k)
+        loc = find_local_kext(k) if preferred_source.get(k[:-5]) == "package" else None
         if loc:
             print(f"  {C_PRI}[LOCAL]{C_RST} Using adjacent {k}")
             staged[k] = loc
