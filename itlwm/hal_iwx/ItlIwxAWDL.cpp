@@ -359,12 +359,17 @@ iwx_bgscan(struct ieee80211com *ic)
     // A managed association alone does not make a background scan directed.
     const bool directed = ic->ic_wcl_join_requested && ic->ic_wcl_scan_requested &&
         ic->ic_wcl_scan_ssid_length;
+#ifdef AIRPORT_WCL
     iwx_airtime::track(sc, bgNow);
     const auto choice = iwx_airtime::radio(sc, directed ? iwx_airtime::Work::Join :
         ic->ic_wcl_scan_requested ? iwx_airtime::Work::UserScan :
         iwx_airtime::Work::Background, bgNow);
     const bool awdlBusy = choice.action == iwx_airtime::Action::RejectBusy ||
         choice.action == iwx_airtime::Action::DeferUntil;
+#else
+    const bool awdlBusy = !directed &&
+        (iwx_awdl_transfer_active(sc, bgNow) || ic->ic_awdl_tx_pending);
+#endif
     if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || iwx_awdl_listener_setting_up(sc) ||
         iwx_awdl_ch6_roc_preparing(sc) || awdlBusy) {
         ic->ic_flags &= ~IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
