@@ -919,6 +919,10 @@ enum iwx_awdl_roc_kind : uint8_t {
 	IWX_AWDL_ROC_AUX_TE,
 };
 
+#include "ItlIwxHeRecovery.hpp"
+static_assert(IWX_RATE_MCS_MOD_TYPE_MSK == 0x700 && IWX_RATE_MCS_HE_MSK == 0x400 &&
+    IWX_RATE_MCS_CODE_MSK == 0x1f, "AWDL HE rate encoding");
+
 // STA 10 lifetime, independent of the per-visit airtime budget. A single
 // successful TX BA rules out the Legacy-only startup failure (AWDLFix68).
 struct iwx_awdl_he_delivery {
@@ -1462,6 +1466,9 @@ struct iwx_softc {
 	uint32_t sc_awdl_peer_cache_wipes; /* op-2 peer-cache flushes that dropped the caps */
 	uint64_t sc_awdl_mld_tx_ba_notifs;
 	uint64_t sc_awdl_mld_tx_ba_frames;
+	iwx_he::Recovery sc_awdl_he_recovery;
+	uint16_t sc_awdl_tlc_wire_mpdu;
+	uint32_t sc_awdl_tlc_enabled_count, sc_awdl_tlc_disabled_count, sc_awdl_tlc_last_size;
 	struct iwx_awdl_ba_sample sc_awdl_ba_sample;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */

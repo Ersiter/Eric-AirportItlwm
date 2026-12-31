@@ -71,6 +71,8 @@ bool iwx_awdl_wildcard_scan(const struct ieee80211com *);
 void iwx_awdl_record_completion(struct iwx_softc *, int, int, int, int,
     const struct iwx_tx_resp *, uint16_t);
 uint8_t iwx_awdl_station_channel(const struct iwx_softc *);
+bool iwx_awdl_he_eligible(const struct iwx_softc *);
+bool iwx_awdl_he_window_open(const struct iwx_softc *);
 bool iwx_awdl_he_stuck_legacy(const struct iwx_softc *);
 uint8_t iwx_awdl_share_target(struct iwx_softc *);
 uint8_t iwx_awdl_go_home_channel(struct iwx_softc *);

@@ -427,6 +427,12 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         sample.acked += done;
         sample.retries += ba_res->retry_cnt;
         sample.rate = iwx_rate_from_fw(ba_res->tx_rate, sc->sc_rate_v3);
+        auto &recovery = sc->sc_awdl_he_recovery;
+        const auto large = recovery.reclaimed;
+        recovery.reclaimed = 0;
+        if (recovery.block(iwx_uptime_us(), iwx_awdl_he_eligible(sc) && sample.he.ba_seen,
+                iwx_awdl_he_window_open(sc), sample.rate, txed, large < done ? large : done))
+            task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
         if (done && sample.rate) {
             const uint32_t kbps = iwx_rate_kbps(sample.rate);
             if (kbps)
@@ -459,6 +465,10 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
     struct iwx_tx_data *txd;
 
     auto &air = sc->sc_awdl_ba_sample.airtime;
+    const bool trackBulk = sc->sc_awdl_he_active &&
+        sc->sc_awdl_peer_qid < IWX_MAX_TVQM_QUEUES && ring == &sc->txq[sc->sc_awdl_peer_qid];
+    if (trackBulk)
+        sc->sc_awdl_he_recovery.reclaimed = 0;
     uint32_t bytes = 0;
     while (ring->tail != idx) {
         txd = &ring->data[ring->tail];
@@ -470,6 +480,13 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
             if (ba) {
                 const auto *cmd = iwx_tx_cmd_slot(ring, ring->tail);
                 bytes += le16toh(reinterpret_cast<const iwx_tx_cmd_gen3 *>(cmd->data)->len);
+            }
+            if (trackBulk && txd->awdl_generation == sc->sc_generation &&
+                txd->awdl_channel == sc->sc_listener_chan) {
+                const auto *cmd = iwx_tx_cmd_slot(ring, ring->tail);
+                const auto *tx = reinterpret_cast<const iwx_tx_cmd_gen3 *>(cmd->data);
+                if (le16toh(tx->len) >= 600)
+                    sc->sc_awdl_he_recovery.reclaimed++;
             }
             iwx_txd_done(sc, txd);
             iwx_clear_tx_desc(sc, ring, ring->tail);
@@ -496,6 +513,7 @@ iwx_ampdu_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, int idx,
             (ring->qid == sc->sc_awdl_peer_qid || ring->qid == sc->sc_awdl_peer_llw_qid ||
              ring->qid == sc->sc_awdl_peer_mgmt_qid) &&
             (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending || sc->sc_awdl_ba_sample.he.pending() ||
+             sc->sc_awdl_he_recovery.pending() ||
              sc->sc_awdl_peer_sta_config_dirty || !sc->sc_awdl_peer_tlc_configured ||
              !IEEE80211_ADDR_EQ(sc->sc_awdl_peer_target, sc->sc_awdl_peer_addr)))
             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
@@ -798,11 +816,15 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                     if (mld && primaryDataQueue && currentChannel &&
                         completed.awdl_sta_id == IWX_AWDL_PEER_STA_ID && completed.awdl_tid == 0 &&
                         IEEE80211_ADDR_EQ(wh->i_addr1, sc->sc_awdl_peer_addr) &&
-                        iwx_awdl_he_stuck_legacy(sc)) {
+                        sc->sc_awdl_he_active) {
                         // The Gen3 command retains the full MPDU length after mbuf_adj.
                         const auto *cmd = iwx_tx_cmd_slot(ring, slot);
                         const auto *tx = reinterpret_cast<const iwx_tx_cmd_gen3 *>(cmd->data);
-                        if (sc->sc_awdl_ba_sample.he.singleAck(le16toh(tx->len)))
+                        auto &he = sc->sc_awdl_ba_sample.he;
+                        const auto len = le16toh(tx->len);
+                        if (sc->sc_awdl_he_recovery.single(iwx_uptime_us(), iwx_awdl_he_eligible(sc),
+                                iwx_awdl_he_window_open(sc), he.ba_seen, len) ||
+                            (!he.ba_seen && iwx_awdl_he_stuck_legacy(sc) && he.singleAck(len)))
                             task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
                     }
                 }

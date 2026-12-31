@@ -999,6 +999,12 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         sc->sc_awdl_tlc_notif_count++;
         if (flags & IWX_TLC_NOTIF_FLAG_AMSDU) {
             sc->sc_awdl_tlc_amsdu_notifs++;
+            if (le32toh(notif->amsdu_enabled))
+                sc->sc_awdl_tlc_enabled_count++;
+            else
+                sc->sc_awdl_tlc_disabled_count++;
+            if (le32toh(notif->amsdu_size))
+                sc->sc_awdl_tlc_last_size = le32toh(notif->amsdu_size);
             sc->sc_awdl_tlc_amsdu_size = le32toh(notif->amsdu_size);
             sc->sc_awdl_tlc_amsdu_enabled = le32toh(notif->amsdu_enabled);
             sc->sc_awdl_tlc_amsdu_valid = true;
@@ -1006,6 +1012,7 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
         if (flags & IWX_TLC_NOTIF_FLAG_RATE) {
             sc->sc_awdl_tlc_rate = iwx_rate_from_fw(notif->rate, sc->sc_rate_v3);
             sc->sc_awdl_ba_sample.he.rate(sc->sc_awdl_tlc_rate);
+            sc->sc_awdl_he_recovery.rate(sc->sc_awdl_tlc_rate);
             sc->sc_awdl_tx_rate_kbps = iwx_rate_kbps(sc->sc_awdl_tlc_rate);
         }
         if (sc->sc_pcitag) {
@@ -1022,12 +1029,16 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
             // A RATE-only notification leaves the stored A-MSDU fields untouched, so
             // AWDLTlcNotif alone cannot separate "FW never reported A-MSDU" from
             // "FW reported it disabled". Publish the raw per-notification values.
-            char raw[160];
+            char raw[224];
             snprintf(raw, sizeof(raw),
                 "cnt=%u amsduNotifs=%u flags=0x%x size=%u enabled=0x%x valid=%d rate=0x%x",
                 sc->sc_awdl_tlc_notif_count, sc->sc_awdl_tlc_amsdu_notifs, flags,
                 le32toh(notif->amsdu_size), le32toh(notif->amsdu_enabled),
                 sc->sc_awdl_tlc_amsdu_valid ? 1 : 0, le32toh(notif->rate));
+            const auto used = strlen(raw);
+            snprintf(raw + used, sizeof(raw) - used, " en=%u dis=%u last=%u",
+                sc->sc_awdl_tlc_enabled_count, sc->sc_awdl_tlc_disabled_count,
+                sc->sc_awdl_tlc_last_size);
             sc->sc_pcitag->setProperty("AWDLTlcNotifRaw", raw);
         }
         return;

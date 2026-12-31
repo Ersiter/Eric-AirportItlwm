@@ -567,17 +567,35 @@ uint8_t iwx_awdl_station_channel(const struct iwx_softc *sc)
     return ieee80211_mhz2ieee(ni->ni_chan->ic_freq, ni->ni_chan->ic_flags);
 }
 
-bool iwx_awdl_he_stuck_legacy(const struct iwx_softc *sc)
+static bool iwx_awdl_he_candidate(const struct iwx_softc *sc)
 {
-    const uint32_t rate = sc->sc_awdl_tlc_rate;
-    return rate && (rate & IWX_RATE_MCS_MOD_TYPE_MSK) < IWX_RATE_MCS_HT_MSK &&
-        sc->sc_awdl_he_active && sc->sc_awdl_peer_tlc_configured &&
+    return sc->sc_awdl_he_active && sc->sc_awdl_peer_tlc_configured &&
         sc->sc_awdl_peer_added && !sc->sc_awdl_peer_sta_config_dirty &&
         !sc->sc_listener_stop_pending && iwx_awdl_listener_is_up(sc) &&
         sc->sc_listener_chan > 14 && sc->sc_listener_chan == sc->sc_awdl_peer_rate_chan &&
         sc->sc_awdl_peer_vht.ie == IEEE80211_ELEMID_VHT_CAP &&
         IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, sc->sc_awdl_peer_ampdu_addr) &&
         IEEE80211_ADDR_EQ(sc->sc_awdl_peer_addr, sc->sc_awdl_peer_target);
+}
+
+bool iwx_awdl_he_eligible(const struct iwx_softc *sc)
+{
+    return iwx_awdl_he_candidate(sc) && !sc->sc_awdl_ba_sample.he.vht;
+}
+
+bool iwx_awdl_he_window_open(const struct iwx_softc *sc)
+{
+    return iwx_he::windowOpen(sc->sc_awdl_peer_paused, iwx_awdl_roc_is_ch6(sc),
+        iwx_uptime_us(), sc->sc_ic.ic_awdl_tx_window_end_us);
+}
+
+bool iwx_awdl_he_stuck_legacy(const struct iwx_softc *sc)
+{
+    const uint32_t rate = sc->sc_awdl_tlc_rate;
+    if (sc->sc_awdl_he_recovery.pending())
+        return iwx_awdl_he_eligible(sc);
+    return rate && (rate & IWX_RATE_MCS_MOD_TYPE_MSK) < IWX_RATE_MCS_HT_MSK &&
+        iwx_awdl_he_candidate(sc);
 }
 
 uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
@@ -2468,6 +2486,9 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     tlc.max_ch_width = width;
     tlc.mode = peerVht ? IWX_TLC_MNG_MODE_VHT :
         ht ? IWX_TLC_MNG_MODE_HT : IWX_TLC_MNG_MODE_NON_HT;
+    if (!sc->sc_use_mld_api && maxMpduLen && (peerVht || ht))
+        maxMpduLen = iwx_he::wireMpdu(peerVht, caps & IEEE80211_VHTCAP_MAX_MPDU_MASK,
+            htCaps & IEEE80211_HTCAP_AMSDU7935);
     tlc.max_mpdu_len = htole16(maxMpduLen);
     if ((htCaps & IEEE80211_HTCAP_LDPC) || (caps & IEEE80211_VHTCAP_RXLDPC))
         tlc.flags |= htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK);
@@ -2817,7 +2838,8 @@ iwx_awdl_peer_task(void *arg)
 
 retirePrimary:
     // A late BA or a recovered TLC rate can cancel the request during drain.
-    retryVht = he.pending() && iwx_awdl_he_stuck_legacy(sc) &&
+    retryVht = (he.pending() || sc->sc_awdl_he_recovery.pending()) &&
+        iwx_awdl_he_stuck_legacy(sc) &&
         IEEE80211_ADDR_EQ(target, sc->sc_awdl_peer_addr);
     if (retryVht && iwx_awdl_roc_is_ch6(sc)) {
         iwx_awdl_peer_retry_schedule(sc, sc->sc_awdl_peer_rate_retry_us, EBUSY);
@@ -2916,6 +2938,7 @@ retirePrimary:
         }
         iwx_awdl_record_peer(&sc->sc_ic, 4, sc->sc_awdl_peer_addr, 0);
         he = {};
+        sc->sc_awdl_he_recovery = {};
         sc->sc_awdl_peer_added = 0;
         ledger.validate();
         sc->sc_awdl_peer_paused = false;
@@ -3084,6 +3107,7 @@ retirePrimary:
     }
     if (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_sta_config_dirty) {
         he.legacy_acks = 0;
+        sc->sc_awdl_he_recovery = {};
         sc->sc_awdl_tlc_notif_count = 0;
         sc->sc_awdl_tlc_amsdu_valid = false;
         sc->sc_awdl_tlc_amsdu_size = 0;
@@ -3106,8 +3130,11 @@ retirePrimary:
                 sc->sc_awdl_peer_ampdu_addr[4], sc->sc_awdl_peer_ampdu_addr[5]);
             sc->sc_pcitag->setProperty("AWDLPeerCapsState", state);
         }
-        const unsigned mpdu = that->iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD) == 6 ?
-            iwx_awdl_peer_mpdu(sc) : kAwdlAmsduMaxMpdu;
+        const auto mpdu = iwx_he::wireMpdu(haveCaps &&
+            sc->sc_awdl_peer_vht.ie == IEEE80211_ELEMID_VHT_CAP,
+            le32toh(sc->sc_awdl_peer_vht.vht_cap_info) & IEEE80211_VHTCAP_MAX_MPDU_MASK,
+            haveCaps && (le16toh(sc->sc_awdl_peer_ht.hc_cap) & IEEE80211_HTCAP_AMSDU7935));
+        sc->sc_awdl_tlc_wire_mpdu = mpdu;
         const int tlcErr = that->iwx_awdl_configure_tlc(sc,
             1U << IWX_AWDL_PEER_STA_ID, IWX_AWDL_PEER_STA_ID, sc->sc_listener_phy.id,
             haveCaps ? &sc->sc_awdl_peer_ht : nullptr, haveCaps ? &sc->sc_awdl_peer_vht : nullptr,
@@ -3256,7 +3283,9 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
             sc->sc_awdl_amsdu_gate_notready++;
             return 0;
         }
-        const uint32_t tidBit = 1U << (tid & 0x1f);
+        if (tid >= 16)
+            return 0;
+        const uint32_t tidBit = 1U << tid;
         if (sc->sc_listener_vsta && !tid) {
             const auto rate = sc->sc_awdl_tlc_rate;
             if (sc->sc_awdl_tlc_amsdu_valid &&
@@ -3266,8 +3295,7 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
                 !(rate & IWX_RATE_MCS_CODE_MSK)))
                 return 0;
         }
-        if (sc->sc_awdl_tlc_amsdu_valid && (sc->sc_awdl_tlc_amsdu_enabled & tidBit) &&
-            sc->sc_awdl_tlc_amsdu_size > overhead) {
+        if (sc->sc_awdl_tlc_amsdu_valid) {
             size_t limit = kAwdlAmsduMaxMpdu;
 #ifdef AIRPORT_VTD
             // A queue may predate the capability update or have fallen back
@@ -3280,10 +3308,11 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
                     limit = iwx_awdl_peer_mpdu(sc);
             }
 #endif
-            if (sc->sc_awdl_tlc_amsdu_size < limit)
-                limit = sc->sc_awdl_tlc_amsdu_size;
             sc->sc_awdl_amsdu_gate_fw++;
-            return limit > overhead ? limit - overhead : 0;
+            return iwx_he::payload(tid, sc->sc_awdl_tlc_amsdu_enabled,
+                sc->sc_awdl_tlc_amsdu_size, sc->sc_awdl_tlc_wire_mpdu,
+                static_cast<uint32_t>(limit),
+                static_cast<uint32_t>(overhead));
         }
         sc->sc_awdl_amsdu_gate_host++;
         return kAwdlAmsduMaxMpdu > overhead ? kAwdlAmsduMaxMpdu - overhead : 0;
@@ -3412,7 +3441,8 @@ iwx_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
                 if (matchesPrimaryAdded && (sc->sc_awdl_peer_sta_config_dirty ||
                     (!sc->sc_awdl_peer_tlc_configured && !sc->sc_awdl_peer_rate_retry_us) ||
                     !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_target) ||
-                    (sc->sc_awdl_ba_sample.he.pending() && iwx_awdl_he_stuck_legacy(sc)))) {
+            ((sc->sc_awdl_ba_sample.he.pending() || sc->sc_awdl_he_recovery.pending()) &&
+                iwx_awdl_he_stuck_legacy(sc)))) {
                     if (!sc->sc_awdl_peer_busy && !iwx_awdl_primary_queued(sc) &&
                         !sc->sc_awdl_peer_rate_retry_us)
                         task_add(sc->sc_nswq, &sc->sc_awdl_peer_task);
