@@ -547,15 +547,34 @@ static_assert(IWM_AWDL_AGG_STA >= IWM_SAP_CLIENT_STA_BASE + IWM_SAP_CLIENT_MAX &
 
 #include "IwmAwdlAggPolicy.hpp"
 enum class IwmAwdlTxBa : uint8_t { Idle, Waiting, Enable, Active, Disable };
+#include "IwmAwdlAway.hpp"
+#include "IwmAwdlTxRate.hpp"
+
 struct iwm_awdl_vht {
     uint32_t rate, flags;
+    IwmAwdlTxRate::Caps negotiated;
 };
 struct iwm_awdl_peer_update {
     iwm_awdl_vht vht;
     uint8_t peer[ETHER_ADDR_LEN];
     bool valid, mimo2, pending, applying;
 };
+struct IwmAwdlRocExit {
+    struct iwm_softc *sc;
+    int generation;
+    ~IwmAwdlRocExit();
+};
+
 struct iwm_awdl_agg {
+    IwmAwdlAway away;
+    IwmAwdlTxRate::TxBaRateStepper rates;
+    IwmAwdlTxRate::Caps negotiated;
+    class ItlIwm *owner;
+    uint64_t identity() const {
+        uint64_t key = 0;
+        for (auto octet : peer) key = (key << 8) | octet;
+        return key;
+    }
     uint64_t retry_us, response_end_us;
     uint32_t rate;
     int generation;

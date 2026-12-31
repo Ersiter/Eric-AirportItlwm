@@ -4366,6 +4366,23 @@ scheduleTxTimer()
         next = UINT64_MAX;
     if (fPeerPauseUs)
         next = MIN(next, fPeerPauseUs);
+    extern const uint8_t *iwm_awdl_slot_peer(struct ieee80211com *);
+    extern uint64_t iwm_awdl_slot(struct ieee80211com *, uint64_t, unsigned, unsigned, uint64_t);
+    auto *ic = fController && fController->fHalService ? fController->fHalService->get80211Controller() : nullptr;
+    if (const auto *mac = ic ? iwm_awdl_slot_peer(ic) : nullptr) {
+        const uint64_t now = hostUs();
+        const auto *peer = preferredPeerSchedule(now);
+        uint64_t edge = UINT64_MAX;
+        unsigned current = 0, following = 0;
+        if (peer && peer->hasChannels && peer->slotUs && IEEE80211_ADDR_EQ(mac, &peer->mac)) {
+            const auto k = floorDiv(int64_t(now) - peer->refUs, peer->slotUs);
+            edge = uint64_t(peer->refUs + (k + 1) * int64_t(peer->slotUs));
+            current = peerChannelAt(*peer, now);
+            following = peerChannelAt(*peer, edge);
+        }
+        const uint64_t deadline = iwm_awdl_slot(ic, now, current, following, edge);
+        next = MIN(next, deadline);
+    }
     fTxTimer->cancelTimeout();
     if (next == UINT64_MAX)
         return;

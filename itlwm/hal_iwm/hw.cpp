@@ -671,6 +671,8 @@ iwm_stop_device(struct iwm_softc *sc)
     int chnl, ntries;
     int qid;
     iwm_awdl_coalescing(sc, false);
+    sc->sc_awdl_agg.away.reset();
+    sc->sc_awdl_agg.rates = {};
     sc->sc_awdl_coalescing_ready = false;
     IwmAwdlAgg::reset(sc->sc_awdl_coalescing);
     sc->sc_awdl_agg.refillFrames = 0;

@@ -49,6 +49,9 @@ void iwm_awdl_roc::notify(Event event, struct ieee80211com &ic)
 void ItlIwm::
 iwm_awdl_roc_notify(struct iwm_softc *sc, const struct iwm_time_event_notif *notif)
 {
+    // A time event can end while its command sleeps. Reconcile the final
+    // phase on every exit, including early notifications and command errors.
+    IwmAwdlRocExit reconcile{sc, sc->sc_generation};
     auto &roc = sc->sc_awdl_roc;
     if (!roc.busy() || roc.generation != sc->sc_generation)
         return;
@@ -80,6 +83,7 @@ iwm_awdl_roc_allowed(struct iwm_softc *sc, uint8_t chan)
 int ItlIwm::
 iwm_awdl_roc_command(struct iwm_softc *sc, bool add, uint32_t gp2)
 {
+    IwmAwdlRocExit reconcile{sc, sc->sc_generation};
     auto &roc = sc->sc_awdl_roc;
     const int generation = sc->sc_generation;
     iwm_awdl_roc_cmd cmd = {};
@@ -154,6 +158,7 @@ iwm_awdl_roc_command(struct iwm_softc *sc, bool add, uint32_t gp2)
 int ItlIwm::
 iwm_awdl_roc_stop(struct iwm_softc *sc)
 {
+    IwmAwdlRocExit reconcile{sc, sc->sc_generation};
     auto &roc = sc->sc_awdl_roc;
     if (!roc.busy() || roc.generation != sc->sc_generation)
         return 0;
@@ -190,6 +195,7 @@ int ItlIwm::
 iwm_awdl_roc_start(struct iwm_softc *sc, uint8_t chan, uint16_t dwellTU)
 {
     auto &ic = sc->sc_ic;
+    IwmAwdlRocExit reconcile{sc, sc->sc_generation};
     auto &roc = sc->sc_awdl_roc;
     const auto *bss = ic.ic_bss;
     if (!sc->sc_awdl_shared || !sc->sc_awdl_listener_up || !ic.ic_awdl_addr_gen ||

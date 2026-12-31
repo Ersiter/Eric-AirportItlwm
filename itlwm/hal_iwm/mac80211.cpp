@@ -1281,6 +1281,12 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
             ++a.runs;
             a.sent += ba_notif->txed;
             a.acked += ba_notif->txed_2_done;
+            uint64_t ns;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+            if (a.state == IwmAwdlTxBa::Active &&
+                a.rates.sample(ba_notif->txed, ba_notif->txed_2_done,
+                    a.away.ignoreBa(ns / 1000)))
+                iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
             iwm_awdl_agg_reclaim(sc, le16toh(ba_notif->scd_ssn), true);
         }
         return;
@@ -3951,6 +3957,8 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         IEEE80211_ADDR_EQ(wh->i_addr1, a.peer)) {
         that->iwm_awdl_agg_action(sc, false);
         aggregate = qosData && a.state == IwmAwdlTxBa::Active;
+        if (aggregate && a.away.blocked())
+            return ENOBUFS;
         if (aggregate && (!iwm_awdl_headroom(sc) || (a.refilling && !a.refillFrames)))
             return ENOBUFS;
     }

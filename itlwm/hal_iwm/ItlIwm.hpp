@@ -371,7 +371,7 @@ public:
     int    iwm_awdl_peer_apply(struct iwm_softc *, const uint8_t *, int, bool, iwm_awdl_vht);
     void   iwm_awdl_peer_commit(struct iwm_softc *);
     int    iwm_awdl_agg_station(struct iwm_softc *, bool);
-    int    iwm_awdl_agg_modify(struct iwm_softc *, bool);
+    int    iwm_awdl_agg_modify(struct iwm_softc *, bool, bool flagsOnly = false);
     int    iwm_awdl_agg_disable(struct iwm_softc *);
     void   iwm_awdl_agg_task(struct iwm_softc *);
     void   iwm_awdl_agg_action(struct iwm_softc *, bool);

@@ -22,6 +22,12 @@ static iwm_awdl_vht iwm_awdl_agg_caps(struct iwm_softc *sc, const uint8_t *peer,
     if (rx2 == IEEE80211_VHT_MCS_NOT_SUPPORTED || tx2 == IEEE80211_VHT_MCS_NOT_SUPPORTED)
         return {};
     const uint32_t caps = le32toh(vht->vht_cap_info);
+    const uint32_t local = sc->sc_ic.ic_vhtcaps;
+    const IwmAwdlTxRate::Caps negotiated = {tx, rx, IWM_ANT_AB, true,
+        !!(local & caps & IEEE80211_VHTCAP_SHORT_GI_80),
+        !!(local & IEEE80211_VHTCAP_RXLDPC), !!(caps & IEEE80211_VHTCAP_RXLDPC),
+        !!(local & IEEE80211_VHTCAP_TXSTBC), !!(caps & IEEE80211_VHTCAP_RXSTBC_MASK)};
+    const auto initial = [&]() -> iwm_awdl_vht {
     const uint32_t sgi = (caps & sc->sc_ic.ic_vhtcaps & IEEE80211_VHTCAP_SHORT_GI_80) ? RATE_MCS_SGI_MSK : 0;
     const uint32_t limit = (caps & IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK) >>
         IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT;
@@ -30,6 +36,10 @@ static iwm_awdl_vht iwm_awdl_agg_caps(struct iwm_softc *sc, const uint8_t *peer,
         IWM_STA_FLG_FAT_EN_80MHZ | IWM_STA_FLG_MIMO_EN_MIMO2 |
             (limit << IWM_STA_FLG_MAX_AGG_SIZE_SHIFT) |
             (uint32_t((ampdu >> 2) & 7) << IWM_STA_FLG_AGG_MPDU_DENS_SHIFT)};
+    };
+    auto result = initial();
+    result.negotiated = negotiated;
+    return result;
 }
 
 static uint64_t iwm_awdl_agg_now()
@@ -58,6 +68,24 @@ static iwm_lq_cmd iwm_awdl_agg_lq(const iwm_awdl_agg &a)
     for (; i < IWM_LQ_MAX_RETRY_NUM; ++i) {
         const auto idx = i < IWM_LQ_MAX_RETRY_NUM - 2 ? IWL_RATE_24M_INDEX : IWL_RATE_6M_INDEX;
         lq.rs_table[i] = htole32((IWM_ANT_A << RATE_MCS_ANT_POS) | iwl_mvm_mac80211_idx_to_hwrate(idx));
+    }
+    if (a.rates.limit) {
+        const auto table = IwmAwdlTxRate::build(a.negotiated, a.rates.selected);
+        lq.mimo_delim = table.mimo;
+        for (unsigned i = 0; i < IWM_LQ_MAX_RETRY_NUM; ++i) {
+            const auto &r = table.retry[i];
+            uint32_t flags = uint32_t(r.antennas) << RATE_MCS_ANT_POS;
+            if (r.streams) {
+                flags |= RATE_MCS_VHT_MSK | RATE_MCS_CHAN_WIDTH_80 |
+                    ((r.streams - 1U) << RATE_VHT_MCS_NSS_POS) | r.mcs;
+                if (r.sgi) flags |= RATE_MCS_SGI_MSK;
+                if (r.stbc) flags |= RATE_MCS_STBC_MSK;
+                if (r.ldpc) flags |= RATE_MCS_LDPC_MSK;
+            } else {
+                flags |= r.mcs == 24 ? 0x09 : 0x0d;
+            }
+            lq.rs_table[i] = htole32(flags);
+        }
     }
     return lq;
 }
@@ -111,15 +139,21 @@ iwm_awdl_agg_station(struct iwm_softc *sc, bool add)
 }
 
 int ItlIwm::
-iwm_awdl_agg_modify(struct iwm_softc *sc, bool enable)
+iwm_awdl_agg_modify(struct iwm_softc *sc, bool enable, bool flagsOnly)
 {
     struct iwm_add_sta_cmd cmd = {};
     cmd.sta_id = IWM_AWDL_AGG_STA;
     cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(IWM_AWDL_MAC_ID, 0));
     cmd.add_modify = IWM_STA_MODE_MODIFY;
-    cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
-    cmd.tfd_queue_msk = htole32(enable ? 1U << IWM_AWDL_AGG_QUEUE : 0);
-    cmd.tid_disable_tx = htole16(enable ? 0xffff ^ (1U << sc->sc_awdl_agg.tid) : 0xffff);
+    cmd.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
+    if (flagsOnly) {
+        // modify_mask bit 4 removes a BA session. Only the station flag changes here.
+        cmd.station_flags = htole32(enable ? 0 : IWM_STA_FLG_DISABLE_TX);
+    } else {
+        cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
+        cmd.tfd_queue_msk = htole32(enable ? 1U << IWM_AWDL_AGG_QUEUE : 0);
+        cmd.tid_disable_tx = htole16(enable ? 0xffff ^ (1U << sc->sc_awdl_agg.tid) : 0xffff);
+    }
     uint32_t status = IWM_ADD_STA_SUCCESS;
     const auto len = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ?
         sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7);
@@ -130,6 +164,17 @@ iwm_awdl_agg_modify(struct iwm_softc *sc, bool enable)
 int ItlIwm::
 iwm_awdl_agg_disable(struct iwm_softc *sc)
 {
+    auto &agg = sc->sc_awdl_agg;
+    agg.rates = {};
+    if (agg.away.submitted != IwmAwdlAway::None)
+        return EBUSY;
+    if (agg.station && (agg.away.applied || agg.away.failed)) {
+        const int generation = sc->sc_generation;
+        const int err = iwm_awdl_agg_modify(sc, true, true);
+        if (err || generation != sc->sc_generation)
+            return err ? err : ECANCELED;
+    }
+    agg.away.reset();
     auto &a = sc->sc_awdl_agg;
     a.state = IwmAwdlTxBa::Disable;
     iwm_awdl_coalescing(sc, false);
@@ -249,11 +294,41 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
     auto &a = sc->sc_awdl_agg;
     const int generation = sc->sc_generation;
     if (!a.station || a.busy || a.generation != generation ||
-        (a.state != IwmAwdlTxBa::Enable && a.state != IwmAwdlTxBa::Disable) ||
+        (a.state != IwmAwdlTxBa::Enable && a.state != IwmAwdlTxBa::Disable &&
+         a.state != IwmAwdlTxBa::Active) ||
         (sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR)))
         return;
     a.busy = true;
     int err = 0;
+    if (a.state == IwmAwdlTxBa::Active &&
+        (!iwm_awdl_agg_home(sc) || !sc->sc_awdl_peer_valid ||
+         !IEEE80211_ADDR_EQ(a.peer, sc->sc_awdl_peer_addr) || sc->sc_awdl_stopping))
+        a.state = IwmAwdlTxBa::Disable;
+    if (a.state == IwmAwdlTxBa::Active) {
+        const auto peer = a.identity();
+        while (a.state == IwmAwdlTxBa::Active && a.away.needed() != IwmAwdlAway::None) {
+            if (a.away.needed() == IwmAwdlAway::Disable) {
+                a.state = IwmAwdlTxBa::Disable;
+                break;
+            }
+            auto ticket = a.away.begin(generation, peer);
+            err = iwm_awdl_agg_modify(sc, ticket.action == IwmAwdlAway::Resume, true);
+            if (!a.away.complete(ticket, sc->sc_generation, a.identity(), !err, iwm_awdl_agg_now()))
+                return;
+            if (err || !iwm_awdl_agg_home(sc) || sc->sc_awdl_stopping)
+                a.state = IwmAwdlTxBa::Disable;
+        }
+        if (a.state == IwmAwdlTxBa::Active && a.rates.pending() && !a.away.blocked()) {
+            auto lq = iwm_awdl_agg_lq(a);
+            err = iwl_mvm_send_lq_cmd(sc, &lq);
+            if (generation != sc->sc_generation || peer != a.identity())
+                return;
+            if (err)
+                a.state = IwmAwdlTxBa::Disable;
+            else
+                a.rates.applied();
+        }
+    }
     if (a.state == IwmAwdlTxBa::Enable && sc->sc_awdl_listener_active && iwm_awdl_agg_home(sc)) {
         if (!iwm_nic_lock(sc))
             err = EBUSY;
@@ -276,8 +351,13 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
         if (generation != sc->sc_generation)
             return;
         if (!err && a.state == IwmAwdlTxBa::Enable) {
+            a.owner = this;
+            a.negotiated = sc->sc_awdl_vht.negotiated;
+            a.rates.reset(a.negotiated);
             auto lq = iwm_awdl_agg_lq(a);
             err = iwl_mvm_send_lq_cmd(sc, &lq);
+            if (generation != sc->sc_generation)
+                return;
         }
         if (!err && a.state == IwmAwdlTxBa::Enable) {
             a.state = IwmAwdlTxBa::Active;
@@ -359,7 +439,7 @@ bool IwmAwdlAgg::wake(ieee80211com *ic, unsigned channel, uint64_t slot, bool st
         a.state == IwmAwdlTxBa::Active,
         sc->sc_awdl_peer_valid && IEEE80211_ADDR_EQ(a.peer, sc->sc_awdl_peer_addr),
         a.generation == sc->sc_generation, true, a.queue,
-        !!ItlIwm::iwm_awdl_tx_ready(ic, channel), a.busy, sc->sc_awdl_roc.busy(),
+        !!ItlIwm::iwm_awdl_tx_ready(ic, channel), a.busy || a.away.blocked(), sc->sc_awdl_roc.busy(),
         sc->sc_awdl_stopping || a.refilling, true, a.completingBa, iwm_awdl_headroom(sc)});
     if (!decision.passes)
         return false;
@@ -367,6 +447,50 @@ bool IwmAwdlAgg::wake(ieee80211com *ic, unsigned channel, uint64_t slot, bool st
     a.refillSlot = slot;
     a.refillFrames = scheduled ? MAX(a.refillFrames, decision.frames) : decision.frames;
     return !scheduled || stalled;
+}
+
+const uint8_t *iwm_awdl_slot_peer(struct ieee80211com *ic)
+{
+    auto *sc = iwm_awdl_refill_owner(ic);
+    if (!sc || sc->sc_awdl_stopping)
+        return nullptr;
+    auto &a = sc->sc_awdl_agg;
+    if (a.state == IwmAwdlTxBa::Active && a.generation == sc->sc_generation &&
+        !iwm_awdl_agg_home(sc)) {
+        a.rates = {};
+        a.state = IwmAwdlTxBa::Disable;
+        a.owner->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
+        return nullptr;
+    }
+    return a.state == IwmAwdlTxBa::Active && a.generation == sc->sc_generation &&
+        a.queue && a.station && sc->sc_awdl_peer_valid &&
+        IEEE80211_ADDR_EQ(a.peer, sc->sc_awdl_peer_addr) ? a.peer : nullptr;
+}
+
+uint64_t iwm_awdl_slot(struct ieee80211com *ic, uint64_t now, unsigned current,
+    unsigned following, uint64_t boundary)
+{
+    auto *sc = iwm_awdl_refill_owner(ic);
+    auto &a = sc->sc_awdl_agg;
+    const auto deadline = a.away.schedule(now, sc->sc_awdl_listener_chan, current, following, boundary);
+    if (a.away.needed() != IwmAwdlAway::None || (a.rates.pending() && !a.away.blocked()))
+        a.owner->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
+    return deadline;
+}
+
+IwmAwdlRocExit::~IwmAwdlRocExit()
+{
+    if (generation != sc->sc_generation)
+        return;
+    auto &a = sc->sc_awdl_agg;
+    const auto &r = sc->sc_awdl_roc;
+    if (a.state != IwmAwdlTxBa::Active || a.generation != generation)
+        return;
+    const bool foreign = (r.phase == iwm_awdl_roc::Waiting || r.phase == iwm_awdl_roc::Running) &&
+        r.channel && r.channel != sc->sc_awdl_listener_chan && !r.ended;
+    a.away.roc(iwm_awdl_agg_now(), foreign);
+    if (a.away.needed() != IwmAwdlAway::None)
+        a.owner->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
 }
 
 void IwmAwdlAgg::beginPass(ieee80211com *ic, uint64_t slot)
@@ -391,6 +515,12 @@ void IwmAwdlAgg::cancel(ieee80211com *ic)
     if (auto *sc = iwm_awdl_refill_owner(ic)) {
         sc->sc_awdl_agg.refillFrames = 0;
         ItlIwm::iwm_awdl_coalescing(sc, false);
+        auto &agg = sc->sc_awdl_agg;
+        if (agg.state == IwmAwdlTxBa::Active && agg.generation == sc->sc_generation) {
+            agg.away.slot(iwm_awdl_agg_now(), false, 0);
+            if (agg.away.needed() == IwmAwdlAway::Resume)
+                agg.owner->iwm_add_task(sc, systq, &sc->sc_awdl_ba_task);
+        }
     }
 }
 
