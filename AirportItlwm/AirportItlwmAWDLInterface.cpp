@@ -2397,12 +2397,12 @@ publishListenState()
             setProperty("AWDLPeerSeq44At", at, 64);
         }
         const auto &calib = selected->calib;
-        char state[176];
+        char state[192];
         snprintf(state, sizeof(state),
-            "offset=%u calibrated=%d frames=%u away=%u/%u cal=%u refute=%u decal=%u jumps=%llu",
+            "offset=%u calibrated=%d frames=%u away=%u/%u cal=%u refute=%u decal=%u jumps=%llu rej=%u",
             calib.entryOffset(), calib.calibrated ? 1 : 0, calib.binFrames, calib.awayFrames,
             calib.checkedFrames, calib.calibrations, calib.refutations, calib.decalibrations,
-            (unsigned long long)fPeerPhaseJumps);
+            (unsigned long long)fPeerPhaseJumps, calib.anchorRejects);
         setProperty("AWDLPeerCalib", state);
     } else {
         removeProperty("AWDLPeerChanSeq");
@@ -3257,41 +3257,23 @@ trackPeer(const uint8_t *af, size_t len, const uint8_t *src, uint64_t rxUs, unsi
                 syncInto = (uint64_t)slot - (uint64_t)down * 1024;
                 syncSlot = slot;
                 haveSyncTiming = true;
-                // Every peer has its own clock, including a newly selected sender.
-                if (fresh && old.slotUs != slot) {
-                    reanchored = true;
-                } else if (fresh) {
-                    const int64_t d = boundary - old.refUs;
-                    const int64_t k = floorDiv(d, (int64_t)slot);
-                    if (index == fListenPeer)
-                        fPeerLastErrUs = d - floorDiv(d + slot / 2, slot) * slot;
-                    /*
-                     * AWDLPeerErrUs is the gap between two anchors taken one extended AW apart,
-                     * and it read 20645 us on 2026-12-11 - but the peer's sync frames do not
-                     * arrive one extended AW apart, so that number cannot tell a moved phase from
-                     * a different frame spacing. Check the anchor the way the wire format allows
-                     * instead: the extended AW it names has to be the one the AW counter names,
-                     * give or take kPeerPhaseJumpUs. Otherwise the phase really moved and any
-                     * calibration of it describes the old one.
-                     */
-                    const uint32_t predicted = (uint32_t)(old.refSeq / old.pm + k);
-                    const uint32_t expected = (uint32_t)(nextSeq / ItlAWDL::kPeerAwPerEaw + 1);
-                    const uint64_t into = (uint64_t)(d - k * (int64_t)slot);
-                    const bool nearBoundary = ((predicted - expected) & 0x3fffU) == 0 &&
-                        into <= ItlAWDL::kPeerPhaseJumpUs;
-                    const bool justBefore = ((predicted + 1 - expected) & 0x3fffU) == 0 &&
-                        slot - into <= ItlAWDL::kPeerPhaseJumpUs;
-                    reanchored = !nearBoundary && !justBefore;
-                }
-                if (fresh && reanchored) {
-                    peer.calib.invalidate();
-                    ++fPeerPhaseJumps;
-                }
-                peer.refUs = boundary;
-                peer.refSeq = (uint16_t)(nextSeq / ItlAWDL::kPeerAwPerEaw * ItlAWDL::kPeerAwPerEaw +
+                const uint16_t newRefSeq = (uint16_t)(nextSeq / ItlAWDL::kPeerAwPerEaw * ItlAWDL::kPeerAwPerEaw +
                     ItlAWDL::kPeerAwPerEaw);
-                peer.pm = ItlAWDL::kPeerAwPerEaw;
-                peer.slotUs = slot;
+                const auto anchor = peer.calib.evaluateAnchor(fresh, old.refUs, old.refSeq, old.pm,
+                    old.slotUs, old.hasChannels, boundary, newRefSeq, slot);
+                if (anchor.accept) {
+                    if (index == fListenPeer && fresh && old.slotUs == slot && old.pm)
+                        fPeerLastErrUs = anchor.errUs;
+                    if (fresh && anchor.phaseJump) {
+                        reanchored = true;
+                        peer.calib.invalidate();
+                        ++fPeerPhaseJumps;
+                    }
+                    peer.refUs = anchor.acceptedBoundary;
+                    peer.refSeq = newRefSeq;
+                    peer.pm = ItlAWDL::kPeerAwPerEaw;
+                    peer.slotUs = slot;
+                }
                 sync = true;
                 /*
                  * The reference boundary comes from one frame's down counter, and

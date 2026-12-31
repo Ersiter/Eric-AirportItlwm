@@ -22,7 +22,7 @@ constexpr uint64_t kPeerPauseCeilingUs = 450000;  // Hard upper bound for firmwa
 constexpr uint64_t kGateHoldMaxUs = 1500000;      // Max send-gate hold (~1 full 16-slot peer cycle).
 constexpr uint64_t kPeerPauseHoldOffUs = 50000;   // Cooldown after a forced resume/open.
 constexpr unsigned kPeerDozeMaxEntries = 5;       // <= 5/16 entries on our channel => idle/dozing schedule.
-constexpr uint64_t kPeerDataActiveUs = 1000000;
+constexpr uint64_t kPeerDataActiveUs = 2500000;
 // scheduleTx starts data 4 ms into the first AW. Leave room for the frame.
 constexpr uint64_t kAwActiveWindowUs = 16 * 1024;
 constexpr uint64_t kGateLeadUs = 3 * 1024;        // Lead time after entering a new on-channel stretch.
@@ -36,6 +36,9 @@ constexpr uint64_t kPeerPhaseJumpUs = 8192;         // An anchor this far from t
 // An extended AW, the unit one sequence entry covers, is four AWs. TLV 4 byte 27 is the presence
 // mode (a peer with a schedule reports 4), not this multiplier.
 constexpr uint16_t kPeerAwPerEaw = 4;
+constexpr int64_t kPeerAnchorOutlierUs = 5000;
+constexpr int64_t kPeerDelayedAfMaxUs = 50000;
+constexpr int64_t kPeerMaxAnchorJitterUs = 12 * 1024;
 
 enum class SendGateReason : uint8_t {
     Open = 0,
@@ -71,12 +74,64 @@ struct PeerCalibration {
     uint32_t checkedFrames, awayFrames;
     uint32_t lastAwayEntry;
     uint32_t sequenceChanges, calibrations, decalibrations, refutations;
+    uint32_t anchorRejects;
+    uint8_t anchorOutliers;
+    int8_t anchorOutlierSign;
     uint8_t offset;
     bool calibrated;
     bool assumeZero;                   // policy: offset 0 usable before calibration, kept across invalidate()
     bool refuted;
     bool multipleAwayEntries;
     uint64_t refutedUs;
+
+    struct AnchorResult {
+        bool accept;
+        bool phaseJump;
+        int64_t acceptedBoundary;
+        int64_t errUs;
+    };
+
+    AnchorResult evaluateAnchor(bool fresh, int64_t oldRefUs, uint16_t oldRefSeq,
+        uint16_t oldPm, uint32_t oldSlotUs, bool oldHasChannels,
+        int64_t boundary, uint16_t newRefSeq, uint32_t newSlotUs) {
+        if (!fresh || !oldPm || oldSlotUs != newSlotUs) {
+            anchorOutliers = 0;
+            anchorOutlierSign = 0;
+            return {true, fresh && oldPm && oldSlotUs != newSlotUs, boundary, 0};
+        }
+
+        // Use the wire EAW counter so a delayed frame cannot round into the next slot.
+        const uint32_t expEaw = static_cast<uint32_t>(newRefSeq / kPeerAwPerEaw);
+        const uint32_t oldEaw = static_cast<uint32_t>(oldRefSeq / oldPm);
+        int32_t deltaEaw = static_cast<int32_t>((expEaw - oldEaw) & 0x3fffU);
+        if (deltaEaw >= 0x2000)
+            deltaEaw -= 0x4000;
+        const int64_t expectedBoundary = oldRefUs + static_cast<int64_t>(deltaEaw) * newSlotUs;
+        const int64_t err = boundary - expectedBoundary;
+        if (err > kPeerAnchorOutlierUs || err < -kPeerAnchorOutlierUs) {
+            const int8_t sign = err > 0 ? 1 : -1;
+            if (anchorOutlierSign != sign) {
+                anchorOutlierSign = sign;
+                anchorOutliers = 0;
+            }
+            const uint8_t need = (err > kPeerAnchorOutlierUs && err < kPeerDelayedAfMaxUs) ? 5 : 2;
+            if (++anchorOutliers < need) {
+                ++anchorRejects;
+                return {false, false, oldRefUs, err};
+            }
+            anchorOutliers = 0;
+            anchorOutlierSign = 0;
+            const bool jumped = oldHasChannels &&
+                (err > kPeerMaxAnchorJitterUs || err < -kPeerMaxAnchorJitterUs);
+            return {true, jumped, boundary, err};
+        }
+
+        anchorOutliers = 0;
+        anchorOutlierSign = 0;
+        // Receive latency biases the boundary late. Follow earlier samples immediately.
+        const int64_t step = err / 4 < 250 ? err / 4 : 250;
+        return {true, false, err > 0 ? expectedBoundary + step : boundary, err};
+    }
 
     uint8_t entryOffset() const { return calibrated ? offset : 0; }
     bool known() const { return calibrated || (assumeZero && !refuted); }
@@ -99,6 +154,8 @@ struct PeerCalibration {
     }
     // A new anchor or a changed sequence: the old evidence does not describe it.
     void invalidate() {
+        anchorOutliers = 0;
+        anchorOutlierSign = 0;
         if (calibrated)
             ++decalibrations;
         calibrated = false;
@@ -343,12 +400,14 @@ inline uint64_t peerPauseLimitUs(const PeerScheduleView &peer, uint8_t chan, uin
 // Allow send-gate holds up to one full peer cycle before forced resume (clamped at 1.5s).
 inline uint64_t sendGateHoldLimitUs(const PeerScheduleView &peer, uint8_t chan,
     uint8_t homeChan = 0, uint64_t nowUs = 0) {
-    if (!validSchedule(peer) || !chan || countChannelEntries(peer, chan) == 0)
+    if (!validSchedule(peer) || !chan)
         return kPeerPauseCeilingUs;
     const uint64_t cycleUs = static_cast<uint64_t>(peer.slotUs) * kPeerSeqEntries + kPeerResumeLateUs + 2000;
     const uint64_t limit = cycleUs > kGateHoldMaxUs ? kGateHoldMaxUs : cycleUs;
     if (cycleUs < kPeerPauseCeilingUs)
         return kPeerPauseCeilingUs;
+    if (countChannelEntries(peer, chan) == 0)
+        return limit;
     /*
      * A 5 GHz home link is the data channel. When the peer's 16-slot plan also
      * visits the 2.4 GHz discovery channel, shorten the hold only if the peer
