@@ -7,6 +7,7 @@
 #ifdef ITL_WFD_IWX
 #include <IOKit/IOUserClient.h>
 #include "ItlIwxAWDLInternal.hpp"
+#include "iwx_airtime.hpp"
 #include <HAL/ItlWFD.h>
 #include <HAL/ItlSapChannel.hpp>
 #include <net80211/ieee80211_priv.h>
@@ -775,6 +776,9 @@ int ItlDisplayRadio::releaseContext() {
         return err;
     }
     c = {};
+#ifdef AIRPORT_WCL
+    iwx_airtime::reevaluate(sc);
+#endif
     return 0;
 }
 

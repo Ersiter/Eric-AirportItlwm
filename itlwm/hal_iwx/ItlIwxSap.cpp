@@ -319,9 +319,14 @@ ItlIwx::iwx_sap_demote_awdl(struct iwx_softc *sc)
     return 0;
 }
 
+#include "iwx_airtime.hpp"
+
 int
 ItlIwx::iwx_sap_restore_awdl(struct iwx_softc *sc)
 {
+#ifdef AIRPORT_WCL
+    iwx_airtime::reevaluate(sc);
+#endif
     sc->sc_pcitag->setProperty("SoftAPAWDLDowngraded", false);
     if (!sc->sc_sap.awdl_demoted)
         return 0;

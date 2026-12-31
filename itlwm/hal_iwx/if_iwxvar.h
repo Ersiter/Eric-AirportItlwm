@@ -1225,6 +1225,9 @@ struct iwx_softc {
 	uint16_t sc_scan_next_channel;
 	uint8_t sc_scan_batch;
 	uint64_t sc_awdl_scan_resume_us;
+	uint64_t sc_airtime_request_us;
+	int sc_airtime_generation;
+	uint64_t sc_airtime_discovery_us;
 	uint8_t sc_scan_active;
 	uint8_t sc_scan_batch_pending;
 	uint16_t sc_scan_batch_channels;

@@ -123,6 +123,7 @@
 
 #include <HAL/ItlChannelPolicy.hpp>
 #include "ItlIwxAWDLInternal.hpp"
+#include "iwx_airtime.hpp"
 #include "iwx_fw_contract.hpp"
 
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
@@ -357,8 +358,12 @@ iwx_bgscan(struct ieee80211com *ic)
     // A managed association alone does not make a background scan directed.
     const bool directed = ic->ic_wcl_join_requested && ic->ic_wcl_scan_requested &&
         ic->ic_wcl_scan_ssid_length;
-    const bool awdlBusy = !directed &&
-        (iwx_awdl_transfer_active(sc, bgNow) || ic->ic_awdl_tx_pending);
+    iwx_airtime::track(sc, bgNow);
+    const auto choice = iwx_airtime::radio(sc, directed ? iwx_airtime::Work::Join :
+        ic->ic_wcl_scan_requested ? iwx_airtime::Work::UserScan :
+        iwx_airtime::Work::Background, bgNow);
+    const bool awdlBusy = choice.action == iwx_airtime::Action::RejectBusy ||
+        choice.action == iwx_airtime::Action::DeferUntil;
     if ((sc->sc_flags & IWX_FLAG_SCAN_ABORTING) || iwx_awdl_listener_setting_up(sc) ||
         iwx_awdl_ch6_roc_preparing(sc) || awdlBusy) {
         ic->ic_flags &= ~IEEE80211_F_DISABLE_BG_AUTO_CONNECT;
@@ -1184,20 +1189,9 @@ iwx_awdl_listen(struct ieee80211com *ic, uint8_t chan, uint16_t dwell_tu)
             that->iwx_add_task(sc, systq, &sc->mcc_task);
     }
 #ifdef AIRPORT_WCL
-    if (ic->ic_wcl_scan_requested) {
-        const uint64_t gateNow = iwx_uptime_us();
-        const bool discovery = !sc->sc_scan_active && !ic->ic_wcl_join_requested &&
-            iwx_awdl_standalone_roc(sc) && ic->ic_awdl_want_data && iwx_awdl_wildcard_scan(ic) &&
-            (ic->ic_awdl_peer_cycle_tu || sc->sc_use_mld_api) &&
-            gateNow < __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
-        const bool active = iwx_awdl_listener_is_up(sc) &&
-            (iwx_awdl_transfer_active(sc, gateNow) ||
-             (ic->ic_state == IEEE80211_S_RUN && ic->ic_awdl_tx_pending));
-        const bool managedScan = ic->ic_wcl_join_requested &&
-            (ic->ic_wcl_scan_ssid_length || sc->ns_nstate != IEEE80211_S_RUN ||
-             !iwx_awdl_sta_authorized(*ic));
-        if (managedScan || (!discovery && !active)) {
-            // Stage 13: a host scan request owns the window and the ask-hold gate refused.
+    {
+        const auto choice = iwx_airtime::radio(sc, iwx_airtime::Work::Listen, iwx_uptime_us());
+        if (choice.action == iwx_airtime::Action::RejectBusy) {
             failStage(13, EBUSY);
             return EBUSY;
         }
@@ -4131,10 +4125,11 @@ iwx_awdl_recent_data(const struct iwx_softc *sc, uint64_t nowUs)
 bool
 iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
 {
-    if (!iwx_awdl_listener_is_up(sc))
+    const bool listener = iwx_awdl_listener_is_up(sc);
+    if (!listener)
         return false;
-    if (sc->sc_awdl_low_latency != 0 || sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending)
-        return true;
+    const bool negotiating = sc->sc_awdl_low_latency != 0 ||
+        sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending;
     bool hasPeer = false;
     if (sc->sc_use_mld_api) {
         hasPeer = iwx_awdl_mld_has_peer(sc);
@@ -4146,15 +4141,12 @@ iwx_awdl_transfer_active(const struct iwx_softc *sc, uint64_t nowUs)
             }
         }
     }
-    if (!hasPeer)
-        return false;
     // Offline scans dismantle the standing link. Protect the first unicast
     // exchange before its ACK, without treating retries as STA suspension traffic.
-    if (sc->sc_ic.ic_awdl_peer_cycle_tu && iwx_awdl_standalone_roc(sc) &&
-        sc->sc_awdl_uc_tx_attempt_us && nowUs >= sc->sc_awdl_uc_tx_attempt_us &&
-        nowUs - sc->sc_awdl_uc_tx_attempt_us < 3000000ULL)
-        return true;
-    return iwx_awdl_recent_data(sc, nowUs);
+    const auto attempt = sc->sc_ic.ic_awdl_peer_cycle_tu && iwx_awdl_standalone_roc(sc)
+        ? sc->sc_awdl_uc_tx_attempt_us : 0;
+    return iwx_airtime::protectsTransfer(listener, negotiating, hasPeer,
+        hasPeer && iwx_awdl_recent_data(sc, nowUs), attempt, nowUs);
 }
 
 static bool
@@ -5028,6 +5020,19 @@ iwx_awdl_stop(struct ieee80211com *ic)
 
     sc->sc_awdl_share = {};
     iwx_awdl_cancel_rewidth(sc);
+#ifdef AIRPORT_WCL
+    struct RecheckAfterStop {
+        iwx_softc *device;
+        int owner;
+        ~RecheckAfterStop()
+        {
+            if (owner == device->sc_generation && !iwx_awdl_listener_is_up(device)) {
+                device->sc_airtime_discovery_us = 0;
+                iwx_airtime::reevaluate(device);
+            }
+        }
+    } recheck{sc, sc->sc_generation};
+#endif
     sc->sc_awdl_uc_tx_attempt_us = 0;
     sc->sc_awdl_last_uc_rx = ic->ic_awdl_rx_uc_data;
     sc->sc_awdl_last_uc_rx_us = 0;

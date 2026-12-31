@@ -1,6 +1,7 @@
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
+#include "iwx_airtime.hpp"
 
 #ifdef AIRPORT_WCL
 bool iwx_awdl_wildcard_scan(const struct ieee80211com *ic)
@@ -1187,39 +1188,30 @@ iwx_newstate_task(void *psc)
             break;
 
         case IEEE80211_S_SCAN:
-#ifdef AIRPORT_WCL
             {
+#ifdef AIRPORT_WCL
                 const uint64_t scanNow = iwx_uptime_us();
-                const bool transferHold = !ic->ic_wcl_join_requested &&
-                    (!ic->ic_wcl_scan_requested || iwx_awdl_wildcard_scan(ic)) &&
-                    iwx_awdl_transfer_active(sc, scanNow);
-                const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
-                const bool discoveryHold = ic->ic_awdl_want_data && scanNow < resume &&
-                    (!ic->ic_wcl_scan_requested || (iwx_awdl_wildcard_scan(ic) &&
-                        (ic->ic_awdl_peer_cycle_tu || sc->sc_use_mld_api)));
-                if (ostate == IEEE80211_S_SCAN && !ic->ic_wcl_join_requested &&
-                    (transferHold || discoveryHold)) {
-                    if (transferHold && !discoveryHold)
-                        __atomic_store_n(&sc->sc_awdl_scan_resume_us,
-                            scanNow + 1000000ULL, __ATOMIC_RELAXED);
-                    IC2IFP(ic)->if_timer = 1;
+                using namespace iwx_airtime;
+                track(sc, scanNow);
+                const auto choice = radio(sc, ic->ic_wcl_join_requested ?
+                    Work::Join : Work::UserScan, scanNow);
+                if (ostate == IEEE80211_S_SCAN && (choice.action == Action::DeferUntil ||
+                    choice.action == Action::RejectBusy)) {
+                    if (choice.action == Action::DeferUntil)
+                        wake(sc, choice.deadlineUs);
+                    else if (choice.reason == Reason::Beacon && ic->ic_wcl_scan_requested)
+                        wake(sc, after(scanNow, retryUs));
                     splx(s);
                     return;
                 }
                 __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
-
-            }
-#endif
-            {
-                const bool wclJoin =
-#ifdef AIRPORT_WCL
-                    ic->ic_wcl_join_requested;
+                const bool forceScan = ic->ic_wcl_join_requested || choice.reason == Reason::UserDeadline;
 #else
-                    false;
+                const bool forceScan = false;
 #endif
                 if (sc->sc_use_mld_api && iwx_awdl_listener_is_up(sc) && sc->sc_listener_go &&
                     ic->ic_state != IEEE80211_S_RUN &&
-                    (wclJoin || !iwx_awdl_transfer_active(sc, iwx_uptime_us()))) {
+                    (forceScan || !iwx_awdl_transfer_active(sc, iwx_uptime_us()))) {
                     // Disconnected full-band UMAC scans return 0 beacons on BE200 FW92 while a
                     // standalone IBSS GO holds the radio; tear down the idle/yielding GO first.
                     err = that->iwx_awdl_mld_standing_stop(sc, false);
@@ -1349,8 +1341,10 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 
 #ifdef AIRPORT_WCL
     if (nstate != IEEE80211_S_SCAN || ic->ic_wcl_join_requested) {
-        __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
+        iwx_airtime::clearRequest(sc);
     } else if (ic->ic_wcl_scan_requested) {
+        const auto now = iwx_uptime_us();
+        iwx_airtime::track(sc, now);
         // An offline MLD hunt can use the remainder of a completed scan's
         // window. Only a known peer may start one on an incoming request.
         const uint16_t peerCycle = ic->ic_awdl_peer_cycle_tu;
@@ -1358,14 +1352,16 @@ iwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
             iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() && ic->ic_awdl_want_data &&
             iwx_awdl_wildcard_scan(ic);
         if (!protect || (!peerCycle && !sc->sc_use_mld_api)) {
-            __atomic_store_n(&sc->sc_awdl_scan_resume_us, 0, __ATOMIC_RELAXED);
-        } else if (peerCycle) {
+            sc->sc_airtime_discovery_us = 0;
+        } else if (peerCycle && sc->sc_airtime_request_us) {
             // A replacement can shorten a cold-search deadline, never extend it.
-            const auto resume = __atomic_load_n(&sc->sc_awdl_scan_resume_us, __ATOMIC_RELAXED);
-            const uint64_t peerEnd = iwx_uptime_us() + peerCycle * IEEE80211_DUR_TU;
+            const auto resume = sc->sc_airtime_discovery_us;
+            const uint64_t peerEnd = sc->sc_airtime_request_us + peerCycle * IEEE80211_DUR_TU;
             if (!resume || peerEnd < resume)
-                __atomic_store_n(&sc->sc_awdl_scan_resume_us, peerEnd, __ATOMIC_RELAXED);
+                sc->sc_airtime_discovery_us = peerEnd;
         }
+    } else {
+        sc->sc_airtime_request_us = 0;
     }
 #endif
     sc->ns_nstate = nstate;

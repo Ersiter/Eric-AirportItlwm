@@ -2,11 +2,16 @@
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
+#include "iwx_airtime.hpp"
 #include "if_iwxapi86.h"
 
 void
 iwx_scan_state_reset(struct iwx_softc *sc)
 {
+#ifdef AIRPORT_WCL
+    iwx_airtime::clearRequest(sc);
+    sc->sc_airtime_generation = sc->sc_generation;
+#endif
     sc->sc_scan_generation++;
     sc->sc_scan_task_generation = 0;
     sc->sc_scan_task_device_generation = 0;
@@ -264,6 +269,16 @@ iwx_awdl_scan_p2p_go_concurrent(struct iwx_softc *sc)
 int ItlIwx::
 iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 {
+#ifdef AIRPORT_WCL
+    using namespace iwx_airtime;
+    const auto now = iwx_uptime_us();
+    track(sc, now);
+    const auto admission = radio(sc, sc->sc_ic.ic_wcl_join_requested ? Work::Join :
+        (bgscan && !sc->sc_ic.ic_wcl_scan_requested) ? Work::Background : Work::UserScan, now);
+    if (admission.reason == Reason::Unavailable || admission.reason == Reason::AbortPending ||
+        admission.reason == Reason::Beacon)
+        return EBUSY;
+#endif
     if (sc->sc_monitor.active)
         return EBUSY;
 #ifdef AIRPORT_WCL
@@ -480,6 +495,15 @@ iwx_umac_scan_abort(struct iwx_softc *sc)
 int ItlIwx::
 iwx_scan_abort(struct iwx_softc *sc)
 {
+#ifdef AIRPORT_WCL
+    const auto phase = iwx_airtime::phase(sc);
+    if (phase == iwx_airtime::ScanPhase::WclPendingDeferred ||
+        (phase == iwx_airtime::ScanPhase::Idle && sc->sc_airtime_request_us)) {
+        if (!sc->sc_ic.ic_wcl_scan_requested || sc->sc_ic.ic_wcl_join_requested)
+            iwx_airtime::clearRequest(sc);
+        return 0;
+    }
+#endif
     XYLog("%s\n", __FUNCTION__);
     const int generation = sc->sc_generation;
     const bool scan_v17 = sc->sc_scan_active;
@@ -588,8 +612,20 @@ iwx_scan_abort_task(void *arg)
         return;
     }
 #endif
+    const auto owner = sc->sc_generation;
+    const auto token = sc->sc_scan_generation;
+#ifdef AIRPORT_WCL
+    const auto cleanup = iwx_airtime::radio(sc, iwx_airtime::Work::Cleanup, iwx_uptime_us());
+    if (cleanup.action != iwx_airtime::Action::AbortExisting) {
+        if (iwx_airtime::phase(sc) != iwx_airtime::ScanPhase::Aborting)
+            iwx_airtime::clearRequest(sc);
+        splx(s);
+        return;
+    }
+#endif
     int err = that->iwx_scan_abort(sc);
-    if (err && !(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
+    if (err && iwx_airtime::ownsScan(sc->sc_generation, owner, sc->sc_scan_generation, token) &&
+        !(sc->sc_flags & IWX_FLAG_SHUTDOWN) &&
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
         that->iwx_endscan(sc, IWX_SCAN_OFFLOAD_ABORTED, false);
     splx(s);
@@ -607,8 +643,8 @@ iwx_home_survey_due(iwx_softc *sc, uint64_t now)
         sc->sc_scan_mlo || ic.ic_mgt_timer || (ic.ic_flags & IEEE80211_F_BGSCAN) ||
         ic.ic_wcl_scan_requested || ic.ic_wcl_scan_restart || sc->sc_monitor.active ||
         sc->sc_sap.active || sc->sc_sap.stack || sc->sc_ftm.active || sc->sc_ftm.commandPending() ||
-        iwx_awdl_listener_setting_up(sc) || iwx_awdl_roc_busy(sc) || ic.ic_awdl_tx_pending ||
-        iwx_awdl_transfer_active(sc, now))
+        iwx_awdl_listener_setting_up(sc) || iwx_awdl_roc_busy(sc) ||
+        iwx_airtime::radio(sc, iwx_airtime::Work::Survey, now).action != iwx_airtime::Action::Allow)
         return false;
 
     const auto *channel = ieee80211_mld_active_node(&ic)->ni_chan;
@@ -655,8 +691,7 @@ iwx_scan_task(void *psc)
     int err;
     int s = splnet();
     if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) || sc->sc_scan_batch_pending ||
-        scanGeneration != sc->sc_scan_generation ||
-        deviceGeneration != sc->sc_generation)
+        !iwx_airtime::ownsScan(sc->sc_generation, deviceGeneration, sc->sc_scan_generation, scanGeneration))
         goto out;
 
     if (!sc->sc_scan_active) {
@@ -708,6 +743,10 @@ out:
 void ItlIwx::
 iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
 {
+#ifdef AIRPORT_WCL
+    if (sc->sc_scan_active && sc->sc_airtime_generation != sc->sc_generation)
+        return;
+#endif
     struct ieee80211com *ic = &sc->sc_ic;
 
     if ((sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)) == 0)
@@ -801,6 +840,9 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
     getMainCommandGate()->commandWakeup(&sc->sc_flags);
     const bool mlo_scan = sc->sc_scan_mlo;
+#ifdef AIRPORT_WCL
+    sc->sc_airtime_generation = sc->sc_generation;
+#endif
     sc->sc_scan_mlo = 0;
     if (sc->sc_scan_noise) {
         sc->sc_scan_noise = false;
@@ -824,10 +866,10 @@ iwx_endscan(struct iwx_softc *sc, uint8_t status, bool allowContinuation)
     if (cycle && iwx_awdl_standalone_roc(sc) && itlAWDLStandingFlag() &&
         ic->ic_awdl_want_data && !ic->ic_wcl_join_requested &&
         (!ic->ic_wcl_scan_requested || (sc->sc_use_mld_api && iwx_awdl_wildcard_scan(ic)))) {
-        __atomic_store_n(&sc->sc_awdl_scan_resume_us,
-            scanEnd + (cold ? IEEE80211_AWDL_SCAN_SETTLE_US : 0) + cycle * IEEE80211_DUR_TU, __ATOMIC_RELAXED);
+        sc->sc_airtime_discovery_us = iwx_airtime::discoveryEnd(scanEnd,
+            cold ? IEEE80211_AWDL_SCAN_SETTLE_US : 0, cycle * IEEE80211_DUR_TU);
+        iwx_airtime::wake(sc, sc->sc_airtime_discovery_us);
         iwx_record_diagnostic(sc, "awdl-scan-gap", __FUNCTION__, __LINE__, 0, 0);
-        IC2IFP(ic)->if_timer = 1;
     }
 #endif
 #ifdef AIRPORT_WCL
