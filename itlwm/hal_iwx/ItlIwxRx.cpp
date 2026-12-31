@@ -91,6 +91,10 @@ iwx_rx_ba_config(struct iwx_softc *sc, uint32_t mask, uint32_t mac, uint8_t tid,
 {
     if (!mask)
         return ENXIO;
+    const bool station = sc->sc_use_mld_api && !(mask & ~sc->sc_mld_sta_mask);
+    IwxMld::Resources::StationCommand command(sc->sc_mld_resources, station);
+    if (station && (!command.counted || (start && mask != sc->sc_mld_active_sta_mask)))
+        return EBUSY;
     const int generation = sc->sc_generation;
     uint32_t status = UINT32_MAX;
     int err;
@@ -138,7 +142,6 @@ iwx_rx_ba_config(struct iwx_softc *sc, uint32_t mask, uint32_t mac, uint8_t tid,
     if (generation != sc->sc_generation)
         return ENXIO;
     auto &ledger = sc->sc_mld_resources;
-    const bool station = sc->sc_use_mld_api && mask && !(mask & ~sc->sc_mld_sta_mask);
     if (err) {
         if (station && (err == ETIMEDOUT || err == EWOULDBLOCK || err == EINTR)) {
             IwxMld::BaHandle existing = {};

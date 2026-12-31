@@ -234,6 +234,7 @@ private:
         return phys[h.id].bindings != 0;
     }
     bool dependent(StaHandle h) {
+        if (maskHold & bit(h.id)) return true;
         for (auto &q : txqs) if ((q.staMask | q.pendingStaMask) & bit(h.id)) return true;
         for (auto &b : bas) if ((b.staMask | b.pendingStaMask) & bit(h.id)) return true;
         return stas[h.id].keys != 0;
@@ -492,6 +493,7 @@ public:
         return Result::Ok;
     }
     Result attachTxq(Role o, unsigned id, uint32_t mask, unsigned tid, TxqHandle &h) {
+        if (maskHold && o == Role::Station) return fail(Op::Mask, Result::Busy);
         if (tid > 16 || !maskValid(o, mask, true)) return fail(Op::Mask, Result::InvalidId);
         Result r = reserve(o, id, h);
         if (r != Result::Ok) return r;
@@ -528,12 +530,144 @@ public:
             }
         }
     };
+    uint32_t maskHold;
+    uint32_t maskSerial, stationCommands;
+    struct StationCommand {
+        Resources &ledger;
+        uint32_t epoch;
+        bool counted;
+        StationCommand(Resources &r, bool station) : ledger(r), epoch(r.epoch),
+            counted(station && !r.maskHold) {
+            if (counted) ++ledger.stationCommands;
+        }
+        ~StationCommand() {
+            if (counted && ledger.epoch == epoch) --ledger.stationCommands;
+        }
+    };
+    struct MaskTxn {
+        enum class Action : uint8_t { Enable, Rx, Queue, Disable };
+        struct Step { Action action; uint8_t tid; uint16_t id; };
+        Step steps[32 + 16 + 17]; // One per link bit, RX TID and queue TID.
+        uint32_t epoch, serial, oldMask, newMask;
+        unsigned count, done;
+        bool uncertain;
+    };
+    Result planMask(MaskTxn &tx, uint32_t oldMask, uint32_t newMask,
+        uint32_t added, uint32_t removed, uint32_t queueTids) {
+        if (!running || maskHold || stationCommands) return fail(Op::Mask, Result::Busy);
+        if (!maskValid(Role::Station, oldMask | newMask, true) || !oldMask || !newMask ||
+            (added & removed)) return fail(Op::Mask, Result::InvalidId);
+        tx = {};
+        tx.epoch = epoch;
+        tx.serial = ++maskSerial;
+        tx.oldMask = oldMask;
+        tx.newMask = newMask;
+        using A = MaskTxn::Action;
+        for (unsigned i = 0; i < 32; ++i) {
+            if (!((added | removed) & bit(i))) continue;
+            if (i >= maxLinks || links[i].owner != Role::Station ||
+                links[i].state != State::Present || links[i].active != bool(removed & bit(i)) ||
+                !valid(links[i].phy) || slot(links[i].phy)->state != State::Present)
+                return fail(Op::Mask, Result::Conflict);
+            if (added & bit(i)) tx.steps[tx.count++] = {A::Enable, 0, uint16_t(i)};
+        }
+        if (oldMask != newMask) {
+            uint32_t seen = 0;
+            for (unsigned i = 0; i < sizeof(bas) / sizeof(bas[0]); ++i) {
+                const auto &b = bas[i];
+                if (b.state == State::Free || b.owner != Role::Station || b.direction != Direction::Rx) continue;
+                if (b.state != State::Present || b.pendingStaMask || b.staMask != oldMask ||
+                    b.tid >= 16 || (seen & bit(b.tid))) return fail(Op::Mask, Result::Conflict);
+                seen |= bit(b.tid);
+                tx.steps[tx.count++] = {A::Rx, b.tid, uint16_t(i)};
+            }
+            uint16_t ids[17] = {};
+            seen = 0;
+            for (unsigned i = 0; i < sizeof(txqs) / sizeof(txqs[0]); ++i) {
+                const auto &q = txqs[i];
+                if (q.state == State::Free || q.owner != Role::Station) continue;
+                if (q.state != State::Present || q.pendingStaMask || q.staMask != oldMask ||
+                    q.tid > 16 || (seen & bit(q.tid))) return fail(Op::Mask, Result::Conflict);
+                seen |= bit(q.tid);
+                ids[q.tid] = uint16_t(i);
+            }
+            if (seen != queueTids) return fail(Op::Mask, Result::Conflict);
+            for (unsigned tid = 0; tid <= 16; ++tid)
+                if (seen & bit(tid)) tx.steps[tx.count++] = {A::Queue, uint8_t(tid), ids[tid]};
+        }
+        for (unsigned i = 0; i < 32; ++i)
+            if (removed & bit(i)) tx.steps[tx.count++] = {A::Disable, 0, uint16_t(i)};
+        maskHold = oldMask | newMask;
+        for (unsigned i = 0; i < tx.count; ++i) {
+            const auto &s = tx.steps[i];
+            if (s.action == A::Rx) bas[s.id].pendingStaMask = newMask;
+            if (s.action == A::Queue) txqs[s.id].pendingStaMask = newMask;
+        }
+        return Result::Ok;
+    }
+    void isolateStep(MaskTxn &tx, const MaskTxn::Step &s) {
+        using A = MaskTxn::Action;
+        tx.uncertain = true;
+        if (s.action == A::Rx) markUncertain(current<BaHandle>(s.id), Role::Station);
+        else if (s.action == A::Queue) markUncertain(current<TxqHandle>(s.id), Role::Station);
+        else markUncertain(current<LinkHandle>(s.id), Role::Station);
+    }
+    template<class Send, class Live, class Unknown>
+    Result executeMask(MaskTxn &tx, Send send, Live live, Unknown unknown, int &error) {
+        using A = MaskTxn::Action;
+        auto currentEpoch = [&] { return running && epoch == tx.epoch && maskSerial == tx.serial && maskHold &&
+            maskHold == (tx.oldMask | tx.newMask); };
+        auto stale = [&] {
+            tx.uncertain = true;
+            if (currentEpoch()) {
+                for (unsigned i = 0; i < tx.count; ++i) isolateStep(tx, tx.steps[i]);
+                isolateStations(maskHold);
+                maskHold = 0;
+            }
+            return Result::Stale;
+        };
+        if (!currentEpoch() || !live()) return stale();
+        error = 0;
+        while (tx.done < tx.count) {
+            const auto &s = tx.steps[tx.done];
+            error = send(s, false);
+            if (!currentEpoch() || !live()) return stale();
+            if (error) {
+                if (unknown(error)) isolateStep(tx, s);
+                break;
+            }
+            ++tx.done;
+        }
+        if (error) {
+            for (unsigned undoIndex = tx.done; undoIndex; --undoIndex) {
+                const auto &s = tx.steps[undoIndex - 1];
+                int undo = send(s, true);
+                if (!currentEpoch() || !live()) return stale();
+                if (undo) isolateStep(tx, s);
+            }
+        }
+        for (unsigned i = 0; i < tx.count; ++i) {
+            const auto &s = tx.steps[i];
+            if (s.action == A::Enable || s.action == A::Disable) {
+                if (!error) links[s.id].active = s.action == A::Enable;
+                continue;
+            }
+            TxqEntry &entry = s.action == A::Rx ? static_cast<TxqEntry &>(bas[s.id]) : txqs[s.id];
+            if (entry.state == State::Uncertain) continue;
+            if (!error) entry.staMask = tx.newMask;
+            entry.pendingStaMask = 0;
+        }
+        if (tx.uncertain) isolateStations(maskHold);
+        maskHold = 0;
+        return tx.uncertain ? Result::Uncertain : error ? Result::Busy : Result::Ok;
+    }
     Result canRemoveStation(StaHandle sta, Role owner) {
         Result result = check(sta, owner);
         if (result != Result::Ok) return result;
         return dependent(sta) ? fail(Op::Release, Result::HasDependents) : Result::Ok;
     }
     Result stationQueue(uint32_t mask, unsigned tid, TxqHandle &queue) {
+        if (maskHold) return fail(Op::Mask, Result::Busy);
         for (unsigned i = 0; i < sizeof(txqs) / sizeof(txqs[0]); ++i) {
             const auto &q = txqs[i];
             if (q.staMask != mask || q.tid != tid || q.owner != Role::Station) continue;
@@ -609,6 +743,7 @@ public:
         return entry.pendingStaMask ? fail(Op::Release, Result::Busy) : Result::Ok;
     }
     Result attachBa(Role o, unsigned id, uint32_t mask, unsigned tid, Direction dir, BaHandle &h) {
+        if (maskHold && o == Role::Station) return fail(Op::Mask, Result::Busy);
         if (tid >= 16 || !maskValid(o, mask, true)) return fail(Op::Mask, Result::InvalidId);
         if (duplicateBa(nullptr, mask, tid, dir)) return fail(Op::Mask, Result::Conflict);
         Result r = reserve(o, id, h);

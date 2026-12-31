@@ -221,51 +221,60 @@ iwx_mld_update_queue_sta_mask(ItlIwx *that, struct iwx_softc *sc,
 }
 
 static int
-iwx_mld_modify_rx_baid_sta_mask(struct iwx_softc *sc, uint32_t old_mask,
-    uint32_t new_mask)
+iwx_mld_change_masks(ItlIwx *that, struct iwx_softc *sc, uint32_t old_mask,
+    uint32_t new_mask, uint32_t added, uint32_t removed)
 {
-    uint32_t modified = 0;
-    uint32_t old_masks[IWX_MAX_BAID] = {};
-    int err;
-
-    for (int i = 0; i < nitems(sc->sc_rxba_data); i++) {
-        struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
-        struct iwx_mld_rx_baid_cfg_cmd cmd = {};
-
-        if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
-            !(rxba->sta_mask & old_mask) || rxba->sta_mask == new_mask)
-            continue;
+    using Tx = IwxMld::Resources::MaskTxn;
+    using A = Tx::Action;
+    if (!added && !removed && !old_mask && !sc->sc_mld_txq_tidmask)
+        return 0;
+    auto &ledger = sc->sc_mld_resources;
+    const int generation = sc->sc_generation;
+    Tx tx = {};
+    if (ledger.planMask(tx, old_mask, new_mask, added, removed,
+            sc->sc_mld_txq_tidmask) != IwxMld::Result::Ok)
+        return EBUSY;
+    auto send = [&](const Tx::Step &step, bool reverse) -> int {
+        const uint32_t from = reverse ? new_mask : old_mask;
+        const uint32_t to = reverse ? old_mask : new_mask;
+        if (step.action == A::Enable || step.action == A::Disable)
+            return that->iwx_mld_set_fw_link_active(sc, step.id, (step.action == A::Enable) != reverse);
+        if (step.action == A::Queue) {
+            if (sc->sc_mld_txq_tidmask == (1U << step.tid))
+                return iwx_mld_update_queue_sta_mask(that, sc, from, to);
+            return iwx_mld_modify_queue_sta_mask(that, sc, step.tid, from, to);
+        }
+        if (step.id >= nitems(sc->sc_rxba_data)) return EINVAL;
+        const auto &rx = sc->sc_rxba_data[step.id];
+        if (rx.baid != step.id || rx.sta_mask != old_mask || rx.tid != step.tid)
+            return EBUSY;
+        iwx_mld_rx_baid_cfg_cmd cmd = {};
         cmd.action = htole32(IWX_MLD_RX_BAID_MODIFY);
-        cmd.modify.old_sta_id_mask = htole32(rxba->sta_mask);
-        cmd.modify.new_sta_id_mask = htole32(new_mask);
-        cmd.modify.tid = htole32(rxba->tid);
-        ItlIwx *that = static_cast<ItlIwx *>(sc->sc_dev.hal);
-        err = that->iwx_send_cmd_pdu(sc,
+        cmd.modify.old_sta_id_mask = htole32(from);
+        cmd.modify.new_sta_id_mask = htole32(to);
+        cmd.modify.tid = htole32(step.tid);
+        return that->iwx_send_cmd_pdu(sc,
             IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD),
             0, sizeof(cmd), &cmd);
-        if (err) {
-            for (int undo = i - 1; undo >= 0; undo--) {
-                struct iwx_rxba_data *old = &sc->sc_rxba_data[undo];
-                struct iwx_mld_rx_baid_cfg_cmd undo_cmd = {};
-
-                if (!(modified & (1U << undo)))
-                    continue;
-                undo_cmd.action = htole32(IWX_MLD_RX_BAID_MODIFY);
-                undo_cmd.modify.old_sta_id_mask = htole32(old->sta_mask);
-                undo_cmd.modify.new_sta_id_mask = htole32(old_masks[undo]);
-                undo_cmd.modify.tid = htole32(old->tid);
-                if (!that->iwx_send_cmd_pdu(sc,
-                    IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
-                        IWX_MLD_RX_BAID_CONFIG_CMD),
-                    0, sizeof(undo_cmd), &undo_cmd))
-                    old->sta_mask = old_masks[undo];
-            }
-            return err;
-        }
-        old_masks[i] = rxba->sta_mask;
-        rxba->sta_mask = new_mask;
-        modified |= 1U << i;
+    };
+    int err = 0;
+    const auto result = ledger.executeMask(tx, send,
+        [&] { return generation == sc->sc_generation; },
+        [](int e) { return e == ETIMEDOUT || e == EWOULDBLOCK || e == EINTR; }, err);
+    if (result == IwxMld::Result::Stale) return ENXIO;
+    if (err) {
+        const auto &s = tx.steps[tx.done];
+        const auto id = s.action == A::Rx ? IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_RX_BAID_CONFIG_CMD) :
+            s.action == A::Queue ? IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SCD_QUEUE_CONFIG_CMD) :
+            IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_LINK_CONFIG_CMD);
+        iwx_mld_log_failure(sc, "mld-link-update", "mask-transaction", err, id, s.id);
     }
+    if (tx.uncertain)
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+    if (err) return err;
+    for (unsigned i = 0; i < tx.count; ++i)
+        if (tx.steps[i].action == A::Rx)
+            sc->sc_rxba_data[tx.steps[i].id].sta_mask = new_mask;
     return 0;
 }
 
@@ -425,8 +434,7 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     uint8_t old_links = sc->sc_mld_active_links;
     uint32_t old_sta_mask = sc->sc_mld_active_sta_mask;
     uint32_t new_sta_mask = 0;
-    uint8_t added, removed, added_done = 0, removed_done = 0;
-    bool baid_updated = false, queue_updated = false;
+    uint8_t added, removed;
     int err;
 
     if (!(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
@@ -476,59 +484,17 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     removed = old_links & ~link_mask;
     const int generation = sc->sc_generation;
     sc->sc_mld_link_updates++;
-    for (int i = 0; i < IWX_MLD_MAX_LINKS; i++) {
-        if (!(added & (1U << i)))
-            continue;
-        err = iwx_mld_set_fw_link_active(sc, i, 1);
-        if (err)
-            goto rollback_added;
-        added_done |= 1U << i;
-    }
-    err = iwx_mld_modify_rx_baid_sta_mask(sc, old_sta_mask, new_sta_mask);
+    err = iwx_mld_change_masks(this, sc, old_sta_mask, new_sta_mask, added, removed);
     if (err) {
-        iwx_mld_log_failure(sc, "mld-link-update", "rx-baid-mask",
-            err, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
-                IWX_MLD_RX_BAID_CONFIG_CMD), -1);
-        goto rollback_added;
-    }
-    baid_updated = old_sta_mask != new_sta_mask;
-    if (old_sta_mask != new_sta_mask) {
-        err = iwx_mld_update_queue_sta_mask(this, sc,
-            old_sta_mask, new_sta_mask);
-        if (err) {
-            iwx_mld_log_failure(sc, "mld-link-update", "tx-queue-mask",
-                err, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
-                    IWX_MLD_SCD_QUEUE_CONFIG_CMD), -1);
-            goto rollback_added;
-        }
-        queue_updated = true;
-    }
-    for (int i = 0; i < IWX_MLD_MAX_LINKS; i++) {
-        if (!(removed & (1U << i)))
-            continue;
-        err = iwx_mld_set_fw_link_active(sc, i, 0);
-        if (err) {
-            for (int undo = 0; undo < IWX_MLD_MAX_LINKS; undo++)
-                if (removed_done & (1U << undo))
-                    iwx_mld_set_fw_link_active(sc, undo, 1);
-            iwx_mld_log_failure(sc, "mld-link-update", "link-deactivate",
-                err, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
-                    IWX_MLD_LINK_CONFIG_CMD), i);
-            goto rollback_added;
-        }
-        removed_done |= 1U << i;
+        if (generation == sc->sc_generation)
+            sc->sc_mld_link_updates--;
+        return err;
     }
     XYLogE("%s: active links 0x%x -> 0x%x, primary %u, EMLSR %d\n", __FUNCTION__,
         old_links, link_mask, primary_link, emlsr_active);
     if (sc->sc_mld_primary_link != primary_link)
         sc->sc_mld_load_level = 0;
     sc->sc_mld_active_links = link_mask;
-    for (unsigned i = 0; i < IWX_MLD_MAX_LINKS; ++i) {
-        auto &resources = sc->sc_mld_resources;
-        if (sc->sc_mld_link_active & (1U << i))
-            resources.activate(resources.current<IwxMld::LinkHandle>(i),
-                IwxMld::Role::Station, (link_mask & (1U << i)) != 0);
-    }
     sc->sc_mld_resources.validate();
     sc->sc_mld_active_sta_mask = new_sta_mask;
     sc->sc_mld_primary_link = primary_link;
@@ -543,17 +509,6 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
 #endif
     return 0;
 
-rollback_added:
-    if (queue_updated)
-        iwx_mld_update_queue_sta_mask(this, sc, new_sta_mask, old_sta_mask);
-    if (baid_updated)
-        iwx_mld_modify_rx_baid_sta_mask(sc, new_sta_mask, old_sta_mask);
-    for (int undo = 0; undo < IWX_MLD_MAX_LINKS; undo++)
-        if (added_done & (1U << undo))
-            iwx_mld_set_fw_link_active(sc, undo, 0);
-    if (generation == sc->sc_generation)
-        sc->sc_mld_link_updates--;
-    return err;
 }
 
 static int
@@ -2080,8 +2035,7 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
         if (sc->sc_mld_active_links & (1U << link_slot))
             new_active_sta_mask |= 1U << sta_id;
         if (old_active_sta_mask != new_active_sta_mask) {
-            err = iwx_mld_update_queue_sta_mask(this, sc,
-                old_active_sta_mask, new_active_sta_mask);
+        err = iwx_mld_change_masks(this, sc, old_active_sta_mask, new_active_sta_mask, 0, 0);
             if (err)
                 return err;
             sc->sc_mld_active_sta_mask = new_active_sta_mask;

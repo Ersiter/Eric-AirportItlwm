@@ -731,12 +731,15 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
          ledger.stas[sta_id].owner == IwxMld::Role::Wfd ||
          (sta_id == IWX_STATION_ID && ledger.stas[sta_id].owner == IwxMld::Role::Station));
     const auto queueRole = managed ? ledger.stas[sta_id].owner : peerRole;
+    const bool stationAdd = managed && queueRole == IwxMld::Role::Station;
+    IwxMld::Resources::StationCommand command(ledger, stationAdd);
     const uint32_t queueMask = sc->sc_use_mld_api && sta_id == IWX_STATION_ID ?
         sc->sc_mld_active_sta_mask : (managed || primaryPeer ? 1U << sta_id : 0);
     auto &adds = sc->sc_awdl_pending_adds;
     unsigned addSlot = nitems(adds.rings);
     bool retainRing = false;
-    if ((listenerSta || managed) && ledger.check(peerSta, queueRole) != IwxMld::Result::Ok) {
+    if ((stationAdd && !command.counted) ||
+        ((listenerSta || managed) && ledger.check(peerSta, queueRole) != IwxMld::Result::Ok)) {
         err = -EBUSY;
         goto fail;
     }
