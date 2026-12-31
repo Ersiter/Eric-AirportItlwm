@@ -15,6 +15,7 @@ struct ChannelInput {
     bool indoor = false, indoorPermission = false, apOnly = false;
     bool active = false, concurrent = false, ibss = false;
     bool width40 = false, width80 = false;
+    bool width160 = false;
 };
 
 struct RadioContext {
@@ -25,7 +26,7 @@ struct RadioContext {
     bool authorized = false;
     // Width candidates are supplied in ascending frequency order by the PHY.
     unsigned width = 20, first = 0;
-    ChannelInput members[4] = {};
+    ChannelInput members[8] = {};
 };
 
 struct Decision {
@@ -37,8 +38,11 @@ struct Decision {
 inline bool social80(unsigned channel) { return channel == 44 || channel == 149; }
 
 inline bool vstaCandidate(unsigned primary, unsigned width, unsigned limit,
-                          bool punctured, bool ht40, bool vht80)
+                          bool punctured, bool ht40, bool vht80, bool hasVht160 = false)
 {
+    if (width == 160)
+        return limit == 160 && !punctured && hasVht160 &&
+            ((primary >= 36 && primary <= 64) || (primary >= 100 && primary <= 128));
     return social80(primary) && width <= limit && !punctured &&
         ((width == 40 && ht40) || (width == 80 && vht80));
 }
@@ -51,12 +55,17 @@ inline bool goEvidence(bool concurrent, bool indoor, bool permission,
     return apOnly || !passive || hint;
 }
 
+inline bool shared160(const RadioContext &r)
+{
+    return r.role == Role::AWDL_vSTA && r.shared && r.width == 160;
+}
+
 inline Reason eligibility(const ChannelInput &c, const RadioContext &r)
 {
     if (!c.valid || !c.number || c.number > 196) return Reason::InvalidChannel;
     if (!c.domainAllowed) return Reason::Domain;
     if (r.role == Role::Station) return Reason::Allowed;
-    if (c.radar) return Reason::Radar;
+    if (c.radar && !shared160(r)) return Reason::Radar;
     const bool ap = r.role == Role::SoftAP || r.role == Role::WFD;
     if (!r.synced && (!ap || c.number > 14)) return Reason::Unsynced;
     if (ap) {
@@ -90,21 +99,25 @@ inline Decision evaluate(const ChannelInput &c, const RadioContext &r)
     Reason reason = eligibility(c, r);
     if (reason != Reason::Allowed) return {false, 0, 0, 0, reason};
     unsigned width = 20, center = c.number;
-    if ((r.width == 40 || r.width == 80) && !c.apOnly) {
+    const bool wide = shared160(r);
+    if ((r.width == 40 || r.width == 80 || wide) && !c.apOnly) {
         const unsigned count = r.width / 20;
-        bool ok = r.first > 14 && r.first <= c.number &&
+        bool ok = (!wide || r.first == 36 || r.first == 100) &&
+            r.first > 14 && r.first <= c.number &&
             c.number - r.first < count * 4 && (c.number - r.first) % 4 == 0;
         for (unsigned i = 0; ok && i < count; ++i) {
             const auto &m = r.members[i];
             ok = m.number == r.first + 4 * i && eligibility(m, r) == Reason::Allowed &&
-                (count == 4 ? m.width80 : m.width40) &&
-                (!m.passive || m.hint) && !m.apOnly;
+                !m.apOnly && (wide ? m.width160 :
+                    ((count == 4 ? m.width80 : m.width40) && (!m.passive || m.hint)));
         }
         if (ok) {
             width = r.width;
             center = r.first + (count - 1) * 2;
         } else reason = Reason::WidthRestricted;
     }
+    if (wide && width != 160 && c.radar)
+        return {false, 0, 0, 0, Reason::Radar};
     return {true, width, center == 14 ? 2484u :
         (center < 14 ? 2407u : 5000u) + 5 * center, center, reason};
 }

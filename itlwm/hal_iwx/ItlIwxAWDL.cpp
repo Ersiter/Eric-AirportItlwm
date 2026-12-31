@@ -123,6 +123,7 @@
 
 #include <HAL/ItlChannelPolicy.hpp>
 #include "ItlIwxAWDLInternal.hpp"
+#include <HAL/ItlIwxAwdlTlcPolicy.hpp>
 #include "iwx_airtime.hpp"
 #include "iwx_fw_contract.hpp"
 
@@ -610,9 +611,14 @@ uint8_t iwx_awdl_go_home_channel(struct iwx_softc *sc)
 /* A GO can use the home primary or a contiguous block inside the station PHY. */
 static bool iwx_awdl_vsta_independent(const struct iwx_softc *sc, uint8_t chan);
 
-static bool iwx_awdl_vsta_subchannel(const struct iwx_softc *sc, uint8_t chan, bool shared)
+static bool iwx_awdl_vsta_subchannel(const struct iwx_softc *sc, uint8_t chan, bool shared,
+    bool shared160 = false)
 {
     const auto flags = sc->sc_chan_nvm_flags[chan];
+    // The authorized home AP owns DFS. The caller checks active membership
+    // and the policy checks NOADHOC and NO_160MHZ on every subchannel.
+    if (shared && shared160)
+        return flags & IWX_NVM_CHANNEL_VALID;
     if (!(flags & IWX_NVM_CHANNEL_VALID) ||
         (flags & (IWX_NVM_CHANNEL_RADAR | IWX_NVM_CHANNEL_DFS)))
         return false;
@@ -642,30 +648,32 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
     const int offset = primary->ic_freq - first;
     if (offset < 0 || offset >= homeWidth || offset % 20)
         return;
-    static constexpr struct { int mhz; uint8_t width; uint8_t prohibited; } candidates[] = {
-        {160, IEEE80211_CHAN_WIDTH_160, IEEE80211_CHAN_NO_160MHZ},
-        {80, IEEE80211_CHAN_WIDTH_80, IEEE80211_CHAN_NO_80MHZ},
-        {40, IEEE80211_CHAN_WIDTH_40, IEEE80211_CHAN_NO_40MHZ},
+    static constexpr struct { int mhz; uint8_t width; } candidates[] = {
+        {160, IEEE80211_CHAN_WIDTH_160},
+        {80, IEEE80211_CHAN_WIDTH_80},
+        {40, IEEE80211_CHAN_WIDTH_40},
     };
     auto &ic = sc->sc_ic;
     for (const auto &candidate : candidates) {
-        if (candidate.mhz > homeWidth ||
-            (candidate.mhz == 160 && !(ic.ic_vhtcaps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK)))
+        if (candidate.mhz > homeWidth)
             continue;
         const int start = first + (offset / candidate.mhz) * candidate.mhz;
         const unsigned mask = ((1U << (candidate.mhz / 20)) - 1) << ((start - first) / 20);
         const bool punctured = in->in_ni.ni_eht_puncture & mask;
         const auto primaryChan = ieee80211_mhz2ieee(primary->ic_freq, IEEE80211_CHAN_5GHZ);
-        const bool station = sc->sc_use_mld_api && vsta && ItlChannelPolicy::social80(primaryChan);
+        const bool station = sc->sc_use_mld_api && vsta &&
+            (candidate.mhz == 160 || ItlChannelPolicy::social80(primaryChan));
         if (station ? !ItlChannelPolicy::vstaCandidate(primaryChan, candidate.mhz,
                 homeWidth, punctured, primary->ic_flags & IEEE80211_CHAN_HT40U,
-                primary->ic_flags & IEEE80211_CHAN_VHT80) : punctured)
+                primary->ic_flags & IEEE80211_CHAN_VHT80,
+                ((primary->ic_flags & IEEE80211_CHAN_VHT160) || homeWidth == 160) &&
+                (ic.ic_vhtcaps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK)) : punctured)
             continue;
         ItlChannelPolicy::RadioContext radio{station ? ItlChannelPolicy::Role::AWDL_vSTA :
             ItlChannelPolicy::Role::AWDL_Legacy};
         radio.shared = station;
         radio.width = candidate.mhz;
-        if (radio.width != 40 && radio.width != 80)
+        if (radio.width != 40 && radio.width != 80 && !(station && radio.width == 160))
             continue;
         radio.first = ieee80211_mhz2ieee(start, IEEE80211_CHAN_5GHZ);
         bool usable = true;
@@ -679,7 +687,7 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
             const auto &ch = ic.ic_channels[index];
             auto &m = radio.members[(freq - start) / 20];
             m.number = number;
-            m.valid = station ? iwx_awdl_vsta_subchannel(sc, number, true) :
+            m.valid = station ? iwx_awdl_vsta_subchannel(sc, number, true, candidate.mhz == 160) :
                 iwx_awdl_channel_allows_ibss(sc, number);
             m.noAdhoc = ch.ic_flags & IEEE80211_CHAN_NOADHOC;
             m.apOnly = station && (ch.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY);
@@ -687,7 +695,9 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
             m.radar = ch.ic_flags & IEEE80211_CHAN_DFS;
             m.passive = ch.ic_flags & IEEE80211_CHAN_PASSIVE;
             m.hint = isset(ic.ic_beacon_hint, index);
-            m.width40 = m.width80 = !(ch.ic_reg_flags & candidate.prohibited);
+            m.width40 = !(ch.ic_reg_flags & IEEE80211_CHAN_NO_40MHZ);
+            m.width80 = !(ch.ic_reg_flags & IEEE80211_CHAN_NO_80MHZ);
+            m.width160 = !(ch.ic_reg_flags & IEEE80211_CHAN_NO_160MHZ);
         }
         if (usable && ItlChannelPolicy::evaluate({primaryChan}, radio).maxWidthMhz == radio.width) {
             width = candidate.width;
@@ -2468,21 +2478,33 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
     const uint16_t htCaps = ht ? le16toh(ht->hc_cap) : 0;
     const auto *phy = sc->sc_use_mld_api ? &sc->sc_listener_phy :
         &sc->sc_phyctxt[IWX_NUM_PHY_CTX - 1];
-    const auto phyWidth = phy->mld_width;
     const auto peerWidth = caps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK;
-    uint8_t width = IWX_TLC_MNG_CH_WIDTH_20MHZ;
-    if (peerVht && (phyWidth == IEEE80211_CHAN_WIDTH_80 ||
-        phyWidth == IEEE80211_CHAN_WIDTH_160)) {
-        width = IWX_TLC_MNG_CH_WIDTH_80MHZ;
-        if (phyWidth == IEEE80211_CHAN_WIDTH_160 &&
-            (peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160MHZ ||
-             peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160_80P80MHZ))
-            width = IWX_TLC_MNG_CH_WIDTH_160MHZ;
-    } else if ((htCaps & IEEE80211_HTCAP_CBW20_40) &&
-        (phyWidth == IEEE80211_CHAN_WIDTH_40 || phyWidth == IEEE80211_CHAN_WIDTH_80 ||
-         phyWidth == IEEE80211_CHAN_WIDTH_160)) {
-        width = IWX_TLC_MNG_CH_WIDTH_40MHZ;
+    const auto widthMhz = [](uint8_t w) -> uint8_t {
+        return w == IEEE80211_CHAN_WIDTH_160 ? 160 :
+            w == IEEE80211_CHAN_WIDTH_80 ? 80 :
+            w == IEEE80211_CHAN_WIDTH_40 ? 40 : 20;
+    };
+    auto phyMhz = widthMhz(phy->mld_width);
+    // A shared PHY can narrow before listener refit finishes.
+    if (sc->sc_use_mld_api && sc->sc_listener_vsta && !sc->sc_listener_phy_owned) {
+        const auto &home = sc->sc_phyctxt[0];
+        const auto activeMhz = home.mld_config_valid && home.channel == phy->channel ?
+            widthMhz(home.mld_width) : 20;
+        if (activeMhz < phyMhz)
+            phyMhz = activeMhz;
     }
+    const bool peer160 = peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160MHZ ||
+        peerWidth == IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_160_80P80MHZ;
+    const auto &ic = sc->sc_ic;
+    const bool localHe160 = (ic.ic_he_cap_elem.phy_cap_info[0] &
+        IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G) &&
+        (le16toh(ic.ic_he_mcs_nss_supp.tx_mcs_160) & 3) != 3;
+    const auto mhz = ItlAWDL::selectTlcWidth(phyMhz, peer160, peerVht,
+        htCaps & IEEE80211_HTCAP_CBW20_40,
+        ic.ic_vhtcaps & IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK, peerHe, localHe160);
+    const uint8_t width = mhz == 160 ? IWX_TLC_MNG_CH_WIDTH_160MHZ :
+        mhz == 80 ? IWX_TLC_MNG_CH_WIDTH_80MHZ :
+        mhz == 40 ? IWX_TLC_MNG_CH_WIDTH_40MHZ : IWX_TLC_MNG_CH_WIDTH_20MHZ;
     tlc.max_ch_width = width;
     tlc.mode = peerVht ? IWX_TLC_MNG_MODE_VHT :
         ht ? IWX_TLC_MNG_MODE_HT : IWX_TLC_MNG_MODE_NON_HT;
@@ -2500,7 +2522,7 @@ iwx_awdl_configure_tlc(struct iwx_softc *sc, uint32_t staMask, uint8_t staId, ui
         tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_40MHZ;
     if (caps & IEEE80211_VHTCAP_SHORT_GI_80)
         tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_80MHZ;
-    if (caps & IEEE80211_VHTCAP_SHORT_GI_160)
+    if (width == IWX_TLC_MNG_CH_WIDTH_160MHZ && (caps & IEEE80211_VHTCAP_SHORT_GI_160))
         tlc.sgi_ch_width_supp |= 1 << IWX_TLC_MNG_CH_WIDTH_160MHZ;
     // The peer cache has no legacy rate set. Allow full OFDM fallback (6..54 Mbps).
     tlc.non_ht_rates = htole16(0x0ff0 |
