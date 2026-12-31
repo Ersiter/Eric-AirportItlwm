@@ -3546,6 +3546,8 @@ iwx_awdl_mld_next_seq(struct iwx_softc *sc, const uint8_t *addr, uint8_t tid)
     return entry.next[tid == 6];
 }
 
+#include "../../include/HAL/ItlIwxAwdlTxPacing.hpp"
+
 // Bound outstanding MPDUs by remaining peer airtime, in addition to
 // the firmware descriptor limit. Reclaim wakes the existing output path.
 static bool
@@ -3601,8 +3603,16 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         return EAGAIN;
     // The descriptor bound survives rate changes. BA/TX completion wakes
     // drainData when a full queue or a short peer visit applies backpressure.
+    const bool dataFrame = (frame[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA;
+    auto *legacy = (!sc->sc_use_mld_api && dataFrame) ? iwx_legacy_peer_find(sc, wh->i_addr1) : nullptr;
+    const bool legacyPeerQueue = legacy && legacy->qid >= 0 && qid == legacy->qid &&
+        IEEE80211_ADDR_EQ(wh->i_addr1, legacy->legacy_ba_peer);
+    const bool legacyAggregate = legacyPeerQueue &&
+        legacy->legacy_tx_ba == LegacyTxBa::Active;
+    const bool primary = sc->sc_use_mld_api && qid == sc->sc_awdl_peer_qid;
+    bool peerDataQ = legacyPeerQueue;
     if (sc->sc_use_mld_api) {
-        bool peerDataQ = qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid;
+        peerDataQ = primary || qid == sc->sc_awdl_peer_llw_qid;
         if (!peerDataQ) {
             for (const auto &peer : sc->sc_awdl_secondary) {
                 if (peer.added && (qid == peer.data_qid || qid == peer.llw_qid)) {
@@ -3611,13 +3621,34 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
                 }
             }
         }
-        if (peerDataQ && ring->queued >= static_cast<int>(MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark)))
+    }
+    if (peerDataQ && dataFrame) {
+        auto &sample = sc->sc_awdl_ba_sample;
+        const uint64_t now = iwx_uptime_us();
+        const uint64_t end = ic->ic_awdl_tx_window_end_us;
+        const uint64_t left = !end ? UINT32_MAX : end > now ? end - now : 0;
+        const uint8_t home = iwx_awdl_station_channel(sc);
+        // MLD firmware owns BA negotiation. Only recent feedback on this
+        // channel may raise the primary queue above the single-frame cap;
+        // keep a 1.5 s grace window so normal 130-260 ms AWDL away gaps do
+        // not reset BA pacing back to single-frame depth on every slot return.
+        const bool ba = legacyAggregate || (primary && sample.channel == chan &&
+            sample.rate_us && now >= sample.rate_us && now - sample.rate_us < 1500000 &&
+            (sample.sent > sample.reports || sample.last_done > 1));
+        const uint32_t kbps = primary ? sc->sc_awdl_tx_rate_kbps : 0;
+        const unsigned freeSlots = ring->queued < ring->ring_count ?
+            ring->ring_count - ring->queued : 0;
+        const unsigned cap = ItlAWDL::computeInFlightCap(home && home == chan,
+            ic->ic_awdl_sta_link_suspended || ic->ic_state != IEEE80211_S_RUN,
+            static_cast<uint32_t>(MIN(left, UINT32_MAX)), kbps, ba, freeSlots,
+            MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark));
+        if (static_cast<unsigned>(ring->queued) >= cap) {
+            if (primary && left < 16000)
+                ++sample.window_holds;
             return ENOBUFS;
-        if (qid == sc->sc_awdl_peer_qid && ic->ic_awdl_tx_window_end_us) {
-            auto &sample = sc->sc_awdl_ba_sample;
-            const uint64_t now = iwx_uptime_us();
-            const uint64_t end = ic->ic_awdl_tx_window_end_us;
-            const uint32_t rate = sample.airtime.budgetRate(now, end, sc->sc_awdl_tx_rate_kbps);
+        }
+        if (primary && end) {
+            const uint32_t rate = sample.airtime.budgetRate(now, end, kbps);
             if (iwx_awdl_window_full(ring, now, end, rate, len)) {
                 ++sample.window_holds;
                 return ENOBUFS;
@@ -3631,7 +3662,6 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
     if (data->m)
         return ENOBUFS;
 
-    const bool dataFrame = (frame[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA;
     const uint8_t subtype = frame[0] & IEEE80211_FC0_SUBTYPE_MASK;
     uint8_t peerTid = qid == sc->sc_awdl_peer_llw_qid ? 6 : 0;
     /* The MLD peer uses TID 0 for AWDL data and TID 6 for LLW data. */
@@ -3639,14 +3669,9 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         (qid == sc->sc_awdl_peer_qid || qid == sc->sc_awdl_peer_llw_qid) &&
         IEEE80211_ADDR_EQ(frame + 4, sc->sc_awdl_peer_addr) &&
         (subtype == IEEE80211_FC0_SUBTYPE_QOS || subtype == IEEE80211_FC0_SUBTYPE_DATA);
-    auto *legacy = (!sc->sc_use_mld_api && dataFrame) ? iwx_legacy_peer_find(sc, wh->i_addr1) : nullptr;
-    const bool legacyPeerQueue = legacy && legacy->qid >= 0 && qid == legacy->qid &&
-        IEEE80211_ADDR_EQ(wh->i_addr1, legacy->legacy_ba_peer);
     if (legacyPeerQueue && ItlAWDL::legacyQueueBackpressure(ring->queued,
         legacy->legacy_tx_ba_window, kAwdlCoexBaTxQueuedMax))
         return ENOBUFS;
-    const bool legacyAggregate = legacyPeerQueue &&
-        legacy->legacy_tx_ba == LegacyTxBa::Active;
     const bool amsdu = (legacyAggregate || (sc->sc_use_mld_api && qosPeerData)) &&
         subtype == IEEE80211_FC0_SUBTYPE_QOS &&
         (ieee80211_get_qos(wh) & IEEE80211_QOS_AMSDU);

@@ -116,14 +116,22 @@ startAs(OSObject *owner, IOSkywalkEthernetInterface *interface,
 int AirportItlwmAWDLPlane::
 attach(UInt32 poolType)
 {
-    IOSkywalkPacketBufferPool::PoolOptions txOptions = { 2048, 2048, 2048, 1, 4096, 0, 0 };
-    IOSkywalkPacketBufferPool::PoolOptions rxOptions = { 128, 128, 2048, 1, 4096, 0, 0 };
-    char poolName[32];
-    snprintf(poolName, sizeof(poolName), "itlwm-%s-tx", fPrefix);
-    fTxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &txOptions);
-    snprintf(poolName, sizeof(poolName), "itlwm-%s-rx", fPrefix);
-    fRxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &rxOptions);
-    if (!fTxPool || !fRxPool) {
+    const bool awdl = strcmp(fPrefix, "awdl") == 0;
+    auto createPools = [&](UInt32 tx, UInt32 rx) {
+        IOSkywalkPacketBufferPool::PoolOptions txOptions = { tx, tx, 2048, 1, 4096, 0, 0 };
+        IOSkywalkPacketBufferPool::PoolOptions rxOptions = { rx, rx, 2048, 1, 4096, 0, 0 };
+        char poolName[32];
+        snprintf(poolName, sizeof(poolName), "itlwm-%s-tx", fPrefix);
+        fTxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &txOptions);
+        if (!fTxPool)
+            return false;
+        snprintf(poolName, sizeof(poolName), "itlwm-%s-rx", fPrefix);
+        fRxPool = itlSkywalkPoolWithName(poolName, fOwner, poolType, &rxOptions);
+        return fRxPool != nullptr;
+    };
+    if (awdl && !createPools(4096, 1024))
+        release();
+    if (!fRxPool && !createPools(2048, 128)) {
         snprintf(fReason, sizeof(fReason), "pool create");
         return 2;
     }
@@ -132,11 +140,26 @@ attach(UInt32 poolType)
         return 2;
 
     OSObject *ownerObject = fOwner;
-    fTxSubmit = itlSkywalkTxSubmissionWithPool(fTxPool, 64, 0, ownerObject, txSubmitted, this, 0);
-    fTxComplete = itlSkywalkTxCompletionWithPool(fTxPool, 64, 0, ownerObject, completionArrived, nullptr, 0);
-    fRxSubmit = itlSkywalkRxSubmissionWithPool(fRxPool, 64, 1, 0, ownerObject, rxSupplied, this, 0);
-    fRxComplete = itlSkywalkRxCompletionWithPool(fRxPool, 64, 0, ownerObject, completionArrived, nullptr, 0);
-    if (!fTxSubmit || !fTxComplete || !fRxSubmit || !fRxComplete) {
+    auto createQueues = [&](UInt32 depth) {
+        fTxSubmit = itlSkywalkTxSubmissionWithPool(fTxPool, depth, 0, ownerObject, txSubmitted, this, 0);
+        fTxComplete = itlSkywalkTxCompletionWithPool(fTxPool, depth, 0, ownerObject, completionArrived, nullptr, 0);
+        fRxSubmit = itlSkywalkRxSubmissionWithPool(fRxPool, depth, 1, 0, ownerObject, rxSupplied, this, 0);
+        fRxComplete = itlSkywalkRxCompletionWithPool(fRxPool, depth, 0, ownerObject, completionArrived, nullptr, 0);
+        return fTxSubmit && fTxComplete && fRxSubmit && fRxComplete;
+    };
+    if (awdl && !createQueues(128)) {
+        // No event sources have been attached yet. Retry the entire set
+        // at one depth, retaining the successfully allocated pools.
+        IOSkywalkPacketQueue *partial[] = { fTxSubmit, fTxComplete, fRxSubmit, fRxComplete };
+        for (auto *queue : partial)
+            if (queue)
+                reinterpret_cast<OSObject *>(queue)->release();
+        fTxSubmit = nullptr;
+        fTxComplete = nullptr;
+        fRxSubmit = nullptr;
+        fRxComplete = nullptr;
+    }
+    if (!fTxSubmit && !createQueues(64)) {
         snprintf(fReason, sizeof(fReason), "queue create");
         return 2;
     }
