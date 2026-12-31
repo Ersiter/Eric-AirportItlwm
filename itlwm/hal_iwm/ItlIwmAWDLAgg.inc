@@ -47,7 +47,7 @@ static iwm_lq_cmd iwm_awdl_agg_lq(const iwm_awdl_agg &a)
     lq.dual_stream_ant_msk = IWM_ANT_AB;
     lq.agg_time_limit = htole16(4000);
     lq.agg_disable_start_th = 3;
-    lq.agg_frame_cnt_limit = MIN(16, a.window);
+    lq.agg_frame_cnt_limit = IwmAwdlAgg::aggFrameLimit(a.window);
     int i = 0;
     for (int mcs = int(a.rate & 15); mcs >= 4; --mcs)
         lq.rs_table[i++] = htole32((a.rate & ~15U) | mcs);
@@ -132,6 +132,8 @@ iwm_awdl_agg_disable(struct iwm_softc *sc)
 {
     auto &a = sc->sc_awdl_agg;
     a.state = IwmAwdlTxBa::Disable;
+    iwm_awdl_coalescing(sc, false);
+    a.refillFrames = 0;
     if (a.queue) {
         const auto generation = sc->sc_generation;
         auto &ring = sc->txq[IWM_AWDL_AGG_QUEUE];
@@ -221,6 +223,8 @@ iwm_awdl_agg_rx(struct iwm_softc *sc, const struct ieee80211_frame *wh, size_t l
         (LE_READ_2(body + 2) & 0xf800) == (a.tid << 12) &&
         (a.state == IwmAwdlTxBa::Active || a.state == IwmAwdlTxBa::Enable)) {
         a.state = IwmAwdlTxBa::Disable;
+        iwm_awdl_coalescing(sc, false);
+        a.refillFrames = 0;
     } else if (body[1] == IEEE80211_ACTION_ADDBA_RESP && length >= hdr + 9 &&
         a.state == IwmAwdlTxBa::Waiting && body[2] == a.token && iwm_awdl_agg_now() < a.response_end_us) {
         const unsigned params = LE_READ_2(body + 5);
@@ -277,6 +281,7 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
         }
         if (!err && a.state == IwmAwdlTxBa::Enable) {
             a.state = IwmAwdlTxBa::Active;
+            iwm_awdl_coalescing(sc, sc->sc_ic.ic_awdl_airdrop_active);
             sc->sc_ic.ic_awdl_tx_qos = 1;
             XYLog("IWM AWDL TX BA active q=%d tid=%d window=%u rate=0x%x\n",
                 IWM_AWDL_AGG_QUEUE, a.tid, a.window, a.rate);
@@ -296,8 +301,101 @@ iwm_awdl_agg_task(struct iwm_softc *sc)
     a.busy = false;
 }
 
+#include "IwmAwdlRefill.hpp"
+
+static uint16_t iwm_awdl_headroom(const iwm_softc *sc)
+{
+    return IwmAwdlAgg::queueHeadroom(sc->sc_awdl_agg.window, IWM_TX_RING_COUNT,
+        sc->txq[IWM_AWDL_AGG_QUEUE].queued);
+}
+
 void ItlIwm::
-iwm_awdl_agg_reclaim(struct iwm_softc *sc, uint16_t ssn)
+iwm_awdl_coalescing(iwm_softc *sc, bool bulk)
+{
+    static_assert(IWM_HOST_INT_TIMEOUT_DEF == IwmAwdlAgg::normalTimeout, "IWM default");
+    static_assert((IWM_HOST_INT_OPER_MODE & 0xff) == 0, "byte write must preserve mode");
+    const auto &a = sc->sc_awdl_agg;
+    const bool active = IwmAwdlAgg::activeBulkBa(bulk, a.state == IwmAwdlTxBa::Active && a.queue,
+        a.generation == sc->sc_generation, sc->sc_awdl_stopping) &&
+        sc->sc_awdl_peer_valid && IEEE80211_ADDR_EQ(a.peer, sc->sc_awdl_peer_addr);
+    const auto action = IwmAwdlAgg::coalescingTransition(sc->sc_awdl_coalescing, active,
+        sc->sc_awdl_coalescing_ready);
+    if (action.writeRegister)
+        IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, action.targetValue);
+}
+
+static iwm_softc *iwm_awdl_refill_owner(ieee80211com *ic)
+{
+    return ic->ic_awdl_tx_ready == ItlIwm::iwm_awdl_tx_ready ?
+        static_cast<iwm_softc *>(IC2IFP(ic)->if_softc) : nullptr;
+}
+
+void IwmAwdlAgg::activityChanged(ieee80211com *ic)
+{
+    if (auto *sc = iwm_awdl_refill_owner(ic))
+        ItlIwm::iwm_awdl_activity_changed(sc);
+}
+
+void ItlIwm::
+iwm_awdl_activity_changed(iwm_softc *sc)
+{
+    auto *hal = static_cast<ItlIwm *>(sc->sc_dev.hal);
+    hal->getMainWorkLoop()->runAction([](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+        auto *device = static_cast<iwm_softc *>(arg);
+        ItlIwm::iwm_awdl_coalescing(device, device->sc_ic.ic_awdl_airdrop_active);
+        return kIOReturnSuccess;
+    }, hal, sc);
+}
+
+bool IwmAwdlAgg::wake(ieee80211com *ic, unsigned channel, uint64_t slot, bool stalled)
+{
+    auto *sc = iwm_awdl_refill_owner(ic);
+    if (!sc || !sc->sc_awdl_agg.completingBa)
+        return stalled;
+    auto &a = sc->sc_awdl_agg;
+    // The BA handler matched STA8, peer, TID and q22 before reclaim.
+    // The timer hook has checked pending data and the live slot.
+    const auto decision = shouldRefillAfterBa({
+        a.state == IwmAwdlTxBa::Active,
+        sc->sc_awdl_peer_valid && IEEE80211_ADDR_EQ(a.peer, sc->sc_awdl_peer_addr),
+        a.generation == sc->sc_generation, true, a.queue,
+        !!ItlIwm::iwm_awdl_tx_ready(ic, channel), a.busy, sc->sc_awdl_roc.busy(),
+        sc->sc_awdl_stopping || a.refilling, true, a.completingBa, iwm_awdl_headroom(sc)});
+    if (!decision.passes)
+        return false;
+    const bool scheduled = a.refillFrames && a.refillSlot == slot;
+    a.refillSlot = slot;
+    a.refillFrames = scheduled ? MAX(a.refillFrames, decision.frames) : decision.frames;
+    return !scheduled || stalled;
+}
+
+void IwmAwdlAgg::beginPass(ieee80211com *ic, uint64_t slot)
+{
+    if (auto *sc = iwm_awdl_refill_owner(ic)) {
+        auto &a = sc->sc_awdl_agg;
+        a.refilling = a.refillFrames && a.refillSlot == slot &&
+            a.generation == sc->sc_generation && a.state == IwmAwdlTxBa::Active;
+    }
+}
+
+void IwmAwdlAgg::endPass(ieee80211com *ic)
+{
+    if (auto *sc = iwm_awdl_refill_owner(ic)) {
+        sc->sc_awdl_agg.refilling = false;
+        sc->sc_awdl_agg.refillFrames = 0;
+    }
+}
+
+void IwmAwdlAgg::cancel(ieee80211com *ic)
+{
+    if (auto *sc = iwm_awdl_refill_owner(ic)) {
+        sc->sc_awdl_agg.refillFrames = 0;
+        ItlIwm::iwm_awdl_coalescing(sc, false);
+    }
+}
+
+void ItlIwm::
+iwm_awdl_agg_reclaim(struct iwm_softc *sc, uint16_t ssn, bool ba)
 {
     auto &a = sc->sc_awdl_agg;
     auto &ring = sc->txq[IWM_AWDL_AGG_QUEUE];
@@ -313,6 +411,9 @@ iwm_awdl_agg_reclaim(struct iwm_softc *sc, uint16_t ssn)
         XYLog("IWM AWDL reclaim tid=%u ssn=%u runs=%u sent=%u acked=%u reclaimed=%u queued=%u\n",
             a.tid, ssn, a.runs, a.sent, a.acked, a.reclaimed, ring.queued);
     sc->sc_tx_timer[IWM_AWDL_AGG_QUEUE] = ring.queued ? 15 : 0;
-    if (sc->sc_ic.ic_awdl_tx_reclaim)
+    if (sc->sc_ic.ic_awdl_tx_reclaim && queued > ring.queued) {
+        a.completingBa = ba ? queued - ring.queued : 0;
         sc->sc_ic.ic_awdl_tx_reclaim(&sc->sc_ic);
+        a.completingBa = 0;
+    }
 }

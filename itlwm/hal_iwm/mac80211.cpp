@@ -1281,7 +1281,7 @@ iwm_rx_tx_ba_notif(struct iwm_softc *sc, struct iwm_rx_packet *pkt, struct iwm_r
             ++a.runs;
             a.sent += ba_notif->txed;
             a.acked += ba_notif->txed_2_done;
-            iwm_awdl_agg_reclaim(sc, le16toh(ba_notif->scd_ssn));
+            iwm_awdl_agg_reclaim(sc, le16toh(ba_notif->scd_ssn), true);
         }
         return;
     }
@@ -3350,6 +3350,8 @@ iwm_awdl_service_ba(struct ieee80211com *ic)
 int ItlIwm::
 iwm_awdl_listener_reset(struct iwm_softc *sc)
 {
+    iwm_awdl_coalescing(sc, false);
+    sc->sc_awdl_agg.refillFrames = 0;
     struct ieee80211com *ic = &sc->sc_ic;
     const int generation = sc->sc_generation;
     const bool can_send = !(sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR)) &&
@@ -3719,6 +3721,8 @@ iwm_awdl_stop(struct ieee80211com *ic)
     if ((!sc->sc_awdl_listener_up && !sc->sc_awdl_setting_up) || sc->sc_awdl_stopping)
         return;
     sc->sc_awdl_stopping = true;
+    iwm_awdl_coalescing(sc, false);
+    sc->sc_awdl_agg.refillFrames = 0;
     if (!sc->sc_awdl_setting_up)
         that->iwm_add_task(sc, sc->sc_nswq, &sc->sc_awdl_stop_task);
 }
@@ -3947,7 +3951,7 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
         IEEE80211_ADDR_EQ(wh->i_addr1, a.peer)) {
         that->iwm_awdl_agg_action(sc, false);
         aggregate = qosData && a.state == IwmAwdlTxBa::Active;
-        if (aggregate && sc->txq[IWM_AWDL_AGG_QUEUE].queued >= a.window)
+        if (aggregate && (!iwm_awdl_headroom(sc) || (a.refilling && !a.refillFrames)))
             return ENOBUFS;
     }
     const bool amsdu = ieee80211_has_qos(wh) && len >= ieee80211_get_hdrlen(wh) &&
@@ -3993,6 +3997,8 @@ iwm_awdl_tx(struct ieee80211com *ic, uint8_t chan, const uint8_t *frame, size_t 
     }
     if (aggregate)
         a.sequence = (a.sequence + 1) & 0xfff;
+    if (aggregate && a.refilling)
+        --a.refillFrames;
     ic->ic_awdl_tx_sent++;
     return 0;
 }

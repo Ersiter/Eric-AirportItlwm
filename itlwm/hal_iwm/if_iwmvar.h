@@ -545,6 +545,7 @@ static_assert(IWM_AWDL_AGG_STA >= IWM_SAP_CLIENT_STA_BASE + IWM_SAP_CLIENT_MAX &
     IWM_AWDL_AGG_STA < IWM_SAP_BCAST_STA_ID && IWM_AWDL_AGG_STA < IWM_STATION_COUNT,
     "AWDL peer station reservation");
 
+#include "IwmAwdlAggPolicy.hpp"
 enum class IwmAwdlTxBa : uint8_t { Idle, Waiting, Enable, Active, Disable };
 struct iwm_awdl_vht {
     uint32_t rate, flags;
@@ -564,6 +565,9 @@ struct iwm_awdl_agg {
     uint8_t token, attempts, window, tid;
     bool station, queue, amsdu, busy;
     uint32_t runs, sent, acked, reclaimed;
+    uint16_t completingBa, refillFrames;
+    uint64_t refillSlot;
+    bool refilling;
     uint32_t rxFrames, rxGaps, rxLate;
     uint16_t rxNext[IWM_MAX_TID_COUNT];
     uint8_t rxSeen;
@@ -821,6 +825,8 @@ struct iwm_softc {
     bool sc_awdl_peer_mimo2;
     struct iwm_awdl_vht sc_awdl_vht;
     struct iwm_awdl_agg sc_awdl_agg;
+    IwmAwdlAgg::CoalescingState sc_awdl_coalescing;
+    bool sc_awdl_coalescing_ready;
     struct iwm_awdl_peer_update sc_awdl_update;
     int sc_awdl_peer_valid;
     int sc_awdl_generation;

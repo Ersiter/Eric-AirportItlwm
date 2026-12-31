@@ -670,6 +670,10 @@ iwm_stop_device(struct iwm_softc *sc)
     XYLog("%s\n", __FUNCTION__);
     int chnl, ntries;
     int qid;
+    iwm_awdl_coalescing(sc, false);
+    sc->sc_awdl_coalescing_ready = false;
+    IwmAwdlAgg::reset(sc->sc_awdl_coalescing);
+    sc->sc_awdl_agg.refillFrames = 0;
     
     iwm_disable_interrupts(sc);
     sc->sc_flags &= ~IWM_FLAG_USE_ICT;
@@ -860,6 +864,8 @@ iwm_nic_rx_mq_init(struct iwm_softc *sc)
     iwm_nic_unlock(sc);
     
     IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+    IwmAwdlAgg::reset(sc->sc_awdl_coalescing);
+    sc->sc_awdl_coalescing_ready = true;
     
     IWM_WRITE(sc, IWM_RFH_Q0_FRBDCB_WIDX_TRG, 8);
     
@@ -900,6 +906,8 @@ iwm_nic_rx_legacy_init(struct iwm_softc *sc)
               IWM_RX_QUEUE_SIZE_LOG << IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS);
     
     IWM_WRITE_1(sc, IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+    IwmAwdlAgg::reset(sc->sc_awdl_coalescing);
+    sc->sc_awdl_coalescing_ready = true;
     
     /* W/A for interrupt coalescing bug in 7260 and 3160 */
     if (sc->host_interrupt_operation_mode)

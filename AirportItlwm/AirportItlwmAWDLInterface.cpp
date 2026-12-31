@@ -7,6 +7,7 @@
 
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
+#include "../itlwm/hal_iwm/IwmAwdlRefill.hpp"
 #include "AirportItlwmAWDLPlane.hpp"
 #include "AirportItlwmAWDLTimeline.hpp"
 #include "AirportItlwmSkywalkInterface.hpp"
@@ -3091,7 +3092,11 @@ void AirportItlwmAWDLInterface::
 updatePeerChannels(ieee80211com *ic, uint64_t now) const
 {
     const auto *peer = preferredPeerSchedule(now);
-    ic->ic_awdl_airdrop_active = peer && airDropDataActive(*peer, now);
+    const bool active = peer && airDropDataActive(*peer, now);
+    if (ic->ic_awdl_airdrop_active != active) {
+        ic->ic_awdl_airdrop_active = active;
+        IwmAwdlAgg::activityChanged(ic);
+    }
     ic->ic_awdl_bulk_rx_ms = peer ? peer->bulkRx.confirmedMs : 0;
     ic->ic_awdl_peer_social_map = peer ? peer->socialMap : 0;
     unsigned secondary = fSecondaryMasterChannel;
@@ -4120,17 +4125,21 @@ setTxReclaimHook(bool enabled)
     loop->runAction([](OSObject *owner, void *arg, void *, void *, void *) -> IOReturn {
         auto *self = static_cast<AirportItlwmAWDLInterface *>(owner);
         auto *ic = self->fController->fHalService->get80211Controller();
+        if (!*static_cast<bool *>(arg))
+            IwmAwdlAgg::cancel(ic);
         ic->ic_awdl_tx_reclaim = *static_cast<bool *>(arg) ? +[](ieee80211com *ic) {
             auto *controller = OSDynamicCast(AirportItlwm, IC2IFP(ic)->controller);
             auto *that = controller ? controller->fAWDLIf : nullptr;
             // Completion callbacks run on the controller workloop that owns fTxTimer.
             // Clearing the backoff coalesces later completions until another stall.
-            if (!that || !that->fTxBackoffUntilUs || !that->fAWRunning ||
+            if (!that || !that->fAWRunning ||
                 ieee80211_awdl_management_only(ic, that->fTxChan) ||
                 ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount))
                 return;
             const uint64_t now = hostUs();
             if (now < that->fTxSlotUs || now >= that->fTxEndUs)
+                return;
+            if (!IwmAwdlAgg::wake(ic, that->fTxChan, that->fTxSlotUs, that->fTxBackoffUntilUs != 0))
                 return;
             that->fTxBackoffUntilUs = 0;
             that->fTxPending |= kTxPendingData;
@@ -4533,8 +4542,10 @@ txTimerFired(OSObject *owner, IOTimerEventSource *)
         if (awDataAllowed()) {
             if (that->fRangingKeys)
                 that->sendRangingKeys(ic, now, retryAt);
+            IwmAwdlAgg::beginPass(ic, that->fTxSlotUs);
             that->flushData(ic, true, now, retryAt);
             that->flushData(ic, false, now, retryAt);
+            IwmAwdlAgg::endPass(ic);
             if ((!that->fDataPlane || !that->fDataPlane->txCount()) && !that->fLowLatencyDataQCount) {
                 for (auto &peer : that->fPeers) {
                     if (peer.gateHoldState.paused)
