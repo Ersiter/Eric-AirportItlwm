@@ -138,16 +138,41 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
         return 0;
     const uint32_t mac = IWX_FW_CMD_ID_AND_COLOR(IWX_LISTENER_MAC_ID, 0);
     uint32_t baid = rxba ? rxba->baid : UINT32_MAX;
+    auto &ledger = sc->sc_mld_resources;
+    const auto owner = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+    const auto parent = ledger.current<IwxMld::StaHandle>(sta);
+    if (ledger.check(parent, owner) != IwxMld::Result::Ok)
+        return EBUSY;
+    IwxMld::BaHandle claim = {};
+    const auto isolate = [&] {
+        if (generation != sc->sc_generation || !ledger.valid(parent))
+            return;
+        if (ledger.valid(claim))
+            ledger.markUncertain(claim, owner);
+        ledger.markUncertain(parent, owner);
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+    };
 
     if (rxba) {
+        claim = ledger.current<IwxMld::BaHandle>(baid);
+        if (ledger.checkPeerBa(parent, owner, claim, tid) != IwxMld::Result::Ok)
+            return EBUSY;
         if (start && rxba->awdl_dialog == dialog)
             return rxba->reorder_buf.buf_size == winsize ? 0 : EINVAL;
+        if (ledger.beginRelease(claim, owner) != IwxMld::Result::Ok)
+            return EBUSY;
         int err = iwx_rx_ba_config(sc, mask, mac, tid, 0, 0, false, baid);
-        if (err)
-            return err;
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err || ledger.check(parent, owner) != IwxMld::Result::Ok || !ledger.valid(claim)) {
+            isolate();
+            return err ? err : EBUSY;
+        }
         err = iwx_awdl_rx_window_close(sc, sta, tid);
-        if (err)
-            return err;
+        if (err || ledger.confirmRelease(claim, owner) != IwxMld::Result::Ok) {
+            isolate();
+            return err ? err : EBUSY;
+        }
         if (!start)
             return 0;
     }
@@ -156,15 +181,22 @@ iwx_awdl_ba_apply(struct iwx_softc *sc, uint8_t sta, uint8_t tid, uint16_t ssn, 
         return ENOSPC;
 
     int err = iwx_rx_ba_config(sc, mask, mac, tid, ssn, winsize, true, baid, reply);
-    if (err)
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err == ENOSPC)
         return err;
+    if (err || ledger.check(parent, owner) != IwxMld::Result::Ok ||
+        ledger.attachBa(owner, baid, mask, tid, IwxMld::Direction::Rx, claim) != IwxMld::Result::Ok) {
+        isolate();
+        return err ? err : EBUSY;
+    }
     err = iwx_awdl_rx_window_open(sc, baid, sta, tid, ssn, winsize, dialog);
     if (err) {
         const int rollback = iwx_rx_ba_config(sc, mask, mac, tid, 0, 0, false, baid);
         if (generation != sc->sc_generation)
             return ENXIO;
-        if (rollback)
-            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        if (rollback || ledger.release(claim, owner) != IwxMld::Result::Ok)
+            isolate();
         return err;
     }
     return 0;
@@ -191,34 +223,80 @@ iwx_awdl_secondary_remove(struct iwx_softc *sc, unsigned slot)
     }
     const int tids[] = {0, 6, IWX_MGMT_TID};
     int *const queues[] = {&peer.data_qid, &peer.llw_qid, &peer.mgmt_qid};
+    auto &ledger = sc->sc_mld_resources;
+    const auto role = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+    const auto parent = ledger.current<IwxMld::StaHandle>(sta);
+    if (ledger.check(parent, role) != IwxMld::Result::Ok)
+        return EBUSY;
+    IwxMld::TxqHandle claims[nitems(queues)] = {};
+    for (unsigned i = 0; i < nitems(queues); ++i) {
+        if (*queues[i] < 0)
+            continue;
+        claims[i] = ledger.current<IwxMld::TxqHandle>(*queues[i]);
+        if (ledger.checkPeerQueue(parent, role, claims[i], tids[i]) != IwxMld::Result::Ok)
+            return EBUSY;
+    }
     int err = iwx_flush_sta_tids(sc, sta, 0xffff);
-    if (err || generation != sc->sc_generation)
-        return err ? err : ENXIO;
+    if (generation != sc->sc_generation)
+        return ENXIO;
+    if (err == EBUSY || err == ENOSPC)
+        return err;
+    if (err) {
+        ledger.quarantinePeerQueues(parent, role);
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return err;
+    }
     for (unsigned i = 0; i < nitems(queues); i++) {
         int &qid = *queues[i];
         if (qid < 0)
             continue;
-        if (sc->txq[qid].queued)
+        if (qid != claims[i].id ||
+            ledger.checkPeerQueue(parent, role, claims[i], tids[i]) != IwxMld::Result::Ok ||
+            sc->txq[qid].queued ||
+            ledger.beginRelease(claims[i], role) != IwxMld::Result::Ok)
             return EBUSY;
         err = iwx_mld_queue_cmd(sc, 1U << sta, tids[i], 1, 0, 0, 0, nullptr, nullptr);
-        if (err || generation != sc->sc_generation)
-            return err ? err : ENXIO;
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (err == EBUSY || err == ENOSPC) {
+            ledger.rejectRelease(claims[i], role);
+            return err;
+        }
+        if (err || qid != claims[i].id || ledger.check(parent, role) != IwxMld::Result::Ok ||
+            ledger.confirmRelease(claims[i], role) != IwxMld::Result::Ok) {
+            ledger.quarantinePeerQueues(parent, role);
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            return err ? err : EBUSY;
+        }
         iwx_free_tx_ring(sc, &sc->txq[qid]);
         qid = -1;
     }
+    if (ledger.beginRelease(parent, role) != IwxMld::Result::Ok)
+        return EBUSY;
+    struct PendingRemoval {
+        IwxMld::Resources &resources;
+        IwxMld::StaHandle handle;
+        IwxMld::Role owner;
+        bool confirmed;
+        ~PendingRemoval() {
+            if (!confirmed && resources.valid(handle))
+                resources.markUncertain(handle, owner);
+        }
+    } removal{ledger, parent, role, false};
     struct iwx_mld_mvm_remove_sta_cmd cmd = {};
     cmd.sta_id = htole32(sta);
     err = iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
         IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
     if (err || generation != sc->sc_generation)
         return err ? err : ENXIO;
-    peer = {};
-    {
-        auto &resources = sc->sc_mld_resources;
-        resources.release(resources.current<IwxMld::StaHandle>(sta),
-            resources.listenerRole(IWX_LISTENER_MAC_ID));
-        resources.validate();
+    if (ledger.confirmRelease(parent, role) != IwxMld::Result::Ok) {
+        ledger.quarantinePeerQueues(parent, role);
+        iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+        return EBUSY;
     }
+    removal.confirmed = true;
+    peer = {};
+    ledger.validate();
     if (!iwx_awdl_listener_refitting(sc)) {
         err = iwx_awdl_mld_sync_promisc(sc);
         if (generation != sc->sc_generation)
@@ -324,10 +402,26 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
             continue;
         if (!iwx_nic_lock(sc))
             return EBUSY;
+        auto &ledger = sc->sc_mld_resources;
+        const auto role = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+        const auto parent = ledger.current<IwxMld::StaHandle>(sta);
+        if (ledger.check(parent, role) != IwxMld::Result::Ok) {
+            iwx_nic_unlock(sc);
+            return EBUSY;
+        }
         const int qid = iwx_tvqm_enable_txq(sc, tids[i], 0, IWX_DEFAULT_QUEUE_SIZE, sta);
         iwx_nic_unlock(sc);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (qid >= 0) {
+            IwxMld::TxqHandle claim = {};
+            if (ledger.check(parent, role) != IwxMld::Result::Ok ||
+                ledger.attachTxq(role, qid, 1U << sta, tids[i], claim) != IwxMld::Result::Ok) {
+                ledger.quarantinePeerQueues(parent, role);
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                return EBUSY;
+            }
+        }
         if (creating && tids[i] == 0 && (qid == -ENOMEM || qid == -ENOSPC) && !peer.remove) {
             // STA ADD succeeded but no data queue exists. Drop only this
             // incomplete station before trying an idle primary or retrying.
@@ -987,12 +1081,33 @@ struct ListenerTx {
             return ENXIO;
         if (queue.id < 0)
             return 0;
-        if (sc->txq[queue.id].queued)
+        auto &ledger = sc->sc_mld_resources;
+        const auto owner = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+        const auto parent = ledger.current<IwxMld::StaHandle>(unsigned(queue.station));
+        const auto claim = ledger.current<IwxMld::TxqHandle>(queue.id);
+        // Setup rollback can run before the listener publishes its stations.
+        const bool tracked = queue.station == ListenerSta::Peer ||
+            (queue.station != ListenerSta::Aux && (ledger.valid(parent) || ledger.valid(claim)));
+        if (sc->txq[queue.id].queued ||
+            (tracked && (ledger.checkPeerQueue(parent, owner, claim, unsigned(queue.tid)) != IwxMld::Result::Ok ||
+                ledger.beginRelease(claim, owner) != IwxMld::Result::Ok)))
             return EBUSY;
         const int err = device.iwx_mld_queue_cmd(sc, 1U << unsigned(queue.station),
             int(queue.tid), 1, 0, 0, 0, nullptr, nullptr);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (tracked) {
+            if (err == EBUSY || err == ENOSPC) {
+                ledger.rejectRelease(claim, owner);
+                return err;
+            }
+            if (err || queue.id != claim.id || ledger.check(parent, owner) != IwxMld::Result::Ok ||
+                ledger.confirmRelease(claim, owner) != IwxMld::Result::Ok) {
+                ledger.quarantinePeerQueues(parent, owner);
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                return err ? err : EBUSY;
+            }
+        }
         if (!err) {
             device.iwx_free_tx_ring(sc, &sc->txq[queue.id]);
             queue.id = -1;
@@ -1004,10 +1119,31 @@ struct ListenerTx {
     {
         if (generation != sc->sc_generation)
             return ENXIO;
+        auto &ledger = sc->sc_mld_resources;
+        const auto owner = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+        const auto parent = ledger.current<IwxMld::StaHandle>(unsigned(station));
+        const bool tracked = station == ListenerSta::Peer ||
+            (station != ListenerSta::Aux && ledger.valid(parent));
+        if (tracked && ledger.beginRelease(parent, owner) != IwxMld::Result::Ok)
+            return EBUSY;
         iwx_mld_mvm_remove_sta_cmd cmd = {};
         cmd.sta_id = htole32(unsigned(station));
-        return device.iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+        const int err = device.iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
             IWX_MLD_STA_REMOVE_CMD), 0, sizeof(cmd), &cmd);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (!tracked)
+            return err;
+        if (err == EBUSY || err == ENOSPC) {
+            ledger.rejectRelease(parent, owner);
+            return err;
+        }
+        if (err || ledger.confirmRelease(parent, owner) != IwxMld::Result::Ok) {
+            ledger.markUncertain(parent, owner);
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            return err ? err : EBUSY;
+        }
+        return 0;
     }
 };
 }
@@ -1540,6 +1676,24 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
         if (sta_added) resources.observeSta(owner, IWX_LISTENER_STA_ID, IWX_LISTENER_LINK_ID);
         if (bcast_added) resources.observeSta(owner, unsigned(management.station), IWX_LISTENER_LINK_ID);
         if (mcast_added) resources.observeSta(owner, IWX_AWDL_MCAST_STA_ID, IWX_LISTENER_LINK_ID);
+        const auto publishQueue = [&](const auto &q) {
+            return resources.observeListenerQueue(owner, unsigned(q.station), q.id,
+                unsigned(q.tid)) != IwxMld::Result::Ok;
+        };
+        bool conflict = publishQueue(management);
+        conflict |= publishQueue(data);
+        conflict |= publishQueue(multicast);
+        if (conflict) {
+            if (management.id >= 0)
+                resources.quarantinePeerQueues(resources.current<IwxMld::StaHandle>(unsigned(management.station)), owner);
+            if (data.id >= 0)
+                resources.quarantinePeerQueues(resources.current<IwxMld::StaHandle>(unsigned(data.station)), owner);
+            if (multicast.id >= 0)
+                resources.quarantinePeerQueues(resources.current<IwxMld::StaHandle>(unsigned(multicast.station)), owner);
+            resources.stopRole(owner, true);
+            iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            return EBUSY;
+        }
         resources.validate();
     }
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
@@ -1658,6 +1812,15 @@ fail:
                 if (sta_added) resources.observeSta(owner, IWX_LISTENER_STA_ID, IWX_LISTENER_LINK_ID);
                 if (bcast_added) resources.observeSta(owner, unsigned(management.station), IWX_LISTENER_LINK_ID);
                 if (mcast_added) resources.observeSta(owner, IWX_AWDL_MCAST_STA_ID, IWX_LISTENER_LINK_ID);
+                const auto quarantineQueue = [&](const auto &q) {
+                    if (q.id < 0)
+                        return;
+                    resources.observeListenerQueue(owner, unsigned(q.station), q.id, unsigned(q.tid));
+                    resources.quarantinePeerQueues(resources.current<IwxMld::StaHandle>(unsigned(q.station)), owner);
+                };
+                quarantineQueue(management);
+                quarantineQueue(data);
+                quarantineQueue(multicast);
             }
             resources.stopRole(owner, true);
             resources.fail(IwxMld::Op::Observe, IwxMld::Result::Uncertain);

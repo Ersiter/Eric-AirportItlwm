@@ -499,6 +499,75 @@ public:
         txqs[id].tid = uint8_t(tid);
         return confirm(h, o);
     }
+    // Survives endEpoch until the device has actually stopped DMA.
+    template<class Ring, unsigned Count> struct PendingAdds {
+        Ring *rings[Count];
+        bool retained[Count];
+
+        unsigned reserve(Ring *ring) {
+            for (unsigned i = 0; i < Count; ++i) {
+                if (rings[i]) continue;
+                rings[i] = ring;
+                retained[i] = false;
+                return i;
+            }
+            return Count;
+        }
+        bool finish(unsigned index, Ring *ring, bool keep) {
+            if (index >= Count || rings[index] != ring || retained[index]) return false;
+            if (keep) retained[index] = true;
+            else rings[index] = nullptr;
+            return true;
+        }
+        template<class Free> void stopped(Free release) {
+            for (unsigned i = 0; i < Count; ++i) {
+                Ring *ring = rings[i];
+                rings[i] = nullptr;
+                if (ring && retained[i]) release(ring);
+                retained[i] = false;
+            }
+        }
+    };
+    Result observeListenerQueue(Role owner, unsigned sta, int qid, unsigned tid) {
+        if (qid < 0) return Result::Ok;
+        TxqHandle queue = {};
+        const Result result = attachTxq(owner, unsigned(qid), bit(sta), tid, queue);
+        if (result != Result::Ok)
+            quarantinePeerQueues(current<StaHandle>(sta), owner);
+        return result;
+    }
+    Result checkPeerQueue(StaHandle sta, Role owner, TxqHandle q, unsigned tid) {
+        Result r = check(sta, owner);
+        if (r != Result::Ok) return r;
+        r = check(q, owner);
+        if (r != Result::Ok) return r;
+        const auto &entry = txqs[q.id];
+        if (entry.staMask != bit(sta.id) || entry.tid != tid)
+            return fail(Op::Release, Result::Conflict);
+        if (entry.pendingStaMask) return fail(Op::Release, Result::Busy);
+        return Result::Ok;
+    }
+    void quarantinePeerQueues(StaHandle sta, Role owner) {
+        if (markUncertain(sta, owner) != Result::Ok) return;
+        for (unsigned i = 0; i < sizeof(txqs) / sizeof(txqs[0]); ++i) {
+            const auto &entry = txqs[i];
+            if (entry.owner == owner && ((entry.staMask | entry.pendingStaMask) & bit(sta.id)))
+                markUncertain(current<TxqHandle>(i), owner);
+        }
+    }
+    bool peerDispatchValid(StaHandle captured, Role owner, unsigned station) {
+        return captured.id == station && valid(captured) && check(captured, owner) == Result::Ok;
+    }
+    Result checkPeerBa(StaHandle sta, Role owner, BaHandle ba, unsigned tid) {
+        Result r = check(sta, owner);
+        if (r != Result::Ok) return r;
+        r = check(ba, owner);
+        if (r != Result::Ok) return r;
+        const auto &entry = bas[ba.id];
+        if (entry.staMask != bit(sta.id) || entry.tid != tid || entry.direction != Direction::Rx)
+            return fail(Op::Release, Result::Conflict);
+        return entry.pendingStaMask ? fail(Op::Release, Result::Busy) : Result::Ok;
+    }
     Result attachBa(Role o, unsigned id, uint32_t mask, unsigned tid, Direction dir, BaHandle &h) {
         if (tid >= 16 || !maskValid(o, mask, true)) return fail(Op::Mask, Result::InvalidId);
         if (duplicateBa(nullptr, mask, tid, dir)) return fail(Op::Mask, Result::Conflict);

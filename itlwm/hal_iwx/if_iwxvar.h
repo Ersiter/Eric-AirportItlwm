@@ -1481,7 +1481,10 @@ struct iwx_softc {
 	uint64_t sc_awdl_peer_rate_retry_us;
 	struct iwx_awdl_sequences sc_awdl_sequences;
     /* One bit per (TID, peer), with the primary peer first in each TID. */
-    struct ieee80211_awdl_ba_request sc_awdl_ba_requests[IWX_MAX_TID_COUNT * (1 + nitems(sc_awdl_secondary))];
+    struct PeerBaRequest : ieee80211_awdl_ba_request {
+        IwxMld::StaHandle station;
+        bool bound;
+    } sc_awdl_ba_requests[IWX_MAX_TID_COUNT * (1 + nitems(sc_awdl_secondary))];
     uint32_t sc_awdl_ba_pending;
     uint32_t sc_awdl_ba_reply_pending;
     ItlAWDL::DroppedSessions sc_awdl_dropped;
@@ -1562,6 +1565,7 @@ struct iwx_softc {
     bool sc_bt_active;
     uint8_t sc_ppag_revision[2], sc_tas_revision[2]; // ACPI, UEFI
     IwxMld::Resources sc_mld_resources;
+    IwxMld::Resources::PendingAdds<iwx_tx_ring, nitems(txq)> sc_awdl_pending_adds;
 };
 
 static inline uint32_t

@@ -2241,6 +2241,9 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
         sta_mask, tid, num_slots);
     sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueLast", queue_context);
     const auto recover_unknown_queue = [&] {
+        // Distinguish an unconfirmed ADD from an explicit firmware rejection.
+        if (awdl_queue && !remove && qid)
+            *qid = UINT16_MAX;
         if (awdl_queue && !(sc->sc_flags & IWX_FLAG_HW_ERR)) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
             task_add(systq, &sc->init_task);
@@ -2248,7 +2251,8 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
     };
     err = iwx_send_cmd(sc, &hcmd);
     if (err) {
-        if (err == EWOULDBLOCK || err == EINTR)
+        // A transport error does not establish a firmware rejection.
+        if (awdl_queue && err != EBUSY && err != ENOSPC && err != ENOMEM)
             recover_unknown_queue();
         return err;
     }

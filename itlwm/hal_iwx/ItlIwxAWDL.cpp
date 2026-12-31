@@ -1721,6 +1721,10 @@ iwx_awdl_rx_ba(struct ieee80211com *ic, const uint8_t *peer, uint8_t tid,
     sc->sc_awdl_delba_suppressed &= ~bit;
     ++r.revision;
     IEEE80211_ADDR_COPY(r.peer, peer);
+    const uint8_t station = iwx_awdl_peer_station(sc, peer);
+    r.bound = sc->sc_use_mld_api && station != 0xff;
+    r.station = r.bound ? sc->sc_mld_resources.current<IwxMld::StaHandle>(station) :
+        IwxMld::StaHandle{};
     r.ssn = ssn;
     r.winsize = winsize;
     r.start = start;
@@ -2781,41 +2785,66 @@ retirePrimary:
             if (rxba->baid == IWX_RX_REORDER_DATA_INVALID_BAID ||
                 rxba->sta_mask != (1U << IWX_AWDL_PEER_STA_ID))
                 continue;
+            auto &peers = sc->sc_mld_resources;
+            const auto retiring = peers.current<IwxMld::StaHandle>(IWX_AWDL_PEER_STA_ID);
             err = that->iwx_awdl_ba_apply(sc, IWX_AWDL_PEER_STA_ID, rxba->tid, 0, 0, 0);
-            if (generation != sc->sc_generation)
+            if (generation != sc->sc_generation || !peers.valid(retiring))
                 return;
             if (err)
                 goto failed;
         }
-        if (sc->sc_awdl_peer_qid >= 0) {
-            err = that->iwx_mld_queue_cmd(sc, 1U << IWX_AWDL_PEER_STA_ID,
-                0, 1, 0, 0, 0, NULL, NULL);
-            if (generation != sc->sc_generation)
-                return;
-            if (err)
-                goto failed;
-            that->iwx_free_tx_ring(sc, &sc->txq[sc->sc_awdl_peer_qid]);
-            sc->sc_awdl_peer_qid = -1;
+        auto &ledger = sc->sc_mld_resources;
+        const auto role = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+        const auto parent = ledger.current<IwxMld::StaHandle>(IWX_AWDL_PEER_STA_ID);
+        if (ledger.check(parent, role) != IwxMld::Result::Ok) {
+            err = EBUSY;
+            goto failed;
         }
-        if (sc->sc_awdl_peer_mgmt_qid >= 0) {
-            err = that->iwx_mld_queue_cmd(sc, 1U << IWX_AWDL_PEER_STA_ID,
-                IWX_MGMT_TID, 1, 0, 0, 0, NULL, NULL);
-            if (generation != sc->sc_generation)
-                return;
-            if (err)
-                goto failed;
-            that->iwx_free_tx_ring(sc, &sc->txq[sc->sc_awdl_peer_mgmt_qid]);
-            sc->sc_awdl_peer_mgmt_qid = -1;
+        err = that->iwx_flush_sta_tids(sc, IWX_AWDL_PEER_STA_ID, 0xffff);
+        if (generation != sc->sc_generation)
+            return;
+        if (err) {
+            if (err != EBUSY && err != ENOSPC) {
+                ledger.quarantinePeerQueues(parent, role);
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            }
+            goto failed;
         }
-        if (sc->sc_awdl_peer_llw_qid >= 0) {
+        const int tids[] = {6, IWX_MGMT_TID, 0};
+        int *const queues[] = {&sc->sc_awdl_peer_llw_qid,
+            &sc->sc_awdl_peer_mgmt_qid, &sc->sc_awdl_peer_qid};
+        for (unsigned i = 0; i < nitems(queues); ++i) {
+            int &qid = *queues[i];
+            if (qid < 0)
+                continue;
+            const auto claim = ledger.current<IwxMld::TxqHandle>(qid);
+            if (ledger.checkPeerQueue(parent, role, claim, tids[i]) != IwxMld::Result::Ok ||
+                sc->txq[qid].queued || ledger.beginRelease(claim, role) != IwxMld::Result::Ok) {
+                err = EBUSY;
+                goto failed;
+            }
             err = that->iwx_mld_queue_cmd(sc, 1U << IWX_AWDL_PEER_STA_ID,
-                6, 1, 0, 0, 0, NULL, NULL);
+                tids[i], 1, 0, 0, 0, NULL, NULL);
             if (generation != sc->sc_generation)
                 return;
-            if (err)
+            if (err == EBUSY || err == ENOSPC) {
+                ledger.rejectRelease(claim, role);
                 goto failed;
-            that->iwx_free_tx_ring(sc, &sc->txq[sc->sc_awdl_peer_llw_qid]);
-            sc->sc_awdl_peer_llw_qid = -1;
+            }
+            if (err || qid != claim.id || ledger.check(parent, role) != IwxMld::Result::Ok ||
+                ledger.confirmRelease(claim, role) != IwxMld::Result::Ok) {
+                ledger.quarantinePeerQueues(parent, role);
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+                if (!err)
+                    err = EBUSY;
+                goto failed;
+            }
+            that->iwx_free_tx_ring(sc, &sc->txq[qid]);
+            qid = -1;
+        }
+        if (ledger.beginRelease(parent, role) != IwxMld::Result::Ok) {
+            err = EBUSY;
+            goto failed;
         }
         struct iwx_mld_mvm_remove_sta_cmd rm = {};
         rm.sta_id = htole32(IWX_AWDL_PEER_STA_ID);
@@ -2823,17 +2852,21 @@ retirePrimary:
             IWX_MLD_STA_REMOVE_CMD), 0, sizeof(rm), &rm);
         if (generation != sc->sc_generation)
             return;
-        if (err)
+        if (err || ledger.confirmRelease(parent, role) != IwxMld::Result::Ok) {
+            if (err == EBUSY || err == ENOSPC)
+                ledger.rejectRelease(parent, role);
+            else {
+                ledger.markUncertain(parent, role);
+                iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
+            }
+            if (!err)
+                err = EBUSY;
             goto failed;
+        }
         iwx_awdl_record_peer(&sc->sc_ic, 4, sc->sc_awdl_peer_addr, 0);
         he = {};
         sc->sc_awdl_peer_added = 0;
-        {
-            auto &resources = sc->sc_mld_resources;
-            resources.release(resources.current<IwxMld::StaHandle>(IWX_AWDL_PEER_STA_ID),
-                resources.listenerRole(IWX_LISTENER_MAC_ID));
-            resources.validate();
-        }
+        ledger.validate();
         sc->sc_awdl_peer_paused = false;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
@@ -3099,6 +3132,19 @@ done:
         const uint8_t sta = iwx_awdl_peer_station(sc, r.peer);
         if (sta == 0xff)
             continue;
+        auto &ledger = sc->sc_mld_resources;
+        if (!r.bound) {
+            // ADDBA may have arrived before the peer was installed.
+            r.station = ledger.current<IwxMld::StaHandle>(sta);
+            r.bound = true;
+        }
+        const auto station = r.station;
+        const auto role = ledger.listenerRole(IWX_LISTENER_MAC_ID);
+        if (!ledger.peerDispatchValid(station, role, sta)) {
+            sc->sc_awdl_ba_pending &= ~bit;
+            sc->sc_awdl_ba_reply_pending &= ~bit;
+            continue;
+        }
         const uint8_t tid = index / (1 + nitems(sc->sc_awdl_secondary));
         const uint32_t revision = r.revision;
         const uint8_t dialog = r.start ? r.reply[sizeof(struct ieee80211_frame) + 2] : 0;
@@ -3108,6 +3154,11 @@ done:
             return;
         if (!(sc->sc_awdl_ba_pending & bit) || revision != r.revision)
             continue;
+        if (!ledger.peerDispatchValid(station, role, sta)) {
+            sc->sc_awdl_ba_pending &= ~bit;
+            sc->sc_awdl_ba_reply_pending &= ~bit;
+            continue;
+        }
         if (r.start && !err)
             iwx_awdl_peer_activity(sc, sta, iwx_uptime_us(), false);
         sc->sc_awdl_ba_error = err;
