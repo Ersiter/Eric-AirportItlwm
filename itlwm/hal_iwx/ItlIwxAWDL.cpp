@@ -636,16 +636,16 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
             continue;
         const int start = first + (offset / candidate.mhz) * candidate.mhz;
         const unsigned mask = ((1U << (candidate.mhz / 20)) - 1) << ((start - first) / 20);
-        if (in->in_ni.ni_eht_puncture & mask)
-            continue;
+        const bool punctured = in->in_ni.ni_eht_puncture & mask;
         const auto primaryChan = ieee80211_mhz2ieee(primary->ic_freq, IEEE80211_CHAN_5GHZ);
-        const bool station80 = sc->sc_use_mld_api && vsta && candidate.mhz == 80 &&
-            ItlChannelPolicy::social80(primaryChan);
-        if (station80 && !(primary->ic_flags & IEEE80211_CHAN_VHT80))
+        const bool station = sc->sc_use_mld_api && vsta && ItlChannelPolicy::social80(primaryChan);
+        if (station ? !ItlChannelPolicy::vstaCandidate(primaryChan, candidate.mhz,
+                homeWidth, punctured, primary->ic_flags & IEEE80211_CHAN_HT40U,
+                primary->ic_flags & IEEE80211_CHAN_VHT80) : punctured)
             continue;
-        ItlChannelPolicy::RadioContext radio{station80 ? ItlChannelPolicy::Role::AWDL_vSTA :
+        ItlChannelPolicy::RadioContext radio{station ? ItlChannelPolicy::Role::AWDL_vSTA :
             ItlChannelPolicy::Role::AWDL_Legacy};
-        radio.shared = station80;
+        radio.shared = station;
         radio.width = candidate.mhz;
         if (radio.width != 40 && radio.width != 80)
             continue;
@@ -661,9 +661,10 @@ void iwx_awdl_go_width(struct iwx_softc *sc, uint8_t &width, uint16_t &center, b
             const auto &ch = ic.ic_channels[index];
             auto &m = radio.members[(freq - start) / 20];
             m.number = number;
-            m.valid = station80 ? iwx_awdl_vsta_subchannel(sc, number, true) :
+            m.valid = station ? iwx_awdl_vsta_subchannel(sc, number, true) :
                 iwx_awdl_channel_allows_ibss(sc, number);
             m.noAdhoc = ch.ic_flags & IEEE80211_CHAN_NOADHOC;
+            m.apOnly = station && (ch.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY);
             m.domainAllowed = ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, number);
             m.radar = ch.ic_flags & IEEE80211_CHAN_DFS;
             m.passive = ch.ic_flags & IEEE80211_CHAN_PASSIVE;
@@ -809,20 +810,41 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
     center = chan && chan <= IEEE80211_CHAN_MAX ? ic.ic_channels[chan].ic_freq : 0;
     if (!ItlAWDL::data5GHz(chan) || chan == 165)
         return;
-    if (!(ic.ic_channels[chan].ic_flags & IEEE80211_CHAN_VHT80))
+    const bool stationVsta = sc->sc_use_mld_api && vsta && ItlChannelPolicy::social80(chan);
+    if (!stationVsta && !(ic.ic_channels[chan].ic_flags & IEEE80211_CHAN_VHT80))
         return;
     static constexpr uint8_t kBlock149[] = {149, 153, 157, 161};
     static constexpr uint8_t kBlock44[] = {36, 40, 44, 48};
     const auto &block = chan >= 149 ? kBlock149 : kBlock44;
-    const bool station80 = sc->sc_use_mld_api && vsta && (chan == 149 || chan == 44);
+    ItlChannelPolicy::RadioContext radio{ItlChannelPolicy::Role::AWDL_vSTA};
+    radio.first = block[0];
+    const auto selectWidth = [&](unsigned limit) {
+        const auto flags = ic.ic_channels[chan].ic_flags;
+        return ItlChannelPolicy::ownedVstaWidth(chan, radio, limit,
+            flags & IEEE80211_CHAN_HT40U, flags & IEEE80211_CHAN_VHT80);
+    };
     for (const uint8_t c : block) {
         const auto &entry = ic.ic_channels[c];
+        if (stationVsta) {
+            auto &m = radio.members[(c - radio.first) / 4];
+            m.number = c;
+            m.valid = entry.ic_freq && entry.ic_flags && isset(ic.ic_chan_active, c) &&
+                iwx_awdl_vsta_subchannel(sc, c, false);
+            m.domainAllowed = ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c);
+            m.radar = entry.ic_flags & IEEE80211_CHAN_DFS;
+            m.passive = entry.ic_flags & IEEE80211_CHAN_PASSIVE;
+            m.hint = isset(ic.ic_beacon_hint, c);
+            m.active = !m.passive;
+            m.apOnly = entry.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
+            m.width40 = !(entry.ic_reg_flags & IEEE80211_CHAN_NO_40MHZ);
+            m.width80 = !(entry.ic_reg_flags & IEEE80211_CHAN_NO_80MHZ);
+            continue;
+        }
         if (!entry.ic_freq || !entry.ic_flags || (entry.ic_reg_flags & IEEE80211_CHAN_NO_80MHZ))
             return;
         if (!isset(ic.ic_chan_active, c) || !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c) ||
-            (station80 ? !iwx_awdl_vsta_subchannel(sc, c, false) :
-                ((sc->sc_use_mld_api && !iwx_awdl_channel_allows_ibss(sc, c)) ||
-                 (entry.ic_flags & IEEE80211_CHAN_NOADHOC))) ||
+            (sc->sc_use_mld_api && !iwx_awdl_channel_allows_ibss(sc, c)) ||
+            (entry.ic_flags & IEEE80211_CHAN_NOADHOC) ||
             (entry.ic_flags & IEEE80211_CHAN_DFS) ||
             ((entry.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic.ic_beacon_hint, c)))
             return;
@@ -848,7 +870,13 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
                 // 36+40 and 44+48 are disjoint even though their 80 MHz
                 // block is the same. Use the programmed STA geometry.
                 const auto &home = sc->sc_phyctxt[0];
-                const uint16_t pair = iwx_awdl_pair_center(sc, chan);
+                uint16_t pair = 0;
+                if (stationVsta) {
+                    const auto d = selectWidth(40);
+                    if (d.maxWidthMhz == 40) pair = d.centerFreq;
+                } else {
+                    pair = iwx_awdl_pair_center(sc, chan);
+                }
                 if (pair && sc->sc_mld_active_links == 1 && home.mld_config_valid &&
                     home.channel == ni->ni_chan && home.mld_width == ni->ni_chw &&
                     home.mld_width <= IEEE80211_CHAN_WIDTH_40) {
@@ -862,6 +890,14 @@ void iwx_awdl_go_standalone_width(struct iwx_softc *sc, uint8_t chan,
                 return;
             }
         }
+    }
+    if (stationVsta) {
+        const auto d = selectWidth(80);
+        if (d.maxWidthMhz == 40 || d.maxWidthMhz == 80) {
+            width = d.maxWidthMhz == 40 ? IEEE80211_CHAN_WIDTH_40 : IEEE80211_CHAN_WIDTH_80;
+            center = d.centerFreq;
+        }
+        return;
     }
     width = IEEE80211_CHAN_WIDTH_80;
     center = (ic.ic_channels[block[0]].ic_freq + ic.ic_channels[block[nitems(block) - 1]].ic_freq) / 2;

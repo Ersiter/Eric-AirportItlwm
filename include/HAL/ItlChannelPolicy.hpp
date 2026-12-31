@@ -36,6 +36,13 @@ struct Decision {
 
 inline bool social80(unsigned channel) { return channel == 44 || channel == 149; }
 
+inline bool vstaCandidate(unsigned primary, unsigned width, unsigned limit,
+                          bool punctured, bool ht40, bool vht80)
+{
+    return social80(primary) && width <= limit && !punctured &&
+        ((width == 40 && ht40) || (width == 80 && vht80));
+}
+
 inline bool goEvidence(bool concurrent, bool indoor, bool permission,
     bool passive, bool apOnly, bool hint)
 {
@@ -100,6 +107,31 @@ inline Decision evaluate(const ChannelInput &c, const RadioContext &r)
     }
     return {true, width, center == 14 ? 2484u :
         (center < 14 ? 2407u : 5000u) + 5 * center, center, reason};
+}
+
+// The two social primaries are both the lower member of their HT40 pair.
+inline Decision ownedVstaWidth(unsigned primary, RadioContext block,
+                               unsigned limit, bool ht40, bool vht80)
+{
+    block.role = Role::AWDL_vSTA;
+    block.shared = false;
+    const auto &p = block.members[primary == 44 ? 2 : 0];
+    if (vstaCandidate(primary, 80, limit, false, ht40, vht80)) {
+        block.width = 80;
+        const auto full = evaluate(p, block);
+        if (full.maxWidthMhz == 80) return full;
+    }
+    if (vstaCandidate(primary, 40, limit, false, ht40, vht80)) {
+        if (primary == 44) {
+            block.members[0] = block.members[2];
+            block.members[1] = block.members[3];
+        }
+        block.first = primary;
+        block.width = 40;
+    } else {
+        block.width = 20;
+    }
+    return evaluate(p, block);
 }
 
 enum class Event { ColdBoot, SleepWake, MccChanged, MccSameSoftReinit, NvmFlagsChanged, RxBeaconHint };
