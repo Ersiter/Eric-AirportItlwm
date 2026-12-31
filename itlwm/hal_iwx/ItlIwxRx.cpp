@@ -137,8 +137,17 @@ iwx_rx_ba_config(struct iwx_softc *sc, uint32_t mask, uint32_t mac, uint8_t tid,
     }
     if (generation != sc->sc_generation)
         return ENXIO;
-    if (err)
+    auto &ledger = sc->sc_mld_resources;
+    const bool station = sc->sc_use_mld_api && mask && !(mask & ~sc->sc_mld_sta_mask);
+    if (err) {
+        if (station && (err == ETIMEDOUT || err == EWOULDBLOCK || err == EINTR)) {
+            IwxMld::BaHandle existing = {};
+            if (!start && ledger.stationBa(mask, tid, existing) == IwxMld::Result::Ok)
+                ledger.markUncertain(existing, IwxMld::Role::Station);
+            ledger.isolateStations(mask);
+        }
         return err;
+    }
     if (reply)
         *reply = status;
     if (!separate) {
@@ -150,9 +159,23 @@ iwx_rx_ba_config(struct iwx_softc *sc, uint32_t mask, uint32_t mac, uint8_t tid,
         status = (status & IWX_ADD_STA_BAID_MASK) >> IWX_ADD_STA_BAID_SHIFT;
     }
     if (start) {
-        if (status >= nitems(sc->sc_rxba_data))
+        if (status >= nitems(sc->sc_rxba_data)) {
+            if (station) ledger.isolateStations(mask);
             return EIO;
+        }
         baid = status;
+    }
+    if (station) {
+        IwxMld::BaHandle claim = {};
+        const auto owner = IwxMld::Role::Station;
+        auto result = start ? ledger.attachBa(owner, baid, mask, tid, IwxMld::Direction::Rx, claim) :
+            ledger.stationBa(mask, tid, claim);
+        if (!start && result == IwxMld::Result::Ok)
+            result = ledger.confirmRelease(claim, owner);
+        if (result != IwxMld::Result::Ok) {
+            ledger.isolateStations(mask);
+            return EBUSY;
+        }
     }
     return 0;
 }

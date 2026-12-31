@@ -2242,7 +2242,7 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
     sc->sc_pcitag->setProperty("AirportItlwm-SCDQueueLast", queue_context);
     const auto recover_unknown_queue = [&] {
         // Distinguish an unconfirmed ADD from an explicit firmware rejection.
-        if (awdl_queue && !remove && qid)
+        if (!remove && qid)
             *qid = UINT16_MAX;
         if (awdl_queue && !(sc->sc_flags & IWX_FLAG_HW_ERR)) {
             sc->sc_flags |= IWX_FLAG_HW_ERR;
@@ -2252,7 +2252,7 @@ iwx_mld_queue_cmd(struct iwx_softc *sc, uint32_t sta_mask, int tid, int remove,
     err = iwx_send_cmd(sc, &hcmd);
     if (err) {
         // A transport error does not establish a firmware rejection.
-        if (awdl_queue && err != EBUSY && err != ENOSPC && err != ENOMEM)
+        if ((awdl_queue || !remove) && err != EBUSY && err != ENOSPC && err != ENOMEM)
             recover_unknown_queue();
         return err;
     }
@@ -2371,9 +2371,20 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
     }
 
     // Complete the command before EAPOL code marks the port valid.
+    const int keyGeneration = sc->sc_generation;
+    const unsigned keyId = k->k_id;
+    const bool group = (k->k_flags & IEEE80211_KEY_GROUP) != 0;
     err = iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD),
         0, sizeof(cmd), &cmd);
+    if (keyGeneration != sc->sc_generation) return ENXIO;
+    auto &ledger = sc->sc_mld_resources;
+    if (err == ETIMEDOUT || err == EWOULDBLOCK || err == EINTR)
+        ledger.isolateStations(sta_mask);
+    if (!err && ledger.stationKey(sta_mask, keyId, group, !remove) != IwxMld::Result::Ok) {
+        ledger.isolateStations(sta_mask);
+        return EBUSY;
+    }
     if (!remove)
         XYLog("MLD key install id=%u flags=0x%x staMask=0x%x txPN=%llu rxPN=%llu err=%d\n",
             k->k_id, flags, sta_mask, (unsigned long long)k->k_tsc,
@@ -2517,8 +2528,25 @@ iwx_mld_remove_sta_queues(struct iwx_softc *sc)
 
         if (!(sc->sc_mld_txq_tidmask & (1U << tid)))
             continue;
+        auto &ledger = sc->sc_mld_resources;
+        const uint32_t mask = sc->sc_mld_active_sta_mask;
+        IwxMld::TxqHandle queue = {};
+        if (ledger.stationQueue(mask, tid, queue) != IwxMld::Result::Ok)
+            return EBUSY;
+        if (tid == IWX_MGMT_TID && sc->first_data_qid != queue.id) {
+            ledger.rejectRelease(queue, IwxMld::Role::Station);
+            return EBUSY;
+        }
         err = iwx_mld_queue_cmd(sc, sc->sc_mld_active_sta_mask, tid, 1, 0, 0, 0,
             NULL, NULL);
+        if (!ledger.valid(queue)) return ENXIO;
+        if (err) {
+            ledger.markUncertain(queue, IwxMld::Role::Station);
+            ledger.isolateStations(mask);
+        } else if (ledger.confirmRelease(queue, IwxMld::Role::Station) != IwxMld::Result::Ok) {
+            ledger.isolateStations(mask);
+            return EBUSY;
+        }
         if (err) {
             iwx_mld_log_failure(sc, "deauth", "station-queue-remove",
                 err, IWX_WIDE_ID(IWX_DATA_PATH_GROUP,
@@ -2683,19 +2711,24 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
             uint8_t sta_id = sc->sc_mld_sta_ids[i];
             if (sta_id == 0xff || !(sc->sc_mld_sta_mask & (1U << sta_id)))
                 continue;
+            auto &resources = sc->sc_mld_resources;
+            const auto parent = resources.current<IwxMld::StaHandle>(sta_id);
+            if (resources.beginRelease(parent, IwxMld::Role::Station) != IwxMld::Result::Ok)
+                return EBUSY;
             memset(&sta_cmd, 0, sizeof(sta_cmd));
             sta_cmd.sta_id = htole32(sta_id);
             err = iwx_send_cmd_pdu(sc,
                 IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
                 0, sizeof(sta_cmd), &sta_cmd);
             if (err) {
+                resources.markUncertain(parent, IwxMld::Role::Station);
                 iwx_mld_log_failure(sc, "deauth", "station-remove",
                     err, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD), i);
                 return err;
             }
+            if (resources.confirmRelease(parent, IwxMld::Role::Station) != IwxMld::Result::Ok)
+                return ENXIO;
             sc->sc_mld_sta_mask &= ~(1U << sta_id);
-            auto &resources = sc->sc_mld_resources;
-            resources.release(resources.current<IwxMld::StaHandle>(sta_id), IwxMld::Role::Station);
         }
         sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
     }

@@ -528,6 +528,46 @@ public:
             }
         }
     };
+    Result canRemoveStation(StaHandle sta, Role owner) {
+        Result result = check(sta, owner);
+        if (result != Result::Ok) return result;
+        return dependent(sta) ? fail(Op::Release, Result::HasDependents) : Result::Ok;
+    }
+    Result stationQueue(uint32_t mask, unsigned tid, TxqHandle &queue) {
+        for (unsigned i = 0; i < sizeof(txqs) / sizeof(txqs[0]); ++i) {
+            const auto &q = txqs[i];
+            if (q.staMask != mask || q.tid != tid || q.owner != Role::Station) continue;
+            queue = current<TxqHandle>(i);
+            return beginRelease(queue, Role::Station);
+        }
+        return fail(Op::Release, Result::Stale);
+    }
+    Result stationBa(uint32_t mask, unsigned tid, BaHandle &ba) {
+        for (unsigned i = 0; i < sizeof(bas) / sizeof(bas[0]); ++i) {
+            const auto &b = bas[i];
+            if (b.staMask != mask || b.tid != tid || b.direction != Direction::Rx ||
+                b.owner != Role::Station) continue;
+            ba = current<BaHandle>(i);
+            return beginRelease(ba, Role::Station);
+        }
+        return fail(Op::Release, Result::Stale);
+    }
+    void isolateStations(uint32_t mask) {
+        for (unsigned i = 0; i < maxStas; ++i)
+            if ((mask & bit(i)) && stas[i].owner == Role::Station)
+                markUncertain(current<StaHandle>(i), Role::Station);
+    }
+    Result stationKey(uint32_t mask, unsigned index, bool group, bool add) {
+        if (index >= 16 || !maskValid(Role::Station, mask, add))
+            return fail(Op::Mask, Result::InvalidId);
+        const uint32_t flag = bit(index + (group ? 16 : 0));
+        for (unsigned i = 0; i < maxStas; ++i) {
+            if (!(mask & bit(i))) continue;
+            if (add) stas[i].keys |= flag;
+            else stas[i].keys &= ~flag;
+        }
+        return Result::Ok;
+    }
     Result observeListenerQueue(Role owner, unsigned sta, int qid, unsigned tid) {
         if (qid < 0) return Result::Ok;
         TxqHandle queue = {};

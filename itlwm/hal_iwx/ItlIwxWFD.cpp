@@ -555,11 +555,15 @@ int ItlDisplayRadio::tune(uint8_t ch, const uint8_t *owner) {
         int value = hw->iwx_tvqm_enable_txq(sc, tid, 0, IWX_DEFAULT_QUEUE_SIZE, stationID);
         hw->iwx_nic_unlock(sc);
         if (!current()) return ENXIO;
+        // A revoked tune still needs its accepted queue ID for releaseContext.
+        if (sc->sc_use_mld_api && value >= 0)
+            q = value;
         if (check(0))
             return ENXIO;
         if (value < 0)
             return -value;
-        q = value;
+        if (!sc->sc_use_mld_api)
+            q = value;
         return 0;
     };
     if (!err)
@@ -666,10 +670,17 @@ int ItlDisplayRadio::releaseContext() {
         return status;
     };
     if (c.sta) {
+        auto &ledger = sc->sc_mld_resources;
+        const auto owner = IwxMld::Role::Wfd;
+        const auto parent = sc->sc_use_mld_api ? ledger.current<IwxMld::StaHandle>(stationID) :
+            IwxMld::StaHandle{};
         if (c.mgmt >= 0 || c.data >= 0) {
             err = check(hw->iwx_flush_sta_tids(sc, stationID, 0xffff));
             if (!live()) return ENXIO;
-            if (err) return failed(err);
+            if (err) {
+                if (sc->sc_use_mld_api) ledger.quarantinePeerQueues(parent, owner);
+                return failed(err);
+            }
         }
         for (int i = 0; i < 4; ++i)
             if ((err = key(i, nullptr)))
@@ -692,8 +703,16 @@ int ItlDisplayRadio::releaseContext() {
             }
             if (!sc->sc_use_mld_api)
                 return 0; // REMOVE_STA releases legacy TVQM queues.
+            const auto queue = ledger.current<IwxMld::TxqHandle>(q);
+            if (ledger.checkPeerQueue(parent, owner, queue, tid) != IwxMld::Result::Ok ||
+                ledger.beginRelease(queue, owner) != IwxMld::Result::Ok)
+                return EBUSY;
             int e = check(hw->iwx_mld_queue_cmd(sc, 1u << stationID, tid, 1, 0, 0, 0, nullptr, nullptr));
             if (!live()) return ENXIO;
+            if (e || ledger.confirmRelease(queue, owner) != IwxMld::Result::Ok) {
+                ledger.quarantinePeerQueues(parent, owner);
+                return e ? e : EBUSY;
+            }
             removed = !e;
             return e;
         };
@@ -703,6 +722,8 @@ int ItlDisplayRadio::releaseContext() {
         if ((err = drop(c.mgmt, IWX_MGMT_TID, c.mgmtRemoved))) return failed(err);
         if (!live()) return ENXIO;
         if (sc->sc_use_mld_api) {
+            if (ledger.canRemoveStation(parent, owner) != IwxMld::Result::Ok)
+                return failed(EBUSY);
             iwx_mld_mvm_remove_sta_cmd s = {};
             s.sta_id = htole32(stationID);
             err = check(hw->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
@@ -713,7 +734,10 @@ int ItlDisplayRadio::releaseContext() {
             err = check(hw->iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(s), &s));
         }
         if (!live()) return ENXIO;
-        if (err) return failed(err);
+        if (err) {
+            if (sc->sc_use_mld_api) ledger.markUncertain(parent, owner);
+            return failed(err);
+        }
         c.sta = false;
         if (c.data >= 0)
             hw->iwx_free_tx_ring(sc, &sc->txq[c.data]);

@@ -726,16 +726,23 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
     const bool listenerSta = sc->sc_use_mld_api && ledger.valid(peerSta) &&
         ledger.stas[sta_id].owner == peerRole;
     const bool primaryPeer = listenerSta && sta_id == IWX_AWDL_PEER_STA_ID;
+    const bool managed = sc->sc_use_mld_api && ledger.valid(peerSta) &&
+        (ledger.stas[sta_id].owner == IwxMld::Role::SoftAp ||
+         ledger.stas[sta_id].owner == IwxMld::Role::Wfd ||
+         (sta_id == IWX_STATION_ID && ledger.stas[sta_id].owner == IwxMld::Role::Station));
+    const auto queueRole = managed ? ledger.stas[sta_id].owner : peerRole;
+    const uint32_t queueMask = sc->sc_use_mld_api && sta_id == IWX_STATION_ID ?
+        sc->sc_mld_active_sta_mask : (managed || primaryPeer ? 1U << sta_id : 0);
     auto &adds = sc->sc_awdl_pending_adds;
     unsigned addSlot = nitems(adds.rings);
     bool retainRing = false;
-    if (listenerSta && ledger.check(peerSta, peerRole) != IwxMld::Result::Ok) {
+    if ((listenerSta || managed) && ledger.check(peerSta, queueRole) != IwxMld::Result::Ok) {
         err = -EBUSY;
         goto fail;
     }
     if (sc->sc_use_mld_api) {
-        const bool awdlAdd = sta_id == IWX_AUX_STA_ID || sta_id >= IWX_LISTENER_STA_ID;
-        if (awdlAdd) {
+        const bool trackAdd = managed || sta_id == IWX_AUX_STA_ID || sta_id >= IWX_LISTENER_STA_ID;
+        if (trackAdd) {
             addSlot = adds.reserve(ring);
             if (addSlot == nitems(adds.rings)) {
                 err = -EBUSY;
@@ -747,8 +754,8 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size, int s
         err = iwx_mld_queue_cmd(sc, sta_id == IWX_STATION_ID ? sc->sc_mld_active_sta_mask :
             1U << sta_id, tid, 0, ring->ring_count,
             ring->desc_dma.paddr, ring->bc_tbl.paddr, &assigned, &pointer);
-        retainRing = awdlAdd && (!err || assigned == UINT16_MAX);
-        if (awdlAdd && commandGeneration != sc->sc_generation) {
+        retainRing = trackAdd && (!err || assigned == UINT16_MAX);
+        if (trackAdd && commandGeneration != sc->sc_generation) {
             err = -ENXIO;
             goto fail;
         }
@@ -843,11 +850,11 @@ queue_assigned:
     memcpy(&sc->txq[fwqid], ring, sizeof(*ring));
     delete ring;
     iwx_free_resp(sc, &hcmd);
-    if (primaryPeer) {
+    if (primaryPeer || managed) {
         IwxMld::TxqHandle claim = {};
-        if (ledger.check(peerSta, peerRole) != IwxMld::Result::Ok ||
-            ledger.attachTxq(peerRole, fwqid, 1U << sta_id, tid, claim) != IwxMld::Result::Ok) {
-            ledger.quarantinePeerQueues(peerSta, peerRole);
+        if (ledger.check(peerSta, queueRole) != IwxMld::Result::Ok ||
+            ledger.attachTxq(queueRole, fwqid, queueMask, tid, claim) != IwxMld::Result::Ok) {
+            ledger.quarantinePeerQueues(peerSta, queueRole);
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
             return -EBUSY;
         }
@@ -857,8 +864,8 @@ fail:
     iwx_free_resp(sc, &hcmd);
     if (adds.finish(addSlot, ring, retainRing) && retainRing) {
         // ADD may have succeeded without a usable QID. Stop DMA before freeing.
-        if (listenerSta)
-            ledger.quarantinePeerQueues(peerSta, peerRole);
+        if (listenerSta || managed)
+            ledger.quarantinePeerQueues(peerSta, queueRole);
         iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         return err;
     }

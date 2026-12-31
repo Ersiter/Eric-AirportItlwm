@@ -198,21 +198,45 @@ sapAddQueue(ItlIwx *that, iwx_softc *sc, uint8_t station, uint8_t tid, int &qid)
 int
 sapReleaseStation(ItlIwx *that, iwx_softc *sc, int &qid, uint8_t station, uint8_t tid)
 {
+    auto &ledger = sc->sc_mld_resources;
+    const auto owner = IwxMld::Role::SoftAp;
+    const auto parent = sc->sc_use_mld_api ? ledger.current<IwxMld::StaHandle>(station) :
+        IwxMld::StaHandle{};
+    const auto queue = sc->sc_use_mld_api && qid >= 0 ?
+        ledger.current<IwxMld::TxqHandle>(qid) : IwxMld::TxqHandle{};
     if (qid >= 0) {
+        if (sc->sc_use_mld_api &&
+            ledger.checkPeerQueue(parent, owner, queue, tid) != IwxMld::Result::Ok)
+            return EBUSY;
         int err = that->iwx_flush_sta_tids(sc, station, 0xffff);
-        if (err)
+        if (sc->sc_use_mld_api && (!ledger.valid(parent) || qid != queue.id || !ledger.valid(queue)))
+            return ENXIO;
+        if (err) {
+            if (sc->sc_use_mld_api) ledger.quarantinePeerQueues(parent, owner);
             return err;
+        }
         if (sc->txq[qid].queued)
             return EBUSY;
         // On the older TVQM API REMOVE_STA releases the firmware queue.
         if (sc->sc_use_mld_api) {
+            if (ledger.beginRelease(queue, owner) != IwxMld::Result::Ok)
+                return EBUSY;
             err = that->iwx_mld_queue_cmd(sc, 1U << station, tid,
                 1, 0, 0, 0, nullptr, nullptr);
-            if (err)
-                return err;
+            if (!ledger.valid(parent)) return ENXIO;
+            if (err || qid != queue.id || ledger.confirmRelease(queue, owner) != IwxMld::Result::Ok) {
+                ledger.quarantinePeerQueues(parent, owner);
+                return err ? err : EBUSY;
+            }
+            that->iwx_free_tx_ring(sc, &sc->txq[qid]);
+            qid = -1;
         }
     }
+    if (sc->sc_use_mld_api && ledger.canRemoveStation(parent, owner) != IwxMld::Result::Ok)
+        return EBUSY;
     int err = sapRemoveStation(that, sc, station);
+    if (sc->sc_use_mld_api && err && err != ENOENT)
+        ledger.markUncertain(parent, owner);
     if (!err && qid >= 0) {
         that->iwx_free_tx_ring(sc, &sc->txq[qid]);
         qid = -1;
@@ -594,6 +618,9 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     err = sapAddQueue(this, sc, staId, kSapDataTid, client->qid);
     if (sc->sc_use_mld_api && !sc->sc_mld_resources.valid(queueOwner)) return ENXIO;
     if (err) {
+        if (sc->sc_use_mld_api && sc->sc_mld_resources.canRemoveStation(queueOwner,
+                IwxMld::Role::SoftAp) != IwxMld::Result::Ok)
+            return err;
         const int removed = sapRemoveStation(this, sc, staId);
         if (sc->sc_use_mld_api) {
             auto &r = sc->sc_mld_resources;
