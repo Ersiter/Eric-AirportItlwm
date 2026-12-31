@@ -10,7 +10,7 @@ constexpr unsigned computeInFlightCap(bool sameChannel, bool dedicated,
     bool ownedVstaCoex = true)
 {
     const unsigned ceiling = recentFail ? (dedicated || sameChannel ? 16 : 8) :
-        dedicated ? 48 : sameChannel ? 32 : ownedVstaCoex ? 24 : 16;
+        dedicated ? 48 : sameChannel ? 40 : ownedVstaCoex ? 24 : 16;
     unsigned cap = baActive ? 8 + txRateKbps / 10000 : 8;
     if (cap > ceiling)
         cap = ceiling;
