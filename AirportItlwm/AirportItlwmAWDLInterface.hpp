@@ -503,6 +503,7 @@ private:
     IOTimerEventSource *fTxTimer;
     uint8_t fTxChan;
     uint64_t fTxEndUs, fTxDataUs, fTxPollUs, fPeerPauseUs, fTxBackoffUntilUs;
+    uint64_t fLastBulkTxUs = 0;
     uint8_t fTxPending;              // Pending data and BA events
     bool fTxPeriodicSync = false;
     uint64_t fNextPsfUs = 0, fPsfRetryUs = 0;

@@ -766,8 +766,11 @@ ieee80211_inputm(struct _ifnet *ifp, mbuf_t m, struct ieee80211_node *ni,
                 uint16_t winsize = (params >> 6) & 0x3ff;
                 int accept_ba = (ic->ic_awdl_ba_accept || ic->ic_awdl_rx_ba != NULL) &&
                     (params & 0x0002);
-                if (!winsize || winsize > 64)
-                    winsize = 64;
+                const int mld_he_rx_ba = ic->ic_awdl_mld_profile &&
+                    ic->ic_awdl_rx_ba != NULL && ic->ic_awdl_tx_qos;
+                const uint16_t max_winsize = mld_he_rx_ba ? IEEE80211_RX_BA_MAX_WINSZ : 64;
+                if (!winsize || winsize > max_winsize)
+                    winsize = max_winsize;
                 uint8_t rsp[sizeof(struct ieee80211_frame) + 9];
                 struct ieee80211_frame *rh = (struct ieee80211_frame *)rsp;
                 uint16_t rseq = (uint16_t)(ic->ic_awdl_ba_resp_seq++ << 4);

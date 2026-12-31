@@ -517,7 +517,8 @@ inline uint64_t peerRunEnd(const PeerScheduleView &peer, uint8_t chan, uint64_t 
 // Unicast send gate combining channel availability (Away + early/late margins)
 // and idle-schedule active AW gating (Doze).
 inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t chan,
-    uint64_t nowUs, uint64_t endUs, uint64_t guardUs, bool shortFrame) {
+    uint64_t nowUs, uint64_t endUs, uint64_t guardUs, bool shortFrame,
+    uint64_t tailDrainUs = 0) {
     if (nowUs >= endUs || endUs - nowUs < guardUs)
         return { SendGateReason::Away, endUs };
     if (!validSchedule(peer) || !chan)
@@ -548,18 +549,35 @@ inline SendGateResult evaluateSendGate(const PeerScheduleView &peer, uint8_t cha
     SendGateReason reasonAtNow = SendGateReason::Away;
     bool reasonSet = false;
 
+    uint64_t earlyLeave = tailDrainUs > kPeerPauseEarlyUs ? tailDrainUs : kPeerPauseEarlyUs;
+    if (guardUs > earlyLeave)
+        earlyLeave = guardUs;
     uint64_t candidate = nowUs;
     const unsigned maxSteps = kPeerSeqEntries * (peer.pm > 0 && peer.pm <= 16 ? peer.pm : 4);
     for (unsigned i = 0; i <= maxSteps && candidate + guardUs <= endUs; ++i) {
         if (peerChannelAt(peer, candidate) == chan) {
             const uint64_t rs = runStart(candidate);
-            const uint64_t re = peerRunEnd(peer, chan, candidate, endUs);
-            const bool peerLeavesBeforeEnd = re < endUs;
-            const uint64_t tailMargin = (peerLeavesBeforeEnd && kPeerPauseEarlyUs > guardUs) ? kPeerPauseEarlyUs : guardUs;
+            uint64_t rawRe = endUs;
+            bool peerLeaves = false;
+            uint64_t from = candidate;
+            for (unsigned j = 0; j < kPeerSeqEntries && from < endUs; ++j) {
+                const uint64_t boundary = boundaryAfter(from);
+                if (peerChannelAt(peer, boundary) != chan) {
+                    rawRe = boundary;
+                    // With no drain, the original gate only advanced departures strictly inside our window.
+                    peerLeaves = tailDrainUs != 0 || boundary < endUs;
+                    break;
+                }
+                from = boundary;
+            }
+            const uint64_t re = rawRe < endUs ? rawRe : endUs;
             const uint64_t earliestInRun = rs + minLeadUs;
             const uint64_t at = candidate > earliestInRun ? candidate : earliestInRun;
 
-            if (at + tailMargin <= re) {
+            const bool fitsOwnWindow = at + guardUs <= re;
+            const bool fitsBeforePeerLeaves = !peerLeaves ||
+                (rawRe > earlyLeave && at <= rawRe - earlyLeave);
+            if (fitsOwnWindow && fitsBeforePeerLeaves) {
                 if (dozing && awUs) {
                     const int64_t curSlot = slotIndexAt(peer, at);
                     const uint64_t curSlotStart = static_cast<uint64_t>(ref + curSlot * slotUs);
