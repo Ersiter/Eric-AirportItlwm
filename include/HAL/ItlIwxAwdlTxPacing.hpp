@@ -8,7 +8,7 @@ constexpr unsigned computeInFlightCap(bool sameChannel, bool dedicated,
     uint32_t remainingWindowUs, uint32_t txRateKbps, bool baActive,
     unsigned hwRingFree, unsigned maxCap)
 {
-    const unsigned ceiling = dedicated ? 64 : sameChannel ? 40 : 24;
+    const unsigned ceiling = dedicated ? 80 : sameChannel ? 64 : 24;
     unsigned cap = baActive ? 8 + txRateKbps / 10000 : 8;
     if (cap > ceiling)
         cap = ceiling;

@@ -3283,39 +3283,30 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
             sc->sc_awdl_amsdu_gate_notready++;
             return 0;
         }
-        if (tid >= 16)
-            return 0;
-        const uint32_t tidBit = 1U << tid;
-        if (sc->sc_listener_vsta && !tid) {
-            const auto rate = sc->sc_awdl_tlc_rate;
-            if (sc->sc_awdl_tlc_amsdu_valid &&
-                (!(sc->sc_awdl_tlc_amsdu_enabled & tidBit) || sc->sc_awdl_tlc_amsdu_size <= overhead))
-                return 0;
-            if (rate && ((rate & IWX_RATE_MCS_MOD_TYPE_MSK) < IWX_RATE_MCS_HT_MSK ||
-                !(rate & IWX_RATE_MCS_CODE_MSK)))
-                return 0;
-        }
-        if (sc->sc_awdl_tlc_amsdu_valid) {
-            size_t limit = kAwdlAmsduMaxMpdu;
+        size_t hostCap = kAwdlAmsduMaxMpdu;
 #ifdef AIRPORT_VTD
-            // A queue may predate the capability update or have fallen back
-            // to one-page maps. Only the primary data TID can grow.
-            if (!tid && sc->sc_awdl_tlc_amsdu_size > limit &&
-                !sc->sc_awdl_peer_sta_config_dirty) {
-                const auto &ring = sc->txq[sc->sc_awdl_peer_qid];
-                const auto map = ring.ring_count ? ring.data[ring.cur & (ring.ring_count - 1)].map : nullptr;
-                if (map && map->dma.size >= IEEE80211_AWDL_MPDU_BULK)
-                    limit = iwx_awdl_peer_mpdu(sc);
-            }
-#endif
-            sc->sc_awdl_amsdu_gate_fw++;
-            return iwx_he::payload(tid, sc->sc_awdl_tlc_amsdu_enabled,
-                sc->sc_awdl_tlc_amsdu_size, sc->sc_awdl_tlc_wire_mpdu,
-                static_cast<uint32_t>(limit),
-                static_cast<uint32_t>(overhead));
+        // The primary queue may predate the capability update or use one-page maps.
+        if (!tid && !sc->sc_awdl_peer_sta_config_dirty) {
+            const auto &ring = sc->txq[sc->sc_awdl_peer_qid];
+            const auto map = ring.ring_count ? ring.data[ring.cur & (ring.ring_count - 1)].map : nullptr;
+            if (map && map->dma.size >= IEEE80211_AWDL_MPDU_BULK)
+                hostCap = iwx_awdl_peer_mpdu(sc);
         }
-        sc->sc_awdl_amsdu_gate_host++;
-        return kAwdlAmsduMaxMpdu > overhead ? kAwdlAmsduMaxMpdu - overhead : 0;
+#endif
+        const auto &sample = sc->sc_awdl_ba_sample;
+        const uint32_t rate = sc->sc_awdl_tlc_rate ? sc->sc_awdl_tlc_rate : sample.rate;
+        const uint32_t peerWireMpdu = sc->sc_awdl_tlc_wire_mpdu ?
+            sc->sc_awdl_tlc_wire_mpdu : static_cast<uint32_t>(iwx_awdl_peer_mpdu(sc));
+        const auto decision = iwx_he::txAmsdu(tid, sc->sc_listener_vsta,
+            sc->sc_awdl_tlc_amsdu_valid, sc->sc_awdl_tlc_amsdu_enabled,
+            sc->sc_awdl_tlc_amsdu_size, rate, sample.he.ba_seen || sample.reports != 0,
+            sample.he.pending() || sc->sc_awdl_he_recovery.pending(), peerWireMpdu,
+            static_cast<uint32_t>(hostCap), static_cast<uint32_t>(overhead));
+        if (decision.fromFw)
+            sc->sc_awdl_amsdu_gate_fw++;
+        else if (decision.payload)
+            sc->sc_awdl_amsdu_gate_host++;
+        return decision.payload;
     }
     const auto *p = iwx_legacy_peer_find(sc, peer);
     if (!p || p->legacy_tx_ba != LegacyTxBa::Active || p->legacy_ba_remove || p->paused ||

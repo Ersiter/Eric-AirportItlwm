@@ -31,6 +31,36 @@ static uint32_t payload(unsigned tid, uint32_t bitmap, uint32_t size,
     return limit > overhead ? limit - overhead : 0;
 }
 
+struct AmsduLimit {
+    uint32_t payload;
+    bool fromFw;
+};
+
+static AmsduLimit txAmsdu(unsigned tid, bool vsta, bool fwValid, uint32_t fwBitmap,
+    uint32_t fwSize, uint32_t rate, bool baSeen, bool recoveryPending,
+    uint32_t peerWireMpdu, uint32_t hostCap, uint32_t overhead)
+{
+    if (tid >= 16 || recoveryPending || hostCap <= overhead)
+        return {0, false};
+    const bool primary = vsta && tid == 0;
+    if (primary && rate && ((rate & 0x700) < 0x100 || (rate & 0x1f) <= 1))
+        return {0, false};
+
+    uint32_t cap = peerWireMpdu < hostCap ? peerWireMpdu : hostCap;
+    const bool authorized = fwValid && (fwBitmap & (1U << tid)) && fwSize >= 3100;
+    if (authorized) {
+        if (fwSize < cap)
+            cap = fwSize;
+    } else if (!primary || !baSeen) {
+        // Only the primary virtual STA with BA may override an idle TLC limit.
+        if (fwValid)
+            return {0, true};
+        if (cap > 3839)
+            cap = 3839;
+    }
+    return {cap > overhead ? cap - overhead : 0, authorized};
+}
+
 struct Streak {
     uint64_t start, last;
     uint32_t frames;
