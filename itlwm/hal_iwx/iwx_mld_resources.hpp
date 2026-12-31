@@ -27,6 +27,16 @@ struct PhyReleaseSet {
     uint32_t mask;
 };
 
+struct Claim {
+    Role owner;
+    MacHandle mac;
+    LinkHandle link;
+    PhyHandle phy;
+    Lease lease;
+    StaHandle sta[2];
+    bool own;
+};
+
 struct Entry {
     uint32_t serial;
     Role owner;
@@ -88,6 +98,67 @@ struct Resources {
     TxqEntry txqs[512];
     BaEntry bas[64];
     LeaseEntry leases[16];
+    Role conflictOwner;
+    ResourceState conflictState;
+    Lease roc;
+    PhyReleaseSet refit;
+    Result beginRoc(Lease &out) {
+        if (!running) return fail(Op::Borrow, Result::Stale);
+        if (roc.serial) return fail(Op::Borrow, Result::Busy);
+        if (sequence == UINT32_MAX) return fail(Op::Borrow, Result::NoSpace);
+        // AUX ROC selects its own channel in the command. It has no PHY context ID.
+        out = roc = Lease{epoch, ++sequence, UINT16_MAX};
+        return Result::Ok;
+    }
+    Result endRoc(Lease h) {
+        if (!running || !h.serial || h.serial != roc.serial || h.epoch != epoch || h.id != roc.id)
+            return fail(Op::Borrow, Result::Stale);
+        roc = {};
+        return Result::Ok;
+    }
+    template<class Remove> int drainStation(Remove remove) {
+        for (unsigned i = 0; i < maxPhys; ++i) {
+            auto h = current<PhyHandle>(i);
+            if (!ready(h, Role::Station)) continue;
+            int err = remove(i);
+            if (err) markUncertain(h, Role::Station);
+            else confirmRelease(h, Role::Station);
+            if (err) return err;
+        }
+        return 0;
+    }
+    Claim sap;
+    Result takeOver(Claim &c) {
+        if (!matches(c) || c.own || check(c.phy, Role::Station) != Result::Ok)
+            return fail(Op::Bind, Result::Conflict);
+        auto &p = *slot(c.phy);
+        if (p.bindings != bit(c.link.id)) return fail(Op::Bind, Result::Busy);
+        for (auto &l : leases)
+            if (l.phy.serial == c.phy.serial && l.serial != c.lease.serial)
+                return fail(Op::Bind, Result::Busy);
+        Result r = returnPhy(c.lease, c.owner);
+        if (r != Result::Ok) return r;
+        p.owner = c.owner;
+        p.exclusive = true;
+        c.lease = {};
+        c.own = true;
+        return Result::Ok;
+    }
+    Result moveToDedicated(Claim &c, PhyHandle next) {
+        if (!matches(c) || c.own || check(next, c.owner) != Result::Ok)
+            return fail(Op::Bind, Result::Conflict);
+        bool active = slot(c.link)->active;
+        activate(c.link, c.owner, false);
+        Result r = unbindLink(c.link, c.owner);
+        if (r != Result::Ok) return r;
+        r = bindLink(c.link, c.owner, next);
+        if (r != Result::Ok) return r;
+        returnPhy(c.lease, c.owner);
+        c.lease = {};
+        c.phy = next;
+        c.own = true;
+        return activate(c.link, c.owner, active);
+    }
 
     template<class T, size_t N> static unsigned limit(T (&)[N], unsigned n) {
         return n < N ? n : N;
@@ -137,8 +208,11 @@ private:
         auto e = slot(h);
         if (id != h.id || !e) return fail(Op::Reserve, Result::InvalidId);
         if (!h.serial) return fail(Op::Reserve, Result::NoSpace);
-        if (e->state != State::Free)
+        if (e->state != State::Free) {
+            conflictOwner = e->owner;
+            conflictState = e->state;
             return fail(Op::Reserve, e->state == State::Uncertain ? Result::Uncertain : Result::Conflict);
+        }
         *e = {};
         e->serial = ++sequence;
         e->owner = owner;
@@ -231,6 +305,7 @@ public:
     }
     template<class H> Result confirmRelease(H h, Role o) {
         Result r = check(h, o, State::Retiring);
+        if (r == Result::Ok && dependent(h)) return fail(Op::Release, Result::HasDependents);
         if (r == Result::Ok) *slot(h) = {};
         return r;
     }
@@ -244,12 +319,125 @@ public:
         return r == Result::Ok ? confirmRelease(h, o) : r;
     }
     Result releasePhy(PhyHandle h, Role o) { return release(h, o); }
+    Result retirePhy(PhyHandle h, Role o) {
+        Result r = check(h, o);
+        if (r != Result::Ok) return r;
+        slot(h)->state = State::Retiring;
+        return dependent(h) ? Result::HasDependents : Result::Ok;
+    }
+    bool ready(PhyHandle h, Role o) {
+        return valid(h) && slot(h)->owner == o && slot(h)->state == State::Retiring && !dependent(h);
+    }
+    Result modifyPhy(PhyHandle h, Role o) {
+        Result r = check(h, o);
+        if (r != Result::Ok) return r;
+        for (auto &l : leases)
+            if (l.state != State::Free && l.phy.id == h.id) return fail(Op::Bind, Result::Busy);
+        for (auto &l : links)
+            if (l.phy.serial == h.serial && (l.owner != o || l.state != State::Present))
+                return fail(Op::Bind, Result::Busy);
+        return Result::Ok;
+    }
+    template<class H> Result available(unsigned id) {
+        auto h = current<H>(id);
+        if (!running || id != h.id || !slot(h)) return fail(Op::Reserve, Result::InvalidId);
+        if (!valid(h)) return Result::Ok;
+        conflictOwner = slot(h)->owner;
+        conflictState = slot(h)->state;
+        return fail(Op::Reserve, conflictState == State::Uncertain ? Result::Uncertain : Result::Conflict);
+    }
+    Result detach(PhyReleaseSet &set, LinkHandle l, Role o) {
+        Result r = check(l, o);
+        if (r != Result::Ok) return r;
+        auto p = slot(l)->phy;
+        if (!valid(p) || !slot(l)->active || (set.mask && set.phy.serial != p.serial))
+            return fail(Op::Bind, Result::Conflict);
+        slot(l)->active = false;
+        r = unbindLink(l, o);
+        if (r != Result::Ok) return r;
+        set.phy = p;
+        set.links[l.id] = l;
+        set.mask |= bit(l.id);
+        return Result::Ok;
+    }
+    bool restorable(const PhyReleaseSet &set, unsigned id, Role o) {
+        if (!(set.mask & bit(id)) || !valid(set.phy) || slot(set.phy)->state != State::Present)
+            return false;
+        auto l = set.links[id];
+        return valid(l) && slot(l)->owner == o && slot(l)->state == State::Present &&
+            !slot(l)->phy.serial && !slot(l)->active;
+    }
+    Result restore(PhyReleaseSet &set, unsigned id, Role o) {
+        if (!restorable(set, id, o)) return fail(Op::Bind, Result::Stale);
+        auto l = set.links[id];
+        Result r = bindLink(l, o, set.phy);
+        if (r != Result::Ok) return r;
+        set.mask &= ~bit(id);
+        return activate(l, o, true);
+    }
+    bool matches(const Claim &c) {
+        return valid(c.mac) && slot(c.mac)->owner == c.owner &&
+            slot(c.mac)->state == State::Present && valid(c.link) && slot(c.link)->owner == c.owner &&
+            slot(c.link)->state == State::Present && valid(c.phy) &&
+            slot(c.link)->phy.serial == c.phy.serial && slot(c.phy)->state != State::Uncertain &&
+            valid(c.sta[0]) && slot(c.sta[0])->owner == c.owner &&
+            (!c.sta[1].serial || (valid(c.sta[1]) && slot(c.sta[1])->owner == c.owner)) &&
+            (c.own ? slot(c.phy)->owner == c.owner : valid(c.lease) && slot(c.lease)->owner == c.owner);
+    }
+    void unwind(Claim &c, bool uncertain) {
+        if (!valid(c.mac)) return;
+        retireObserved(c.sta[1], c.owner, uncertain);
+        retireObserved(c.sta[0], c.owner, uncertain);
+        if (valid(c.link)) {
+            if (uncertain) markUncertain(c.link, c.owner);
+            else forgetLink(c.owner, c.link.id);
+        }
+        retireObserved(c.mac, c.owner, uncertain);
+        if (c.own) retireObserved(c.phy, c.owner, uncertain);
+        else retireObserved(c.lease, c.owner, uncertain);
+        if (!uncertain) c = {};
+    }
+    // Reserve the entire identity before the first command can sleep.
+    Result claim(Claim &out, Role o, unsigned mac, unsigned link, unsigned phy,
+                 bool own, unsigned sta, unsigned second = ~0u) {
+        Claim c{};
+        c.owner = o;
+        c.own = own;
+        Result r = reserveMac(o, mac, c.mac);
+        if (r != Result::Ok) return r;
+        confirm(c.mac, o);
+        if (own) {
+            r = reservePhy(o, phy, c.phy, true);
+            if (r == Result::Ok) confirm(c.phy, o);
+        } else {
+            c.phy = current<PhyHandle>(phy);
+            r = borrowPhy(c.phy, o, c.lease);
+        }
+        if (r == Result::Ok) r = reserveLink(o, link, c.mac, c.link);
+        if (r == Result::Ok) {
+            confirm(c.link, o);
+            r = bindLink(c.link, o, c.phy);
+        }
+        if (r == Result::Ok) r = reserveSta(o, sta, c.link, c.sta[0]);
+        if (r == Result::Ok) confirm(c.sta[0], o);
+        if (r == Result::Ok && second != ~0u) {
+            r = reserveSta(o, second, c.link, c.sta[1]);
+            if (r == Result::Ok) confirm(c.sta[1], o);
+        }
+        if (r != Result::Ok) unwind(c, false);
+        else out = c;
+        return r;
+    }
     Result borrowPhy(PhyHandle p, Role o, Lease &lease) {
         if (!valid(p)) return fail(Op::Borrow, Result::Stale);
         auto &phy = phys[p.id];
         Result r = check(p, phy.owner);
         if (r != Result::Ok) return r;
-        if (phy.exclusive && o != phy.owner) return fail(Op::Borrow, Result::Conflict);
+        if (phy.exclusive && o != phy.owner) {
+            conflictOwner = phy.owner;
+            conflictState = phy.state;
+            return fail(Op::Borrow, Result::Conflict);
+        }
         unsigned freeSlot = limit(leases, ~0u);
         for (unsigned i = 0; i < limit(leases, ~0u); ++i) {
             auto &l = leases[i];
@@ -367,7 +555,7 @@ public:
             if (l.phy.serial) {
                 if (!valid(l.phy)) return fail(Op::Validate, Result::Stale);
                 auto &p = phys[l.phy.id];
-                if (!parent(l.phy, p.owner) || (p.exclusive && p.owner != l.owner))
+                if ((!parent(l.phy, p.owner) && p.state != State::Retiring) || (p.exclusive && p.owner != l.owner))
                     return fail(Op::Validate, Result::Conflict);
                 bound[l.phy.id] |= bit(i);
             }
@@ -375,7 +563,8 @@ public:
         for (unsigned i = 0; i < maxPhys; ++i)
             if (phys[i].bindings != bound[i]) return fail(Op::Validate, Result::Conflict);
         for (auto &l : leases)
-            if (l.state != State::Free && (!valid(l.phy) || !parent(l.phy, phys[l.phy.id].owner)))
+            if (l.state != State::Free && (!valid(l.phy) ||
+                (!parent(l.phy, phys[l.phy.id].owner) && slot(l.phy)->state != State::Retiring)))
                 return fail(Op::Validate, Result::Stale);
         for (auto &s : stas)
             if (s.state != State::Free && !parent(s.link, s.owner))
@@ -461,5 +650,29 @@ public:
             return macs[mac].owner;
         return Role::AwdlListener;
     }
+};
+// Hold the allocation across sleeping firmware commands. A reset invalidates
+// these exact handles, so unwinding an old setup cannot free the new slots.
+struct PendingPhy {
+    Resources &r;
+    Role owner;
+    PhyHandle phy;
+    Lease lease;
+    bool acquire(unsigned id, bool own) {
+        if (own) return r.reservePhy(owner, id, phy, true) == Result::Ok;
+        phy = r.current<PhyHandle>(id);
+        return r.check(phy, Role::Station) == Result::Ok &&
+            r.borrowPhy(phy, owner, lease) == Result::Ok;
+    }
+    void finish() {
+        if (lease.serial) {
+            if (r.valid(lease)) r.returnPhy(lease, owner);
+        } else if (r.valid(phy) && r.slot(phy)->state == ResourceState::Reserved) {
+            r.cancel(phy, owner);
+        }
+        phy = {};
+        lease = {};
+    }
+    ~PendingPhy() { finish(); }
 };
 } // namespace IwxMld

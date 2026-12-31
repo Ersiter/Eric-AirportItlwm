@@ -1104,6 +1104,11 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     sc->sc_listener_vsta = vsta;
     sc->sc_listener_bi = go ? kAwdlGoBeaconInterval : ic->ic_awdl_sync_period_tu;
     setupStage(1);
+    IwxMld::PendingPhy pending{sc->sc_mld_resources, vsta ? IwxMld::Role::AwdlVsta :
+        go && !ibss ? IwxMld::Role::AwdlGo : IwxMld::Role::AwdlListener, {}, {}};
+    if (sc->sc_mld_resources.available<IwxMld::MacHandle>(IWX_LISTENER_MAC_ID) != IwxMld::Result::Ok ||
+        sc->sc_mld_resources.available<IwxMld::LinkHandle>(IWX_LISTENER_LINK_ID) != IwxMld::Result::Ok)
+        return EBUSY;
     if (go && !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(IWX_SF_UNINIT);
@@ -1191,6 +1196,10 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
             phy.mld_width = IEEE80211_CHAN_WIDTH_20;
             phy.mld_center_freq = phy.channel->ic_freq;
             sc->sc_listener_phy_owned = true;
+        }
+        if (!pending.acquire(sc->sc_listener_phy.id, sc->sc_listener_phy_owned)) {
+            err = EBUSY;
+            goto fail;
         }
         if (sc->sc_listener_phy_owned) {
             phyOwnership = PhyOwnership::Adding;
@@ -1517,6 +1526,7 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     ic->ic_awdl_listener_dwell_limit_tu = 0;
     sc->sc_listener_addr_gen = addrGen;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
+    pending.finish();
     {
         auto &resources = sc->sc_mld_resources;
         const auto owner = vsta ? IwxMld::Role::AwdlVsta :
@@ -1630,6 +1640,7 @@ fail:
         }
         if (cleanup && generation == sc->sc_generation) {
             XYLogE("%s: listener cleanup failed %d\n", DEVNAME(sc), cleanup);
+            pending.finish();
             // Successful rollback publishes nothing. Quarantine possible survivors
             // of incomplete cleanup until the existing recovery changes generation.
             auto &resources = sc->sc_mld_resources;
@@ -1793,12 +1804,20 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
         }
         if (!sc->sc_listener_phy_owned)
             return 0;
+        auto &resources = sc->sc_mld_resources;
+        const auto owner = resources.listenerRole(IWX_LISTENER_MAC_ID);
+        const auto phy = resources.current<IwxMld::PhyHandle>(sc->sc_listener_phy.id);
+        if (resources.modifyPhy(phy, owner) != IwxMld::Result::Ok) return EBUSY;
         return iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
     };
     int err = stop();
     if (generation != sc->sc_generation)
         return ENXIO;
     sc->sc_mld_resources.stopRole(sc->sc_mld_resources.listenerRole(IWX_LISTENER_MAC_ID), err != 0);
+    if (!err)
+        err = sc->sc_mld_resources.drainStation([&](unsigned i) {
+            return iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        });
     if (!err && sc->sc_listener_go && !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(restoreStation ? IWX_SF_FULL_ON : IWX_SF_INIT_OFF);
@@ -2052,7 +2071,10 @@ iwx_mld_roc_cancel(struct iwx_softc *sc)
     const int generation = sc->sc_generation;
     sc->sc_awdl_roc_state = IWX_AWDL_ROC_CANCELING;
     sc->sc_p2p_wait = 0;
+    const auto cancelling = sc->sc_mld_resources.roc;
     const int err = iwx_mld_roc_cmd(sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
+    if (sc->sc_mld_resources.roc.serial && cancelling.serial != sc->sc_mld_resources.roc.serial)
+        return ENXIO;
     if (generation != sc->sc_generation)
         return ENXIO;
     const bool removeFailed = err && sc->sc_p2p_roc_chan;

@@ -1658,6 +1658,8 @@ inline void iwx_awdl_roc_reset(struct iwx_softc *sc)
 {
     sc->sc_awdl_roc_state = IWX_AWDL_ROC_IDLE;
     sc->sc_awdl_roc_kind = IWX_AWDL_ROC_NONE;
+    if (sc->sc_use_mld_api && sc->sc_mld_resources.roc.serial)
+        sc->sc_mld_resources.endRoc(sc->sc_mld_resources.roc);
     sc->sc_mld_roc_cancel_fails = 0;
     sc->sc_aux_roc_uid = 0;
     sc->sc_aux_roc_uid_deadline_us = 0;

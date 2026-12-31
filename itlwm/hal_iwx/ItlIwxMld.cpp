@@ -1466,6 +1466,9 @@ iwx_mld_restrict_eht(struct iwx_softc *sc)
                 return err;
         }
         const int chains = iwx_mimo_enabled(sc) ? 2 : 1;
+        auto &resources = sc->sc_mld_resources;
+        if (resources.modifyPhy(resources.current<IwxMld::PhyHandle>(phy->id),
+            IwxMld::Role::Station) != IwxMld::Result::Ok) return EBUSY;
         int err = iwx_phy_ctxt_apply(sc, phy, next, chains, chains, 0);
         if (!current())
             return ECANCELED;
@@ -1897,6 +1900,8 @@ iwx_mld_add_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
     link_cmd.listen_lmac = 0;
     link_cmd.action = IWX_FW_CTXT_ACTION_ADD;
 
+    if (sc->sc_mld_resources.available<IwxMld::LinkHandle>(link_slot) != IwxMld::Result::Ok)
+        return EBUSY;
     err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (!err) {
         auto &resources = sc->sc_mld_resources;
@@ -2786,13 +2791,23 @@ iwx_mld_auth(struct iwx_softc *sc, bool reuseMac)
     in->in_phyctxt->mld_center_freq = in->in_ni.ni_chan->ic_center_freq1;
     in->in_phyctxt->mld_config_valid = 1;
     IEEE80211_ADDR_COPY(in->in_macaddr, in->in_ni.ni_macaddr);
-    err = iwx_phy_ctxt_cmd(sc, in->in_phyctxt, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0);
-    if (generation != sc->sc_generation)
-        return ENXIO;
+    {
+        auto &r = sc->sc_mld_resources;
+        IwxMld::PhyHandle primary{};
+        if ((!reuseMac && r.available<IwxMld::MacHandle>(in->in_id) != IwxMld::Result::Ok) ||
+            r.reservePhy(IwxMld::Role::Station, in->in_phyctxt->id, primary) != IwxMld::Result::Ok) {
+            err = EBUSY;
+            goto fail;
+        }
+        err = iwx_phy_ctxt_cmd(sc, in->in_phyctxt, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0);
+        if (generation != sc->sc_generation || !r.valid(primary)) return ENXIO;
+        if (err == ETIMEDOUT) r.markUncertain(primary, IwxMld::Role::Station);
+        else if (err) r.cancel(primary, IwxMld::Role::Station);
+        else r.confirm(primary, IwxMld::Role::Station);
+    }
     if (err)
         goto fail;
     sc->sc_mld_phy_active |= 1U;
-    sc->sc_mld_resources.observePhy(IwxMld::Role::Station, in->in_phyctxt->id);
     if (!reuseMac) {
         err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_ADD, 0);
         if (err)
@@ -3222,6 +3237,9 @@ iwx_mld_run(struct iwx_softc *sc)
     next.mld_center_freq = in->in_ni.ni_eht_center_freq1 ?
         in->in_ni.ni_eht_center_freq1 : in->in_ni.ni_chan->ic_center_freq1;
     next.mld_puncture = (in->in_ni.ni_flags & IEEE80211_NODE_EHT) ? in->in_ni.ni_eht_puncture : 0;
+    auto &resources = sc->sc_mld_resources;
+    if (resources.modifyPhy(resources.current<IwxMld::PhyHandle>(in->in_phyctxt->id),
+        IwxMld::Role::Station) != IwxMld::Result::Ok) return EBUSY;
     err = iwx_phy_ctxt_apply(sc, in->in_phyctxt, next, chains, chains, 0);
     if (err)
         return err;
@@ -3251,10 +3269,17 @@ iwx_mld_run(struct iwx_softc *sc)
         linkin->in_phyctxt->mld_config_valid = 1;
         linkin->in_phyctxt->mld_puncture = (linkin->in_ni.ni_flags & IEEE80211_NODE_EHT) ?
             linkin->in_ni.ni_eht_puncture : 0;
+        IwxMld::PhyHandle addedPhy{};
+        if (resources.reservePhy(IwxMld::Role::Station, linkin->in_phyctxt->id, addedPhy) != IwxMld::Result::Ok)
+            return EBUSY;
         err = iwx_phy_ctxt_cmd(sc, linkin->in_phyctxt, chains, chains,
             IWX_FW_CTXT_ACTION_ADD, 0);
+        if (err == ETIMEDOUT) resources.markUncertain(addedPhy, IwxMld::Role::Station);
+        else if (err) resources.cancel(addedPhy, IwxMld::Role::Station);
         if (err)
             return err;
+        if (!resources.valid(addedPhy)) return ENXIO;
+        resources.confirm(addedPhy, IwxMld::Role::Station);
         sc->sc_mld_phy_active |= 1U << i;
         err = iwx_mld_add_sta_cmd(sc, linkin, 0);
         if (err)
@@ -3386,6 +3411,8 @@ iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
         auto &sap = sc->sc_sap;
         if (sap.active && !sap.phy_owned && sap.phy_id == i) {
             if (i == IWX_NUM_PHY_CTX - 1) {
+                if (sc->sc_mld_resources.takeOver(sc->sc_mld_resources.sap) != IwxMld::Result::Ok)
+                    return EBUSY;
                 sap.phy_owned = true;
                 sc->sc_mld_phy_active &= ~(1U << i);
                 continue;
@@ -3394,8 +3421,17 @@ iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
             if (err)
                 return err;
         }
+        auto &resources = sc->sc_mld_resources;
+        const auto retiring = resources.current<IwxMld::PhyHandle>(i);
+        const auto decision = resources.retirePhy(retiring, IwxMld::Role::Station);
+        if (decision == IwxMld::Result::HasDependents) {
+            sc->sc_mld_phy_active &= ~(1U << i);
+            continue;
+        }
+        if (decision != IwxMld::Result::Ok) return EBUSY;
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1,
             IWX_FW_CTXT_ACTION_REMOVE, 0);
+        if (err) resources.markUncertain(retiring, IwxMld::Role::Station);
         if (generation != sc->sc_generation)
             return ENXIO;
         if (err) {
@@ -3404,8 +3440,7 @@ iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
             return err;
         }
         sc->sc_mld_phy_active &= ~(1U << i);
-        auto &resources = sc->sc_mld_resources;
-        resources.releasePhy(resources.current<IwxMld::PhyHandle>(i), IwxMld::Role::Station);
+        resources.confirmRelease(retiring, IwxMld::Role::Station);
         resources.validate();
     }
     int activeBa = 0;

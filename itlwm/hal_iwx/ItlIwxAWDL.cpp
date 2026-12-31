@@ -4488,20 +4488,41 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
                 goto fail;
             }
         }
+        auto &resources = sc->sc_mld_resources;
+        const auto link = resources.current<IwxMld::LinkHandle>(IWX_LISTENER_LINK_ID);
+        const auto role = resources.listenerRole(IWX_LISTENER_MAC_ID);
+        if (resources.check(link, role) != IwxMld::Result::Ok ||
+            resources.modifyPhy(resources.slot(link)->phy, role) != IwxMld::Result::Ok) {
+            err = EBUSY;
+            goto fail;
+        }
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
         if (generation != sc->sc_generation)
             return;
         if (err)
             goto fail;
+        if (!resources.valid(link)) return;
+        resources.refit = {};
+        if (resources.detach(resources.refit, link, role) != IwxMld::Result::Ok) return;
     }
     sc->sc_listener_chan = 0;
     ic->ic_awdl_listener_chan = 0;
     ic->ic_awdl_listener_width = 0;
     if (chan) {
+        auto &resources = sc->sc_mld_resources;
+        const auto owner = resources.listenerRole(IWX_LISTENER_MAC_ID);
+        auto released = resources.refit;
+        if (!resources.restorable(released, IWX_LISTENER_LINK_ID, owner) ||
+            resources.modifyPhy(released.phy, owner) != IwxMld::Result::Ok) {
+            err = EBUSY;
+            goto fail;
+        }
         sc->sc_listener_phy.channel = &ic->ic_channels[chan];
         err = iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
         if (generation != sc->sc_generation)
             return;
+        if (!resources.restorable(released, IWX_LISTENER_LINK_ID, owner)) return;
+        if (err == ETIMEDOUT) resources.markUncertain(released.phy, owner);
         if (err)
             goto fail;
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY,
@@ -4510,11 +4531,14 @@ iwx_awdl_listener_refit(struct iwx_softc *sc, uint8_t requested)
             return;
         if (err)
             goto fail;
+        if (!resources.restorable(released, IWX_LISTENER_LINK_ID, owner)) return;
         err = iwx_mld_listener_link(sc, IWX_FW_CTXT_ACTION_MODIFY, IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 1);
         if (generation != sc->sc_generation)
             return;
         if (err)
             goto fail;
+        if (resources.restore(released, IWX_LISTENER_LINK_ID, owner) != IwxMld::Result::Ok) return;
+        resources.refit = {};
         sc->sc_listener_chan = chan;
     }
     iwx_awdl_listener_rates(sc, chan);
@@ -4707,7 +4731,14 @@ iwx_p2p_roc(struct iwx_softc *sc, uint8_t chan, uint16_t duration_tu,
     sc->sc_p2p_req_us = now_us;
     sc->sc_awdl_roc_state = IWX_AWDL_ROC_PENDING;
     err = sc->sc_use_mld_api ?
-        iwx_mld_roc_cmd(sc, IWX_FW_CTXT_ACTION_ADD, dwell_tu, max_delay_tu) :
+        ([&]() -> int {
+            auto &resources = sc->sc_mld_resources;
+            IwxMld::Lease lease{};
+            if (resources.beginRoc(lease) != IwxMld::Result::Ok) return EBUSY;
+            int status = iwx_mld_roc_cmd(sc, IWX_FW_CTXT_ACTION_ADD, dwell_tu, max_delay_tu);
+            if (status && resources.roc.serial == lease.serial) resources.endRoc(lease);
+            return status;
+        })() :
         iwx_p2p_session_cmd(sc, IWX_FW_CTXT_ACTION_ADD, dwell_tu);
     if (err) {
         iwx_awdl_roc_reset(sc);
