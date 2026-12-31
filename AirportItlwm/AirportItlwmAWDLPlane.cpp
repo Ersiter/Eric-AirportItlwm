@@ -263,6 +263,7 @@ release()
     fTxPool = fRxPool = nullptr;
     fEnabled = false;
     fActive = false;
+    releaseRing([](void *mem, size_t bytes) { IOFree(mem, bytes); });
 }
 
 void AirportItlwmAWDLPlane::
@@ -271,11 +272,6 @@ stop()
     if (fTxSubmit)
         reinterpret_cast<ItlSkywalkQueueView *>(fTxSubmit)->disable();
     release();
-    if (fRing) {
-        IOFree(fRing, sizeof(TxRing));
-        fRing = nullptr;
-    }
-    fHead = fCount = 0;
 }
 
 bool AirportItlwmAWDLPlane::
@@ -312,7 +308,7 @@ txSubmitted(OSObject *, void *, void *const *packets, UInt32 count, void *arg)
             self->pushTx(bytes + offset, length, now);
         if (!acceptedFrame) {
             // Draining the copy ring does not rearm Skywalk submission.
-            if (!self->fTxHandler && self->fCount >= kTxRingLen)
+            if (!self->fTxHandler && self->txFull())
                 continue;
             break;
         }
@@ -380,21 +376,13 @@ pushTx(const uint8_t *frame, size_t length, uint64_t nowUs)
 {
     if (!fActive || !frame || length < 14 || length > kTxFrameMax)
         return false;
-    if (!fRing) {
-        fRing = static_cast<TxRing *>(IOMalloc(sizeof(TxRing)));
-        if (!fRing) {
+    auto *next = reserveTx([](size_t bytes) { return IOMalloc(bytes); });
+    if (!next) {
+        if (!fRing)
             snprintf(fReason, sizeof(fReason), "ring allocate");
-            return false;
-        }
-        for (unsigned i = 0; i < kTxRingLen; ++i)
-            fRing->order[i] = i;
-        fHead = fCount = 0;
-    }
-    if (fCount >= kTxRingLen) {
-        fTxDropFull++;
         return false;
     }
-    TxFrame &slot = txSlot(fCount);
+    TxFrame &slot = *next;
     slot.length = (uint32_t)length;
     slot.repeatCount = 0;
     slot.queuedUs = nowUs;
@@ -413,36 +401,6 @@ txFrameAt(unsigned index, size_t &length, uint64_t &queuedUs) const
     length = slot.length;
     queuedUs = slot.queuedUs;
     return slot.data;
-}
-
-void AirportItlwmAWDLPlane::
-txKeep(unsigned index, unsigned to)
-{
-    if (!fRing || index >= fCount || to >= fCount || index == to)
-        return;
-    auto &src = fRing->order[(fHead + index) % kTxRingLen];
-    auto &dst = fRing->order[(fHead + to) % kTxRingLen];
-    const auto tmp = src;
-    src = dst;
-    dst = tmp;
-}
-
-void AirportItlwmAWDLPlane::
-txFinishPass(unsigned processed, unsigned kept)
-{
-    // Held frames are compacted at the front. On backpressure move only their
-    // indices just before the untouched tail, then advance past consumed slots.
-    const unsigned consumed = processed - kept;
-    if (!consumed)
-        return;
-    if (processed < fCount) {
-        while (kept) {
-            --kept;
-            txKeep(kept, consumed + kept);
-        }
-        fHead = (fHead + consumed) % kTxRingLen;
-    }
-    fCount -= consumed;
 }
 
 unsigned AirportItlwmAWDLPlane::

@@ -12,6 +12,7 @@
 
 #include <IOKit/IOLib.h>
 #include <sys/mbuf.h>
+#include <HAL/ItlAwdlTxRing.hpp>
 
 class IOSkywalkEthernetInterface;
 class IOSkywalkPacket;
@@ -20,9 +21,11 @@ class IOSkywalkPacketQueue;
 class IOEventSource;
 class IOWorkLoop;
 
-class AirportItlwmAWDLPlane {
+class AirportItlwmAWDLPlane : private ItlAwdlTxRing {
 public:
-    enum { kTxRingLen = 4096, kTxFrameMax = 1514 };
+    using ItlAwdlTxRing::kTxRingLen;
+    using ItlAwdlTxRing::kTxRingFallbackLen;
+    using ItlAwdlTxRing::kTxFrameMax;
     typedef bool (*TxHandler)(OSObject *, const uint8_t *, size_t);
 
     using TxNotifyFn = void (*)(OSObject *owner, uint64_t nowUs, const uint8_t *destination, size_t minLen);
@@ -43,13 +46,13 @@ public:
     // Transmit ring: the Skywalk submission queue hands over Ethernet frames,
     // the scheduler pops them window by window.
     bool pushTx(const uint8_t *frame, size_t length, uint64_t nowUs);
-    unsigned txCount() const { return fCount; }
+    using ItlAwdlTxRing::txCount;
     const uint8_t *txFrameAt(unsigned index, size_t &length, uint64_t &queuedUs) const;
-    void txKeep(unsigned index, unsigned to);
+    using ItlAwdlTxRing::txKeep;
     unsigned txRepeatCount(unsigned index) const;
     void txRepeatAfter(unsigned index, uint64_t dueUs);
-    void txFinishPass(unsigned processed, unsigned kept);
-    uint64_t txDropFull() const { return fTxDropFull; }
+    using ItlAwdlTxRing::txFinishPass;
+    using ItlAwdlTxRing::txDropFull;
     uint64_t txQueued() const { return fTxQueued; }
 
     // Receive: one Ethernet frame for awdl0, delivered through the RX queue.
@@ -71,12 +74,6 @@ public:
 private:
     RxIdentity fRxHistory[kRxHistory];
     uint64_t fRxNext = 0;
-    struct TxFrame {
-        uint32_t length;
-        uint32_t repeatCount;
-        uint64_t queuedUs;
-        uint8_t data[kTxFrameMax];
-    };
 
     static UInt32 txSubmitted(OSObject *owner, void *queue, void *const *packets, UInt32 count, void *arg);
     static UInt32 rxSupplied(OSObject *owner, void *queue, void *const *packets, UInt32 count, void *arg);
@@ -100,17 +97,6 @@ private:
     IOSkywalkPacketQueue *fTxComplete;
     IOSkywalkPacketQueue *fRxSubmit;
     IOSkywalkPacketQueue *fRxComplete;
-    struct TxRing {
-        uint16_t order[kTxRingLen];
-        TxFrame frames[kTxRingLen];
-    };
-    TxRing *fRing;
-    TxFrame &txSlot(unsigned index) const {
-        return fRing->frames[fRing->order[(fHead + index) % kTxRingLen]];
-    }
-    unsigned fHead;
-    unsigned fCount;
-    uint64_t fTxDropFull;
     uint64_t fTxQueued;
     uint64_t fRxBad;
     UInt32 fPoolType;
