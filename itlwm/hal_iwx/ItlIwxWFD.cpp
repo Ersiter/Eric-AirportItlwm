@@ -26,6 +26,7 @@ bool p2p(const uint8_t *b, size_t n) {
 }
 
 struct Context {
+    IwxMld::Claim claim;
     int generation, mgmt, data;
     uint8_t channel, owner[6], keys;
     uint16_t aid, seq;
@@ -91,6 +92,8 @@ public:
     int check(int result) const {
         if (!c.channel) return ENXIO;
         if (pan) return result; // iwn_hw_stop invalidates c before changing DMA epochs.
+        if (hw && hw->com.sc_use_mld_api && !hw->com.sc_mld_resources.matches(c.claim))
+            return ENXIO;
         return (hw || ac) && c.generation == (hw ? hw->com.sc_generation : ac->com.sc_generation)
             ? result : ENXIO;
     }
@@ -483,6 +486,16 @@ int ItlDisplayRadio::tune(uint8_t ch, const uint8_t *owner) {
         return EBUSY;
     c.channel = ch;
     c.generation = sc->sc_generation;
+    if (sc->sc_use_mld_api &&
+        sc->sc_mld_resources.claim(c.claim, IwxMld::Role::Wfd, macID, linkID, id,
+            !(sc->sc_mld_phy_active & (1u << id)), stationID) != IwxMld::Result::Ok) {
+        c = {};
+        return EBUSY;
+    }
+    const auto identity = c.claim;
+    auto current = [&]() {
+        return !sc->sc_use_mld_api || sc->sc_mld_resources.matches(identity);
+    };
     c.mgmt = c.data = -1;
     memcpy(c.owner, owner, 6);
     c.phy.id = id;
@@ -507,25 +520,33 @@ int ItlDisplayRadio::tune(uint8_t ch, const uint8_t *owner) {
         c.phy.mld_config_valid = 1;
         c.phy.mld_width = IEEE80211_CHAN_WIDTH_20;
         err = check(hw->iwx_phy_ctxt_cmd(sc, &c.phy, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0));
+        if (!current()) return ENXIO;
         c.own = !err;
     }
     if (!err) {
         err = mac(IWX_FW_CTXT_ACTION_ADD);
+        if (!current()) return ENXIO;
         c.mac = !err;
     }
     if (!err) {
         err = link(IWX_FW_CTXT_ACTION_ADD, 0, false);
+        if (!current()) return ENXIO;
         c.link = !err;
     }
     if (!err && sc->sc_use_mld_api)
         err = link(IWX_FW_CTXT_ACTION_MODIFY, IWX_MLD_LINK_CONTEXT_MODIFY_RATES_INFO, false);
+    if (!current()) return ENXIO;
     if (!err) {
         if (sc->sc_use_mld_api)
             err = link(IWX_FW_CTXT_ACTION_MODIFY, IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, true);
+        if (!current()) return ENXIO;
         c.active = !err;
+        if (sc->sc_use_mld_api && !err)
+            sc->sc_mld_resources.activate(identity.link, identity.owner, true);
     }
     if (!err) {
         err = station();
+        if (!current()) return ENXIO;
         c.sta = !err;
     }
     auto add = [&](int tid, int &q) {
@@ -533,6 +554,7 @@ int ItlDisplayRadio::tune(uint8_t ch, const uint8_t *owner) {
             return EBUSY;
         int value = hw->iwx_tvqm_enable_txq(sc, tid, 0, IWX_DEFAULT_QUEUE_SIZE, stationID);
         hw->iwx_nic_unlock(sc);
+        if (!current()) return ENXIO;
         if (check(0))
             return ENXIO;
         if (value < 0)
@@ -545,6 +567,11 @@ int ItlDisplayRadio::tune(uint8_t ch, const uint8_t *owner) {
     if (!err && unicast(owner))
         err = add(0, c.data);
     if (err || revoked) {
+        if (!current()) return ENXIO;
+        if (err == ETIMEDOUT && sc->sc_use_mld_api) {
+            sc->sc_mld_resources.unwind(c.claim, true);
+            return err;
+        }
         revoked = true;
         releaseContext();
         return err ?: ENXIO;
@@ -628,11 +655,21 @@ int ItlDisplayRadio::releaseContext() {
     if (ac) return acRelease();
     auto sc = &hw->com;
     int err;
+    auto &resources = sc->sc_mld_resources;
+    const auto original = c.claim;
+    auto live = [&]() { return !sc->sc_use_mld_api || resources.matches(original); };
+    auto failed = [&](int status) {
+        if (sc->sc_use_mld_api && resources.matches(original)) {
+            auto token = original;
+            resources.unwind(token, true);
+        }
+        return status;
+    };
     if (c.sta) {
         if (c.mgmt >= 0 || c.data >= 0) {
             err = check(hw->iwx_flush_sta_tids(sc, stationID, 0xffff));
-            if (err)
-                return err;
+            if (!live()) return ENXIO;
+            if (err) return failed(err);
         }
         for (int i = 0; i < 4; ++i)
             if ((err = key(i, nullptr)))
@@ -644,7 +681,10 @@ int ItlDisplayRadio::releaseContext() {
             AbsoluteTime deadline;
             clock_interval_to_deadline(2000, kMillisecondScale, (uint64_t *)&deadline);
             while (ring.queued) {
+                const auto sleeping = c.claim;
                 int result = gate->commandSleep(&ring.queued, deadline, THREAD_UNINT);
+                if (sc->sc_use_mld_api && !sc->sc_mld_resources.matches(sleeping))
+                    return ENXIO;
                 if (check(0))
                     return ENXIO;
                 if (result != THREAD_AWAKENED && ring.queued)
@@ -653,13 +693,15 @@ int ItlDisplayRadio::releaseContext() {
             if (!sc->sc_use_mld_api)
                 return 0; // REMOVE_STA releases legacy TVQM queues.
             int e = check(hw->iwx_mld_queue_cmd(sc, 1u << stationID, tid, 1, 0, 0, 0, nullptr, nullptr));
+            if (!live()) return ENXIO;
             removed = !e;
             return e;
         };
-        if ((err = drop(c.data, 0, c.dataRemoved)))
-            return err;
-        if ((err = drop(c.mgmt, IWX_MGMT_TID, c.mgmtRemoved)))
-            return err;
+        if (!live()) return ENXIO;
+        if ((err = drop(c.data, 0, c.dataRemoved))) return failed(err);
+        if (!live()) return ENXIO;
+        if ((err = drop(c.mgmt, IWX_MGMT_TID, c.mgmtRemoved))) return failed(err);
+        if (!live()) return ENXIO;
         if (sc->sc_use_mld_api) {
             iwx_mld_mvm_remove_sta_cmd s = {};
             s.sta_id = htole32(stationID);
@@ -670,8 +712,8 @@ int ItlDisplayRadio::releaseContext() {
             s.sta_id = stationID;
             err = check(hw->iwx_send_cmd_pdu(sc, IWX_REMOVE_STA, 0, sizeof(s), &s));
         }
-        if (err)
-            return err;
+        if (!live()) return ENXIO;
+        if (err) return failed(err);
         c.sta = false;
         if (c.data >= 0)
             hw->iwx_free_tx_ring(sc, &sc->txq[c.data]);
@@ -681,21 +723,35 @@ int ItlDisplayRadio::releaseContext() {
     }
     if (c.active && sc->sc_use_mld_api) {
         if ((err = link(IWX_FW_CTXT_ACTION_MODIFY, IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, false)))
-            return err;
+            return failed(err);
+        if (!live()) return ENXIO;
         c.active = false;
     }
     if (c.link) {
         if ((err = link(IWX_FW_CTXT_ACTION_REMOVE, 0, false)))
-            return err;
+            return failed(err);
+        if (!live()) return ENXIO;
         c.link = false;
     }
     if (c.mac) {
         if ((err = mac(IWX_FW_CTXT_ACTION_REMOVE)))
-            return err;
+            return failed(err);
+        if (!live()) return ENXIO;
         c.mac = false;
     }
+    if (c.own && sc->sc_use_mld_api &&
+        resources.modifyPhy(original.phy, original.owner) != IwxMld::Result::Ok) return failed(EBUSY);
     if (c.own && (err = check(hw->iwx_phy_ctxt_cmd(sc, &c.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0))))
+        return failed(err);
+    if (!live()) return ENXIO;
+    if (sc->sc_use_mld_api) {
+        resources.unwind(c.claim, false);
+        c = {};
+        err = resources.drainStation([&](unsigned i) {
+            return hw->iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        });
         return err;
+    }
     c = {};
     return 0;
 }

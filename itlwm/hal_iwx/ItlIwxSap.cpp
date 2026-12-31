@@ -452,6 +452,8 @@ ItlIwx::iwx_sap_bind_phy(iwx_softc *sc, iwx_phy_ctxt next)
 {
     auto &sap = sc->sc_sap;
     if (sap.phy_owned) {
+        auto &r = sc->sc_mld_resources;
+        if (r.modifyPhy(r.sap.phy, IwxMld::Role::SoftAp) != IwxMld::Result::Ok) return EBUSY;
         int err = iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_MODIFY, 0);
         if (!err)
             sap.phy = next;
@@ -463,7 +465,15 @@ ItlIwx::iwx_sap_bind_phy(iwx_softc *sc, iwx_phy_ctxt next)
     // Detach a shared AP before the station releases or changes its PHY.
     next.id = kSapDedicatedPhy;
     next.color = ++sap.phy_color;
+    auto &resources = sc->sc_mld_resources;
+    auto &claim = resources.sap;
+    IwxMld::PhyHandle target{};
+    if (!resources.matches(claim) ||
+        resources.reservePhy(claim.owner, next.id, target, true) != IwxMld::Result::Ok) return EBUSY;
     int err = iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_ADD, 0);
+    if (err == ETIMEDOUT) resources.markUncertain(target, claim.owner);
+    else if (err) resources.cancel(target, claim.owner);
+    else if (resources.confirm(target, claim.owner) != IwxMld::Result::Ok) return ENXIO;
     if (err)
         return err;
     const auto previous = sap.phy;
@@ -473,9 +483,11 @@ ItlIwx::iwx_sap_bind_phy(iwx_softc *sc, iwx_phy_ctxt next)
             ~(IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE | IWX_MLD_LINK_CONTEXT_MODIFY_EHT_PARAMS), 1);
     if (err) {
         sap.phy = previous;
-        iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        int removed = iwx_phy_ctxt_cmd(sc, &next, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        resources.retireObserved(target, claim.owner, removed != 0);
         return err;
     }
+    if (resources.moveToDedicated(claim, target) != IwxMld::Result::Ok) return ENXIO;
     sap.phy_id = next.id;
     sap.phy_owned = true;
     return 0;
@@ -546,6 +558,10 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     int err;
     if (sc->sc_use_mld_api) {
         struct iwx_mld_sta_cfg_cmd_v2 cmd = {};
+        auto &resources = sc->sc_mld_resources;
+        IwxMld::StaHandle handle{};
+        if (resources.reserveSta(IwxMld::Role::SoftAp, staId, resources.sap.link, handle) != IwxMld::Result::Ok)
+            return EBUSY;
         cmd.sta_id = htole32(staId);
         cmd.link_id = htole32(sc->sc_sap.link_id);
         cmd.station_type = htole32(IWX_STA_LINK);
@@ -554,6 +570,10 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
         IEEE80211_ADDR_COPY(cmd.peer_link_address, address);
         iwx_record_sta_config(sc, "sap-client", &cmd);
         err = iwx_mld_send_sta_cfg(sc, &cmd);
+        if (!resources.valid(handle)) return ENXIO;
+        if (err == ETIMEDOUT) resources.markUncertain(handle, IwxMld::Role::SoftAp);
+        else if (err) resources.cancel(handle, IwxMld::Role::SoftAp);
+        else resources.confirm(handle, IwxMld::Role::SoftAp);
     } else {
         struct iwx_add_sta_cmd cmd = {};
         uint32_t status = IWX_ADD_STA_SUCCESS;
@@ -569,9 +589,16 @@ ItlIwx::iwx_sap_add_client(struct iwx_softc *sc, const uint8_t *address,
     }
     if (err)
         return err;
+    const auto queueOwner = sc->sc_use_mld_api ? sc->sc_mld_resources.current<IwxMld::StaHandle>(staId) :
+        IwxMld::StaHandle{};
     err = sapAddQueue(this, sc, staId, kSapDataTid, client->qid);
+    if (sc->sc_use_mld_api && !sc->sc_mld_resources.valid(queueOwner)) return ENXIO;
     if (err) {
-        sapRemoveStation(this, sc, staId);
+        const int removed = sapRemoveStation(this, sc, staId);
+        if (sc->sc_use_mld_api) {
+            auto &r = sc->sc_mld_resources;
+            r.retireObserved(queueOwner, IwxMld::Role::SoftAp, removed != 0);
+        }
         return err;
     }
     client->used = true;
@@ -593,7 +620,17 @@ ItlIwx::iwx_sap_remove_client(struct iwx_softc *sc, const uint8_t *address,
     struct iwx_sap_client *client = sapClient(sc, address);
     if (!client)
         return 0;
+    const auto previous = sc->sc_use_mld_api ? sc->sc_mld_resources.current<IwxMld::StaHandle>(client->sta_id) :
+        IwxMld::StaHandle{};
+    if (sc->sc_use_mld_api &&
+        sc->sc_mld_resources.check(previous, IwxMld::Role::SoftAp) != IwxMld::Result::Ok) return EBUSY;
     int err = sapReleaseStation(this, sc, client->qid, client->sta_id, kSapDataTid);
+    if (sc->sc_use_mld_api) {
+        auto &r = sc->sc_mld_resources;
+        if (!r.valid(previous)) return ENXIO;
+        r.retireObserved(previous, IwxMld::Role::SoftAp,
+            err && err != ENOENT);
+    }
     if (err && err != ENOENT)
         return err;
     sc->sc_sap.config.stationChanged(sc->sc_sap.config.receiveTarget,
@@ -1020,6 +1057,18 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
 
     sap.mac_id = IWX_LISTENER_MAC_ID;
     sap.link_id = IWX_LISTENER_LINK_ID;
+    auto &resources = sc->sc_mld_resources;
+    IwxMld::Claim claim{};
+    int cleanup = 0;
+    if (resources.claim(claim, IwxMld::Role::SoftAp, sap.mac_id, sap.link_id, sap.phy_id,
+        sap.phy_owned, IWX_SAP_BCAST_STA_ID, IWX_SAP_MCAST_STA_ID) != IwxMld::Result::Ok) {
+        iwx_sap_free_tsf(sc, tsf);
+        sap.mac_id = sap.link_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
+        sap.phy_owned = false;
+        iwx_sap_restore_awdl(sc);
+        return EBUSY;
+    }
+    resources.sap = claim;
     sap.mac_color = (sap.mac_color + 1) & 0xff;
     sap.mgmt_qid = sap.mcast_qid = -1;
     sap.mcast_ready = false;
@@ -1104,6 +1153,7 @@ ItlIwx::iwx_sap_setup(struct iwx_softc *sc)
 
     sap.mcast_ready = true;
     sap.active = true;
+    resources.activate(claim.link, claim.owner, true);
     for (auto &key : sap.early_keys)
         if (key.valid && (err = iwx_sap_install_key(sc, key, false)))
             goto fail_active;
@@ -1124,20 +1174,21 @@ fail_active:
     sap.active = false;
     sap.mcast_ready = false;
 fail_queues:
-    sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
+    cleanup = sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
 fail_bcast:
-    sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
+    if (!cleanup) cleanup = sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
 fail_link:
-    sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
+    if (!cleanup) cleanup = sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
 fail_mac:
     removeMac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(sap.mac_id,
         sap.mac_color));
     removeMac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-    iwx_mld_send_mac_cfg(sc, &removeMac);
+    if (!cleanup) cleanup = iwx_mld_send_mac_cfg(sc, &removeMac);
 fail_phy:
-    if (sap.phy_owned)
-        iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+    if (!cleanup && sap.phy_owned)
+        cleanup = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
 fail_tsf:
+    resources.unwind(claim, cleanup || err == ETIMEDOUT);
     iwx_sap_free_tsf(sc, sap.tsf_id);
     sap.mac_id = sap.link_id = sap.phy_id = sap.tsf_id = UINT8_MAX;
     memset(&sap.phy, 0, sizeof(sap.phy));
@@ -1158,22 +1209,31 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
         return 0;
     sap.active = false;
     sap.config.linkChanged(sap.config.receiveTarget, false);
-    sapSendLink(this, sc, IWX_FW_CTXT_ACTION_MODIFY,
+    auto &resources = sc->sc_mld_resources;
+    auto claim = resources.sap;
+    if (!resources.matches(claim)) return ENXIO;
+    int cleanup = sapSendLink(this, sc, IWX_FW_CTXT_ACTION_MODIFY,
         IWX_MLD_LINK_CONTEXT_MODIFY_ACTIVE, 0);
 
     for (auto &client : sap.clients)
-        if (client.used)
-            iwx_sap_remove_client(sc, client.address, IEEE80211_REASON_ASSOC_LEAVE);
-    sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
-    sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
-    sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
+        if (!cleanup && client.used)
+            cleanup = iwx_sap_remove_client(sc, client.address, IEEE80211_REASON_ASSOC_LEAVE);
+    if (!resources.matches(claim)) return ENXIO;
+    if (!cleanup) cleanup = sapReleaseStation(this, sc, sap.mcast_qid, IWX_SAP_MCAST_STA_ID, kSapDataTid);
+    if (!cleanup) cleanup = sapReleaseStation(this, sc, sap.mgmt_qid, IWX_SAP_BCAST_STA_ID, kSapManagementTid);
+    if (!cleanup) cleanup = sapSendLink(this, sc, IWX_FW_CTXT_ACTION_REMOVE, 0, 0);
     struct iwx_mld_mac_config_cmd mac = {};
     mac.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(sap.mac_id,
         sap.mac_color));
     mac.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
-    iwx_mld_send_mac_cfg(sc, &mac);
-    if (sap.phy_owned)
-        iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+    if (!cleanup) cleanup = iwx_mld_send_mac_cfg(sc, &mac);
+    if (!cleanup && sap.phy_owned)
+        cleanup = iwx_phy_ctxt_cmd(sc, &sap.phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+    resources.unwind(claim, cleanup != 0);
+    if (!cleanup)
+        cleanup = resources.drainStation([&](unsigned i) {
+            return iwx_phy_ctxt_cmd(sc, &sc->sc_phyctxt[i], 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+        });
 
     iwx_sap_free_tsf(sc, sap.tsf_id);
     const int restore = iwx_sap_restore_awdl(sc);
@@ -1183,7 +1243,7 @@ ItlIwx::iwx_sap_teardown(struct iwx_softc *sc)
         iwx_send_bt_init_conf(sc), 32);
     sc->sc_pcitag->setProperty("SoftAPState", "STOPPED");
     sc->sc_pcitag->setProperty("SoftAPRestoreAWDL", restore, 32);
-    return restore;
+    return cleanup ? cleanup : restore;
 }
 
 IOReturn
