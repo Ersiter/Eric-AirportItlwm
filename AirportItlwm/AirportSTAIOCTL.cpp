@@ -7,6 +7,16 @@
 //
 
 #include "AirportItlwm.hpp"
+#include "HAL/ItlCountryLocalePolicy.hpp"
+
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Unknown) == APPLE80211_LOCALE_UNKNOWN, "Unknown locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::FCC) == APPLE80211_LOCALE_FCC, "FCC locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::ETSI) == APPLE80211_LOCALE_ETSI, "ETSI locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Japan) == APPLE80211_LOCALE_JAPAN, "Japan locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Korea) == APPLE80211_LOCALE_KOREA, "Korea locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::APAC) == APPLE80211_LOCALE_APAC, "APAC locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::ROW) == APPLE80211_LOCALE_ROW, "ROW locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Indonesia) == APPLE80211_LOCALE_INDONESIA, "Indonesia locale mismatch");
 #include "AirportMonitor.hpp"
 #include <HAL/ItlWFDScan.hpp>
 #include "WCL/WCL.hpp"
@@ -1257,7 +1267,10 @@ getLOCALE(OSObject *object,
     if (!ld)
         return kIOReturnError;
     ld->version = APPLE80211_VERSION;
-    ld->locale  = APPLE80211_LOCALE_FCC;
+    apple80211_country_code_data cd{};
+    ld->locale = APPLE80211_LOCALE_UNKNOWN;
+    if (getCOUNTRY_CODE(object, &cd) == kIOReturnSuccess)
+        ld->locale = static_cast<uint32_t>(ItlCountryLocale::appleLocale(reinterpret_cast<const char *>(cd.cc)));
     
     return kIOReturnSuccess;
 }
@@ -1391,15 +1404,13 @@ IOReturn AirportItlwm::
 getCOUNTRY_CODE(OSObject *object,
                                 struct apple80211_country_code_data *cd)
 {
-    const char *cc_fw = fHalService->getDriverInfo()->getFirmwareCountryCode();
-    
     if (!cd)
         return kIOReturnError;
     cd->version = APPLE80211_VERSION;
-    const char *countryCode = cc_fw;
-    if (cc_fw[0] == 'Z' && cc_fw[1] == 'Z' && geo_location_cc[0])
-        countryCode = geo_location_cc;
-    strncpy((char*)cd->cc, countryCode, sizeof(cd->cc));
+    auto *info = fHalService ? fHalService->getDriverInfo() : nullptr;
+    const char *cc_fw = info ? info->getFirmwareCountryCode() : nullptr;
+    ItlCountryLocale::copyCountryCode(cd->cc,
+        ItlCountryLocale::selectEffectiveCountryCode(cc_fw, geo_location_cc));
     return kIOReturnSuccess;
 }
 
@@ -1409,12 +1420,14 @@ setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
     if (!data)
         return kIOReturnBadArgument;
     const char *cc = reinterpret_cast<const char *>(data->cc);
-    XYLog("%s cc=%.3s\n", __FUNCTION__, cc);
-    if (data->cc[0] != 120 && data->cc[0] != 88) {
-        if (!fHalService->getDriverController()->setCountryCode(cc)) {
-            memcpy(geo_location_cc, data->cc, sizeof(geo_location_cc));
+    if (!ItlCountryLocale::isValidGeoCountryCode(cc))
+        return kIOReturnSuccess;
+    XYLog("%s cc=%.2s\n", __FUNCTION__, cc);
+    auto *controller = fHalService ? fHalService->getDriverController() : nullptr;
+    if (controller && !controller->setCountryCode(cc)) {
+        ItlCountryLocale::copyCountryCode(geo_location_cc, cc);
+        if (fNetIf)
             fNetIf->postMessage(APPLE80211_M_COUNTRY_CODE_CHANGED);
-        }
     }
     return kIOReturnSuccess;
 }

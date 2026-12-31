@@ -12,6 +12,16 @@
 #include <HAL/ItlWFDScan.hpp>
 #include <HAL/ItlAWDLBootArg.hpp>
 #include "AirportItlwmSkywalkInterface.hpp"
+#include "HAL/ItlCountryLocalePolicy.hpp"
+
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Unknown) == APPLE80211_LOCALE_UNKNOWN, "Unknown locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::FCC) == APPLE80211_LOCALE_FCC, "FCC locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::ETSI) == APPLE80211_LOCALE_ETSI, "ETSI locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Japan) == APPLE80211_LOCALE_JAPAN, "Japan locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Korea) == APPLE80211_LOCALE_KOREA, "Korea locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::APAC) == APPLE80211_LOCALE_APAC, "APAC locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::ROW) == APPLE80211_LOCALE_ROW, "ROW locale mismatch");
+static_assert(static_cast<uint32_t>(ItlCountryLocale::Indonesia) == APPLE80211_LOCALE_INDONESIA, "Indonesia locale mismatch");
 #include "AirportMonitor.hpp"
 #include "WCL/WCL.hpp"
 #include <sys/CTimeout.hpp>
@@ -1027,7 +1037,10 @@ getLOCALE(struct apple80211_locale_data *ld)
     if (!ld)
         return kIOReturnError;
     ld->version = APPLE80211_VERSION;
-    ld->locale  = APPLE80211_LOCALE_FCC;
+    apple80211_country_code_data cd{};
+    ld->locale = APPLE80211_LOCALE_UNKNOWN;
+    if (instance && instance->getCOUNTRY_CODE(static_cast<OSObject *>(this), &cd) == kIOReturnSuccess)
+        ld->locale = static_cast<uint32_t>(ItlCountryLocale::appleLocale(reinterpret_cast<const char *>(cd.cc)));
     
     return kIOReturnSuccess;
 }

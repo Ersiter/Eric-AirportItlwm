@@ -9,6 +9,7 @@
 #include <HAL/ItlSapChannel.hpp>
 #include <HAL/ItlChannelPolicy.hpp>
 #include "AirportItlwmV2.hpp"
+#include "HAL/ItlCountryLocalePolicy.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
 #include "AirportItlwmSapInterface.hpp"
 #ifdef AIRPORT_WCL
@@ -123,7 +124,7 @@ eventHandler(struct ieee80211com *ic, int msgCode, void *data)
     switch (msgCode) {
         case IEEE80211_EVT_COUNTRY_CODE_UPDATE:
             if (data)
-                memcpy(that->geo_location_cc, data, sizeof(that->geo_location_cc));
+                ItlCountryLocale::copyCountryCode(that->geo_location_cc, static_cast<const char *>(data));
             interface->postMessage(APPLE80211_M_COUNTRY_CODE_CHANGED, NULL, 0, 0);
             break;
         case IEEE80211_EVT_STA_ASSOC_DONE:
@@ -1851,8 +1852,6 @@ IOReturn AirportItlwm::
 getCOUNTRY_CODE(OSObject *object,
                                 struct apple80211_country_code_data *cd)
 {
-    const char *cc_fw = fHalService->getDriverInfo()->getFirmwareCountryCode();
-
     if (!cd)
         return kIOReturnError;
     cd->version = APPLE80211_VERSION;
@@ -1863,23 +1862,22 @@ getCOUNTRY_CODE(OSObject *object,
      * may win over it. Fall back to the framework's value only while the
      * firmware has not answered, which is what lets it start resolving.
      */
-    const char *countryCode = cc_fw;
-    if (cc_fw[0] == 'Z' && cc_fw[1] == 'Z' && geo_location_cc[0])
-        countryCode = geo_location_cc;
-    strncpy((char*)cd->cc, countryCode, sizeof(cd->cc));
+    auto *info = fHalService ? fHalService->getDriverInfo() : nullptr;
+    const char *cc_fw = info ? info->getFirmwareCountryCode() : nullptr;
+    ItlCountryLocale::copyCountryCode(cd->cc,
+        ItlCountryLocale::selectEffectiveCountryCode(cc_fw, geo_location_cc));
     return kIOReturnSuccess;
 }
 
 IOReturn AirportItlwm::
 setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
 {
-#ifdef AIRPORT_WCL
     if (!data)
         return kIOReturnBadArgument;
-    if (data->cc[0] < 'A' || data->cc[0] > 'Z' ||
-        data->cc[1] < 'A' || data->cc[1] > 'Z' ||
-        (data->cc[0] == 'Z' && data->cc[1] == 'Z'))
+    const char *cc = reinterpret_cast<const char *>(data->cc);
+    if (!ItlCountryLocale::isValidGeoCountryCode(cc))
         return kIOReturnSuccess;
+#ifdef AIRPORT_WCL
     /*
      * Keep the framework's value as the fallback reported above, and hand the
      * change to the WCL side exactly as upstream does: that event is what makes
@@ -1893,23 +1891,21 @@ setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
      * association is what flipped the channel profile out from under the link.
      */
     bool changed = memcmp(geo_location_cc, data->cc, 2) != 0;
-    memcpy(geo_location_cc, data->cc, 2);
-    geo_location_cc[2] = '\0';
+    ItlCountryLocale::copyCountryCode(geo_location_cc, cc);
     if (changed && fNetIf)
         static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->handleWCLEvent(
             IEEE80211_EVT_COUNTRY_CODE_UPDATE, nullptr);
-    const char *cc_fw = fHalService->getDriverInfo()->getFirmwareCountryCode();
-    if (((cc_fw[0] == 'Z' && cc_fw[1] == 'Z') ||
-         (cc_fw[0] == '0' && cc_fw[1] == '0')) &&
-        fHalService->get80211Controller()->ic_state != IEEE80211_S_RUN)
-        fHalService->getDriverController()->setCountryCode(
-            reinterpret_cast<const char *>(data->cc));
+    auto *info = fHalService ? fHalService->getDriverInfo() : nullptr;
+    auto *ic = fHalService ? fHalService->get80211Controller() : nullptr;
+    auto *controller = fHalService ? fHalService->getDriverController() : nullptr;
+    if (info && ic && controller && ItlCountryLocale::shouldForwardGeoToFirmware(
+            info->getFirmwareCountryCode(), ic->ic_state == IEEE80211_S_RUN))
+        controller->setCountryCode(cc);
 #else
-    XYLog("%s cc=%s\n", __FUNCTION__, data->cc);
-    if (data && data->cc[0] != 120 && data->cc[0] != 88) {
-        memcpy(geo_location_cc, data->cc, sizeof(geo_location_cc));
+    XYLog("%s cc=%.2s\n", __FUNCTION__, cc);
+    ItlCountryLocale::copyCountryCode(geo_location_cc, cc);
+    if (fNetIf)
         fNetIf->postMessage(APPLE80211_M_COUNTRY_CODE_CHANGED, NULL, 0, 0);
-    }
 #endif
     return kIOReturnSuccess;
 }

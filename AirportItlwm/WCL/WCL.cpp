@@ -9,6 +9,7 @@
 #ifdef AIRPORT_WCL
 #include "../AirportItlwmV2.hpp"
 #include "../AirportItlwmSkywalkInterface.hpp"
+#include "HAL/ItlCountryLocalePolicy.hpp"
 #include <Airport/WPA2Transition.hpp>
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/ItlAWDLRegdom.hpp>
@@ -1781,7 +1782,7 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
     switch (code) {
         case IEEE80211_EVT_COUNTRY_CODE_UPDATE:
             if (data)
-                memcpy(instance->geo_location_cc, data, sizeof(instance->geo_location_cc));
+                ItlCountryLocale::copyCountryCode(instance->geo_location_cc, static_cast<const char *>(data));
             deferWCLCountryUpdate();
             break;
         case IEEE80211_EVT_DRIVER_RESET_BEGIN: {
