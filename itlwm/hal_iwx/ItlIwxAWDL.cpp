@@ -2828,6 +2828,12 @@ retirePrimary:
         iwx_awdl_record_peer(&sc->sc_ic, 4, sc->sc_awdl_peer_addr, 0);
         he = {};
         sc->sc_awdl_peer_added = 0;
+        {
+            auto &resources = sc->sc_mld_resources;
+            resources.release(resources.current<IwxMld::StaHandle>(IWX_AWDL_PEER_STA_ID),
+                resources.listenerRole(IWX_LISTENER_MAC_ID));
+            resources.validate();
+        }
         sc->sc_awdl_peer_paused = false;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
@@ -2974,6 +2980,8 @@ retirePrimary:
         } else if (!sc->sc_awdl_peer_added) {
             // The firmware owns this STA until removal or recovery, even if filter sync fails.
             sc->sc_awdl_peer_added = 1;
+            sc->sc_mld_resources.observeSta(sc->sc_mld_resources.listenerRole(IWX_LISTENER_MAC_ID),
+                IWX_AWDL_PEER_STA_ID, IWX_LISTENER_LINK_ID);
             sc->sc_awdl_primary_use_us = iwx_uptime_us();
             sc->sc_awdl_peer_paused = false;
             sc->sc_awdl_peer_tlc_configured = 0;

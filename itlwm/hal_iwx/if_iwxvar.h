@@ -1029,6 +1029,8 @@ struct iwx_air_monitor {
     }
 };
 
+#include "iwx_mld_resources.hpp"
+
 struct iwx_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -1559,6 +1561,7 @@ struct iwx_softc {
     uint64_t sc_bt_primary_mask;
     bool sc_bt_active;
     uint8_t sc_ppag_revision[2], sc_tas_revision[2]; // ACPI, UEFI
+    IwxMld::Resources sc_mld_resources;
 };
 
 static inline uint32_t

@@ -213,6 +213,12 @@ iwx_awdl_secondary_remove(struct iwx_softc *sc, unsigned slot)
     if (err || generation != sc->sc_generation)
         return err ? err : ENXIO;
     peer = {};
+    {
+        auto &resources = sc->sc_mld_resources;
+        resources.release(resources.current<IwxMld::StaHandle>(sta),
+            resources.listenerRole(IWX_LISTENER_MAC_ID));
+        resources.validate();
+    }
     if (!iwx_awdl_listener_refitting(sc)) {
         err = iwx_awdl_mld_sync_promisc(sc);
         if (generation != sc->sc_generation)
@@ -283,6 +289,8 @@ iwx_awdl_secondary_update(struct iwx_softc *sc, unsigned slot)
         if (err || generation != sc->sc_generation)
             return err ? err : ENXIO;
         peer.added = true;
+        sc->sc_mld_resources.observeSta(sc->sc_mld_resources.listenerRole(IWX_LISTENER_MAC_ID),
+            sta, IWX_LISTENER_LINK_ID);
         peer.tlc_configured = 0;
         peer.rate_ready = peer.llw_rate_ready = 0;
         iwx_awdl_record_peer(&sc->sc_ic, 2, peer.addr, 0);
@@ -1509,6 +1517,21 @@ iwx_mld_listener_setup(struct iwx_softc *sc, uint8_t chan)
     ic->ic_awdl_listener_dwell_limit_tu = 0;
     sc->sc_listener_addr_gen = addrGen;
     sc->sc_listener_state = IWX_AWDL_LISTENER_UP_IDLE;
+    {
+        auto &resources = sc->sc_mld_resources;
+        const auto owner = vsta ? IwxMld::Role::AwdlVsta :
+            go && !ibss ? IwxMld::Role::AwdlGo : IwxMld::Role::AwdlListener;
+        resources.observeMac(owner, IWX_LISTENER_MAC_ID);
+        const unsigned phyId = sc->sc_listener_phy.id;
+        if (sc->sc_listener_phy_owned)
+            resources.observePhy(owner, phyId);
+        resources.observeLink(owner, IWX_LISTENER_LINK_ID, IWX_LISTENER_MAC_ID,
+            phyId, true, !sc->sc_listener_phy_owned);
+        if (sta_added) resources.observeSta(owner, IWX_LISTENER_STA_ID, IWX_LISTENER_LINK_ID);
+        if (bcast_added) resources.observeSta(owner, unsigned(management.station), IWX_LISTENER_LINK_ID);
+        if (mcast_added) resources.observeSta(owner, IWX_AWDL_MCAST_STA_ID, IWX_LISTENER_LINK_ID);
+        resources.validate();
+    }
     // The dedicated peer has a TID 0 queue and can allocate TID 6 for LLW.
     ic->ic_awdl_tx_qos = 1;
     ic->ic_awdl_llw_qos = itlAWDLLlwFlag();
@@ -1607,6 +1630,26 @@ fail:
         }
         if (cleanup && generation == sc->sc_generation) {
             XYLogE("%s: listener cleanup failed %d\n", DEVNAME(sc), cleanup);
+            // Successful rollback publishes nothing. Quarantine possible survivors
+            // of incomplete cleanup until the existing recovery changes generation.
+            auto &resources = sc->sc_mld_resources;
+            const auto owner = vsta ? IwxMld::Role::AwdlVsta :
+                go && !ibss ? IwxMld::Role::AwdlGo : IwxMld::Role::AwdlListener;
+            if (phase != ListenerPhase::Empty)
+                resources.observeMac(owner, IWX_LISTENER_MAC_ID);
+            if (phyOwnership != PhyOwnership::Unowned)
+                resources.observePhy(owner, sc->sc_listener_phy.id);
+            if (phase == ListenerPhase::LinkAdded || phase == ListenerPhase::Active) {
+                const bool active = phase == ListenerPhase::Active;
+                resources.observeLink(owner, IWX_LISTENER_LINK_ID, IWX_LISTENER_MAC_ID,
+                    active ? sc->sc_listener_phy.id : resources.maxPhys, active,
+                    phyOwnership == PhyOwnership::Unowned && active);
+                if (sta_added) resources.observeSta(owner, IWX_LISTENER_STA_ID, IWX_LISTENER_LINK_ID);
+                if (bcast_added) resources.observeSta(owner, unsigned(management.station), IWX_LISTENER_LINK_ID);
+                if (mcast_added) resources.observeSta(owner, IWX_AWDL_MCAST_STA_ID, IWX_LISTENER_LINK_ID);
+            }
+            resources.stopRole(owner, true);
+            resources.fail(IwxMld::Op::Observe, IwxMld::Result::Uncertain);
             iwx_schedule_recovery(sc, __FUNCTION__, __LINE__);
         } else if (activationDeferred && generation == sc->sc_generation) {
             // SoftAP restoration can call setup without charging a listener attempt.
@@ -1755,6 +1798,7 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation, bool notif
     int err = stop();
     if (generation != sc->sc_generation)
         return ENXIO;
+    sc->sc_mld_resources.stopRole(sc->sc_mld_resources.listenerRole(IWX_LISTENER_MAC_ID), err != 0);
     if (!err && sc->sc_listener_go && !iwx_fw_has_api(sc, IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD)) {
         struct iwx_sf_cfg_cmd cmd = {};
         cmd.state = htole32(restoreStation ? IWX_SF_FULL_ON : IWX_SF_INIT_OFF);

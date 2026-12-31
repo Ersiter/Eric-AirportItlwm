@@ -3792,6 +3792,8 @@ iwx_init_hw(struct iwx_softc *sc)
 #undef OPTIONAL
 #undef REQUIRED
         };
+        sc->sc_mld_resources.beginEpoch(sc->sc_generation, 8, sc->sc_capa_num_links,
+            IWX_NUM_PHY_CTX, sc->sc_capa_num_stations);
         sc->sc_awdl_vsta_supported = sc->sc_capa_num_links > IWX_LISTENER_LINK_ID &&
             sc->sc_capa_num_stations > IWX_AWDL_MCAST_STA_ID;
         for (const auto &rule : required) {
@@ -4154,6 +4156,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_ftm.poisoned = true;
     sc->sc_ftm.finish(ItlFtm::End::Restart);
     sc->sc_ftm = {};
+    sc->sc_mld_resources.endEpoch();
     sc->sc_generation++;
     wowInD3 = false;
     sc->sc_sx_target = 0;

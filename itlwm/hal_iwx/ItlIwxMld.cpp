@@ -523,6 +523,13 @@ iwx_mld_update_active_links(struct iwx_softc *sc, uint8_t link_mask,
     if (sc->sc_mld_primary_link != primary_link)
         sc->sc_mld_load_level = 0;
     sc->sc_mld_active_links = link_mask;
+    for (unsigned i = 0; i < IWX_MLD_MAX_LINKS; ++i) {
+        auto &resources = sc->sc_mld_resources;
+        if (sc->sc_mld_link_active & (1U << i))
+            resources.activate(resources.current<IwxMld::LinkHandle>(i),
+                IwxMld::Role::Station, (link_mask & (1U << i)) != 0);
+    }
+    sc->sc_mld_resources.validate();
     sc->sc_mld_active_sta_mask = new_sta_mask;
     sc->sc_mld_primary_link = primary_link;
     sc->sc_mld_emlsr_active = emlsr_active;
@@ -1892,6 +1899,11 @@ iwx_mld_add_link(struct iwx_softc *sc, struct iwx_node *in, int link_slot)
 
     err = iwx_mld_send_link_cfg(sc, &link_cmd);
     if (!err) {
+        auto &resources = sc->sc_mld_resources;
+        const unsigned phy = le32toh(link_cmd.phy_id);
+        if (phy != IWX_FW_CTXT_INVALID && !resources.valid(resources.current<IwxMld::PhyHandle>(phy)))
+            resources.observePhy(IwxMld::Role::Station, phy);
+        resources.observeLink(IwxMld::Role::Station, link_slot, in->in_id, phy, false, false);
         sc->sc_mld_link_active |= 1U << link_slot;
 #if defined(AIRPORT_WCL) && defined(DEBUG)
         XYLog("IWX link address gen=%d link=%d local=%s\n", sc->sc_generation,
@@ -2038,10 +2050,23 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
     if (err)
         return err;
 
+    {
+        auto &resources = sc->sc_mld_resources;
+        const auto link = resources.current<IwxMld::LinkHandle>(link_slot);
+        const unsigned phy = le32toh(link_cmd.phy_id);
+        if (resources.valid(link) && !resources.slot(link)->phy.serial && phy < resources.maxPhys) {
+            auto p = resources.current<IwxMld::PhyHandle>(phy);
+            if (!resources.valid(p))
+                resources.observePhy(IwxMld::Role::Station, phy);
+            resources.bindLink(link, IwxMld::Role::Station, resources.current<IwxMld::PhyHandle>(phy));
+        }
+        resources.activate(link, IwxMld::Role::Station, (sc->sc_mld_active_links & (1U << link_slot)) != 0);
+    }
     err = iwx_mld_program_link_sta(sc, in, link_slot, sta_id,
         (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) ||
         ((ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid));
     if (!err) {
+        sc->sc_mld_resources.observeSta(IwxMld::Role::Station, sta_id, link_slot);
         old_sta_mask = sc->sc_mld_sta_mask;
         new_sta_mask = old_sta_mask | (1U << sta_id);
         sc->sc_mld_sta_mask = new_sta_mask;
@@ -2660,6 +2685,8 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
                 return err;
             }
             sc->sc_mld_sta_mask &= ~(1U << sta_id);
+            auto &resources = sc->sc_mld_resources;
+            resources.release(resources.current<IwxMld::StaHandle>(sta_id), IwxMld::Role::Station);
         }
         sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
     }
@@ -2676,7 +2703,9 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
         err = iwx_mld_remove_link(sc, (struct iwx_node *)ni, i);
         if (err)
             return err;
+        sc->sc_mld_resources.forgetLink(IwxMld::Role::Station, i);
     }
+    sc->sc_mld_resources.validate();
 
     iwx_rs_reset_amsdu(in);
     for (int i = 0; i < ic->ic_mld_link_count; i++)
@@ -2763,11 +2792,13 @@ iwx_mld_auth(struct iwx_softc *sc, bool reuseMac)
     if (err)
         goto fail;
     sc->sc_mld_phy_active |= 1U;
+    sc->sc_mld_resources.observePhy(IwxMld::Role::Station, in->in_phyctxt->id);
     if (!reuseMac) {
         err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_ADD, 0);
         if (err)
             goto fail;
         sc->sc_flags |= IWX_FLAG_MAC_ACTIVE;
+        sc->sc_mld_resources.observeMac(IwxMld::Role::Station, in->in_id);
     }
     /* The BSS is known now, as when iwlmld handles BSS_CHANGED_BSSID. */
     err = iwx_mld_mac_ctxt_cmd(sc, in, IWX_FW_CTXT_ACTION_MODIFY, 0);
@@ -3346,6 +3377,8 @@ iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
             return err;
         }
         sc->sc_flags &= ~IWX_FLAG_MAC_ACTIVE;
+        auto &resources = sc->sc_mld_resources;
+        resources.release(resources.current<IwxMld::MacHandle>(in->in_id), IwxMld::Role::Station);
     }
     for (int i = IWX_NUM_PHY_CTX - 1; i >= 0; i--) {
         if (!(sc->sc_mld_phy_active & (1U << i)))
@@ -3371,6 +3404,9 @@ iwx_mld_deauth(struct iwx_softc *sc, bool retainMac)
             return err;
         }
         sc->sc_mld_phy_active &= ~(1U << i);
+        auto &resources = sc->sc_mld_resources;
+        resources.releasePhy(resources.current<IwxMld::PhyHandle>(i), IwxMld::Role::Station);
+        resources.validate();
     }
     int activeBa = 0;
     for (const auto &rxba : sc->sc_rxba_data)
