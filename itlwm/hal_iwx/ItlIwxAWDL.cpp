@@ -2941,6 +2941,8 @@ retirePrimary:
         sc->sc_awdl_he_recovery = {};
         sc->sc_awdl_peer_added = 0;
         ledger.validate();
+        sc->sc_awdl_last_tx_fail_us = 0;
+        sc->sc_awdl_peer_consec_fail = 0;
         sc->sc_awdl_peer_paused = false;
         sc->sc_awdl_peer_tlc_configured = 0;
         sc->sc_awdl_peer_rate_ready = false;
@@ -3115,6 +3117,8 @@ retirePrimary:
         sc->sc_awdl_tlc_rate = 0;
         sc->sc_awdl_tx_rate_kbps = 0;
         sc->sc_awdl_ba_sample.airtime = {};
+        sc->sc_awdl_last_tx_fail_us = 0;
+        sc->sc_awdl_peer_consec_fail = 0;
         const bool haveCaps = IEEE80211_ADDR_EQ(sc->sc_awdl_peer_ampdu_addr, target);
         if (sc->sc_pcitag) {
             char state[96];
@@ -3282,6 +3286,20 @@ iwx_awdl_tx_amsdu_limit(struct ieee80211com *ic, const uint8_t *peer, uint8_t ti
             sc->sc_awdl_peer_qid < 0 || !IEEE80211_ADDR_EQ(peer, sc->sc_awdl_peer_addr)) {
             sc->sc_awdl_amsdu_gate_notready++;
             return 0;
+        }
+        if (tid == 0) {
+            if (sc->sc_awdl_peer_consec_fail) {
+                sc->sc_awdl_amsdu_gate_notready++;
+                return 0;
+            }
+            const uint64_t failUs = sc->sc_awdl_last_tx_fail_us;
+            if (failUs) {
+                const uint64_t nowUs = iwx_uptime_us();
+                if (nowUs >= failUs && nowUs - failUs < 2000000ULL) {
+                    sc->sc_awdl_amsdu_gate_notready++;
+                    return 0;
+                }
+            }
         }
         size_t hostCap = kAwdlAmsduMaxMpdu;
 #ifdef AIRPORT_VTD
@@ -3659,10 +3677,16 @@ iwx_awdl_tx_frame(struct iwx_softc *sc, const uint8_t *frame, size_t len, int qi
         const uint32_t kbps = primary ? sc->sc_awdl_tx_rate_kbps : 0;
         const unsigned freeSlots = ring->queued < ring->ring_count ?
             ring->ring_count - ring->queued : 0;
-        const unsigned cap = ItlAWDL::computeInFlightCap(home && home == chan,
-            ic->ic_awdl_sta_link_suspended || ic->ic_state != IEEE80211_S_RUN,
+        const bool sameChannel = home && home == chan;
+        const bool dedicated = ic->ic_awdl_sta_link_suspended || ic->ic_state != IEEE80211_S_RUN;
+        const uint64_t failWindowUs = (sameChannel || dedicated) ? 1000000ULL : 2000000ULL;
+        const uint64_t failUs = sc->sc_awdl_last_tx_fail_us;
+        const bool recentFail = primary && !sc->sc_awdl_peer_paused &&
+            (sc->sc_awdl_peer_consec_fail || (failUs && now >= failUs && now - failUs < failWindowUs));
+        const bool ownedVstaCoex = sc->sc_listener_vsta && sc->sc_listener_phy_owned;
+        const unsigned cap = ItlAWDL::computeInFlightCap(sameChannel, dedicated,
             static_cast<uint32_t>(MIN(left, UINT32_MAX)), kbps, ba, freeSlots,
-            MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark));
+            MIN(kAwdlCoexBaTxQueuedMax, ring->hi_mark), recentFail, ownedVstaCoex);
         if (static_cast<unsigned>(ring->queued) >= cap) {
             if (primary && left < 16000)
                 ++sample.window_holds;
@@ -5097,6 +5121,8 @@ iwx_awdl_stop(struct ieee80211com *ic)
         return;
     }
     ic->ic_awdl_data_social_map = 0;
+    sc->sc_awdl_last_tx_fail_us = 0;
+    sc->sc_awdl_peer_consec_fail = 0;
     sc->sc_awdl_dropped.clear();
     sc->sc_awdl_delba_suppressed = 0;
     sc->sc_awdl_rebuild_chan = 0;

@@ -6,9 +6,11 @@ namespace ItlAWDL {
 // Total outstanding MPDUs, including those already posted to firmware.
 constexpr unsigned computeInFlightCap(bool sameChannel, bool dedicated,
     uint32_t remainingWindowUs, uint32_t txRateKbps, bool baActive,
-    unsigned hwRingFree, unsigned maxCap)
+    unsigned hwRingFree, unsigned maxCap, bool recentFail = false,
+    bool ownedVstaCoex = true)
 {
-    const unsigned ceiling = dedicated ? 80 : sameChannel ? 64 : 24;
+    const unsigned ceiling = recentFail ? (dedicated || sameChannel ? 16 : 8) :
+        dedicated ? 48 : sameChannel ? 32 : ownedVstaCoex ? 24 : 16;
     unsigned cap = baActive ? 8 + txRateKbps / 10000 : 8;
     if (cap > ceiling)
         cap = ceiling;

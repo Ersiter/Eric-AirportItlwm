@@ -325,6 +325,8 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
         return;
 
     bool reclaimedAwdl = false;
+    struct iwx_tx_ring *reclaimRings[IWX_MAX_TID_COUNT];
+    unsigned reclaimCount = 0;
     bool mldAwdlUnicastDone = false;
     bool primaryBa = false;
     const uint32_t done = le16toh(ba_res->done);
@@ -363,7 +365,15 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
             le32toh(ba_res->wireless_time) != 0;
         iwx_ampdu_txq_advance(sc, ring, next, measure ? ba_res : nullptr);
         if (awdl && ring->queued < queued) {
-            iwx_awdl_notify_tx_reclaim(sc, ring);
+            bool seen = false;
+            for (unsigned k = 0; k < reclaimCount; ++k) {
+                if (reclaimRings[k] == ring) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen && reclaimCount < nitems(reclaimRings))
+                reclaimRings[reclaimCount++] = ring;
             reclaimedAwdl = true;
             if (mld) {
                 uint8_t sta, tid;
@@ -377,6 +387,10 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
                 const uint32_t reclaimed = static_cast<uint32_t>(queued - ring->queued);
                 if (primary) {
                     primaryBa = true;
+                    if (done)
+                        sc->sc_awdl_peer_consec_fail = 0;
+                    else if (txed)
+                        sc->sc_awdl_peer_consec_fail++;
                     auto &sample = sc->sc_awdl_ba_sample;
                     if (done)
                         sample.he.blockAck();
@@ -451,6 +465,15 @@ iwx_rx_tx_ba_notif(struct iwx_softc *sc, struct iwx_rx_packet *pkt, struct iwx_r
             sc->sc_awdl_mld_tx_ba_notifs++;
             sc->sc_awdl_mld_tx_ba_frames += done;
             sc->sc_awdl_ba_sample.last_done = done;
+        }
+        // Reclaim can synchronously submit more frames using this BA feedback.
+        if (primaryBa && !done && txed)
+            sc->sc_awdl_last_tx_fail_us = iwx_uptime_us();
+        for (unsigned k = 0; k < reclaimCount; ++k) {
+            if (done)
+                iwx_awdl_notify_tx_reclaim(sc, reclaimRings[k]);
+            else
+                reclaimRings[k]->awdl_tx_backpressure = false;
         }
     }
 }
@@ -748,6 +771,7 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
             }
         }
         const bool awdlQueue = iwx_awdl_tx_queue(sc, qid);
+        bool awdlPrimaryFailed = false;
         bool awdlStatusKnown = true;
         if (awdlQueue) {
             const uint16_t txStatus = le16toh(tx_resp->status.status);
@@ -785,9 +809,17 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
                         awdlStatusKnown && slot == statusFrame && st == IWX_TX_STATUS_SUCCESS);
                 if (!completed.m || !awdlStatusKnown)
                     continue;
+                if (mld && primaryDataQueue && slot == statusFrame &&
+                    st == IWX_TX_STATUS_SUCCESS)
+                    sc->sc_awdl_peer_consec_fail = 0;
                 const bool currentChannel = !mld ||
                     completed.awdl_channel == sc->sc_listener_chan;
                 if (slot == statusFrame && !iwx_tx_status_is_acked(txStatus)) {
+                    if (mld && primaryDataQueue) {
+                        awdlPrimaryFailed = true;
+                        sc->sc_awdl_last_tx_fail_us = iwx_uptime_us();
+                        sc->sc_awdl_peer_consec_fail++;
+                    }
                     sc->sc_ic.ic_awdl_tx_fail++;
                     sc->sc_ic.ic_awdl_tx_last_status = st;
                     if (currentChannel && (st == IWX_TX_STATUS_FAIL_STA_INVALID ||
@@ -861,8 +893,12 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
         DPRINTFN(3, ("%s tid=%d ssn=%d idx=%d\n", __FUNCTION__, tid, ssn, idx));
         const int queued = ring->queued;
         iwx_ampdu_txq_advance(sc, ring, idx);
-        if (awdlQueue && ring->queued < queued)
-            iwx_awdl_notify_tx_reclaim(sc, ring);
+        if (awdlQueue && ring->queued < queued) {
+            if (awdlPrimaryFailed)
+                ring->awdl_tx_backpressure = false;
+            else
+                iwx_awdl_notify_tx_reclaim(sc, ring);
+        }
         iwx_clear_oactive(sc, ring);
     }
 }

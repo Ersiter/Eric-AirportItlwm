@@ -1470,6 +1470,8 @@ struct iwx_softc {
 	uint16_t sc_awdl_tlc_wire_mpdu;
 	uint32_t sc_awdl_tlc_enabled_count, sc_awdl_tlc_disabled_count, sc_awdl_tlc_last_size;
 	struct iwx_awdl_ba_sample sc_awdl_ba_sample;
+	uint64_t sc_awdl_last_tx_fail_us = 0;
+	uint32_t sc_awdl_peer_consec_fail = 0;
 	int sc_awdl_peer_qid;       /* QoS unicast data, TID 0 */
 	int sc_awdl_peer_llw_qid;   /* low-latency unicast data, TID 6 */
 	int sc_awdl_peer_llw_error;
