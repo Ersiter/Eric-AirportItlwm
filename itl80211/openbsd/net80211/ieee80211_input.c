@@ -43,6 +43,7 @@
  */
 
 #include <sys/param.h>
+#include <HAL/ItlBeaconHint.h>
 #include <sys/systm.h>
 #include <sys/mbuf.h>
 #include <sys/malloc.h>
@@ -2839,26 +2840,16 @@ ieee80211_recv_probe_resp_bss(struct ieee80211com *ic, mbuf_t m,
      * allowed. The 160 MHz forms are centre 42/155 with a second segment
      * (current) or width 2 with centre 50/163 (deprecated).
      */
-    if (!isprobe && channel_band != IEEE80211_CHAN_6GHZ &&
-        rxi->rxi_chan != 0 && chan == rxi->rxi_chan &&
-        (capinfo & IEEE80211_CAPINFO_ESS) &&
-        !(ic->ic_channels[chanidx].ic_flags & IEEE80211_CHAN_DFS)) {
+    if (ItlBeaconEligible(chan, rxi->rxi_chan, isprobe, channel_band == IEEE80211_CHAN_6GHZ,
+        capinfo & IEEE80211_CAPINFO_ESS, ic->ic_channels[chanidx].ic_flags & IEEE80211_CHAN_DFS)) {
         setbit(ic->ic_beacon_hint, chanidx);
         if (vhtopmode != NULL) {
             const struct ieee80211_ie_vht_operation *op =
                 (const struct ieee80211_ie_vht_operation *)vhtopmode;
-            unsigned first = 0;
-            if (chan >= 149 && chan <= 161 &&
-                ((op->chan_width == 1 && op->center_freq_seg1_idx == 155) ||
-                 (op->chan_width == 2 && op->center_freq_seg1_idx == 163)))
-                first = 149;
-            else if (chan >= 36 && chan <= 48 &&
-                ((op->chan_width == 1 && op->center_freq_seg1_idx == 42) ||
-                 (op->chan_width == 2 && op->center_freq_seg1_idx == 50)))
-                first = 36;
+            unsigned first = ItlBeaconGroup(chan, op->chan_width, op->center_freq_seg1_idx);
             for (unsigned c = first; first && c <= first + 12; c += 4)
-                if (ic->ic_channels[c].ic_flags &&
-                    !(ic->ic_channels[c].ic_flags & IEEE80211_CHAN_DFS))
+                if (ItlBeaconMember(ic->ic_channels[c].ic_flags,
+                    ic->ic_channels[c].ic_flags & IEEE80211_CHAN_DFS))
                     setbit(ic->ic_beacon_hint, c);
         }
     }

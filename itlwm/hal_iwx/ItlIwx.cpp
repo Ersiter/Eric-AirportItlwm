@@ -1,6 +1,7 @@
 // Copyright and license notices are in ItlIwxInternal.hpp.
 
 #include "ItlIwxInternal.hpp"
+#include <HAL/ItlChannelPolicy.hpp>
 #include <HAL/ItlLari.hpp>
 #include "ItlIwxRss.inc"
 #include <IOKit/network/IONetworkMedium.h>
@@ -3221,8 +3222,10 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
     }
     if (!sc->sc_mcc_profile_synced)
         sc->sc_listener_vsta_failed = 0;
-    if ((!sc->sc_use_mld_api && !sc->sc_mcc_profile_synced) ||
-        !sc->sc_beacon_hint_mcc[0] || memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) != 0) {
+    namespace Policy = ItlChannelPolicy;
+    if (Policy::transition({Policy::domainEvent(sc->sc_beacon_hint_mcc[0],
+        memcmp(sc->sc_beacon_hint_mcc, effectiveMcc, 2) == 0)},
+        {!!sc->sc_use_mld_api, !!sc->sc_mcc_profile_synced}).clearAll) {
         memset(sc->sc_ic.ic_beacon_hint, 0, sizeof(sc->sc_ic.ic_beacon_hint));
         sc->sc_listener_vsta_failed = 0;
         memcpy(sc->sc_beacon_hint_mcc, effectiveMcc, 2);
@@ -3238,9 +3241,10 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
         iwx_init_channel_map(sc, NULL,
             const_cast<uint32_t *>(response.channels), response.n_channels, "mcc", effectiveMcc);
         for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {
-            if ((sc->sc_use_mld_api || i == 44 || i == 149) && oldFlags[i] != sc->sc_chan_nvm_flags[i]) {
+            if (Policy::transition({Policy::Event::NvmFlagsChanged, i},
+                {!!sc->sc_use_mld_api, false, oldFlags[i], sc->sc_chan_nvm_flags[i]}).clearChannel) {
                 clrbit(ic->ic_beacon_hint, i);
-                if (i == 44 || i == 149)
+                if (Policy::social80(i))
                     sc->sc_listener_vsta_failed = 0;
             }
             auto channel = &ic->ic_channels[i];

@@ -7,6 +7,7 @@
 //
 
 #include <HAL/ItlSapChannel.hpp>
+#include <HAL/ItlChannelPolicy.hpp>
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmAWDLInterface.hpp"
 #include "AirportItlwmSapInterface.hpp"
@@ -2403,7 +2404,8 @@ void AirportItlwm::setPowerStateOn()
 #ifdef AIRPORT_WCL
     if (fHalService && (wowSession || lidRadioWasUp)) {
         auto *ic = fHalService->get80211Controller();
-        if (ic && ic->ic_awdl_mld_profile) {
+        if (ic && ItlChannelPolicy::transition({ItlChannelPolicy::Event::SleepWake},
+            {!!ic->ic_awdl_mld_profile}).clearAll) {
             memset(ic->ic_beacon_hint, 0, sizeof(ic->ic_beacon_hint));
             ic->ic_awdl_mld_woke = true;
         }

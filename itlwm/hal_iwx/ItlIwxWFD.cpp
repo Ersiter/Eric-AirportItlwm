@@ -303,7 +303,8 @@ int ItlDisplayRadio::phy(uint8_t ch) {
     if (ac) return acPhy(ch);
     auto sc = &hw->com;
     if (!ch || ch > 165 ||
-        !ItlSapPreferredChannel(&sc->sc_ic, ch, !sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced, 0))
+        !ItlSapPreferredChannel(&sc->sc_ic, ch, !sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced,
+            0, ItlChannelPolicy::Role::WFD))
         return -1;
     wfd::Inventory v = {};
     // iwl_mld_iface_combinations allows one P2P device and one

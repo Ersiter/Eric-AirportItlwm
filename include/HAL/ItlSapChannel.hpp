@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Airport/apple80211_var.h>
+#include "ItlChannelPolicy.hpp"
 #include <net80211/ieee80211_var.h>
 
 static inline uint32_t ItlSapBandwidth(uint32_t flags)
@@ -23,15 +24,21 @@ static inline bool ItlSapValidRequest(const apple80211_channel &channel)
 }
 
 static inline uint8_t ItlSapPreferredChannel(ieee80211com *ic, uint8_t requested,
-    bool allow5GHz, uint32_t flags)
+    bool allow5GHz, uint32_t flags,
+    ItlChannelPolicy::Role role = ItlChannelPolicy::Role::SoftAP)
 {
     const auto band = flags & (APPLE80211_C_FLAG_2GHZ | APPLE80211_C_FLAG_5GHZ);
     const auto usable = [&](unsigned index) {
         const auto &channel = ic->ic_channels[index];
-        if (!ieee80211_channel_allows_ap(&channel))
+        ItlChannelPolicy::ChannelInput input{index};
+        input.valid = ieee80211_channel_allows_ap(&channel);
+        input.passive = channel.ic_flags & IEEE80211_CHAN_PASSIVE;
+        input.apOnly = channel.ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
+        const bool five = IEEE80211_IS_CHAN_5GHZ(&channel);
+        if (!ItlChannelPolicy::evaluate(input, {role, !five || allow5GHz}).allowed)
             return false;
-        if (IEEE80211_IS_CHAN_5GHZ(&channel))
-            return allow5GHz && (requested || band != APPLE80211_C_FLAG_2GHZ);
+        if (five)
+            return requested || band != APPLE80211_C_FLAG_2GHZ;
         return IEEE80211_IS_CHAN_2GHZ(&channel) && (requested || band != APPLE80211_C_FLAG_5GHZ);
     };
     if (requested)

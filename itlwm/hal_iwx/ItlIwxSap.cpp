@@ -272,7 +272,8 @@ uint8_t
 ItlIwx::iwx_sap_channel(struct iwx_softc *sc, uint8_t requested)
 {
     return ItlSapPreferredChannel(&sc->sc_ic, requested,
-        !sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced, sc->sc_sap.config.flags);
+        !sc->sc_nvm.lar_enabled || sc->sc_mcc_profile_synced, sc->sc_sap.config.flags,
+        ItlChannelPolicy::Role::SoftAP);
 }
 
 int

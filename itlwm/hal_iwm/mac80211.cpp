@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <HAL/ItlChannelPolicy.hpp>
 #include <HAL/ItlAWDLBootArg.hpp>
 #include <HAL/AWDLChannels.hpp>
 #include <HAL/ItlAWDLRegdom.hpp>
@@ -2601,11 +2602,15 @@ static bool iwm_awdl_share_home(const struct iwm_softc *sc, uint8_t home)
         bss->in_phyctxt->channel != &ic.ic_channels[home] || bss->in_ni.ni_chan != bss->in_phyctxt->channel)
         return false;
     const uint16_t flags = sc->sc_awdl_channel_flags[home];
-    return (flags & IWM_NVM_CHANNEL_VALID) && !(flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) &&
-        isset(ic.ic_chan_active, home) &&
-        !(ic.ic_channels[home].ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, home) &&
+    ItlChannelPolicy::ChannelInput input{home};
+    input.valid = (flags & IWM_NVM_CHANNEL_VALID) && isset(ic.ic_chan_active, home);
+    input.radar = (flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) ||
+        (ic.ic_channels[home].ic_flags & IEEE80211_CHAN_DFS);
+    input.noAdhoc = ic.ic_channels[home].ic_flags & IEEE80211_CHAN_NOADHOC;
+    input.domainAllowed = ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, home) &&
         !(home >= 149 && ItlAWDLRegdom::unii3Prohibited(sc->sc_fw_mcc));
+    return ItlChannelPolicy::evaluate(input, {ItlChannelPolicy::Role::AWDL_Legacy,
+        true, home, true}).allowed;
 }
 
 bool ItlIwm::
@@ -2630,14 +2635,18 @@ iwm_awdl_listener_allowed(struct iwm_softc *sc, uint8_t chan)
 
     const auto *c = &ic->ic_channels[chan];
     const uint16_t flags = sc->sc_awdl_channel_flags[chan];
-    const bool hinted = !(c->ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY) &&
-        isset(ic->ic_beacon_hint, chan);
-    return (flags & IWM_NVM_CHANNEL_VALID) && !(flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) &&
-        c->ic_flags && isset(ic->ic_chan_active, chan) &&
-        !(c->ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) &&
-        (!(c->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY) || chan == station_chan ||
-         ((c->ic_reg_flags & IEEE80211_CHAN_AWDL_INDOOR) && hinted)) &&
-        (!(c->ic_flags & IEEE80211_CHAN_PASSIVE) || hinted) &&
+    ItlChannelPolicy::ChannelInput input{chan};
+    input.valid = (flags & IWM_NVM_CHANNEL_VALID) && c->ic_flags && isset(ic->ic_chan_active, chan);
+    input.radar = (flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) ||
+        (c->ic_flags & IEEE80211_CHAN_DFS);
+    input.noAdhoc = c->ic_flags & IEEE80211_CHAN_NOADHOC;
+    input.indoor = c->ic_reg_flags & IEEE80211_CHAN_INDOOR_ONLY;
+    input.indoorPermission = c->ic_reg_flags & IEEE80211_CHAN_AWDL_INDOOR;
+    input.apOnly = c->ic_reg_flags & IEEE80211_CHAN_ALLOW_20MHZ_ACTIVITY;
+    input.hint = isset(ic->ic_beacon_hint, chan);
+    input.passive = c->ic_flags & IEEE80211_CHAN_PASSIVE;
+    return ItlChannelPolicy::evaluate(input, {ItlChannelPolicy::Role::AWDL_Legacy,
+        true, station_chan}).allowed &&
         (!station_group || chan == station_chan || group160(chan) != station_group);
 }
 
@@ -2653,18 +2662,24 @@ iwm_awdl_standalone80(struct iwm_softc *sc, uint8_t primary)
         (iwm_fw_valid_tx_ant(sc) & IWM_ANT_AB) != IWM_ANT_AB)
         return false;
     const int first = primary == 44 ? 36 : 149;
+    ItlChannelPolicy::RadioContext radio{ItlChannelPolicy::Role::AWDL_Legacy};
+    radio.first = first;
+    radio.width = 80;
     for (int c = first; c <= first + 12; c += 4) {
         const auto flags = sc->sc_awdl_channel_flags[c];
         const auto &ch = ic.ic_channels[c];
-        if (!(flags & IWM_NVM_CHANNEL_VALID) || !(flags & IWM_NVM_CHANNEL_80MHZ) ||
-            (flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) ||
-            !(ch.ic_flags & IEEE80211_CHAN_VHT80) || !isset(ic.ic_chan_active, c) ||
-            (ch.ic_flags & (IEEE80211_CHAN_DFS | IEEE80211_CHAN_NOADHOC)) ||
-            ((ch.ic_flags & IEEE80211_CHAN_PASSIVE) && !isset(ic.ic_beacon_hint, c)) ||
-            !ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c))
-            return false;
+        auto &m = radio.members[(c - first) / 4];
+        m.number = c;
+        m.valid = (flags & IWM_NVM_CHANNEL_VALID) && isset(ic.ic_chan_active, c);
+        m.width80 = (flags & IWM_NVM_CHANNEL_80MHZ) && (ch.ic_flags & IEEE80211_CHAN_VHT80);
+        m.radar = (flags & (IWM_NVM_CHANNEL_RADAR | IWM_NVM_CHANNEL_DFS)) ||
+            (ch.ic_flags & IEEE80211_CHAN_DFS);
+        m.noAdhoc = ch.ic_flags & IEEE80211_CHAN_NOADHOC;
+        m.passive = ch.ic_flags & IEEE80211_CHAN_PASSIVE;
+        m.hint = isset(ic.ic_beacon_hint, c);
+        m.domainAllowed = ItlAWDLRegdom::awdlChannelAllowed(sc->sc_fw_mcc, c);
     }
-    return true;
+    return ItlChannelPolicy::evaluate({primary}, radio).maxWidthMhz == 80;
 }
 
 int ItlIwm::
