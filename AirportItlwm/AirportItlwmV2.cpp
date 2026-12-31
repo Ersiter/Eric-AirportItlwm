@@ -138,10 +138,32 @@ eventHandler(struct ieee80211com *ic, int msgCode, void *data)
 #endif
 }
 
+#include "HAL/ItlRadioCapabilitiesAdapter.hpp"
+
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+static void publishRadioCapabilities(IOService *owner, ItlHalService *hal, bool awdlEnabled,
+                                     bool magicSupported, bool magicEnabled)
+{
+    char summary[128];
+    const auto caps = ItlRadio::snapshot(hal, awdlEnabled, magicSupported, magicEnabled);
+    ItlRadio::format(caps, summary, sizeof(summary), snprintf);
+    OSObject *previous = owner->copyProperty("RadioCapabilities");
+    auto *value = OSDynamicCast(OSString, previous);
+    if (!value || !value->isEqualTo(summary))
+        owner->setProperty("RadioCapabilities", summary);
+    if (previous) previous->release();
+}
+#endif
+
 void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
 {
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     (*ifp->if_watchdog)(ifp);
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    if (fHalAttached)
+        publishRadioCapabilities(this, fHalService, fAWDLEnabled,
+                                 magicPacketSupported, magicPacketEnabled);
+#endif
 
     watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
 }
@@ -474,7 +496,7 @@ bool AirportItlwm::start(IOService *provider)
         pciNub->setProperty("AirportItlwm-WFDSource", true);
 #endif
 #ifdef ITL_AWDL_TARGET
-    if (fAWDLEnabled && !fHalService->get80211Controller()->ic_awdl_listen) {
+    if (fAWDLEnabled && !ItlRadio::hasListener(fHalService->get80211Controller())) {
         // Register awdl0 only when this firmware and HAL installed a listener.
         XYLogF("AWDL off: no AirDrop support for this card\n");
         setProperty("AWDLBuildCheck", "blocked: no AirDrop support for this card");
@@ -2035,6 +2057,9 @@ void AirportItlwm::disableAdapter(IONetworkInterface *netif)
         watchdogTimer->cancelTimeout();
         watchdogTimer->disable();
     }
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+    removeProperty("RadioCapabilities");
+#endif
     if (fHalService) {
         IOReturn status = fHalService->disable(netif);
         if (status != kIOReturnSuccess)
@@ -2309,6 +2334,10 @@ void AirportItlwm::setPowerStateOff()
                 kIOReturnNotReady;
             if (pciResult == kIOReturnSuccess) {
                 wowSession = true;
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+                publishRadioCapabilities(this, fHalService, fAWDLEnabled,
+                                         magicPacketSupported, magicPacketEnabled);
+#endif
                 pmPowerState = kPowerStateOff;
                 setProperty("ItlwmWowEntered", true);
                 pmPolicyMaker->acknowledgeSetPowerState();
@@ -2428,6 +2457,10 @@ void AirportItlwm::setPowerStateOn()
         setProperty("ItlwmWowExitError", wowResult, 32);
         if (wowResult == kIOReturnSuccess) {
             restoreWowlanInterfaces();
+#if defined(AIRPORT_WCL) && __IO80211_TARGET >= __MAC_26_0 && defined(ITL_AWDL_TARGET)
+            publishRadioCapabilities(this, fHalService, fAWDLEnabled,
+                                     magicPacketSupported, magicPacketEnabled);
+#endif
             pmPowerState = kPowerStateOn;
             setProperty("ItlwmWowEntered", false);
             pmPolicyMaker->acknowledgeSetPowerState();
