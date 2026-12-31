@@ -122,6 +122,7 @@
 #include <net80211/ieee80211_priv.h>
 
 #include "ItlIwxAWDLInternal.hpp"
+#include "iwx_fw_contract.hpp"
 
 static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
 
@@ -4243,7 +4244,7 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
     } __packed cmd = {};
     static_assert(offsetof(decltype(cmd), frame) == 32, "Beacon Template v13 ABI");
     const bool ibss = sc->sc_listener_ibss;
-    cmd.link_id = htole32(IWX_LISTENER_LINK_ID);
+    uint32_t timOffset = 0;
     auto *wh = reinterpret_cast<struct ieee80211_frame *>(cmd.frame);
     wh->i_fc[0] = IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_BEACON;
     memset(wh->i_addr1, 0xff, sizeof(wh->i_addr1));
@@ -4259,12 +4260,8 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
         *end++ = ieee80211_chan2number(&ic, phy.channel);
     }
     if (!ibss) {
-        const uint8_t bcnVer = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
-            IWX_BEACON_TEMPLATE_CMD);
         /* v14+ repurposed offset 20 from tim_size to btwt_offset (0 = none). */
-        if (bcnVer == IWX_FW_CMD_VER_UNKNOWN || bcnVer < 14)
-            cmd.tim_length = htole32(sizeof(tim) - 2);
-        cmd.tim_offset = htole32(end - cmd.frame);
+        timOffset = static_cast<uint32_t>(end - cmd.frame);
         memcpy(end, tim, sizeof(tim));
         end += sizeof(tim);
     }
@@ -4295,8 +4292,12 @@ iwx_awdl_go_beacon(struct iwx_softc *sc)
         }
     }
     const auto length = end - cmd.frame;
-    cmd.length = htole16(length);
-    return iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0, offsetof(decltype(cmd), frame) + length, &cmd);
+    const auto size = iwx_fw::beacon(cmd, iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
+        IWX_BEACON_TEMPLATE_CMD), length, false, IWX_LISTENER_LINK_ID,
+        timOffset, timOffset ? sizeof(tim) - 2 : 0);
+    if (!size)
+        return ENOTSUP;
+    return iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0, size, &cmd);
 }
 
 /*

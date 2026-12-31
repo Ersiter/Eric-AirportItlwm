@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect the bundled IWX TLVs against the driver's AWDL wire contracts."""
+"""Check the bundled IWX firmware against all four driver role contracts."""
 
 import argparse
 import re
@@ -19,8 +19,6 @@ def constant(header, name):
 
 
 UNKNOWN = constant("if_iwxreg.h", "IWX_FW_CMD_VER_UNKNOWN")
-LINK_ID = constant("if_iwxvar.h", "IWX_LISTENER_LINK_ID")
-MCAST_ID = constant("if_iwxvar.h", "IWX_AWDL_MCAST_STA_ID")
 
 
 def firmware(path):
@@ -55,76 +53,102 @@ def firmware(path):
     return api, bool(caps & (1 << 110)), resources, commands
 
 
+ROLES = ("Station", "AWDL", "SoftAP", "WFD")
+APIS = (77, 89, 100, 107, 110)
+
+
 def contracts():
-    rows = {}
-    for line in (HAL / "iwx_awdl_fw.def").read_text().splitlines():
-        if not line or line.startswith("//"):
+    commands = {"Legacy": {}, "Mld": {}}
+    limits = {}
+    for number, line in enumerate((HAL / "iwx_role_fw.def").read_text().splitlines(), 1):
+        line = line.partition("//")[0].strip()
+        if not line:
             continue
-        kind, fields = line.rstrip(")").split("(")
-        name, group, cmd, *versions = fields.split(", ")
-        key = (int(group, 0) or 1, int(cmd, 0))
-        if kind not in ("REQUIRED", "OPTIONAL") or key in rows or not 1 <= len(versions) <= 5:
-            raise ValueError(line)
-        rows[key] = name, kind == "REQUIRED", set(map(int, versions))
-    if not rows:
-        raise ValueError("empty AWDL contract")
-    return rows
+        match = re.fullmatch(r"FW_(ROLE|LIMIT)\((.*)\)", line)
+        if not match:
+            raise ValueError(f"bad contract line {number}")
+        backend, name, *fields = (s.strip() for s in match[2].split(","))
+        rows = commands[backend]
+        if match[1] == "LIMIT":
+            if name not in ROLES or len(fields) != 3 or (backend, name) in limits:
+                raise ValueError(f"invalid limit at line {number}")
+            limits[backend, name] = tuple(map(int, fields))
+            continue
+        key = tuple(int(v, 0) for v in fields[:2])
+        policies = fields[2:6]
+        versions = tuple(map(int, fields[6:]))
+        if (key in rows or len(policies) != 4 or
+                set(policies) - {"REQUIRED", "OPTIONAL", "SKIP"} or
+                len(versions) not in ((1, 6) if backend == "Legacy" else (5, 6))):
+            raise ValueError(f"invalid command at line {number}")
+        rows[key] = name, policies, versions
+    if len(limits) != 8 or not all(commands.values()):
+        raise ValueError("incomplete contract")
+    return commands, limits
 
 
-def admission(table, counts, rows):
-    # iwx_read_firmware_file: API 77 also advertises bit 110. Its ADD_STA
-    # and scan ABI select the legacy backend even with that capability set.
-    if (table.get((1, 0x18)) == 12 and table.get((1, 0x0d)) == 15
-            and table.get((3, 9), UNKNOWN) == UNKNOWN):
-        return "legacy", []
-    failures = []
-    # Additional prerequisites of iwx_be::compatible, before listener setup.
-    for key, name, versions in (((5, 0x18), "KEY", (1, 2)),
-                                ((1, 0x0d), "SCAN", (17, 18))):
-        if table.get(key, UNKNOWN) not in versions:
-            failures.append(f"{name}={table.get(key, UNKNOWN)} expected {versions}")
-    if table.get((3, 10), UNKNOWN) == UNKNOWN and table.get((3, 9)) != 2:
-        failures.append("implicit STA v1 requires LINK v2")
-    for key, (name, required, versions) in rows.items():
-        version = table.get(key, UNKNOWN)
-        if required and version not in versions:
-            failures.append(f"{name}={version} expected {sorted(versions)}")
-    if counts[0] <= MCAST_ID:
-        failures.append(f"stations<={MCAST_ID}")
-    if counts[1] <= LINK_ID:
-        failures.append(f"links<={LINK_ID}")
-    return "MLD" if not failures else "blocked", failures
+def admission(api, capable, counts, table, contract):
+    if api not in APIS or (api != 77 and not capable):
+        raise ValueError(f"unsupported API/capability {api}/{int(capable)}")
+    backend = "Legacy" if api == 77 else "Mld"
+    commands, limits = contract
+    reasons = {role: [] for role in ROLES}
+    for role in ROLES:
+        for field, have, need in zip(("stations", "links", "beacons"), counts,
+                                     limits[backend, role]):
+            if have < need:
+                reasons[role].append(f"{field}={have}<{need}")
+    for key, (name, policies, versions) in commands[backend].items():
+        allowed = {versions[APIS.index(api)]}
+        if len(versions) == 6 and versions[int(backend == "Mld")] in allowed:
+            allowed.add(versions[5])
+        actual = table.get(key, UNKNOWN)
+        if actual in allowed:
+            continue
+        if actual != UNKNOWN:
+            raise ValueError(f"unsupported {name} v{actual}, expected {sorted(allowed)}")
+        for role, policy in zip(ROLES, policies):
+            if policy == "REQUIRED":
+                reasons[role].append(f"missing {name}")
+    if reasons["Station"]:
+        raise ValueError("unsupported Station profile: " + ", ".join(reasons["Station"]))
+    return backend, reasons
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="fail on any rejected MLD image")
+    parser.add_argument("--check", action="store_true", help="fail on invalid or incomplete bundle")
     args = parser.parse_args()
-    rows = contracts()
+    contract = contracts()
     paths = sorted((ROOT / "firmware").glob("*.ucode"))
-    print("firmware API CAP110 STA/LINK/BCN", *(r[0] for r in rows.values()), "vSTA")
-    passed = mld = 0
+    groups = {}
+    invalid = available = 0
+    seen = set()
     for path in paths:
         try:
             api, capable, counts, table = firmware(path)
+            backend, reasons = admission(api, capable, counts, table, contract)
         except (ValueError, struct.error) as exc:
-            sys.exit(f"{path.name}: {exc}")
-        backend, failures = admission(table, counts, rows) if capable else ("legacy", [])
-        cells = []
-        for key, (name, required, versions) in rows.items():
-            version = table.get(key, UNKNOWN)
-            value = "?" if version == UNKNOWN else str(version)
-            if backend != "legacy" and name == "STA" and version == UNKNOWN:
-                value = "?->1"
-            if name == "RLC" and version == 3:
-                value = "3/skip"
-            cells.append(value if required or version in versions else value + "/unsupported")
-        mld += backend != "legacy"
-        passed += backend == "MLD"
-        print(path.name, api, int(capable), "/".join(map(str, counts)), *cells,
-              backend, ", ".join(failures) or ("PASS" if backend == "MLD" else "-"))
-    print(f"{len(paths)} images, {passed}/{mld} MLD admitted, ?=UNKNOWN")
-    return int(args.check and (not mld or passed != mld))
+            invalid += 1
+            print(f"{path.name}: INVALID: {exc}", file=sys.stderr)
+            continue
+        seen.add(api)
+        status = tuple("N/A" if reasons[r] else "PASS" for r in ROLES)
+        available += status.count("PASS")
+        for role, why in reasons.items():
+            if why:
+                print(f"{path.name}: {role} unavailable: {', '.join(why)}")
+        group = api, backend, tuple(counts), status
+        groups[group] = groups.get(group, 0) + 1
+    print("API  Backend  Images  STA/LINK/BCN  Station  AWDL  SoftAP  WFD")
+    for (api, backend, counts, status), n in sorted(groups.items()):
+        resources = "/".join(map(str, counts))
+        print(f"{api:3}  {backend:7}  {n:6}  {resources:12}  {status[0]:7}  "
+              f"{status[1]:4}  {status[2]:6}  {status[3]}")
+    print(f"{len(paths) - invalid}/{len(paths)} images verified, "
+          f"{available}/{4 * len(paths)} roles available, {invalid} invalid")
+    if args.check and (invalid or len(paths) != 24 or seen != set(APIS)):
+        sys.exit("expected 24 valid images covering all five APIs")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #include <HAL/ItlWFDTx.hpp>
 #include "../hal_iwm/ItlIwm.hpp"
 #include "ItlIwx.hpp"
+#include "iwx_fw_contract.hpp"
 #include "../hal_iwn/ItlIwn.hpp"
 #include <net80211/ieee80211_crypto.h>
 #ifdef ITL_WFD_IWX
@@ -618,23 +619,16 @@ int ItlDisplayRadio::key(int index, const uint8_t *bytes) {
         return 0;
     }
     iwx_mld_sec_key_cmd cmd = {};
-    cmd.action = htole32(bytes ? IWX_FW_CTXT_ACTION_ADD : IWX_FW_CTXT_ACTION_REMOVE);
     uint32_t flags = IWX_MLD_SEC_KEY_FLAG_CIPHER_CCMP;
     if (index)
         flags |= IWX_MLD_SEC_KEY_FLAG_MCAST_KEY;
     uint64_t seq = 0;
-    if (bytes) {
+    if (bytes)
         memcpy(&seq, bytes + 16, 6);
-        cmd.u.add.sta_mask = htole32(1u << stationID);
-        cmd.u.add.key_id = htole32(index);
-        cmd.u.add.key_flags = htole32(flags);
-        cmd.u.add.rx_seq = seq;
-        memcpy(cmd.u.add.key, bytes, 16);
-    } else {
-        cmd.u.remove.sta_mask = htole32(1u << stationID);
-        cmd.u.remove.key_id = htole32(index);
-        cmd.u.remove.key_flags = htole32(flags);
-    }
+    if (!iwx_fw::secKey(cmd, hw->iwx_lookup_cmd_ver(&hw->com, IWX_DATA_PATH_GROUP,
+            IWX_MLD_SEC_KEY_CMD), !bytes, 1u << stationID, index, flags,
+            bytes, 16, seq, 0))
+        return ENOTSUP;
     int err = check(hw->iwx_send_cmd_pdu(&hw->com, IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD), 0,
                                          sizeof(cmd), &cmd));
     explicit_bzero(&cmd, sizeof(cmd));
@@ -725,9 +719,12 @@ int ItlDisplayRadio::releaseContext() {
             if (ledger.canRemoveStation(parent, owner) != IwxMld::Result::Ok)
                 return failed(EBUSY);
             iwx_mld_mvm_remove_sta_cmd s = {};
-            s.sta_id = htole32(stationID);
-            err = check(hw->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
-                                             0, sizeof(s), &s));
+            if (!iwx_fw::staRemove(s, hw->iwx_lookup_cmd_ver(sc,
+                    IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD), stationID))
+                err = ENOTSUP;
+            else
+                err = check(hw->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_MAC_CONF_GROUP,
+                    IWX_MLD_STA_REMOVE_CMD), 0, sizeof(s), &s));
         } else {
             iwx_rm_sta_cmd s = {};
             s.sta_id = stationID;

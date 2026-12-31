@@ -96,6 +96,7 @@
 // Single-link command paths adapted from OpenBSD if_iwx.c revision 1.230.
 #include "ItlIwx.hpp"
 #include "if_iwxmld.h"
+#include "iwx_fw_contract.hpp"
 #include <net80211/ieee80211_priv.h>
 #include <libkern/c++/OSNumber.h>
 
@@ -2309,20 +2310,10 @@ iwx_mld_set_key(struct iwx_softc *sc, struct ieee80211_node *ni,
         (!mgmt_key && !(k->k_flags & IEEE80211_KEY_GROUP) && ni &&
          (ni->ni_flags & IEEE80211_NODE_MFP)))
         flags |= IWX_MLD_SEC_KEY_FLAG_MFP;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.action = htole32(remove ? IWX_FW_CTXT_ACTION_REMOVE : IWX_FW_CTXT_ACTION_ADD);
-    if (remove) {
-        cmd.u.remove.sta_mask = htole32(sta_mask);
-        cmd.u.remove.key_id = htole32(k->k_id);
-        cmd.u.remove.key_flags = htole32(flags);
-    } else {
-        cmd.u.add.sta_mask = htole32(sta_mask);
-        cmd.u.add.key_id = htole32(k->k_id);
-        cmd.u.add.key_flags = htole32(flags);
-        cmd.u.add.rx_seq = htole64(mgmt_key ? k->k_mgmt_rsc : k->k_rsc[0]);
-        cmd.u.add.tx_seq = htole64(k->k_tsc);
-        memcpy(cmd.u.add.key, k->k_key, k->k_len);
-    }
+    if (!iwx_fw::secKey(cmd, iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_MLD_SEC_KEY_CMD), remove, sta_mask, k->k_id, flags,
+            k->k_key, k->k_len, mgmt_key ? k->k_mgmt_rsc : k->k_rsc[0], k->k_tsc))
+        return ENOTSUP;
 
     // Complete the command before EAPOL code marks the port valid.
     const int keyGeneration = sc->sc_generation;
@@ -2640,7 +2631,7 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
     }
 
     int version = iwx_lookup_cmd_ver(sc, IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD);
-    if (version != 1 && version != IWX_FW_CMD_VER_UNKNOWN) {
+    if (!iwx_fw::staRemoveSupported(version)) {
         iwx_mld_log_failure(sc, "deauth", "station-remove-version",
             ENOTSUP, IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD), -1);
         return ENOTSUP;
@@ -2669,8 +2660,8 @@ iwx_mld_rm_sta_cmd(struct iwx_softc *sc, struct iwx_node *in)
             const auto parent = resources.current<IwxMld::StaHandle>(sta_id);
             if (resources.beginRelease(parent, IwxMld::Role::Station) != IwxMld::Result::Ok)
                 return EBUSY;
-            memset(&sta_cmd, 0, sizeof(sta_cmd));
-            sta_cmd.sta_id = htole32(sta_id);
+            if (!iwx_fw::staRemove(sta_cmd, version, sta_id))
+                return ENOTSUP;
             err = iwx_send_cmd_pdu(sc,
                 IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
                 0, sizeof(sta_cmd), &sta_cmd);

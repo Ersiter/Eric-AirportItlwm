@@ -6,6 +6,7 @@
 //
 
 #include "ItlIwx.hpp"
+#include "iwx_fw_contract.hpp"
 
 #include <Airport/apple80211_var.h>
 #include <Airport/apple80211_ioctl.h>
@@ -176,7 +177,9 @@ sapRemoveStation(struct ItlIwx *that, struct iwx_softc *sc, uint8_t station)
             sizeof(cmd), &cmd);
     }
     struct iwx_mld_mvm_remove_sta_cmd cmd = {};
-    cmd.sta_id = htole32(station);
+    if (!iwx_fw::staRemove(cmd, that->iwx_lookup_cmd_ver(sc,
+            IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD), station))
+        return ENOTSUP;
     return that->iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MLD_STA_REMOVE_CMD),
         0, sizeof(cmd), &cmd);
@@ -355,18 +358,10 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
         return EMSGSIZE;
     }
     struct iwx_sap_beacon_cmd cmd = {};
-    cmd.length = htole16((uint16_t)length);
     const uint8_t version = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
         IWX_BEACON_TEMPLATE_CMD);
-    const uint8_t bcnVer = version == IWX_FW_CMD_VER_UNKNOWN ? 0 : version;
     const bool cck = sc->sc_sap.channel <= 14;
     // From v11, rate index zero means 1 Mbps with CCK or 6 Mbps with OFDM.
-    if (bcnVer >= 11)
-        cmd.flags = htole16(cck ? (1U << 5) : 0);
-    else
-        cmd.flags = htole16(cck ? (IWX_RATE_1M_PLCP | (1U << 8)) : IWX_RATE_6M_PLCP);
-    cmd.link_id = htole32(sc->sc_use_mld_api && bcnVer > 12 ?
-        sc->sc_sap.link_id : sc->sc_sap.mac_id);
     if (mbuf_copydata(beacon, 0, length, cmd.frame) != 0) {
         mbuf_freem(beacon);
         return EIO;
@@ -375,13 +370,13 @@ ItlIwx::iwx_sap_beacon(struct iwx_softc *sc)
     uint32_t timOffset = 0, timSize = 0;
     if (!ItlSapFindTim(cmd.frame, length, timOffset, timSize))
         return EINVAL;
-    cmd.tim_offset = htole32(timOffset);
     /* v14+ repurposed offset 20 from tim_size to btwt_offset (0 = none). */
-    if (bcnVer < 14)
-        cmd.tim_length = htole32(timSize);
+    const auto size = iwx_fw::beacon(cmd, version, length, cck,
+        sc->sc_use_mld_api ? sc->sc_sap.link_id : sc->sc_sap.mac_id, timOffset, timSize);
+    if (!size)
+        return ENOTSUP;
     sc->sc_sap.sequence++;
-    const int err = iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0,
-        offsetof(struct iwx_sap_beacon_cmd, frame) + length, &cmd);
+    const int err = iwx_send_cmd_pdu(sc, IWX_BEACON_TEMPLATE_CMD, 0, size, &cmd);
     sc->sc_pcitag->setProperty("SoftAPBeaconTim", timOffset, 32);
     sc->sc_pcitag->setProperty("SoftAPBeaconTimSize", timSize, 32);
     return err;
@@ -708,20 +703,10 @@ ItlIwx::iwx_sap_install_key(struct iwx_softc *sc, const ItlSapKey &key,
         stations = 1U << client->sta_id;
     }
     struct iwx_mld_sec_key_cmd cmd = {};
-    cmd.action = htole32(remove ? IWX_FW_CTXT_ACTION_REMOVE :
-        IWX_FW_CTXT_ACTION_ADD);
-    if (remove) {
-        cmd.u.remove.sta_mask = htole32(stations);
-        cmd.u.remove.key_id = htole32(key.index);
-        cmd.u.remove.key_flags = htole32(flags);
-    } else {
-        cmd.u.add.sta_mask = htole32(stations);
-        cmd.u.add.key_id = htole32(key.index);
-        cmd.u.add.key_flags = htole32(flags);
-        cmd.u.add.rx_seq = htole64(key.rxSequence);
-        cmd.u.add.tx_seq = htole64(key.txSequence);
-        memcpy(cmd.u.add.key, key.key, MIN(key.length, (uint32_t)32));
-    }
+    if (!iwx_fw::secKey(cmd, iwx_lookup_cmd_ver(sc, IWX_DATA_PATH_GROUP,
+            IWX_MLD_SEC_KEY_CMD), remove, stations, key.index, flags,
+            key.key, key.length, key.rxSequence, key.txSequence))
+        return ENOTSUP;
     const int err = iwx_send_cmd_pdu(sc,
         IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_MLD_SEC_KEY_CMD),
         0, sizeof(cmd), &cmd);
