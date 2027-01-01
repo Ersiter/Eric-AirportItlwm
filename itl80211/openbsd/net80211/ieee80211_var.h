@@ -673,6 +673,9 @@ struct ieee80211com {
     bool ic_wcl_scan_active;
     uint8_t ic_wcl_scan_ssid_length;
     uint8_t ic_wcl_scan_ssid[32];
+    uint8_t ic_wcl_scan_ssid_list_count;
+    uint8_t ic_wcl_scan_ssid_list_len[10];
+    uint8_t ic_wcl_scan_ssid_list[10][32];
     bool ic_wcl_scan_restricted;
     uint8_t ic_wcl_scan_channels[32];
     uint8_t ic_wcl_scan_channels6GHz[32];

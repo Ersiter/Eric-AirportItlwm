@@ -4292,6 +4292,7 @@ iwx_stop(struct _ifnet *ifp)
     ic->ic_wcl_scan_requested = false;
     ic->ic_wcl_scan_active = ic->ic_wcl_scan_restart = false;
     ic->ic_wcl_scan_ssid_length = 0;
+    ic->ic_wcl_scan_ssid_list_count = 0;
     if (ic->ic_event_handler)
         ic->ic_event_handler(ic, IEEE80211_EVT_DRIVER_STOPPED, NULL);
 #else
